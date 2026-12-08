@@ -5,8 +5,10 @@ from django.db.models import Count, Min, Q, QuerySet
 
 from posthog.models import Team, User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.role import RoleMembership
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.conversations.backend.facade.types import RoleSlaBreach
 from products.conversations.backend.models import Status, Ticket
 
@@ -67,4 +69,6 @@ def _visible_tickets(
         sla_due_at__lte=due_before,
         assignment__role_id__in=role_ids,
     ).exclude(status=Status.RESOLVED)
-    return UserAccessControl(user, team=team).filter_queryset_by_access_level(due, resource="ticket")
+    return filter_queryset(
+        due, resource=Resource(type=ResourceType.TICKET, project_id=team.id), subject=Subject(user_id=user.pk)
+    )

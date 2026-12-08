@@ -21,7 +21,9 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.permissions import posthog_feature_flag_value
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.skills.backend.marketplace.adapters import (
     SANDBOX_SKILLS_FEATURE_FLAG,
     sandbox_skills_flag_distinct_id,
@@ -64,8 +66,10 @@ def resolve_store_skills_state(team: Team, user: User, *, run_id: str) -> dict[s
     if not flag_value:
         return disabled_store_skills_state()
 
-    readable_skills = UserAccessControl(user=user, team=team).filter_queryset_by_access_level(
-        LLMSkill.objects.filter(team=team), resource="llm_skill"
+    readable_skills = filter_queryset(
+        LLMSkill.objects.filter(team=team),
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        subject=Subject(user_id=user.pk),
     )
     selection = select_skill_stubs(team, user, readable_skills, limit=DEFAULT_BUNDLE_SKILLS)
     logger.info(

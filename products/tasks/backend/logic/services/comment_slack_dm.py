@@ -31,8 +31,10 @@ from posthog.models.user import NOTIFICATION_DEFAULTS, User
 from posthog.models.user_integration import UserIntegration
 from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.slack.identity import resolve_slack_user
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.slack_app.backend.feature_flags import is_slack_app_oauth_enabled
 from products.slack_app.backend.services.slack_user_info import lookup_slack_user_id_by_email
 from products.tasks.backend.models import Task, TaskCommentActivity
@@ -136,7 +138,9 @@ def send_comment_slack_dms(
         if not OrganizationMembership.objects.filter(organization_id=team.organization_id, user_id=user_id).exists():
             _skip(comment_id, "recipient_left_organization", user_id=user_id)
             continue
-        if UserPermissions(user=recipient, team=team).current_team.effective_membership_level is None:
+        if not authorization.check(
+            resource=Resource.project(team_id), action=Action.VIEW, subject=Subject(user_id=recipient.pk)
+        ):
             _skip(comment_id, "recipient_lost_project_access", user_id=user_id)
             continue
         if not task_comment_target_is_accessible(
