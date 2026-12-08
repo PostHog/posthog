@@ -196,7 +196,8 @@ class MailtrapImportProvider(ImportProvider):
             description=(
                 "Adds bounced, complained and manually added addresses to your PostHog suppression list, and opts "
                 "people who unsubscribed out of all marketing email. An address Mailtrap blocks from transactional "
-                "email stays blocked from it in PostHog."
+                "email stays blocked from it in PostHog. PostHog has no per-domain blocks, so one Mailtrap applied to "
+                "one sending domain applies to every sender."
             ),
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
@@ -211,6 +212,7 @@ class MailtrapImportProvider(ImportProvider):
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
                 ("unknown_type", "Skipped because PostHog doesn't know why Mailtrap suppressed them"),
+                ("widened", "Applied to one sending domain in Mailtrap, now to every sender"),
             ),
         ),
         ImportStepSpec(
@@ -364,13 +366,15 @@ class _SuppressionList:
     by_address: dict[str, _SuppressedAddress]
     invalid: int
     unknown: int
+    # Entries Mailtrap applied to one sending domain. PostHog has no per-domain blocks, so they apply to every sender.
+    widened: int
 
 
 def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
     # An address can be on more than one page, and only a hard bounce blocks transactional email, so the step reads
     # the whole list before it saves any of it.
     by_address: dict[str, _SuppressedAddress] = {}
-    read = invalid = unknown = held_bytes = 0
+    read = invalid = unknown = widened = held_bytes = 0
     for page in client.suppression_pages():
         read += len(page.data)
         held_bytes += sum(map(_held_bytes, page.data))
@@ -380,7 +384,18 @@ def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
             outcome = _add_suppression(by_address, entry)
             invalid += outcome == "invalid"
             unknown += outcome == "unknown"
-    return _SuppressionList(by_address=by_address, invalid=invalid, unknown=unknown)
+            widened += outcome == "added" and bool(entry.get("domain_name"))
+    return _SuppressionList(by_address=by_address, invalid=invalid, unknown=unknown, widened=widened)
+
+
+def _widened_warnings(widened: int) -> tuple[str, ...]:
+    if not widened:
+        return ()
+    blocks = "block" if widened == 1 else "blocks"
+    return (
+        f"{widened:,} {blocks} Mailtrap applied to one sending domain now apply to every sender in PostHog, which has "
+        "no per-domain blocks.",
+    )
 
 
 def _held_bytes(entry: dict[str, Any]) -> int:
@@ -436,6 +451,7 @@ def _fetch_suppressions(
         yield from _replayed_suppressions(context, padded, suppressions, after)
     addresses = sorted(address for address in suppressions.by_address if address > after)
     skipped = (suppressions.invalid, suppressions.unknown) if checkpoint is None else (0, 0)
+    widened = suppressions.widened if checkpoint is None else 0
     starts = range(0, len(addresses), SUPPRESSION_BATCH_SIZE) or range(1)
     for start in starts:
         batch = addresses[start : start + SUPPRESSION_BATCH_SIZE]
@@ -448,6 +464,7 @@ def _fetch_suppressions(
                 padded,
                 [suppressions.by_address[address] for address in batch],
                 *batch_skipped,
+                widened=widened if start == 0 else 0,
             ),
             checkpoint=None if start + SUPPRESSION_BATCH_SIZE >= len(addresses) else {"after_address": batch[-1]},
         )
@@ -476,6 +493,7 @@ def _save_suppressions(
     unknown: int,
     *,
     replayed: bool = False,
+    widened: int = 0,
 ) -> SavedPage:
     unsubscribed = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for entry in entries for email in entry.unsubscribed}
     suppressions = [
@@ -489,7 +507,7 @@ def _save_suppressions(
     opted_out = len(changed)
     return SavedPage(
         imported=result.total_added + opted_out,
-        warnings=_opted_in_warnings(len(opted_in)),
+        warnings=(*_opted_in_warnings(len(opted_in)), *_widened_warnings(widened)),
         counts={
             "bounced": result.added.get(SuppressionSource.BOUNCE, 0),
             "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
@@ -501,6 +519,7 @@ def _save_suppressions(
             else result.already_present + len(unsubscribed.keys() - changed - opted_in),
             "invalid": invalid,
             "unknown_type": unknown,
+            "widened": widened,
         },
     )
 
@@ -871,8 +890,10 @@ def _mailtrap_notes(domain: Mapping[str, Any]) -> list[str]:
 def _record_notes(records: list[dict[str, Any]]) -> list[str]:
     # DMARC and SPF cover the whole domain, not only Mailtrap's mail, so they stay after the move.
     dmarc = [record for record in records if _first_label(record) == "_dmarc"]
+    # Inbound mail still arrives through this record after outbound sending moves.
+    inbound = [record for record in records if record.get("key") == "inbound_mx"]
     spf = [record for record in records if _first_label(record) == "" and str(record.get("type")).upper() == "TXT"]
-    own = [record for record in records if record not in dmarc and record not in spf]
+    own = [record for record in records if record not in dmarc and record not in spf and record not in inbound]
     notes: list[str] = []
     if own:
         shown = ", ".join(
@@ -886,6 +907,8 @@ def _record_notes(records: list[dict[str, Any]]) -> list[str]:
         )
     if dmarc:
         notes.append("Keep your DMARC record (_dmarc). It protects the domain whichever tool sends.")
+    if inbound:
+        notes.append("Keep the inbound MX record until you move inbound mail away from Mailtrap.")
     if spf:
         notes.append(
             "Your SPF record includes Mailtrap. Once nothing sends through Mailtrap, remove only Mailtrap's include "

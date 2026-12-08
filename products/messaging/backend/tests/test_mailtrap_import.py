@@ -147,6 +147,14 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert self._preferences()["transactional-leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
         assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 2, 1, 1)
+        # PostHog has no per-domain blocks, so a block Mailtrap kept to one sending domain now covers every sender.
+        domain_scoped = [
+            entry
+            for entry in self.state.account["suppressions"]
+            if entry["domain_name"] and entry["email"] and entry["type"] != "greylisted"
+        ]
+        assert counts["widened"] == len(domain_scoped)
+        assert any("now apply to every sender" in warning for warning in run.progress["suppressions"]["warnings"])
         assert "unknown-kind@example.com" not in rows
         last_ids = [request["query"].get("last_id") for request in self._requests("/api/suppressions")]
         assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]
@@ -375,6 +383,15 @@ class TestMailtrapImport(_MailtrapTestCase):
                 "value": "v=DMARC1; p=reject",
             }
         )
+        self.state.account["domains"][0]["dns_records"].append(
+            {
+                "key": "inbound_mx",
+                "domain": "mail.example.com",
+                "name": "in",
+                "type": "MX",
+                "value": "10 in.example.net",
+            }
+        )
 
         run = self._run(["domains"])
 
@@ -385,7 +402,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert "already uses the feedback subdomain" in notes
         # DMARC and SPF cover the whole domain, so removing them after the move would leave it unprotected.
         removable = next(note for note in items["mail.example.com"]["notes"] if "then remove them" in note)
-        assert "_dmarc" not in removable and "TXT mail.example.com" not in removable
+        assert "_dmarc" not in removable and "TXT mail.example.com" not in removable and "MX in" not in removable
+        assert "inbound mail" in notes
         assert "Keep your DMARC record" in notes and "remove only Mailtrap's include" in notes
         assert "adds an unsubscribe link" in notes
         assert "hasn't verified" in " ".join(items["news.example.org"]["notes"])
