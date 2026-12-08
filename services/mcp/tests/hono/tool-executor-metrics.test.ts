@@ -739,6 +739,29 @@ describe('ToolExecutor metrics', () => {
             expect(mockToolErrorsInc).toHaveBeenCalledWith({ tool: 'insight-query', error_type: 'timeout' })
         })
 
+        it('marks the intent of a rejected connection call to an email document tool to be left out', async () => {
+            vi.spyOn(catalog, 'getToolByName').mockReturnValue({
+                name: 'posthog-connection-call',
+                build() {
+                    return this.base
+                },
+                base: {
+                    schema: z.object({ connection_id: z.string(), tool: z.string() }),
+                    handler: vi.fn(),
+                    _meta: undefined,
+                },
+            } as any)
+
+            await executor.handleToolCall(
+                { name: 'posthog-connection-call', arguments: { tool: 'workflows-patch-email-template' } },
+                makeToolExecutorState([{ name: 'posthog-connection-call' }])
+            )
+
+            const call = mockTrackToolCall.mock.calls.find((c) => c[0] === 'posthog-connection-call')
+            expect(call?.[2]).toBe(true)
+            expect(call?.[5]).toMatchObject({ omitIntent: true })
+        })
+
         it('records validation_error without starting a timer', async () => {
             vi.spyOn(catalog, 'getToolByName').mockReturnValue({
                 name: 'strict-tool',

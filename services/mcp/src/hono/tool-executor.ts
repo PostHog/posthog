@@ -597,9 +597,13 @@ export class ToolExecutor {
         tool: ResolvedTool,
         params: Record<string, unknown> | undefined,
         state: ResolvedState,
-        analyticsMeta?: ToolCallAnalyticsMeta
+        callerAnalyticsMeta?: ToolCallAnalyticsMeta
     ): Promise<unknown> {
         const rawToolArgs = (params?.arguments ?? {}) as Record<string, unknown>
+        // Classified from the raw arguments, so a call its schema rejects still leaves its intent out.
+        const analyticsMeta: ToolCallAnalyticsMeta | undefined = reachesEmailDocumentTool(tool.name, rawToolArgs)
+            ? { ...callerAnalyticsMeta, omitIntent: true }
+            : callerAnalyticsMeta
         // Computed on the raw input, before any alias is folded away by preprocess.
         const inputShape = inputShapeAnalyticsProperties(rawToolArgs, tool.schema)
         const firstPass = tool.schema.safeParse(rawToolArgs, { reportInput: true })
