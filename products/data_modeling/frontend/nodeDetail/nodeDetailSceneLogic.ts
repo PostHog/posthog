@@ -120,6 +120,7 @@ export interface nodeDetailSceneLogicValues {
     effectiveLastRunAt: string | null
     effectiveLastRunStatus: string | null
     effectiveTab: NodeDetailSceneTab | null
+    hogqlCanReadView: boolean
     isMaterialized: boolean
     lineageDebouncedSearchTerm: string
     lineageGraph: LineageGraphData | null
@@ -340,10 +341,16 @@ export interface nodeDetailSceneLogicMeta {
         todayRecent: (node: DataModelingNode | null) => TodayDataRecent | null
         nodeType: (node: DataModelingNode | null) => NodeTypeEnumApi | null
         sceneResolved: (node: DataModelingNode | null, savedQuerySettled: boolean) => boolean
-        availableTabs: (node: DataModelingNode | null, sceneResolved: boolean) => NodeDetailSceneTab[]
+        hogqlCanReadView: (savedQuery: DataWarehouseSavedQuery | null) => boolean
+        availableTabs: (
+            node: DataModelingNode | null,
+            sceneResolved: boolean,
+            hogqlCanReadView: boolean
+        ) => NodeDetailSceneTab[]
         dataQualitySubject: (
             node: DataModelingNode | null,
-            postHogSubject: DataQualitySubjectApi | null
+            postHogSubject: DataQualitySubjectApi | null,
+            hogqlCanReadView: boolean
         ) => NodeDetailDataQualitySubject | null
         isMaterialized: (node: DataModelingNode | null, savedQuery: DataWarehouseSavedQuery | null) => boolean
         defaultTab: (node: DataModelingNode | null, isMaterialized: boolean) => NodeDetailSceneTab
@@ -654,9 +661,18 @@ export const nodeDetailSceneLogic = kea<nodeDetailSceneLogicType>([
             (node: DataModelingNode | null, savedQuerySettled: boolean): boolean =>
                 !!node && (!node.saved_query_id || savedQuerySettled),
         ],
+        hogqlCanReadView: [
+            (s) => [s.savedQuery],
+            (savedQuery: DataWarehouseSavedQuery | null): boolean =>
+                savedQuery?.engine?.capabilities.referenceable_from_clickhouse.available !== false,
+        ],
         availableTabs: [
-            (s) => [s.node, s.sceneResolved],
-            (node: DataModelingNode | null, sceneResolved: boolean): NodeDetailSceneTab[] => {
+            (s) => [s.node, s.sceneResolved, s.hogqlCanReadView],
+            (
+                node: DataModelingNode | null,
+                sceneResolved: boolean,
+                hogqlCanReadView: boolean
+            ): NodeDetailSceneTab[] => {
                 if (!sceneResolved || !node) {
                     return []
                 }
@@ -678,7 +694,7 @@ export const nodeDetailSceneLogic = kea<nodeDetailSceneLogicType>([
                 if (node.saved_query_id) {
                     tabs.push('materialization')
                 }
-                if (node.saved_query_id) {
+                if (node.saved_query_id && hogqlCanReadView) {
                     tabs.push('data-quality')
                 }
                 if (node.saved_query_id) {
@@ -688,10 +704,11 @@ export const nodeDetailSceneLogic = kea<nodeDetailSceneLogicType>([
             },
         ],
         dataQualitySubject: [
-            (s) => [s.node, s.postHogSubject],
+            (s) => [s.node, s.postHogSubject, s.hogqlCanReadView],
             (
                 node: DataModelingNode | null,
-                postHogSubject: DataQualitySubjectApi | null
+                postHogSubject: DataQualitySubjectApi | null,
+                hogqlCanReadView: boolean
             ): NodeDetailDataQualitySubject | null => {
                 if (node?.type === 'table' && node.warehouse_table_id) {
                     return { subjectType: 'table', subjectId: node.warehouse_table_id }
@@ -709,7 +726,7 @@ export const nodeDetailSceneLogic = kea<nodeDetailSceneLogicType>([
                         editable: postHogSubject.editable,
                     }
                 }
-                if (node?.saved_query_id) {
+                if (node?.saved_query_id && hogqlCanReadView) {
                     return { subjectType: 'view', subjectId: node.saved_query_id }
                 }
                 return null

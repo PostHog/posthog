@@ -442,10 +442,21 @@ describe('nodeDetailSceneLogic', () => {
         expect(logic.values.effectiveTab).toEqual(expectedTab)
     })
 
-    it('lists every tab a saved query supports when data quality checks are on', async () => {
+    it.each<[string, boolean, NodeDetailSceneTab[], boolean]>([
+        ['a view HogQL can read', true, ['query', 'lineage', 'materialization', 'data-quality', 'history'], true],
+        ['a view on a direct connection', false, ['query', 'lineage', 'materialization', 'history'], false],
+    ])('lists every tab %s supports', async (_case, referenceable, expectedTabs, hasSubject) => {
+        savedQuery = {
+            ...savedQuery,
+            engine: {
+                capabilities: { referenceable_from_clickhouse: { available: referenceable, reason: null } },
+            } as DataWarehouseSavedQuery['engine'],
+        }
+
         await mountScene(urls.nodeDetail(NODE_ID))
 
-        expect(logic.values.availableTabs).toEqual(['query', 'lineage', 'materialization', 'data-quality', 'history'])
+        expect(logic.values.availableTabs).toEqual(expectedTabs)
+        expect(logic.values.dataQualitySubject !== null).toBe(hasSubject)
     })
 
     // The tab is gated on the node's saved_query_id, not the loaded saved query, so a load failure

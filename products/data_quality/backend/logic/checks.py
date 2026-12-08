@@ -45,7 +45,9 @@ from .schedules import provision_schedule
 from .serialization import canonical_config, compute_fingerprint
 from .spec import CheckConfig
 from .subject_schedules import SCHEDULE_TYPES
-from .subjects import posthog_table_column_is_selectable, resolve_subject, subject_column_type
+from .subjects import hogql_cannot_reference, posthog_table_column_is_selectable, resolve_subject, subject_column_type
+
+UNREFERENCEABLE_VIEW_ERROR = "Checks can't run yet on a view that runs on a direct connection or as raw Trino SQL."
 
 _UPSERTABLE_FIELDS = (
     "name",
@@ -112,6 +114,8 @@ def validate_check(
     subject = resolve_subject(team.id, subject_type, subject_uuid)
     if not subject.exists:
         raise SubjectUnresolvableError(f"No {subject_type} with id {subject_uuid} in this project.")
+    if hogql_cannot_reference(team.id, subject):
+        raise CheckConfigError(UNREFERENCEABLE_VIEW_ERROR)
     if subject.subject_type == SubjectType.METRIC and column_name:
         raise CheckConfigError("A check on a metric takes no column. Remove the column and save again.")
     if parsed.lookback_hours is not None and not subject.time_column:
@@ -126,6 +130,8 @@ def validate_check(
         related_subject = resolve_subject(team.id, *related)
         if not related_subject.exists:
             raise SubjectUnresolvableError(f"The referenced {related[0]} {related[1]} does not exist.")
+        if hogql_cannot_reference(team.id, related_subject):
+            raise CheckConfigError(UNREFERENCEABLE_VIEW_ERROR)
         # Same rule as the subject's own window above, on the second subject a relationships check
         # reads. ``build`` keeps its own guard, so this is refused at authoring time rather than on
         # every run.

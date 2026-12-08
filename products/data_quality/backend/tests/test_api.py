@@ -1703,6 +1703,29 @@ class TestDataQualityCheckAPI(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         assert DataQualityCheck.objects.for_team(self.team.id).count() == 0
 
+    @parameterized.expand(
+        [
+            ("raw_trino", {"executionTarget": "managed_trino", "sendRawQuery": True}),
+            ("direct_connection", {"connectionId": "018f0000-0000-0000-0000-000000000001"}),
+        ]
+    )
+    def test_a_check_on_a_view_that_hogql_cannot_reference_is_refused(
+        self, _name: str, engine_keys: dict[str, Any]
+    ) -> None:
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="unreferenceable",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id", **engine_keys},
+        )
+
+        response = self.client.post(
+            f"{self.url}/",
+            self._payload(subject_type=SubjectType.VIEW, subject_uuid=str(view.id), column_name="id"),
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert DataQualityCheck.objects.for_team(self.team.id).count() == 0
+
     def test_a_database_build_that_fails_refuses_rather_than_500s(self) -> None:
         allowed = self._make_view("customers")
         self._create_check(

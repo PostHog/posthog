@@ -201,6 +201,13 @@ def _resolve_view(team_id: int, subject_uuid: str | UUID) -> SubjectRef:
     )
 
 
+def hogql_cannot_reference(team_id: int, subject: SubjectRef) -> bool:
+    """Whether the subject is a view that runs outside PostHog, so a check query cannot read it."""
+    return subject.subject_type == SubjectType.VIEW and UUID(
+        subject.subject_uuid
+    ) not in data_modeling_facade.hogql_referenceable_saved_query_ids(team_id)
+
+
 def subject_column_type(team_id: int, subject_type: str, subject_uuid: str | UUID, column_name: str) -> str | None:
     """The column's ClickHouse type, or None when the subject or the column cannot be established.
 
