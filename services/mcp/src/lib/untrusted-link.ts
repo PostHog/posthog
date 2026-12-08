@@ -18,7 +18,8 @@ export function describeLinkTarget(link: string): string {
     while (parsed !== '' && parsed.charCodeAt(0) <= 0x20) {
         parsed = parsed.slice(1)
     }
-    if (firstTag !== -1 && !/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]+[/?#\\]/i.test(parsed)) {
+    // A backslash doesn't end it: in a custom scheme it can sit inside a username.
+    if (firstTag !== -1 && !/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]+[/?#]/i.test(parsed)) {
         return ' [where it leads is decided when it is sent]'
     }
     let url: URL

@@ -297,6 +297,7 @@ describe('push template preview', () => {
         ['https://example.com/{{ variables.id }}', ' [host "example.com"]'],
         ['https://example.com{{ variables.id }}/a', ' [where it leads is decided when it is sent]'],
         ['https://{{ variables.host }}/a', ' [where it leads is decided when it is sent]'],
+        ['myapp://user\\@trusted.example{{ variables.suffix }}/orders', ' [where it leads is decided when it is sent]'],
         ['{{ variables.url }}', ' [where it leads is decided when it is sent]'],
         ['https://example.com@example.net/a', ' [host "example.net"] [the text before @ is a username, not the host]'],
         [
