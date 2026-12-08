@@ -1,3 +1,5 @@
+import './tabs.css'
+
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
 
@@ -10,8 +12,9 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
 ) {
     const viewportRef = React.useRef<HTMLDivElement>(null)
     const [edges, setEdges] = React.useState({ start: false, end: false })
-    // An arrow takes room from the tabs when it appears, which can push the selected tab out of view again. So the
-    // scroller keeps the selected tab in view until the person scrolls, and starts again when the selection changes.
+    // The list fades out under an arrow, so an edge that gains an arrow can hide the selected tab, and so can a list
+    // that narrows or gains tabs. The scroller keeps the selected tab in view until the person scrolls, and starts
+    // again when the selection changes.
     const followSelected = React.useRef(true)
 
     // CSS cannot tell whether a scroll container has more content past an edge, so this measures it. In a
@@ -26,19 +29,23 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
         setEdges((current) => (current.start === next.start && current.end === next.end ? current : next))
     }, [])
 
-    // `scrollIntoView` would also scroll the page to bring the tab on screen, so this scrolls only the list.
+    // `scrollIntoView` would also scroll the page to bring the tab on screen, so this scrolls only the list. The
+    // list's scroll padding covers each faded end, so the tab lands where it is fully visible.
     const revealSelected = React.useCallback((): void => {
         const viewport = viewportRef.current
         const tab = viewport?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
         if (!viewport || !tab) {
             return
         }
-        const area = viewport.getBoundingClientRect()
+        const style = getComputedStyle(viewport)
+        const rect = viewport.getBoundingClientRect()
+        const left = rect.left + (parseFloat(style.scrollPaddingLeft) || 0)
+        const right = rect.right - (parseFloat(style.scrollPaddingRight) || 0)
         const box = tab.getBoundingClientRect()
-        if (box.left < area.left) {
-            viewport.scrollLeft -= area.left - box.left
-        } else if (box.right > area.right) {
-            viewport.scrollLeft += box.right - area.right
+        if (box.left < left) {
+            viewport.scrollLeft -= left - box.left
+        } else if (box.right > right) {
+            viewport.scrollLeft += box.right - right
         }
     }, [])
 
@@ -52,7 +59,12 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
             return
         }
         measure()
-        const resizeObserver = new ResizeObserver(measure)
+        const resizeObserver = new ResizeObserver(() => {
+            measure()
+            if (followSelected.current) {
+                revealSelected()
+            }
+        })
         resizeObserver.observe(viewport)
         if (viewport.firstElementChild) {
             resizeObserver.observe(viewport.firstElementChild)
@@ -89,12 +101,14 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
     // The arrows are for a pointer. The keyboard moves through the tabs with the arrow keys, which scroll the list
     // too, so the arrows stay out of the tab order and focus is never lost when one disappears at an edge.
     return (
-        <div ref={ref} data-slot="tabs-scroller" className={cn('flex min-w-0 items-center', className)} {...props}>
-            {edges.start && (
-                <Button size="icon-sm" tabIndex={-1} aria-label="Scroll tabs back" onClick={() => scrollBy(false)}>
-                    <ChevronLeftIcon className="rtl:rotate-180" />
-                </Button>
-            )}
+        <div
+            ref={ref}
+            data-slot="tabs-scroller"
+            data-overflow-start={edges.start ? '' : undefined}
+            data-overflow-end={edges.end ? '' : undefined}
+            className={cn('quill-tabs-scroller relative flex min-w-0 items-center', className)}
+            {...props}
+        >
             {/* A keyboard user moving focus scrolls the list too, so a key press also ends following the selection. */}
             <div
                 ref={viewportRef}
@@ -102,12 +116,29 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
                 onWheel={release}
                 onPointerDown={release}
                 onKeyDown={release}
-                className="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                className="quill-tabs-scroller__viewport min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
                 {children}
             </div>
+            {edges.start && (
+                <Button
+                    size="icon-sm"
+                    tabIndex={-1}
+                    aria-label="Scroll tabs back"
+                    onClick={() => scrollBy(false)}
+                    className="quill-tabs-scroller__arrow quill-tabs-scroller__arrow--start"
+                >
+                    <ChevronLeftIcon className="rtl:rotate-180" />
+                </Button>
+            )}
             {edges.end && (
-                <Button size="icon-sm" tabIndex={-1} aria-label="Scroll tabs forward" onClick={() => scrollBy(true)}>
+                <Button
+                    size="icon-sm"
+                    tabIndex={-1}
+                    aria-label="Scroll tabs forward"
+                    onClick={() => scrollBy(true)}
+                    className="quill-tabs-scroller__arrow quill-tabs-scroller__arrow--end"
+                >
                     <ChevronRightIcon className="rtl:rotate-180" />
                 </Button>
             )}

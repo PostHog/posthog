@@ -667,7 +667,7 @@ Same API as DropdownMenu but with `ContextMenu*` prefix:
 Line variant: `<TabsList variant="line">`
 Vertical: `<Tabs orientation="vertical">`
 
-A list that can be wider than its space goes in a `TabsScroller`. It scrolls sideways with no scrollbar, shows an arrow button at each edge with more tabs past it, and scrolls the selected tab into view. It scrolls only the list, never the page. The arrows are for a pointer and stay out of the tab order, because the arrow keys move through the tabs and scroll the list too.
+A list that can be wider than its space goes in a `TabsScroller`. It scrolls sideways with no scrollbar, shows an arrow button over each edge with more tabs past it, and scrolls the selected tab into view. The list fades out under an arrow, and an arrow takes no room, so the tabs never move when one appears. It scrolls only the list, never the page. Put a button that adds a tab after the `TabsScroller`, not inside it, so no arrow covers it and it stays in view while the list scrolls. The arrows are for a pointer and stay out of the tab order, because the arrow keys move through the tabs and scroll the list too.
 
 ```tsx
 <Tabs value={tab} onValueChange={setTab}>
