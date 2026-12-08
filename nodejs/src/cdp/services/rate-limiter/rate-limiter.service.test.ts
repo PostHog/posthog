@@ -478,8 +478,8 @@ describe('RateLimiterService', () => {
         ])(
             'refills again within one full bucket of refill after a backward clock step of an hour, with %s',
             async (_case, resvBeforeTs) => {
-                const slow = { capacity: 10, refillPerSecond: 1 }
-                const ts = await seed({ pool: 1, cap: 10, lcap: 10, lrate: 1, msAgo: -3_600_000 })
+                const slow = { capacity: 10, refillPerSecond: 0.1 }
+                const ts = await seed({ pool: 1, cap: 10, lcap: 10, lrate: 0.1, msAgo: -3_600_000 })
                 if (resvBeforeTs !== null) {
                     await redis.useClient({ name: 'test-seed' }, (client) =>
                         client.hset(key, { resv: String(ts - resvBeforeTs) })
@@ -492,8 +492,30 @@ describe('RateLimiterService', () => {
                 const denied = await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)
 
                 expect(denied).toMatchObject({ granted: 0, reserved: true })
-                expect(denied.retryAfterMs).toBeGreaterThan(5_000)
-                expect(denied.retryAfterMs).toBeLessThanOrEqual(11_000)
+                expect(denied.retryAfterMs).toBeGreaterThan(60_000)
+                expect(denied.retryAfterMs).toBeLessThanOrEqual(110_000)
+            }
+        )
+
+        it.each([
+            ['skips a slot that expired before the step', 3_600_000, 3_590_000, 110_000, 110_000],
+            ['keeps a slot still pending past the capped time', 200_000, 210_000, 150_000, 220_000],
+        ])(
+            'on the first denial after a backward clock step %s',
+            async (_case, tsAheadMs, resvAheadMs, minRetryMs, maxRetryMs) => {
+                const ts = await seed({ pool: 0, cap: 10, lcap: 10, lrate: 0.1, msAgo: -tsAheadMs })
+                await redis.useClient({ name: 'test-seed' }, (client) =>
+                    client.hset(key, { resv: String(ts - tsAheadMs + resvAheadMs) })
+                )
+
+                const denied = await limiter.claimOrReserve(
+                    { key, requested: 1, capacity: 10, refillPerSecond: 0.1 },
+                    3_600_000
+                )
+
+                expect(denied).toMatchObject({ granted: 0, reserved: true })
+                expect(denied.retryAfterMs).toBeGreaterThanOrEqual(minRetryMs)
+                expect(denied.retryAfterMs).toBeLessThanOrEqual(maxRetryMs)
             }
         )
 
