@@ -787,9 +787,7 @@ class PropertySwapper(CloningVisitor):
             tz_side = node.left if left_is_tz else node.right
             other_side = node.right if left_is_tz else node.left
 
-            inner = tz_side
-            if isinstance(inner, ast.Alias):
-                inner = inner.expr
+            inner = behind_hidden_alias(tz_side)
             if isinstance(inner, ast.Call) and inner.name == "toTimeZone" and len(inner.args) == 2:
                 tz_arg = inner.args[1]
                 if isinstance(tz_arg, ast.Constant) and isinstance(tz_arg.value, str):

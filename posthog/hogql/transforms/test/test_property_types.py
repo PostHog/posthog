@@ -203,10 +203,13 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         + [
             ("typed_pairs", "JSONExtractKeysAndValues(properties, 'value', 'String')"),
             ("has_on_document_text", "JSONHas(toString(properties), 'value')"),
+            ("has_as_grouping_key", "JSONHas(properties, 'value')", " GROUP BY value"),
         ]
     )
-    def test_json_functions_read_only_the_requested_property(self, _name: str, expression: str) -> None:
-        printed = self._print_select(f"SELECT {expression} AS value FROM events")
+    def test_json_functions_read_only_the_requested_property(
+        self, _name: str, expression: str, grouping: str = ""
+    ) -> None:
+        printed = self._print_select(f"SELECT {expression} AS value FROM events{grouping}")
         assert "events.properties.value" in printed
         assert "JSONExtractKeysAndValuesRaw(events.properties)" not in printed
         assert "events.temporary_properties" not in printed
@@ -224,13 +227,25 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("bracket_key", "(properties AS kept)['value']", True),
             ("tuple_index", "(properties AS kept).1", True),
             ("legacy_has", "JSONHas(properties AS kept, 'value')", False),
+            ("session_id", "($session_id AS kept) = '00000000-0000-0000-0000-000000000000'", True),
+            ("legacy_session_id", "($session_id AS kept) = '00000000-0000-0000-0000-000000000000'", False),
+            (
+                "timezone_in_where",
+                "(toTimeZone(timestamp, 'UTC') AS kept) >= '2000-01-01'",
+                True,
+                "SELECT 1 FROM events WHERE {} AND toString(kept) != ''",
+            ),
         ]
     )
     def test_rewrites_keep_an_alias_written_on_their_operand(
-        self, _name: str, expression: str, use_new_events_schema: bool
+        self,
+        _name: str,
+        expression: str,
+        use_new_events_schema: bool,
+        query: str = "SELECT {} AS result, kept FROM events",
     ) -> None:
         printed = self._print_select(
-            f"SELECT {expression} AS result, kept FROM events",
+            query.format(expression),
             use_new_events_schema=use_new_events_schema,
             property_groups_mode=PropertyGroupsMode.OPTIMIZED,
         )
@@ -587,6 +602,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("value", "properties.`$feature/checkout` IS NOT NULL", {".keys", ".key_checkout"}),
             ("json_text", "JSONExtractRaw(properties, '$feature/checkout') = 'true'", {".keys", ".key_checkout"}),
             ("presence", "JSONHas(properties, '$feature/checkout')", {".keys"}),
+            ("presence_on_document_text", "JSONHas(toString(properties), '$feature/checkout')", {".keys"}),
             ("nested_presence", "JSONHas(properties, '$feature_flags', 'checkout', 'a')", {".key_checkout"}),
             # Without HogQL's settings the query may run with transform_null_in off, where `IN` keeps NULL.
             (

@@ -1565,6 +1565,11 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             if needs_stored_json(node):
                 with self._grouped_clause(False):
                     return self.visit_call(node)
+            # `JSONHas` keeps its document until this pass, so `needs_stored_json` does not match it. Its result depends
+            # on the stored value too, so it reads the key as it does before grouping.
+            json_has = self._json_has_on_events_json(node)
+            if json_has is not None:
+                return json_has
             # Shortcuts can introduce raw columns unavailable after grouping. WindowFunction is a separate node,
             # so its inputs keep the grouped context while ordinary aggregates above read original rows.
             comparison = _call_form_comparison(node)
@@ -1629,11 +1634,9 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         if temporary_property_json_value is not None:
             return temporary_property_json_value
 
-        optimized_json_has = self._rewrite_feature_flag_json_has(node)
-        if optimized_json_has is None:
-            optimized_json_has = self._optimize_json_has_on_events_json(node)
-        if optimized_json_has is not None:
-            return optimized_json_has
+        json_has = self._json_has_on_events_json(node)
+        if json_has is not None:
+            return json_has
 
         feature_flag_json = self._rewrite_feature_flag_json_call(node)
         if feature_flag_json is not None:
@@ -1791,6 +1794,12 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             args=[_temporary_properties_document(field_type), self.visit(node.args[1])],
         )
 
+    def _json_has_on_events_json(self, node: ast.Call) -> ast.Expr | None:
+        flag_test = self._rewrite_feature_flag_json_has(node)
+        if flag_test is not None:
+            return flag_test
+        return self._optimize_json_has_on_events_json(node)
+
     def _rewrite_feature_flag_json_has(self, node: ast.Call) -> ast.Expr | None:
         if (
             not self.context.uses_new_events_schema()
@@ -1799,7 +1808,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             or not isinstance(node.args[1], ast.Constant)
         ):
             return None
-        field_type = _replaceable_field_type(node.args[0])
+        field_type = _replaceable_field_type(_document_behind_to_string(node.args[0]))
         if not isinstance(field_type, ast.FieldType) or not _is_events_properties(field_type, self.context):
             return None
         first_key = node.args[1].value
