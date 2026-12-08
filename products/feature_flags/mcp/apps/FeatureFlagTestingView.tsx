@@ -66,6 +66,17 @@ export function reasonLabel(reason: string): string {
     return REASON_LABELS[reason] ?? reason
 }
 
+function optedOutOfEarlyAccess(flag: FeatureFlagTestingData): boolean {
+    return flag.reason === 'super_condition_value' && flag.result === false
+}
+
+function showsMatchedCondition(flag: FeatureFlagTestingData): boolean {
+    if (optedOutOfEarlyAccess(flag)) {
+        return false
+    }
+    return flag.condition_index !== null || flag.reason === 'holdout_condition_value'
+}
+
 function LabeledValue({ label, children }: { label: string; children: ReactNode }): ReactElement {
     return (
         <Text size="sm" className="m-0">
@@ -178,14 +189,16 @@ export function FeatureFlagTestingView({ flag }: FeatureFlagTestingViewProps): R
                             <Badge variant={getResultBadgeVariant()}>{formatResult()}</Badge>
                         </div>
                         <LabeledValue label="Reason">
-                            <MutedValue>{reasonLabel(flag.reason)}</MutedValue>
+                            <MutedValue>
+                                {optedOutOfEarlyAccess(flag) ? 'Opted out of early access' : reasonLabel(flag.reason)}
+                            </MutedValue>
                         </LabeledValue>
                         {flag.reason_description && (
                             <Text size="sm" variant="muted" className="m-0">
                                 {flag.reason_description}
                             </Text>
                         )}
-                        {(flag.condition_index !== null || flag.reason === 'holdout_condition_value') && (
+                        {showsMatchedCondition(flag) && (
                             <LabeledValue label="Matched condition">
                                 <MutedValue>{matchedConditionLabel()}</MutedValue>
                             </LabeledValue>

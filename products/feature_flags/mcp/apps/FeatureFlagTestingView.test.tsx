@@ -127,6 +127,24 @@ describe('FeatureFlagTestingView', () => {
         expect(screen.queryByText(`Condition #${HOLDOUT_CONDITION_INDEX + 1}:`)).toBeNull()
     })
 
+    it('says a person opted out of early access instead of calling it enrollment', () => {
+        render(
+            <FeatureFlagTestingView
+                flag={{
+                    ...baseFlag,
+                    result: false,
+                    reason: 'super_condition_value',
+                    condition_index: 0,
+                    conditions: [{ index: SUPER_CONDITION_INDEX, matched: false, rollout_percentage: 100 }],
+                }}
+            />
+        )
+
+        expect(screen.getByText('Opted out of early access')).toBeTruthy()
+        expect(screen.queryByText('Enrolled through early access')).toBeNull()
+        expect(screen.queryByText('Matched condition:')).toBeNull()
+    })
+
     it('hides the matched-condition line when there is no condition index and no holdout', () => {
         render(<FeatureFlagTestingView flag={{ ...baseFlag, reason: 'no_condition_match', condition_index: null }} />)
 
