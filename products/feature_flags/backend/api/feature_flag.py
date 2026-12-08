@@ -3776,7 +3776,7 @@ class FeatureFlagSerializer(
         self._reject_unreadable_targeting(
             # The builder only returns filters for a config version 1 flag, so the guarded v1 read cannot raise.
             serializer_data["filters"],
-            flag._v1_filters(),
+            flag.v1_filters(),
             stored_key=flag.key,
             candidate_key=flag.key,
             allow_unchanged=False,
