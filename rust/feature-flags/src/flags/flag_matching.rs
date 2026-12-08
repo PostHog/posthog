@@ -1420,6 +1420,7 @@ impl FeatureFlagMatcher {
                     self.router.get_non_persons_reader().clone(),
                     self.team_id,
                     account_fetches,
+                    self.persons_db_deadline,
                 ));
                 let (state_preparation, account_properties) = tokio::join!(
                     self.prepare_evaluation_state_if_needed(

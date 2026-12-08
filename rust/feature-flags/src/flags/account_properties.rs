@@ -5,7 +5,7 @@
 //! must keep `ACCOUNT_VALUES_QUERY` working.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Instant;
+use tokio::time::Instant;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use common_database::PostgresReader;
@@ -19,18 +19,24 @@ use crate::database::{get_connection_with_metrics, pool_names};
 use crate::flags::flag_group_type_mapping::GroupTypeIndex;
 use crate::handler::with_canonical_log;
 use crate::metrics::consts::{FLAG_ACCOUNT_FETCH_COUNTER, FLAG_ACCOUNT_QUERY_TIME};
+use crate::utils::deadline::before_deadline;
 
+// Django saves these rows under the parent team when the request's team has one (`RootTeamMixin`),
+// so the query reads them under that canonical team.
 // The account subquery reads the unique `(team_id, external_id)` index, so it returns at most one
 // row. Binding `account_id` lets the value lookup use the `(team_id, account_id, definition_id)`
 // index. Soft-deleted rows are superseded values, so only the active row of each definition counts.
 const ACCOUNT_VALUES_QUERY: &str = r#"
+    WITH canonical_team AS (
+        SELECT COALESCE(t.parent_team_id, t.id) AS id FROM posthog_team t WHERE t.id = $1
+    )
     SELECT v.definition_id, v.value_str, v.value_bool, v.value_num, v.value_datetime
     FROM customer_analytics_custompropertyvalue v
-    WHERE v.team_id = $1
+    WHERE v.team_id = (SELECT id FROM canonical_team)
         AND NOT v.is_deleted
         AND v.account_id = (
             SELECT a.id FROM customer_analytics_account a
-            WHERE a.team_id = $1 AND a.external_id = $2
+            WHERE a.team_id = (SELECT id FROM canonical_team) AND a.external_id = $2
         )
         AND v.definition_id = ANY($3::uuid[])
 "#;
@@ -118,18 +124,27 @@ fn number_to_json(value: f64) -> Option<Value> {
 pub type AccountProperties = HashMap<GroupTypeIndex, HashMap<String, Value>>;
 
 /// The account fetch of one request. `None` when no evaluated flag reads an account that the
-/// request has a key for. When `enabled` is false, the fetch fails without a query.
+/// request has a key for. When `enabled` is false, the fetch fails without a query. The fetch
+/// fails at `deadline`, the persons DB deadline of the request, because the request waits for
+/// this fetch and the persons DB work together. `statement_timeout` cannot stop a wait on a
+/// broken connection.
 pub async fn fetch_for_request(
     enabled: bool,
     reader: PostgresReader,
     team_id: TeamId,
     fetches: Vec<AccountFetch>,
+    deadline: Option<Instant>,
 ) -> Option<Result<AccountProperties, FlagError>> {
     if fetches.is_empty() {
         return None;
     }
     let (outcome, result) = if enabled {
-        let result = fetch_account_custom_properties(reader, team_id, fetches).await;
+        let result = before_deadline(
+            deadline,
+            fetch_account_custom_properties(reader, team_id, fetches),
+            FlagError::account_query_deadline,
+        )
+        .await;
         if let Err(error) = &result {
             error!("Error fetching account properties for team {team_id}: {error:?}");
         }
@@ -204,6 +219,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::utils::test_utils::TestContext;
 
     fn stored(
         value_str: Option<&str>,
@@ -273,6 +289,69 @@ mod tests {
                     definition_ids: vec![],
                 },
             ]
+        );
+    }
+
+    fn one_fetch(external_id: &str, definition_id: Uuid) -> Vec<AccountFetch> {
+        vec![AccountFetch {
+            group_type_index: 0,
+            external_id: external_id.to_string(),
+            definition_ids: vec![definition_id],
+        }]
+    }
+
+    #[tokio::test]
+    async fn fetch_for_a_child_team_reads_the_values_saved_under_its_parent() {
+        let context = TestContext::new(None).await;
+        let parent = context.insert_new_team(None).await.unwrap();
+        let child = context.insert_new_team(None).await.unwrap();
+        let mut conn = context.get_non_persons_connection().await.unwrap();
+        sqlx::query("UPDATE posthog_team SET parent_team_id = $1 WHERE id = $2")
+            .bind(parent.id)
+            .bind(child.id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let definition_id = context
+            .insert_account_custom_property(parent.id, "acme", json!("pro"), false)
+            .await
+            .unwrap();
+
+        let properties = fetch_account_custom_properties(
+            context.non_persons_reader.clone(),
+            child.id,
+            one_fetch("acme", definition_id),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            properties[&0].get(&definition_id.to_string()),
+            Some(&json!("pro"))
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_for_request_fails_at_the_deadline() {
+        let context = TestContext::new(None).await;
+        let team = context.insert_new_team(None).await.unwrap();
+        let definition_id = context
+            .insert_account_custom_property(team.id, "acme", json!("pro"), false)
+            .await
+            .unwrap();
+
+        let result = fetch_for_request(
+            true,
+            context.non_persons_reader.clone(),
+            team.id,
+            one_fetch("acme", definition_id),
+            Some(Instant::now()),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Some(Err(FlagError::TimeoutError(Some(ref t)))) if t == "account_query_deadline"),
+            "{result:?}"
         );
     }
 }

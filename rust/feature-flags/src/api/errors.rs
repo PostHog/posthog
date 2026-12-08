@@ -109,6 +109,7 @@ pub enum FlagError {
     /// - `"protocol_timeout"` - PostgreSQL protocol timeout
     /// - `"client_timeout"` - Client-side tokio::timeout wrapper
     /// - `"persons_db_deadline"` - Deadline shared by all persons DB work in one flag evaluation
+    /// - `"account_query_deadline"` - The same deadline, passed by the account property query
     /// - `"redis_timeout"` - Redis operation timeout
     /// - `"cache_timeout"` - Cache operation timeout
     /// - `"database_timeout"` - Generic database timeout (fallback when SQLSTATE unavailable)
@@ -149,6 +150,7 @@ pub(crate) const CODE_DEPENDENCY_FAILED: &str = "dependency_failed";
 
 const TIMEOUT_CLIENT: &str = "client_timeout";
 const TIMEOUT_PERSONS_DB_DEADLINE: &str = "persons_db_deadline";
+const TIMEOUT_ACCOUNT_QUERY_DEADLINE: &str = "account_query_deadline";
 
 impl FlagError {
     /// The `Internal error: ` prefix reaches customers as the `$feature_flag_reason`
@@ -225,6 +227,10 @@ impl FlagError {
 
     pub fn persons_db_deadline() -> Self {
         FlagError::TimeoutError(Some(TIMEOUT_PERSONS_DB_DEADLINE.to_string()))
+    }
+
+    pub fn account_query_deadline() -> Self {
+        FlagError::TimeoutError(Some(TIMEOUT_ACCOUNT_QUERY_DEADLINE.to_string()))
     }
 
     pub fn is_persons_db_deadline(&self) -> bool {
