@@ -27,7 +27,10 @@ from posthog.models.user import User
 from posthog.user_permissions import UserPermissions
 
 from products.signals.backend.models import SignalScoutConfig
-from products.signals.backend.scout_harness.skill_loader import resolve_scout_acting_user_id
+from products.signals.backend.scout_harness.skill_loader import (
+    latest_scout_version_author,
+    resolve_scout_acting_user_id,
+)
 from products.skills.backend.models.skills import LLMSkill
 
 logger = structlog.get_logger(__name__)
@@ -121,6 +124,20 @@ def _resolve_scout_lifecycle_owner_ids(team: Team, configs: Mapping[str, SignalS
     owners: dict[str, int | None] = {
         name: author_id if author_id in author_members else None for name, author_id in authors.items()
     }
+    # A newest version that lost its author to a deleted account leaves nobody holding the claim,
+    # as it leaves the runs with nobody to act as.
+    latest_authorless_names = [
+        name
+        for name, author_id in versions.filter(deleted=False, name__in=authors)
+        .order_by("name", "-version", "-created_at")
+        .distinct("name")
+        .values_list("name", "created_by_id")
+        if author_id is None
+    ]
+    for name in latest_authorless_names:
+        latest_author = latest_scout_version_author(team, name)
+        if latest_author is not None and latest_author.user_id is None:
+            owners[name] = None
     missing = {name: config for name, config in configs.items() if name not in owners}
     if missing:
         candidate_ids = {
@@ -141,11 +158,15 @@ def resolve_scout_lifecycle_owner_id(team: Team, skill_name: str, config: Signal
     return _resolve_scout_lifecycle_owner_ids(team, {skill_name: config})[skill_name]
 
 
+def _is_project_admin(user: User, team: Team) -> bool:
+    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
+    return level is not None and level >= OrganizationMembership.Level.ADMIN
+
+
 def user_holds_scout_lifecycle_claims(*, team: Team, configs: Sequence[SignalScoutConfig], user: User) -> bool:
     if not configs:
         return True
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if _is_project_admin(user, team):
         return True
     owners = _resolve_scout_lifecycle_owner_ids(team, {config.skill_name: config for config in configs})
     return all(owner_id == user.pk for owner_id in owners.values())
@@ -164,8 +185,7 @@ def user_holds_scout_lifecycle_claim(
     editor can rewrite that owner list, so reading it here would let an editor appoint themselves
     and pass the gate.
     """
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if _is_project_admin(user, team):
         return True
     return resolve_scout_lifecycle_owner_id(team, skill_name, config) == user.pk
 
@@ -260,8 +280,7 @@ def assert_can_publish_scout_skill(*, team: Team, skill_name: str, version: int,
     config = SignalScoutConfig.objects.for_team(scoped_team.id).filter(skill_name=skill_name).first()
     if config is None or not config.lifecycle_locked:
         return
-    level = UserPermissions(user=user, team=scoped_team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if _is_project_admin(user, scoped_team):
         return
     if resolve_scout_acting_user_id(scoped_team, skill_name, config, version=version - 1) == user.pk:
         return

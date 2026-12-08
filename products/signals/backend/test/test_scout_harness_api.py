@@ -2212,6 +2212,7 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
             ("scout_author", ("me",), False, status.HTTP_200_OK),
             ("latest_editor", ("other", "me"), False, status.HTTP_200_OK),
             ("creator_after_a_teammate_edit", ("me", "other"), False, status.HTTP_403_FORBIDDEN),
+            ("creator_after_a_deleted_editor", ("me", "deleted"), False, status.HTTP_403_FORBIDDEN),
             ("project_admin", ("other",), True, status.HTTP_200_OK),
             ("plain_member", ("other",), False, status.HTTP_403_FORBIDDEN),
         ]
@@ -2229,7 +2230,7 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
                 body=f"v{version}",
                 version=version,
                 is_latest=version == len(authors),
-                created_by=self.user if author == "me" else other,
+                created_by={"me": self.user, "other": other, "deleted": None}[author],
             )
         if is_admin:
             self._become_admin()
@@ -2271,16 +2272,19 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("locked_by_another_member", True, "other", status.HTTP_400_BAD_REQUEST),
-            ("locked_by_the_caller", True, "me", status.HTTP_200_OK),
-            ("unlocked", False, "other", status.HTTP_200_OK),
+            ("locked_by_another_member", True, "other", False, status.HTTP_400_BAD_REQUEST),
+            ("locked_by_the_caller", True, "me", False, status.HTTP_200_OK),
+            ("locked_but_caller_is_admin", True, "other", True, status.HTTP_200_OK),
+            ("unlocked", False, "other", False, status.HTTP_200_OK),
         ]
     )
     def test_publishing_a_locked_scouts_skill_needs_its_acting_user(
-        self, _name: str, locked: bool, author: str, expected: int
+        self, _name: str, locked: bool, author: str, is_admin: bool, expected: int
     ) -> None:
         self._config(lifecycle_locked=locked)
         self._authored_by(self.user if author == "me" else self._other_member())
+        if is_admin:
+            self._become_admin()
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/llm_skills/name/signals-scout-hygiene/",
