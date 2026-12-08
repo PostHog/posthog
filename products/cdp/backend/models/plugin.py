@@ -350,10 +350,10 @@ class TranspilerError(Exception):
 
 
 def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is None:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        if process.poll() is None:
             try:
                 process.kill()
             except OSError:
@@ -450,14 +450,15 @@ def _run_bounded_transpiler(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    selector = selectors.DefaultSelector()
-    stdout_buf = bytearray()
-    stderr_buf = bytearray()
-    stdin_view = memoryview(input_bytes)
-    stdin_offset = 0
-    deadline = time.monotonic() + timeout_seconds
-
+    selector: Optional[selectors.BaseSelector] = None
     try:
+        selector = selectors.DefaultSelector()
+        stdout_buf = bytearray()
+        stderr_buf = bytearray()
+        stdin_view = memoryview(input_bytes)
+        stdin_offset = 0
+        deadline = time.monotonic() + timeout_seconds
+
         assert process.stdin is not None and process.stdout is not None and process.stderr is not None
         for stream in (process.stdin, process.stdout, process.stderr):
             os.set_blocking(stream.fileno(), False)
@@ -487,7 +488,8 @@ def _run_bounded_transpiler(
             raise TranspilerError("Transpiler timed out") from exc
         return _TranspilerResult(returncode=returncode, stdout=bytes(stdout_buf), stderr=bytes(stderr_buf))
     finally:
-        selector.close()
+        if selector is not None:
+            selector.close()
         _close_stream_quietly(process.stdin)
         _close_stream_quietly(process.stdout)
         _close_stream_quietly(process.stderr)
@@ -507,6 +509,9 @@ def transpile(
     transpiler_path = os.path.join(BASE_DIR, "common/plugin_transpiler/dist/index.js")
     if type not in ["site", "frontend"]:
         raise Exception('Invalid type. Must be "site" or "frontend".')
+
+    if len(input_string) > max_input_bytes:
+        raise TranspilerError(f"Transpiler input exceeds maximum allowed size ({max_input_bytes} bytes)")
 
     input_bytes = input_string.encode("utf-8")
     if len(input_bytes) > max_input_bytes:
