@@ -25,6 +25,10 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         steps:
+            # An expression compares strings without case, and a branch named Master is a different ref.
+            - name: Refuse any ref other than master
+              run: test "$GITHUB_REF" = refs/heads/master
+
             - name: Get app token
               id: app-token
               uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

@@ -9,6 +9,7 @@ The script deletes a branch in two cases only, and keeps every other branch what
    and refs/pull/<n>/head points at the branch's exact commit.
    Anyone can open a pull request from a branch here, so a pull request from anyone else keeps the branch.
    GitHub keeps that ref after the branch is gone, and "Restore branch" on the pull request brings the branch back.
+   A branch with activity after its last pull request closed, such as a restore, stays.
 2. No pull request was ever opened from it, master contains every commit on it,
    and nothing happened on it for MIN_IDLE_DAYS.
 
@@ -93,7 +94,9 @@ def select_dead_branches(
     prs: Mapping[int, PullRequest],
     open_branches: set[str],
     now: datetime,
+    last_activity: Mapping[str, datetime] | None = None,
 ) -> list[DeadBranch]:
+    """Pass last_activity to also keep a branch that someone restored or pushed after its pull requests closed."""
     prs_by_sha: dict[str, list[int]] = {}
     for number, sha in pull_heads.items():
         prs_by_sha.setdefault(sha, []).append(number)
@@ -102,17 +105,25 @@ def select_dead_branches(
     for name, sha in sorted(branches.items()):
         if EXEMPT_BRANCHES.search(name) or name in open_branches:
             continue
-        for number in sorted(prs_by_sha.get(sha, [])):
-            pr = prs.get(number)
-            if pr and pr.head_ref == name and pr.head_oid == sha and _is_trusted(pr) and _is_done(pr, now):
-                dead.append(DeadBranch(name, sha, number))
-                break
+        matches = [
+            pr
+            for pr in (prs.get(n) for n in sorted(prs_by_sha.get(sha, [])))
+            if pr and pr.head_ref == name and pr.head_oid == sha and not pr.is_cross_repository
+        ]
+        # Every pull request from this commit must be done, so a recently closed one keeps its grace period.
+        if not matches or not all(_is_done(pr, now) for pr in matches):
+            continue
+        trusted = next((pr for pr in matches if _is_trusted(pr)), None)
+        if trusted is None:
+            continue
+        last_closed = max(pr.closed_at for pr in matches if pr.closed_at)
+        if last_activity is not None and name in last_activity and last_activity[name] > last_closed:
+            continue
+        dead.append(DeadBranch(name, sha, trusted.number))
     return dead
 
 
 def _is_trusted(pr: PullRequest) -> bool:
-    if pr.is_cross_repository:
-        return False
     return pr.author_is_app or pr.author_association in TRUSTED_AUTHOR_ASSOCIATIONS
 
 
@@ -156,7 +167,8 @@ def ls_remote(*patterns: str) -> dict[str, str]:
     for attempt in range(1, GIT_ATTEMPTS + 1):
         code, out, err = run_git(["ls-remote", URL, *patterns])
         if code == 0:
-            return {ref: sha for sha, ref in (line.split("\t") for line in out.splitlines())}
+            # git ends each record with LF only. str.splitlines() also splits on characters a ref name may hold.
+            return {ref: sha for sha, ref in (line.split("\t", 1) for line in out.split("\n") if line)}
         print(f"ls-remote failed ({code}), attempt {attempt}:\n{err[-2000:]}", file=sys.stderr)
         time.sleep(10 * attempt)
     raise RuntimeError("git ls-remote kept failing")
@@ -242,13 +254,15 @@ def fetch_branch_histories(token: str, branches: Mapping[str, str]) -> list[Bran
     histories: list[BranchHistory] = []
     for i in range(0, len(names), PRS_PER_QUERY):
         chunk = names[i : i + PRS_PER_QUERY]
+        # A fork's pull request can share the name, so only a pull request from this repository counts.
         body = " ".join(
-            f"p{j}: pullRequests(headRefName: {json.dumps(name)}, first: 1) {{ totalCount }}"
+            f"p{j}: pullRequests(headRefName: {json.dumps(name)}, first: 100) {{ nodes {{ isCrossRepository }} }}"
             for j, name in enumerate(chunk)
         )
         repo = graphql(token, body)
         histories += [
-            BranchHistory(name, branches[name], repo[f"p{j}"]["totalCount"] > 0) for j, name in enumerate(chunk)
+            BranchHistory(name, branches[name], any(not n["isCrossRepository"] for n in repo[f"p{j}"]["nodes"]))
+            for j, name in enumerate(chunk)
         ]
 
     without_pr = [h for h in histories if not h.has_pull_request]
@@ -275,16 +289,23 @@ def fetch_branch_histories(token: str, branches: Mapping[str, str]) -> list[Bran
         commits_not_in_master, committed_at = compared[h.name]
         last_activity = None
         if commits_not_in_master == 0:
-            ref_name = urllib.parse.quote(f"refs/heads/{h.name}", safe="")
-            events = github_api(token, f"repos/{OWNER}/{NAME}/activity?ref={ref_name}&per_page=1")
-            # GitHub keeps activity for a limited time, so a branch with none is older than that.
-            last_event = datetime.fromisoformat(events[0]["timestamp"]) if events else committed_at
-            last_activity = max(last_event, committed_at)
+            last_activity = max(fetch_last_activity(token, h.name) or committed_at, committed_at)
         histories[i] = replace(h, commits_not_in_master=commits_not_in_master, last_activity=last_activity)
     return histories
 
 
-def push_deletions(token: str, scratch: str, batch: list[DeadBranch]) -> None:
+def fetch_last_activity(token: str, name: str) -> datetime | None:
+    """The time of the newest push, creation or other event on the branch.
+
+    GitHub keeps activity for a limited time, so None means nothing happened on the branch within that time.
+    """
+    ref_name = urllib.parse.quote(f"refs/heads/{name}", safe="")
+    events = github_api(token, f"repos/{OWNER}/{NAME}/activity?ref={ref_name}&per_page=1")
+    return datetime.fromisoformat(events[0]["timestamp"]) if events else None
+
+
+def push_deletions(token: str, scratch: str, batch: list[DeadBranch]) -> set[str]:
+    """Return the refs that the push reported as deleted."""
     # The lease makes GitHub refuse to delete a branch that moved after this run selected it.
     # The push is not atomic, so that refusal keeps only that branch and the rest of the batch goes ahead.
     leases = [f"--force-with-lease=refs/heads/{b.name}:{b.sha}" for b in batch]
@@ -298,6 +319,9 @@ def push_deletions(token: str, scratch: str, batch: list[DeadBranch]) -> None:
     code, out, err = run_git(["-C", scratch, "push", "--porcelain", URL, *leases, *deletes], env)
     if code != 0:
         print(f"push failed ({code}):\n{out[-2000:]}\n{err[-2000:]}", file=sys.stderr)
+    # --porcelain prints "-<TAB>:<ref><TAB>[deleted]" for each ref it deleted.
+    fields = (line.split("\t") for line in out.split("\n"))
+    return {f[1].removeprefix(":") for f in fields if len(f) >= 2 and f[0] == "-"}
 
 
 @dataclass
@@ -314,7 +338,8 @@ def recheck(token: str, candidates: list[DeadBranch], outcome: Outcome) -> list[
     still_dead: set[str] = set()
     if with_pr:
         refs = ls_remote(*[f"refs/pull/{b.pr}/head" for b in with_pr])
-        pull_heads = {int(ref.split("/")[2]): sha for ref, sha in refs.items()}
+        # ls-remote matches a pattern against the end of a ref, so a branch named x/refs/pull/7/head matches too.
+        pull_heads = {int(ref.split("/")[2]): sha for ref, sha in refs.items() if ref.startswith("refs/pull/")}
         prs = fetch_prs(token, (b.pr for b in with_pr if b.pr is not None))
         branches = {b.name: b.sha for b in with_pr}
         still_dead = {d.name for d in select_dead_branches(branches, pull_heads, prs, open_branches, datetime.now(UTC))}
@@ -338,7 +363,7 @@ def delete(token: str, dead: list[DeadBranch], outcome: Outcome) -> None:
             batch = recheck(token, dead[i : i + PUSH_BATCH_SIZE], outcome)
             if not batch:
                 continue
-            push_deletions(token, scratch, batch)
+            acknowledged = push_deletions(token, scratch, batch)
             after = ls_remote(
                 *[f"refs/heads/{b.name}" for b in batch],
                 *[f"refs/pull/{b.pr}/head" for b in batch if b.pr is not None],
@@ -350,9 +375,13 @@ def delete(token: str, dead: list[DeadBranch], outcome: Outcome) -> None:
                 elif current:
                     outcome.kept.append(f"{b.name}: moved to {current[:12]} during the run")
                 else:
-                    outcome.deleted.append(b)
                     if b.pr is not None and after.get(f"refs/pull/{b.pr}/head") != b.sha:
                         outcome.problems.append(f"{b.name}: refs/pull/{b.pr}/head no longer holds {b.sha}")
+                    if f"refs/heads/{b.name}" in acknowledged:
+                        outcome.deleted.append(b)
+                    else:
+                        # Someone else deleted it during the run, or the push timed out before it reported.
+                        outcome.kept.append(f"{b.name}: gone, but the push did not report deleting it")
 
 
 def describe(b: DeadBranch) -> str:
@@ -393,8 +422,13 @@ def main() -> int:
     prs = fetch_prs(token, (n for n, sha in pull_heads.items() if sha in branch_shas))
 
     now = datetime.now(UTC)
-    selected = select_dead_branches(branches, pull_heads, prs, open_branches, now)
-    held_by_pr = {b.name for b in selected}
+    # The activity lookup costs one request per branch, so it runs only for the branches the other rules select.
+    candidates = select_dead_branches(branches, pull_heads, prs, open_branches, now)
+    last_activity = {b.name: t for b in candidates if (t := fetch_last_activity(token, b.name))}
+    selected = select_dead_branches(
+        {b.name: b.sha for b in candidates}, pull_heads, prs, open_branches, now, last_activity
+    )
+    held_by_pr = {b.name for b in candidates}
     unchecked = {
         name: sha
         for name, sha in branches.items()

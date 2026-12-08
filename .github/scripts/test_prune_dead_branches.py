@@ -67,6 +67,30 @@ def test_selects_only_branches_a_closed_pull_request_keeps(branch, pull_head, pr
     assert selected == ([prune.DeadBranch(branch, SHA, pr.number)] if deleted else [])
 
 
+@pytest.mark.parametrize(
+    "later_pr,last_activity,deleted",
+    [
+        (None, None, True),
+        (None, NOW - timedelta(days=prune.MIN_CLOSED_DAYS + 1), True),
+        (None, NOW - timedelta(days=1), False),
+        (closed_pr(number=8, state="MERGED", closed_at=NOW), None, True),
+        (closed_pr(number=8, closed_at=NOW - timedelta(days=1)), None, False),
+    ],
+)
+def test_keeps_a_branch_that_a_later_pull_request_or_a_restore_still_uses(later_pr, last_activity, deleted):
+    prs = [pr for pr in (closed_pr(), later_pr) if pr]
+    selected = prune.select_dead_branches(
+        branches={BRANCH: SHA},
+        pull_heads={pr.number: SHA for pr in prs},
+        prs={pr.number: pr for pr in prs},
+        open_branches=set(),
+        now=NOW,
+        last_activity={BRANCH: last_activity} if last_activity else {},
+    )
+
+    assert selected == ([prune.DeadBranch(BRANCH, SHA, 7)] if deleted else [])
+
+
 def test_a_branch_without_any_pull_request_is_kept():
     assert prune.select_dead_branches({BRANCH: SHA}, {}, {}, set(), NOW) == []
 
