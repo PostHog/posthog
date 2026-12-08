@@ -24028,6 +24028,125 @@ export namespace Schemas {
       claimed_coupons: BillingClaimedCoupon[];
     }
 
+    /**
+     * Credit balance uses the legacy source.
+     *
+     * * `legacy` - Legacy
+     */
+    export type LegacyCreditBalanceMode = typeof LegacyCreditBalanceMode[keyof typeof LegacyCreditBalanceMode];
+
+
+    export const LegacyCreditBalanceMode = {
+      Legacy: 'legacy',
+    } as const;
+
+    export interface LegacyCreditBalance {
+      /** Credit balance uses the legacy source.
+       *
+       * * `legacy` - Legacy */
+      mode: LegacyCreditBalanceMode;
+      /** Existing credit balance in USD, as a decimal string. */
+      available: string;
+      /**
+         * Existing customer-level credit expiry.
+         * @nullable
+         */
+      expires_at: string | null;
+    }
+
+    /**
+     * Credit balance uses the live ledger.
+     *
+     * * `ledger` - Ledger
+     */
+    export type LedgerCreditBalanceMode = typeof LedgerCreditBalanceMode[keyof typeof LedgerCreditBalanceMode];
+
+
+    export const LedgerCreditBalanceMode = {
+      Ledger: 'ledger',
+    } as const;
+
+    /**
+     * * `utc_day` - Utc Day
+     * * `startup_period` - Startup Period
+     */
+    export type CreditPoolSerializerExpiryRuleEnum = typeof CreditPoolSerializerExpiryRuleEnum[keyof typeof CreditPoolSerializerExpiryRuleEnum];
+
+
+    export const CreditPoolSerializerExpiryRuleEnum = {
+      UtcDay: 'utc_day',
+      StartupPeriod: 'startup_period',
+    } as const;
+
+    /**
+     * * `include` - Include
+     * * `exclude` - Exclude
+     */
+    export type CreditRestrictionSerializerKindEnum = typeof CreditRestrictionSerializerKindEnum[keyof typeof CreditRestrictionSerializerKindEnum];
+
+
+    export const CreditRestrictionSerializerKindEnum = {
+      Include: 'include',
+      Exclude: 'exclude',
+    } as const;
+
+    export interface CreditProduct {
+      /** Billing product key. */
+      key: string;
+      /** Public product name. */
+      name: string;
+    }
+
+    export interface CreditRestriction {
+      /** Whether the named products are included or excluded.
+       *
+       * * `include` - Include
+       * * `exclude` - Exclude */
+      kind: CreditRestrictionSerializerKindEnum;
+      /** Exact included or excluded products. */
+      products: CreditProduct[];
+    }
+
+    export interface CreditPool {
+      /** Opaque credit pool identifier. */
+      id: string;
+      /** Public credit category. */
+      category: string;
+      /** Available USD, as a decimal string. */
+      available: string;
+      /** USD being applied to invoices, as a decimal string. */
+      pending: string;
+      /**
+         * Nominal expiry day in UTC.
+         * @nullable
+         */
+      expires_on: string | null;
+      /** How the expiry day applies to this pool.
+       *
+       * * `utc_day` - Utc Day
+       * * `startup_period` - Startup Period */
+      expiry_rule: CreditPoolSerializerExpiryRuleEnum;
+      /** Short display label for the exact product restrictions. */
+      eligibility_label: string;
+      /** Null means all products. */
+      restriction: CreditRestriction | null;
+    }
+
+    export interface LedgerCreditBalance {
+      /** Credit balance uses the live ledger.
+       *
+       * * `ledger` - Ledger */
+      mode: LedgerCreditBalanceMode;
+      /** Currently available USD, as a decimal string. */
+      available: string;
+      /** USD being applied to invoices, as a decimal string. */
+      pending: string;
+      /** Pools with available credit or pending invoice applications. */
+      pools: CreditPool[];
+    }
+
+    export type BillingCreditBalance = LegacyCreditBalance | LedgerCreditBalance;
+
     export interface BillingCreditBracket {
       /** Smallest annual credit amount in USD that gets this discount. */
       annual_credit_from_inclusive: number;
@@ -74409,6 +74528,26 @@ export namespace Schemas {
        * * `oauth_refresh_token` - OAuth refresh token */
       type: LeakedKeyTypeEnum | null;
     }
+
+    /**
+     * * `ledger` - Ledger
+     */
+    export type LedgerCreditBalanceSerializerModeEnum = typeof LedgerCreditBalanceSerializerModeEnum[keyof typeof LedgerCreditBalanceSerializerModeEnum];
+
+
+    export const LedgerCreditBalanceSerializerModeEnum = {
+      Ledger: 'ledger',
+    } as const;
+
+    /**
+     * * `legacy` - Legacy
+     */
+    export type LegacyCreditBalanceSerializerModeEnum = typeof LegacyCreditBalanceSerializerModeEnum[keyof typeof LegacyCreditBalanceSerializerModeEnum];
+
+
+    export const LegacyCreditBalanceSerializerModeEnum = {
+      Legacy: 'legacy',
+    } as const;
 
     export interface LegacyDesktopAccessResponse {
       /** Whether the current project can use PostHog Desktop. */
