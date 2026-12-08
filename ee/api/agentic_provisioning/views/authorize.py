@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -158,6 +159,20 @@ def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMe
     return [team]
 
 
+def _login_policy_unmet(request: Any, user: User, organization: Organization) -> bool:
+    return missing_two_factor_step(
+        request, user, organization
+    ) is not None or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
+
+
+def _authorize_organization(request: Request, user: User, organization: Organization) -> None:
+    enforce_ip_restrictions(request, user, request.successful_authenticator, organization_id=str(organization.id))
+    # Session auth checks only the current organization's policies, and the code meets no check later.
+    enforce_two_factor(request, user, organization)
+    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
+        raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
+
+
 def _partner_team_refused_response(
     partner: OAuthApplication | None, refused: PartnerOrganizationChanged | ProjectCreationRefusedError
 ) -> Response:
@@ -214,9 +229,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
     # A plain Django view skips session auth's 2FA and domain checks. The consent page enforces them,
     # so nothing is created or approved here for a user who has not met them.
     organization = memberships[0].organization
-    if missing_two_factor_step(
-        request, user, organization
-    ) is not None or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
+    if _login_policy_unmet(request, user, organization):
         return _consent_page_redirect(state)
 
     try:
@@ -329,14 +342,7 @@ class AuthorizeConfirmView(APIView):
             capture_provisioning_event("authorize_confirm", "invalid_request")
             return Response({"error": "state and team_id are required"}, status=400)
 
-        def authorize_organization(organization: Organization) -> None:
-            enforce_ip_restrictions(
-                request, user, request.successful_authenticator, organization_id=str(organization.id)
-            )
-            # Session auth checks only the current organization's policies, and the code meets no check later.
-            enforce_two_factor(request, user, organization)
-            if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
-                raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
+        authorize_organization = partial(_authorize_organization, request, user)
 
         if paying_partner is None:
             try:
