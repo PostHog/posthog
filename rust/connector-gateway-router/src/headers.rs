@@ -37,7 +37,7 @@ mod tests {
     fn test_outgoing_metadata_keeps_only_the_allowlist() {
         let mut incoming = MetadataMap::new();
         incoming.insert(AUTHORIZATION, "Bearer token".parse().unwrap());
-        incoming.insert(ACTION, "source.get_schemas".parse().unwrap());
+        incoming.insert(ACTION, "source.discover_schemas".parse().unwrap());
         incoming.insert(IDEMPOTENT, "true".parse().unwrap());
         incoming.insert(REQUEST_ID, "req-1".parse().unwrap());
         incoming.insert("x-client-name", "web".parse().unwrap());

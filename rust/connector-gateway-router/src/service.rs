@@ -52,7 +52,7 @@ impl Default for RouterSettings {
         Self {
             deadline: DeadlinePolicy {
                 default: Duration::from_secs(30),
-                max: Duration::from_secs(60),
+                max: Duration::from_secs(110),
                 margin: Duration::from_millis(50),
             },
             max_request_bytes: 1024 * 1024,
