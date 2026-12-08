@@ -224,6 +224,12 @@ def set_check_interval_minutes(configuration_id: UUID, minutes: int) -> None:
     PlatformAlertConfiguration.objects.filter(id=configuration_id).update(check_interval_minutes=minutes)
 
 
+def set_keep_firing_for_minutes(configuration_id: UUID, minutes: int) -> None:
+    """Set how long a firing outlives its condition. The caller holds the team scope."""
+    # nosemgrep: idor-lookup-without-team — fail-closed model; the caller holds the team scope
+    PlatformAlertConfiguration.objects.filter(id=configuration_id).update(keep_firing_for_minutes=minutes)
+
+
 def set_evaluation_window(configuration_id: UUID, *, periods: int, datapoints: int) -> None:
     """Set how many of the last checks must breach. The caller holds the team scope."""
     # nosemgrep: idor-lookup-without-team — fail-closed model; the caller holds the team scope

@@ -50,6 +50,7 @@ const DEFAULT_ALERT: PlatformAlertConfigurationApi = {
     state_timeline: [],
     destination_types: ['slack'],
     managed_via: {},
+    keep_firing_for_minutes: 0,
     alerts: [
         {
             id: '0192a5b0-0000-7000-8000-000000000101',

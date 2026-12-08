@@ -399,6 +399,9 @@ Unlike a snooze of the whole alert, it leaves the group's firing open and the sc
 A configuration with `send_resolved` false sends no message when a firing ends, whatever the source's policy says.
 `record_outcomes` records its resolve as a check, and clears a resolve a mute held, so no message destination hears it.
 The state and the firing still end, and an incident destination still gets its resolve, because the delivery decides that from the states.
+A configuration's `keep_firing_for_minutes` keeps a firing instance FIRING for that long after its condition first clears, as `keep_firing_for` does in Prometheus.
+The instance's `resolving_since` holds when the condition cleared, and a breach clears it so the next clear check starts the window again.
+Only kinds whose `SourceConfigSpec.keeps_firing` is true accept the setting, because only `decide_groups` applies it.
 
 A configuration's `grouping` holds `max_instances` (100 by default), the most instance rows it keeps.
 A source calls `check.admit(keys)` with its groups in priority order: a group that already has an instance is always admitted, so it can resolve, and new groups fill the remaining room front first.

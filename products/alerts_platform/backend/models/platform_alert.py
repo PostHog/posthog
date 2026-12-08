@@ -112,6 +112,7 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     # False sends no message when a firing ends. The state still moves, and an incident destination
     # still hears the resolve, because an incident it opened would otherwise stay open.
     send_resolved = models.BooleanField(default=True, db_default=True)
+    keep_firing_for_minutes = models.PositiveIntegerField(default=0, db_default=0)
     schedule_restriction = models.JSONField(null=True, blank=True)
 
     next_check_at = models.DateTimeField(null=True, blank=True)
@@ -234,6 +235,8 @@ class PlatformAlert(TeamScopedRootMixin, UUIDModel):
     # rather than an opaque id, because `last_notified_at >= firing_started_at` is then how a
     # reader knows whether this firing was ever announced.
     firing_started_at = models.DateTimeField(null=True, blank=True)
+    # When the current firing's condition stopped holding, while `keep_firing_for_minutes` holds it open.
+    resolving_since = models.DateTimeField(null=True, blank=True)
     # The last check that returned this group. Reaping reads it to free the slot of a group that
     # stopped appearing. Null for a row no check has recorded since the column existed.
     last_seen_at = models.DateTimeField(null=True, blank=True)

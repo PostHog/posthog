@@ -527,9 +527,14 @@ def _absent(
     """A missing group's verdict, as the module docstring explains. None holds its state."""
     if key in unknown:
         return None
-    last_seen_at = check.instance(key).last_seen_at
-    held_long_enough = (
-        reach.newest_point is not None and last_seen_at is not None and now - last_seen_at >= ABSENT_RESOLVE_AFTER
+    instance = check.instance(key)
+    last_seen_at = instance.last_seen_at
+    # A group in its `keep_firing_for` hold has already cleared, on a sample or on an absence judged
+    # here. Reporting it refreshes `last_seen_at`, so waiting out `ABSENT_RESOLVE_AFTER` again would
+    # stretch the hold by that much.
+    held_long_enough = reach.newest_point is not None and (
+        instance.resolving_since is not None
+        or (last_seen_at is not None and now - last_seen_at >= ABSENT_RESOLVE_AFTER)
     )
     if reach.checkpoint is None and not held_long_enough:
         return None

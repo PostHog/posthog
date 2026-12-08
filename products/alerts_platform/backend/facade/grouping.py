@@ -10,8 +10,8 @@ import json
 import math
 import hashlib
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import field
-from datetime import datetime
+from dataclasses import field, replace
+from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
@@ -240,8 +240,15 @@ def decide_groups(
         if key not in by_key and (missing := absent(key)) is not None:
             by_key[key] = missing
     judged: list[tuple[GroupObservation, AlertSnapshot, AlertCheckOutcome]] = []
+    keep_firing_for = timedelta(minutes=check.keep_firing_for_minutes)
     for observation in by_key.values():
-        snapshot = snapshot_of(check.instance(observation.grouping_key), observation.prior_breached)
+        instance = check.instance(observation.grouping_key)
+        # Here rather than in each source's snapshot, so every source that decides through this honors it.
+        snapshot = replace(
+            snapshot_of(instance, observation.prior_breached),
+            keep_firing_for=keep_firing_for,
+            resolving_since=instance.resolving_since,
+        )
         outcome = evaluate_alert_check(
             snapshot, CheckInput(threshold_breached=observation.current_breached, muted=muted), now, policy=policy
         )
@@ -268,6 +275,7 @@ def decide_groups(
                 value=observation.value,
                 labels=bounded_labels(observation.labels, first=kept_first),
                 muted_notification=muted_value(outcome),
+                resolving_since=outcome.resolving_since,
             ),
         )
         for observation, snapshot, outcome in judged

@@ -32,6 +32,7 @@ function configuration(
         state_timeline: [],
         destination_types: [],
         managed_via: {},
+        keep_firing_for_minutes: 0,
         source_kind: 'logs',
         alert_kind: 'threshold',
         source_config: {},

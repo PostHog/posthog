@@ -21,6 +21,7 @@ from posthog.models.activity_logging.model_activity import get_current_user, get
 from posthog.models.signals import model_activity_signal
 
 from products.alerts_platform.backend.facade.contracts import (
+    MAX_KEEP_FIRING_FOR_MINUTES,
     MAX_STORED_INTEGER,
     Grouping,
     GroupingMode,
@@ -66,6 +67,7 @@ def edit_of(configuration: PlatformAlertConfiguration) -> PlatformAlertConfigura
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
         send_resolved=configuration.send_resolved,
+        keep_firing_for_minutes=configuration.keep_firing_for_minutes,
         labels=configuration.labels,
         annotations=configuration.annotations,
     )
@@ -92,6 +94,12 @@ def _validated(
         raise InvalidPlatformAlertEdit("datapoints_to_alarm", "Cannot exceed evaluation_periods.")
     if not 0 <= edit.cooldown_minutes <= MAX_STORED_INTEGER:
         raise InvalidPlatformAlertEdit("cooldown_minutes", f"Must be between 0 and {MAX_STORED_INTEGER}.")
+    if not 0 <= edit.keep_firing_for_minutes <= MAX_KEEP_FIRING_FOR_MINUTES:
+        raise InvalidPlatformAlertEdit(
+            "keep_firing_for_minutes", f"Must be between 0 and {MAX_KEEP_FIRING_FOR_MINUTES}."
+        )
+    if edit.keep_firing_for_minutes and not spec.keeps_firing:
+        raise InvalidPlatformAlertEdit("keep_firing_for_minutes", f"{source_kind} alerts do not support this setting.")
     try:
         schedule_restriction = validate_and_normalize_schedule_restriction(edit.schedule_restriction)
     except ValueError as error:

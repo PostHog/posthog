@@ -532,6 +532,54 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
             self.cutoff,
         )
 
+    def test_a_firing_outlives_its_condition_by_keep_firing_for(self) -> None:
+        with team_scope(self.team.id):
+            PlatformAlertConfiguration.objects.filter(id=self.configuration.id).update(keep_firing_for_minutes=15)
+        self._record(firing_episode=FiringEpisode(started_at=self.cutoff, ended=False))
+
+        # Three clear checks, ten minutes apart: the window opens at the first and has passed by the third.
+        cleared_at = self._next_due()
+        recorded = []
+        for _ in range(3):
+            due = self._next_due()
+            (check,) = due_checks(self.team.id, SourceKind.LOGS.value, slot_of(due, due), due)
+            decision = decide_groups(
+                check,
+                [GroupObservation(grouping_key="", current_breached=False)],
+                snapshot_of=lambda instance, _prior: AlertSnapshot(
+                    state=AlertState(instance.state),
+                    cooldown=timedelta(0),
+                    last_notified_at=instance.last_notified_at,
+                    snooze_until=None,
+                    consecutive_failures=0,
+                    firing_started_at=instance.firing_started_at,
+                ),
+                policy=LOGS_ALERT_POLICY,
+                now=due,
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                record_outcomes(
+                    self.team.id,
+                    [
+                        decision.as_outcome(
+                            configuration_id=self.configuration.id,
+                            evaluation_key=f"window:{due.isoformat()}",
+                            grouping=check.grouping,
+                            query_duration_ms=None,
+                            results_cut=False,
+                        )
+                    ],
+                    due,
+                )
+            alert = self._alert()
+            recorded.append((decision.verdicts[0].group.kind, alert.state, alert.resolving_since))
+
+        assert recorded == [
+            (AlertEventKind.CHECK, "firing", cleared_at),
+            (AlertEventKind.CHECK, "firing", cleared_at),
+            (AlertEventKind.RESOLVED, "not_firing", None),
+        ]
+
     @parameterized.expand([("group_snooze", True), ("alert_snooze", False)])
     def test_a_snooze_set_while_a_check_runs_holds_what_the_check_announces(
         self, _name: str, group_snooze: bool

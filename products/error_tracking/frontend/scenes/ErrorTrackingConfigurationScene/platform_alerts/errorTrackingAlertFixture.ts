@@ -39,4 +39,5 @@ export const ISSUE_ALERT: PlatformAlertConfigurationApi = {
     alerts: [],
     destination_types: [],
     managed_via: {},
+    keep_firing_for_minutes: 0,
 }
