@@ -567,6 +567,68 @@ class TestAccountViewSet(APIBaseTest):
         stored = Account.objects.for_team(self.team.id).filter(name="Matching Account").exists()
         self.assertEqual(expected_status == status.HTTP_201_CREATED, stored)
 
+    @parameterized.expand(
+        [
+            ("environment_key", False, {}, status.HTTP_403_FORBIDDEN),
+            (
+                "environment_key_with_matching",
+                False,
+                {"known_emails": ["person@example.com"]},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("project_key", True, {}, status.HTTP_201_CREATED),
+            ("project_key_with_matching", True, {"email_domains": ["example.com"]}, status.HTTP_201_CREATED),
+        ]
+    )
+    def test_create_through_environment_checks_credential_project_scope(
+        self, _name: str, includes_parent: bool, properties: dict[str, list[str]], expected_status: int
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save(update_fields=["level"])
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Account editor",
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["account:write"],
+            scoped_teams=[environment.id, self.team.id] if includes_parent else [environment.id],
+        )
+        self.client.logout()
+
+        response = self.client.post(
+            f"/api/projects/{environment.id}/accounts/",
+            {"name": "Scoped Account", "properties": properties},
+            format="json",
+            headers={"authorization": f"Bearer {token}"},
+        )
+
+        self.assertEqual(expected_status, response.status_code, response.json())
+        self.assertEqual(
+            expected_status == status.HTTP_201_CREATED,
+            Account.objects.for_team(self.team.id).filter(name="Scoped Account").exists(),
+        )
+
+    def test_create_through_environment_requires_parent_account_edit_access(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        AccessControl.objects.create(
+            team=self.team, resource="project", resource_id=str(self.team.id), access_level="member"
+        )
+        AccessControl.objects.create(team=self.team, resource="customer_analytics", access_level="viewer")
+
+        response = self.client.post(
+            f"/api/projects/{environment.id}/accounts/", {"name": "Scoped Account"}, format="json"
+        )
+
+        self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
+        self.assertFalse(Account.objects.for_team(self.team.id).filter(name="Scoped Account").exists())
+
     @parameterized.expand([("churned_at",), ("ignored_at",)])
     def test_create_with_status_date(self, field: str) -> None:
         response = self.client.post(

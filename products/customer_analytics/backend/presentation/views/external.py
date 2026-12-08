@@ -355,8 +355,8 @@ class ExternalAccountView(APIView):
 
         assert team is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="project_secret_api_key", http_method="post").inc()
-        # Only a project admin can create the project secret API key that reaches this line.
-        return handle_account_create(request, team, allow_matching_properties=True)
+        # Accounts are stored on the parent, whose admin rules an environment's key does not carry.
+        return handle_account_create(request, team, allow_matching_properties=team.parent_team_id is None)
 
     # PATCH stays out of the generated schema. drf-spectacular renders its body as fully optional
     # although this route requires external_id, and validation failures return field-keyed errors

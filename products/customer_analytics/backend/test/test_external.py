@@ -741,7 +741,17 @@ class TestExternalAccountAPI(APIBaseTest):
         self.assertEqual(self.account.name, "Acme Corp")
         self.assertIsNone(self.account.properties.stripe_customer_id)
 
-    def test_post_stores_supplied_properties(self) -> None:
+    @parameterized.expand(
+        [
+            ("project", False, status.HTTP_201_CREATED),
+            ("environment", True, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_post_stores_supplied_properties(self, _name: str, use_environment: bool, expected_status: int) -> None:
+        token = self.secret_token
+        if use_environment:
+            environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+            token = self._create_psak_token(scopes=["account:write"], team=environment)
         response = self._post(
             {
                 "external_id": "new-1",
@@ -752,10 +762,14 @@ class TestExternalAccountAPI(APIBaseTest):
                     "slack_channel_id": "C0123",
                     "email_domains": ["example.com"],
                 },
-            }
+            },
+            token=token,
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertFalse(Account.objects.for_team(self.team.id).filter(external_id="new-1").exists())
+            return
         properties = Account.objects.for_team(self.team.id).get(external_id="new-1").properties
         self.assertEqual(properties.email_domains, ["example.com"])
         self.assertEqual(properties.website_domain, "example.com")

@@ -56,6 +56,7 @@ from posthog.permissions import (
     TeamMemberAccessPermission,
     TeamMemberLightManagementPermission,
     TeamMemberStrictManagementPermission,
+    credential_admits_team,
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_scout_sandbox_request,
@@ -2282,7 +2283,16 @@ class AccountViewSet(
             team_id=self.team_id,
         )
 
-    def create(self, request: Request, *args, **kwargs) -> Response:
+    def create(self, request: Request, *args: object, **kwargs: object) -> Response:
+        parent_team_id = self.team.parent_team_id
+        if parent_team_id is not None and (
+            not credential_admits_team(request, parent_team_id, self.organization_id)
+            or not authorization.check(resource=Resource.project(parent_team_id), action=Action.VIEW)
+            or not authorization.check(
+                resource=Resource(type=ResourceType.ACCOUNT, project_id=parent_team_id), action=Action.CREATE
+            )
+        ):
+            raise PermissionDenied()
         serializer = AccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
