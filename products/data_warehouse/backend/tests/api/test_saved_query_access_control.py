@@ -771,6 +771,58 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertEqual(response.status_code, expected_status, response.content)
 
+    @parameterized.expand(
+        [
+            ("view_selects_the_denied_property", "secret_field", False, status.HTTP_403_FORBIDDEN),
+            ("view_selects_another_property", "other_field", False, status.HTTP_200_OK),
+            ("downstream_view_selects_the_denied_property", "secret_field", True, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_retargeting_a_join_checks_the_scheduled_views_that_read_it(
+        self, _name, selected, read_through_a_view, expected_status
+    ):
+        self._deny_event_property_to_editor("secret_field")
+        join = DataWarehouseJoin.objects.create(
+            team=self.team,
+            created_by=self.user,
+            source_table_name="events",
+            source_table_key="person_id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="lookup",
+        )
+        reads_join = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="joined_values",
+            query={"kind": "HogQLQuery", "query": f"select lookup.properties.{selected} as value from events"},
+            columns={"value": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            is_materialized=not read_through_a_view,
+            created_by=self.user,
+        )
+        if read_through_a_view:
+            downstream = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name="scheduled_downstream",
+                query={"kind": "HogQLQuery", "query": "select value from joined_values"},
+                is_materialized=True,
+                created_by=self.user,
+            )
+            dag = DAG.objects.create(team=self.team, name="dag")
+            Edge.objects.create(
+                team=self.team,
+                dag=dag,
+                source=Node.objects.create(team=self.team, dag=dag, name=reads_join.name, saved_query=reads_join),
+                target=Node.objects.create(team=self.team, dag=dag, name=downstream.name, saved_query=downstream),
+            )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/warehouse_view_links/{join.id}/",
+            {"joining_table_name": "events", "joining_table_key": "uuid", "source_table_key": "uuid"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
     def test_materialize_allowed_without_a_table_denial(self):
         AccessControl.objects.filter(resource="warehouse_table", resource_id=str(self.table.id)).delete()
 

@@ -33,10 +33,13 @@ from products.data_modeling.backend.facade.contracts import MaterializationEngin
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from .incremental_filter import bind_window_start_sql
 from .node_suspension import unsuspend_saved_query
+from .saved_query_dag_sync import materializes
+from .saved_query_reads import dependent_saved_query_ids
 
 PROPERTY_DENIED = "You don't have access to a property this query reads."
 ROWS_DENIED = "You don't have access to some rows this query reads."
 CATALOG_DENIED = "Only organization admins can save or schedule a view that reads system.information_schema."
+JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data you don't have access to."
 
 
 def assert_user_can_read_saved_query(
@@ -90,6 +93,30 @@ def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *,
     _assert_reads_nothing_hidden_from(
         user, sql, Team.objects.get(pk=team_id), database, _properties_denied_only_to(user, team_id)
     )
+
+
+def assert_user_can_read_scheduled_views_through_join(
+    team_id: int, user: User, field_name: str, *, database: Database
+) -> None:
+    """Raise PermissionDenied when a materialized view that reads `field_name`, as `database` defines it, reads data hidden from `user`."""
+    for saved_query in _materialized_views_reading(team_id, field_name):
+        try:
+            assert_user_can_read_saved_query(saved_query, user, database=database)
+        except exceptions.ValidationError:
+            continue
+        except exceptions.PermissionDenied:
+            raise exceptions.PermissionDenied(JOIN_DEPENDENT_DENIED)
+
+
+def _materialized_views_reading(team_id: int, field_name: str) -> list[DataWarehouseSavedQuery]:
+    live = DataWarehouseSavedQuery.objects.filter(team_id=team_id).exclude(deleted=True)
+    reached = set(live.filter(query__query__icontains=field_name).values_list("id", flat=True))
+    frontier = set(reached)
+    while frontier:
+        downstream = set().union(*dependent_saved_query_ids(team_id, frontier).values())
+        frontier = downstream - reached
+        reached |= frontier
+    return [saved_query for saved_query in live.filter(id__in=reached) if materializes(saved_query)]
 
 
 def _assert_reads_nothing_hidden_from(

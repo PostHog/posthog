@@ -211,8 +211,10 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
                 "source_table": parse_expr(join["source_table_name"]),
             },
         )
-        modeling_api.assert_user_can_read_query_properties(
-            probe.to_hogql(), team_id, cast(User, self.context["request"].user), database=database
+        user = cast(User, self.context["request"].user)
+        modeling_api.assert_user_can_read_query_properties(probe.to_hogql(), team_id, user, database=database)
+        modeling_api.assert_user_can_read_scheduled_views_through_join(
+            team_id, user, join["field_name"], database=database
         )
 
 

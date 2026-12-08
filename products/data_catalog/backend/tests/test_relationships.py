@@ -26,6 +26,7 @@ from products.data_catalog.backend.logic import relationships
 from products.data_catalog.backend.logic.exceptions import CatalogConflict
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
 from products.data_catalog.backend.models import RelationshipProposal
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.event_definitions.backend.facade.testing import create_property_definition
 
@@ -151,17 +152,20 @@ class TestAcceptProposal(BaseTest):
 
         assert captured["resolver"] == DATA_WAREHOUSE_EXPERIMENTS
 
-    def test_accept_refuses_a_join_key_reading_a_property_hidden_from_the_reviewer(self) -> None:
+    def _deny_event_property_to_reviewer(self, name: str) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
         ]
         self.organization.save()
         create_property_access_control(
             team_id=self.team.pk,
-            property_definition_id=create_property_definition(team_id=self.team.pk, name="secret_field").id,
+            property_definition_id=create_property_definition(team_id=self.team.pk, name=name).id,
             access_level="none",
             organization_member_id=OrganizationMembership.objects.get(user=self.user).id,
         )
+
+    def test_accept_refuses_a_join_key_reading_a_property_hidden_from_the_reviewer(self) -> None:
+        self._deny_event_property_to_reviewer("secret_field")
         proposal = propose_relationship(
             team=self.team, user=self.user, **{**_JOIN, "source_table_key": "properties.secret_field"}
         )
@@ -171,6 +175,25 @@ class TestAcceptProposal(BaseTest):
 
         proposal.refresh_from_db()
         assert proposal.status == RelationshipStatus.PROPOSED
+        assert not DataWarehouseJoin.objects.filter(team_id=self.team.id).exists()
+
+    def test_accept_refuses_a_join_a_scheduled_view_reads_hidden_data_through(self) -> None:
+        self._deny_event_property_to_reviewer("secret_field")
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="scheduled_lookup",
+            query={"kind": "HogQLQuery", "query": "select linked_person.properties.secret_field from events"},
+            is_materialized=True,
+        )
+        proposal = propose_relationship(
+            team=self.team,
+            user=self.user,
+            **{**_JOIN, "joining_table_name": "events", "joining_table_key": "uuid", "source_table_key": "uuid"},
+        )
+
+        with patch.object(relationships, "execute_hogql_query"), self.assertRaises(PermissionDenied):
+            accept_proposal(proposal, self.user)
+
         assert not DataWarehouseJoin.objects.filter(team_id=self.team.id).exists()
 
     @parameterized.expand([("empty_dict", {}), ("null", None)])

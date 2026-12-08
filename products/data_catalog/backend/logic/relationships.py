@@ -228,6 +228,11 @@ def _execute_probe(
         modeling_api.assert_user_can_read_query_properties(
             validation_query.to_hogql(), proposal.team_id, user, database=database
         )
+    if user is not None and existing_join is None:
+        source_table.fields[proposal.field_name] = source_table.fields["_catalog_probe"]
+        modeling_api.assert_user_can_read_scheduled_views_through_join(
+            proposal.team_id, user, proposal.field_name, database=database
+        )
     tag_queries(product=Product.DATA_CATALOG, feature=Feature.QUERY)
     execute_hogql_query(query=validation_query, team=proposal.team, context=HogQLContext(database=database, user=user))
 
