@@ -519,7 +519,7 @@ pub(crate) fn extract_resource_attributes(resource: Option<&Resource>) -> HashMa
         return HashMap::new();
     };
 
-    resource
+    let mut attributes: HashMap<String, String> = resource
         .attributes
         .iter()
         .map(|kv| {
@@ -530,7 +530,11 @@ pub(crate) fn extract_resource_attributes(resource: Option<&Resource>) -> HashMa
                 })),
             )
         })
-        .collect()
+        .collect();
+    // Repeated keys collapse into one entry, but the map keeps capacity for every key sent, and
+    // each row clones that capacity. Shrinking keeps a row's copy the size of what it holds.
+    attributes.shrink_to_fit();
+    attributes
 }
 
 fn any_value_to_json(value: AnyValue) -> JsonValue {
@@ -595,6 +599,25 @@ mod tests {
         assert_eq!(temporality_str(1), "delta");
         assert_eq!(temporality_str(2), "cumulative");
         assert_eq!(temporality_str(0), "unspecified");
+    }
+
+    #[test]
+    fn test_repeated_resource_keys_leave_no_spare_capacity() {
+        let resource = Resource {
+            attributes: vec![
+                KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..Default::default()
+        };
+
+        let attributes = extract_resource_attributes(Some(&resource));
+
+        assert_eq!(attributes.len(), 1);
+        assert!(attributes.clone().capacity() < 16);
     }
 
     // --- Exemplar extraction ---

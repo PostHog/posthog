@@ -372,7 +372,7 @@ pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String
         return HashMap::new();
     };
 
-    resource
+    let mut attributes: HashMap<String, String> = resource
         .attributes
         .into_iter()
         .map(|kv| {
@@ -383,7 +383,9 @@ pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String
                 })),
             )
         })
-        .collect()
+        .collect();
+    attributes.shrink_to_fit();
+    attributes
 }
 
 // TODO - pull this from PG

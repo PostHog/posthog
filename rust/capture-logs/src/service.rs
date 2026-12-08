@@ -15,6 +15,7 @@ use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::metrics::v1::{metric::Data, Metric};
+use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -411,6 +412,18 @@ pub(crate) fn log_row_expanded_bytes(row: &KafkaLogRow) -> usize {
         + (row.resource_attributes.len() + row.attributes.len()) * ATTRIBUTE_OVERHEAD_BYTES
 }
 
+fn resource_key_count(resource: Option<&Resource>) -> usize {
+    resource.map_or(0, |r| r.attributes.len())
+}
+
+/// Repeated resource keys collapse into one map entry, but every row still converts each key the
+/// request sent, so the keys the map dropped are charged too.
+fn repeated_resource_key_bytes(sent_keys: usize, kept: &HashMap<String, String>) -> usize {
+    sent_keys
+        .saturating_sub(kept.len())
+        .saturating_mul(ATTRIBUTE_OVERHEAD_BYTES)
+}
+
 fn data_point_count(metric: &Metric) -> usize {
     match &metric.data {
         Some(Data::Gauge(d)) => d.data_points.len(),
@@ -459,9 +472,14 @@ pub fn check_metrics_expansion(
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     let mut expanded_bytes: usize = 0;
     for resource_metrics in &request.resource_metrics {
-        let resource_attributes = extract_resource_attributes(resource_metrics.resource.as_ref());
+        let resource = resource_metrics.resource.as_ref();
+        let resource_attributes = extract_resource_attributes(resource);
         let resource_bytes = ROW_OVERHEAD_BYTES
             .saturating_add(attributes_bytes(&resource_attributes))
+            .saturating_add(repeated_resource_key_bytes(
+                resource_key_count(resource),
+                &resource_attributes,
+            ))
             .saturating_add(
                 resource_attributes
                     .get("service.name")
@@ -601,6 +619,7 @@ pub async fn export_logs_http(
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
     for resource_logs in export_request.resource_logs {
+        let resource_keys = resource_key_count(resource_logs.resource.as_ref());
         for scope_logs in resource_logs.scope_logs {
             for log_record in scope_logs.log_records {
                 let (row, was_overridden) = match KafkaLogRow::new(
@@ -618,7 +637,8 @@ pub async fn export_logs_http(
                         ));
                     }
                 };
-                expanded_bytes += log_row_expanded_bytes(&row);
+                expanded_bytes += log_row_expanded_bytes(&row)
+                    + repeated_resource_key_bytes(resource_keys, &row.resource_attributes);
                 if expanded_bytes > service.max_expanded_request_bytes {
                     return Err(expansion_rejection(service.max_expanded_request_bytes));
                 }
@@ -761,6 +781,7 @@ pub async fn export_traces_http(
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
     for resource_spans in export_request.resource_spans {
+        let resource_keys = resource_key_count(resource_spans.resource.as_ref());
         for scope_spans in resource_spans.scope_spans {
             for span in scope_spans.spans {
                 let (row, was_overridden) = match KafkaTraceRow::new(
@@ -780,7 +801,8 @@ pub async fn export_traces_http(
                 expanded_bytes += ROW_OVERHEAD_BYTES
                     + row.bytes_uncompressed.unwrap_or(0).max(0) as usize
                     + (row.resource_attributes.len() + row.attributes.len())
-                        * ATTRIBUTE_OVERHEAD_BYTES;
+                        * ATTRIBUTE_OVERHEAD_BYTES
+                    + repeated_resource_key_bytes(resource_keys, &row.resource_attributes);
                 if expanded_bytes > service.max_expanded_request_bytes {
                     return Err(expansion_rejection(service.max_expanded_request_bytes));
                 }
@@ -1194,6 +1216,31 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn check_metrics_expansion_charges_repeated_resource_keys() {
+        use opentelemetry_proto::tonic::common::v1::KeyValue;
+
+        const LIMIT: usize = 64 * 1024 * 1024;
+        for (keys, accepted) in [(10, true), (100_000, false)] {
+            let mut request = metrics_request(0, 100);
+            request.resource_metrics[0]
+                .resource
+                .as_mut()
+                .unwrap()
+                .attributes = vec![
+                KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                keys
+            ];
+
+            let result = check_metrics_expansion(&request, LIMIT);
+
+            assert_eq!(result.is_ok(), accepted, "{keys} keys");
         }
     }
 
