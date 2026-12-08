@@ -1,5 +1,11 @@
 # hog
 
+## 1.2.1 — 2026-12-08
+
+### Patch changes
+
+- [265055651e9](https://github.com/PostHog/posthog/commit/265055651e9b0434a96b9b263fdb71a19ddfb89b) `hog error-tracking` now takes the release version from git only when the current branch points to a commit ID. When `.git/HEAD` names a malformed branch, a git file it reads, such as `.git/HEAD` or a branch file, links outside the git folder, or the branch doesn't point to a commit ID, the command fails with `git_failed` and asks you to pass `--release-name` and `--release-version`. — Thanks @vdekrijger!
+
 ## 1.2.0 — 2026-12-08
 
 ### Minor changes
