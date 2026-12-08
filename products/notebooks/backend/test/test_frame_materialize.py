@@ -277,7 +277,9 @@ class TestFrameMaterializeCHWrites(APIBaseTest):
             query=f"select number as n, toUUID('{frame_uuid}') as u from numbers(3)",
             ch_writes=True,
         )
-        key = frame_store.build_frame_key(inputs.team_id, inputs.notebook_short_id, inputs.query_hash)
+        key = frame_store.build_frame_key(
+            inputs.team_id, inputs.notebook_short_id, inputs.query_hash, f"{inputs.query_id}-1"
+        )
         self.addCleanup(object_storage.delete, key)
 
         with self.settings(OBJECT_STORAGE_ENABLED=True):
@@ -311,7 +313,9 @@ class TestFrameMaterializeCHWrites(APIBaseTest):
             query="select number as n from numbers(0)",
             ch_writes=True,
         )
-        key = frame_store.build_frame_key(inputs.team_id, inputs.notebook_short_id, inputs.query_hash)
+        key = frame_store.build_frame_key(
+            inputs.team_id, inputs.notebook_short_id, inputs.query_hash, f"{inputs.query_id}-1"
+        )
         self.addCleanup(object_storage.delete, key)
 
         with self.settings(OBJECT_STORAGE_ENABLED=True):
@@ -430,7 +434,9 @@ class TestFrameMaterializeCHWrites(APIBaseTest):
         # post-write size check is the only output cap on this path. Removing it as
         # "redundant" would let a huge-per-row query persist an unbounded object.
         inputs, manager = _registered_inputs(self.team.id, self.notebook.short_id, self.user.id, ch_writes=True)
-        key = frame_store.build_frame_key(inputs.team_id, inputs.notebook_short_id, inputs.query_hash)
+        key = frame_store.build_frame_key(
+            inputs.team_id, inputs.notebook_short_id, inputs.query_hash, f"{inputs.query_id}-1"
+        )
 
         with (
             patch.object(frame_materialize, "_print_clickhouse_sql", return_value=_printed_sql()),

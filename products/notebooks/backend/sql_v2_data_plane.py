@@ -37,10 +37,16 @@ from posthog.hogql.database.database import (
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.parser import parse_select
 
-from posthog.clickhouse.client.execute_async import QueryNotFoundError, enqueue_process_query_task, get_query_status
+from posthog.clickhouse.client.execute_async import (
+    QueryNotFoundError,
+    QueryStatusManager,
+    enqueue_process_query_task,
+    get_query_status,
+)
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
 from posthog.query_status_access import assert_read_scopes_readable, read_scopes_from_labels
+from posthog.redis import get_client
 
 from products.notebooks.backend import frame_store
 from products.notebooks.backend.models import Notebook
@@ -99,6 +105,37 @@ def _rows_to_arrow_bytes(
     return sink.getvalue().to_pybytes()
 
 
+# A status is rewritten when it completes, which restarts its TTL, so the binding outlives
+# the status by one more TTL. A binding that expires first only refuses the poll.
+_QUERY_RUN_BINDING_TTL_SECONDS = QueryStatusManager.STATUS_TTL_SECONDS * 2
+
+
+def _query_run_binding_key(team_id: int, query_id: str) -> str:
+    return f"notebook-data-plane-query-runs:{team_id}:{query_id}"
+
+
+def bind_query_to_run(team_id: int, query_id: str, run_id: str) -> None:
+    """Allow `run_id` to poll `query_id`.
+
+    Called for every run that receives the query id from the enqueue endpoint, so a run
+    that joins an in-flight job through frame deduplication is bound to it too. That join
+    is already limited to the same user, query, and credential denials.
+    """
+    key = _query_run_binding_key(team_id, query_id)
+    pipeline = get_client().pipeline(transaction=True)
+    pipeline.sadd(key, run_id)
+    pipeline.expire(key, _QUERY_RUN_BINDING_TTL_SECONDS)
+    pipeline.execute()
+
+
+def _is_query_bound_to_run(team_id: int, query_id: str, run_id: str | None) -> bool:
+    # A token from another notebook or run in the same team passes the team check on the
+    # status lookup, so the run claim is the only thing that ties the rows to their reader.
+    if not run_id:
+        return False
+    return bool(get_client().sismember(_query_run_binding_key(team_id, query_id), run_id))
+
+
 def record_sandbox_heartbeat(token: str) -> bool:
     """Reset the watchdog clock of the run a data-plane token names; return whether the token is valid."""
     try:
@@ -123,6 +160,15 @@ def _verify_request_token(request: HttpRequest) -> DataPlaneClaims | JsonRespons
         return JsonResponse({"error": "Invalid data-plane token"}, status=401)
 
 
+def _bind_or_error(claims: DataPlaneClaims, run_id: str, query_id: str) -> JsonResponse | None:
+    try:
+        bind_query_to_run(claims.team_id, query_id, run_id)
+    except Exception:
+        logger.exception("notebook_sql_v2_data_plane_bind_failed", notebook_short_id=claims.notebook_short_id)
+        return JsonResponse({"error": "Query could not be scheduled."}, status=500)
+    return None
+
+
 @extend_schema(
     tags=["notebooks"],
     request=NotebookSQLV2DataPlaneRequestSerializer,
@@ -130,6 +176,7 @@ def _verify_request_token(request: HttpRequest) -> DataPlaneClaims | JsonRespons
         202: OpenApiResponse(description="Query accepted; poll the status endpoint with the returned query_id"),
         400: OpenApiResponse(description="Invalid request body or HogQL syntax error"),
         401: OpenApiResponse(description="Missing or invalid data-plane token"),
+        403: OpenApiResponse(description="The token names no notebook run"),
         404: OpenApiResponse(description="Notebook not found"),
     },
     summary="SQLV2 data-plane query",
@@ -147,6 +194,11 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
     claims = _verify_request_token(request)
     if isinstance(claims, JsonResponse):
         return claims
+    # The poll serves a query only to the run that enqueued it, so a query without a run
+    # could never be read. Refusing here keeps it off ClickHouse.
+    if not claims.run_id:
+        return JsonResponse({"error": "This request isn't tied to a notebook run. Run the cell again."}, status=403)
+    run_id = claims.run_id
 
     try:
         body = json.loads(request.body)
@@ -216,6 +268,9 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
                     "notebook_frame_materialize_enqueue_failed", notebook_short_id=claims.notebook_short_id
                 )
                 return JsonResponse({"error": "Query could not be scheduled."}, status=500)
+            bound = _bind_or_error(claims, run_id, status.id)
+            if bound is not None:
+                return bound
             return JsonResponse({"query_id": status.id, "delivery": DELIVERY_OBJECT_RELAY}, status=202)
         if frame_store_configured:
             # The environment is provisioned but this user is outside the rollout, which is
@@ -251,6 +306,9 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
         logger.exception("notebook_sql_v2_data_plane_enqueue_failed", notebook_short_id=claims.notebook_short_id)
         return JsonResponse({"error": "Query could not be scheduled."}, status=500)
 
+    bound = _bind_or_error(claims, run_id, status.id)
+    if bound is not None:
+        return bound
     # Reached either because the caller wanted inline delivery or because an object request
     # fell through the two gates above, so this is also the honest label for a fallback.
     return JsonResponse({"query_id": status.id, "delivery": DELIVERY_INLINE}, status=202)
@@ -264,6 +322,7 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
         302: OpenApiResponse(description="Object-delivery result; Location is a short-lived presigned download URL"),
         400: OpenApiResponse(description="Query failed"),
         401: OpenApiResponse(description="Missing or invalid data-plane token"),
+        403: OpenApiResponse(description="The query belongs to another run, or the reader can't read its data"),
         404: OpenApiResponse(description="Query not found or expired"),
     },
     summary="SQLV2 data-plane query status",
@@ -286,6 +345,8 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         status = get_query_status(team_id=claims.team_id, query_id=query_id)
     except QueryNotFoundError:
         return JsonResponse({"error": "Query not found or expired"}, status=404)
+    if not _is_query_bound_to_run(claims.team_id, query_id, claims.run_id):
+        return JsonResponse({"error": "This query belongs to another run."}, status=403)
 
     if not status.complete:
         return JsonResponse({"status": "running"}, status=202)

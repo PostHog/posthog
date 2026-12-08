@@ -44,19 +44,23 @@ def team_prefix(team_id: int) -> str:
     return f"{FRAMES_PREFIX}/team_{int(team_id)}/"
 
 
-def build_frame_key(team_id: int, notebook_short_id: str, query_hash: str) -> str:
-    """Build the object key for one materialized frame.
+def build_frame_key(team_id: int, notebook_short_id: str, query_hash: str, write_id: str) -> str:
+    """Build the object key for one write attempt of a materialized frame.
+
+    `write_id` gives every attempt its own object. A status and the URLs signed from it
+    point at one key, so a later write of the same query must not replace those bytes
+    with rows the earlier status was never checked against.
 
     Segments are validated defensively: they come from token claims and a server-side
     hash, but a key must never be constructible with path separators in it.
     """
-    for segment in (notebook_short_id, query_hash):
+    for segment in (notebook_short_id, query_hash, write_id):
         # fullmatch, not match: `$` in `.match` also matches before a trailing newline, so a
         # segment like "nb\n" would pass — and this key is spliced into a SQL statement on the
         # CH-writes path, where the doc's threat model makes exact charset validation load-bearing.
         if not _KEY_SEGMENT_RE.fullmatch(segment):
             raise FrameStoreError(f"Invalid frame key segment: {segment!r}")
-    return f"{team_prefix(team_id)}{notebook_short_id}/{query_hash}.arrow"
+    return f"{team_prefix(team_id)}{notebook_short_id}/{query_hash}/{write_id}.arrow"
 
 
 def write_stream(key: str, fileobj: IO[bytes]) -> int:
@@ -81,9 +85,8 @@ def stat_frame(key: str, *, written_after: "dt.datetime | None" = None) -> int:
     success response says the query finished, not that the bytes are servable).
 
     `written_after` guards the CH-side path against a silent no-op: ClickHouse writes from
-    its own network, so if it "succeeds" against a store/bucket the app can't read, a stale
-    object from an earlier run at this deterministic key would otherwise pass existence and be
-    served as fresh. Requiring LastModified at/after the write start turns that into a loud
+    its own network, so if it "succeeds" against a store/bucket the app can't read, an object
+    an earlier write left at this key would otherwise pass existence and be served as fresh. Requiring LastModified at/after the write start turns that into a loud
     failure. The margin for clock skew is the caller's to bake into `written_after`.
     """
     head = object_storage.head_object(key, bucket=settings.NOTEBOOKS_FRAME_STORE_S3_BUCKET)
@@ -122,8 +125,7 @@ def presign_get(key: str, team_id: int, bucket: str | None = None) -> str:
 def delete_frame(key: str) -> None:
     """Remove a frame object the caller itself just wrote and verified corrupt.
 
-    Keys are deterministic per (team, notebook, user, query), so a generic failure path
-    must never delete — it could destroy an object an earlier successful run's still-live
-    status points at. The only legitimate caller is the writer discarding its own bytes.
+    Only the writer that just wrote the key may delete it. A generic failure path does not
+    know which status points at an object, so it must never delete one.
     """
     object_storage.delete(key, bucket=settings.NOTEBOOKS_FRAME_STORE_S3_BUCKET)

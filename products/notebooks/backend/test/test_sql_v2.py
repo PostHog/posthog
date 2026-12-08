@@ -77,7 +77,7 @@ from products.notebooks.backend.sql_v2 import (
     verify_data_plane_token,
 )
 from products.notebooks.backend.sql_v2_callback import MAX_ENVELOPE_BYTES
-from products.notebooks.backend.sql_v2_data_plane import _rows_to_arrow_bytes
+from products.notebooks.backend.sql_v2_data_plane import _rows_to_arrow_bytes, bind_query_to_run
 from products.notebooks.backend.sql_v2_direct import (
     apply_page_bounds,
     apply_raw_page_bounds,
@@ -1728,6 +1728,7 @@ class TestSQLV2RunResult(APIBaseTest):
                 run.kernel_runtime_id = runtime.id
                 run.save(update_fields=["kernel_runtime_id"])
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, producer.id, str(fetching.id))
+        bind_query_to_run(self.team.id, "q1", str(fetching.id))
         response = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(response.status_code, 200)
 
@@ -1793,6 +1794,7 @@ class TestSQLV2RunResult(APIBaseTest):
         token = mint_data_plane_token(
             self.notebook.short_id, self.team.id, self.user.id, str(run.id), str(producing.id)
         )
+        bind_query_to_run(self.team.id, "q1", str(run.id))
         fetch = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(fetch.status_code, 200)
         callback = self.client.post(
@@ -2341,6 +2343,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
     def setUp(self):
         super().setUp()
         self.notebook = Notebook.objects.create(team=self.team, short_id="nbdp001")
+        self.node_run = self._create_run()
         # Object delivery needs the deployment setting and a per-user rollout flag. These
         # cases exercise the transport, so put the user in the rollout; the fallback case
         # below overrides this to cover the other side.
@@ -2354,8 +2357,20 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
             kwargs["HTTP_AUTHORIZATION"] = f"Bearer {token}"
         return self.client.post(self.URL, **kwargs)
 
-    def _token(self, short_id: str | None = None) -> str:
-        return mint_data_plane_token(short_id or self.notebook.short_id, self.team.id, self.user.id)
+    def _create_run(self) -> NotebookNodeRun:
+        with team_scope(self.team.id):
+            return NotebookNodeRun.objects.create(
+                team=self.team,
+                notebook=self.notebook,
+                node_id="n1",
+                node_type=NotebookNodeRun.NodeType.PYTHON,
+                status=NotebookNodeRun.Status.RUNNING,
+            )
+
+    def _token(self, short_id: str | None = None, run: NotebookNodeRun | None = None) -> str:
+        return mint_data_plane_token(
+            short_id or self.notebook.short_id, self.team.id, self.user.id, str((run or self.node_run).id)
+        )
 
     def _get_status(self, query_id: str, token: str | None = None):
         return self.client.get(
@@ -2475,8 +2490,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
         self.assertEqual(response.status_code, 401)
 
     def test_a_fetch_without_a_run_claim_touches_no_run(self):
-        # Tokens minted before the run claim existed stay valid across the deploy that adds
-        # it. They fetch data as before; they just cannot advance any run's clock.
+        # No run could poll the result, so the query is refused before it reaches ClickHouse.
         with time_machine.travel("2026-07-01T00:00:00Z", tick=False), team_scope(self.team.id):
             run = NotebookNodeRun.objects.create(
                 team=self.team,
@@ -2485,7 +2499,8 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 node_type=NotebookNodeRun.NodeType.PYTHON,
                 status=NotebookNodeRun.Status.RUNNING,
             )
-        self.assertEqual(self._post({"query": "select 1"}, token=self._token()).status_code, 202)
+        runless_token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id)
+        self.assertEqual(self._post({"query": "select 1"}, token=runless_token).status_code, 403)
 
         from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run
 
@@ -2601,13 +2616,17 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
             # Leave the job "running": the materialize body never executes, so the status
             # stays incomplete and the cache-key mapping stays registered.
             with patch.object(frame_materialize, "materialize_frame"):
+                rerun = self._create_run()
                 first = self._post({"query": "select 1", "delivery": "object"}, token=self._token())
-                second = self._post({"query": "select 1", "delivery": "object"}, token=self._token())
+                second = self._post({"query": "select 1", "delivery": "object"}, token=self._token(run=rerun))
                 different = self._post({"query": "select 2", "delivery": "object"}, token=self._token())
         self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 202)
-        self.assertEqual(first.json()["query_id"], second.json()["query_id"])
-        self.assertNotEqual(first.json()["query_id"], different.json()["query_id"])
+        query_id = first.json()["query_id"]
+        self.assertEqual(query_id, second.json()["query_id"])
+        self.assertNotEqual(query_id, different.json()["query_id"])
+        self.assertEqual(self._get_status(query_id, token=self._token(run=rerun)).status_code, 202)
+        self.assertEqual(self._get_status(query_id, token=self._token(run=self._create_run())).status_code, 403)
 
     def test_notebook_materialize_context_prints_the_tier_ceiling(self):
         # The object path's row ceiling is the NOTEBOOK_MATERIALIZE tier: a 2M request must
@@ -2663,11 +2682,13 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
     ):
         set_tracing_access(self, "none" if access_level == "none" else "viewer")
         mock_status.return_value = _TRACE_STATUS
+        kernel_run = self._kernel_run(recorded_denials)
+        bind_query_to_run(self.team.id, "q1", str(kernel_run.id))
         token = mint_data_plane_token(
             self.notebook.short_id,
             self.team.id,
             self.user.id if with_user else None,
-            str(self._kernel_run(recorded_denials).id) if with_kernel else None,
+            str(kernel_run.id) if with_kernel else None,
         )
         self.assertEqual(self._get_status("q1", token=token).status_code, expected)
 
@@ -2706,14 +2727,32 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
         mock_status.return_value = SimpleNamespace(
             complete=True, error=False, error_message=None, labels=labels, results={"object_key": "k"}
         )
+        bind_query_to_run(self.team.id, "q1", str(self.node_run.id))
         self.assertEqual(self._get_status("q1").status_code, expected)
 
-    def test_status_is_team_scoped(self):
-        # A leaked query_id plus a token for another team must not read the result.
+    @parameterized.expand(
+        [
+            ("enqueuing_run", "self", 200),
+            ("other_team", "other_team", 404),
+            # A restricted warehouse table records no read scope, so only the binding keeps
+            # another notebook's run from reading these rows.
+            ("other_run_in_the_team", "other_run", 403),
+            ("token_without_run", "no_run", 403),
+        ]
+    )
+    def test_status_is_served_only_to_the_enqueuing_run(self, _name, reader, expected):
         response = self._post({"query": "select 1"}, token=self._token())
         query_id = response.json()["query_id"]
-        other_team_token = mint_data_plane_token(self.notebook.short_id, self.team.id + 999, None)
-        self.assertEqual(self._get_status(query_id, token=other_team_token).status_code, 404)
+        other_notebook = Notebook.objects.create(team=self.team, short_id="nbdp002")
+        tokens = {
+            "self": self._token(),
+            "other_team": mint_data_plane_token(
+                self.notebook.short_id, self.team.id + 999, None, str(self.node_run.id)
+            ),
+            "other_run": self._token(short_id=other_notebook.short_id, run=self._create_run()),
+            "no_run": mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id),
+        }
+        self.assertEqual(self._get_status(query_id, token=tokens[reader]).status_code, expected)
 
     def test_hogql_error_is_surfaced(self):
         response = self._post({"query": "select ceci n'est pas une query"}, token=self._token())
