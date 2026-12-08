@@ -514,8 +514,13 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
 
     now = timezone.now()
     history = ActivityLog.objects.filter(team_id=team.id, scope="FeatureFlag", item_id=str(flag.id))
-    history.filter(activity="created").update(created_at=now - timedelta(days=30))
-    history.filter(activity="updated").update(created_at=now - timedelta(hours=3))
+    created = history.filter(activity="created").update(created_at=now - timedelta(days=30))
+    updated = history.filter(activity="updated").update(created_at=now - timedelta(hours=3))
+    if created != 1 or updated != 1:
+        raise RuntimeError(
+            f"The stopped flag case needs one created and one updated activity log for {STOPPED_FLAG_KEY}, "
+            f"found {created} and {updated}"
+        )
     FeatureFlag.objects.filter(id=flag.id).update(
         created_at=now - timedelta(days=30), updated_at=now - timedelta(hours=3)
     )
