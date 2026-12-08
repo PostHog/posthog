@@ -329,6 +329,24 @@ def insight_ids_with_enabled_alerts(*, team_id: int, insight_ids: Collection[int
     ) | _platform_enabled_insight_ids(team_ids=[team_id], insight_ids=wanted)
 
 
+def enabled_insight_alert_creator_ids(*, team_id: int, insight_id: int) -> set[int]:
+    """The ids of the members whose enabled alerts watch the insight, with an insight row or without.
+    Each alert evaluates the insight's query as its creator."""
+    rows = (
+        _insight_owned_rows()
+        .filter(team_id=team_id, insight_id=insight_id, enabled=True, created_by_id__isnull=False)
+        .values_list("created_by_id", flat=True)
+    )
+    held = enabled_native_configurations(
+        team_ids=[team_id],
+        source_kind=SourceKind.INSIGHT,
+        source_config_key="insight_id",
+        values=[insight_id],
+        owned_copies=True,
+    )
+    return set(rows) | {configuration.created_by_id for configuration in held if configuration.created_by_id}
+
+
 def enabled_alert_insight_ids(*, team_ids: Collection[int]) -> set[int]:
     """Insights of these teams with at least one enabled alert, in one query."""
     if not team_ids:
