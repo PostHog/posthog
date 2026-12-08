@@ -1,6 +1,11 @@
 import { FEATURE_FLAGS } from 'lib/constants'
 
-import type { DashboardDocument, TilePlace } from 'products/dashboards_v2/frontend/dashboard/document/dashboardTypes'
+import {
+    type DashboardDocument,
+    GRID,
+    type TilePlace,
+} from 'products/dashboards_v2/frontend/dashboard/document/dashboardTypes'
+import { COMPARE_FILTER_TYPE } from 'products/dashboards_v2/frontend/filters/compare/compareFilterSpec'
 
 import { HOME_TAB_DEFAULT_DATE_RANGE, type HomeTabMetricKey } from './homeTabDefaultLogic'
 import {
@@ -29,6 +34,19 @@ function chartTile(option: HomeTabChartOption, place: TilePlace, vizType: string
             title: option.title,
             description: option.description,
             config: { query: { language: 'query', query: option.query.source }, viz: { type: vizType } },
+        },
+    }
+}
+
+function section(id: string, y: number, title: string, tiles: Tile[], description?: string): Tile {
+    return {
+        id,
+        place: { x: 0, y, w: 24, h: GRID.collapsedSectionRows + CHART_ROWS },
+        panel: {
+            type: 'section',
+            title,
+            tiles,
+            ...(description ? { description, appearance: { description: 'below' } } : {}),
         },
     }
 }
@@ -72,9 +90,9 @@ export function getHomeTabDashboardV2(): DashboardDocument {
     )
 
     const dauRow = STAT_ROWS
-    const pagesRow = dauRow + CHART_ROWS
-    const eventsRow = pagesRow + CHART_ROWS
-    const audienceRow = eventsRow + CHART_ROWS
+    const peopleRow = dauRow + CHART_ROWS
+    const audienceRow = peopleRow + GRID.collapsedSectionRows + CHART_ROWS
+    const retentionRow = audienceRow + GRID.collapsedSectionRows + CHART_ROWS
     const h = CHART_ROWS
     const dauWidth = averageDau ? 18 : 24
 
@@ -84,6 +102,8 @@ export function getHomeTabDashboardV2(): DashboardDocument {
         showFilterBar: true,
         filters: [
             { id: 'time', type: 'time', label: 'Time range', config: { default: { from: 'now-7d', to: 'now' } } },
+            // v1 Home shows its compare control beside the date picker, so this one sits on the bar too.
+            { id: 'compare', type: COMPARE_FILTER_TYPE, label: 'Compare', placement: 'bar', config: {} },
         ],
         tabs: [
             {
@@ -109,13 +129,22 @@ export function getHomeTabDashboardV2(): DashboardDocument {
                               } satisfies Tile,
                           ]
                         : []),
-                    chartTile(byKey(breakdowns, 'top_pages'), { x: 0, y: pagesRow, w: 12, h }, 'bar-list'),
-                    chartTile(byKey(breakdowns, 'top_screens'), { x: 12, y: pagesRow, w: 12, h }, 'bar-list'),
-                    chartTile(byKey(breakdowns, 'top_events'), { x: 0, y: eventsRow, w: 12, h }, 'bar-list'),
-                    chartTile(byKey(charts, 'retention'), { x: 12, y: eventsRow, w: 12, h }, 'retention-grid'),
-                    // Dashboards v2 has no world map, so countries show as a ranked list.
-                    chartTile(byKey(audience, 'users_by_country'), { x: 0, y: audienceRow, w: 16, h }, 'bar-list'),
-                    chartTile(byKey(audience, 'sessions_by_device'), { x: 16, y: audienceRow, w: 8, h }, 'pie'),
+                    section(
+                        'what-people-do',
+                        peopleRow,
+                        'What people do',
+                        [
+                            chartTile(byKey(breakdowns, 'top_pages'), { x: 0, y: 0, w: 8, h }, 'bar-list'),
+                            chartTile(byKey(breakdowns, 'top_screens'), { x: 8, y: 0, w: 8, h }, 'bar-list'),
+                            chartTile(byKey(breakdowns, 'top_events'), { x: 16, y: 0, w: 8, h }, 'bar-list'),
+                        ],
+                        'Most common content and events in this period'
+                    ),
+                    section('your-audience', audienceRow, 'Your audience', [
+                        chartTile(byKey(audience, 'users_by_country'), { x: 0, y: 0, w: 16, h }, 'world-map'),
+                        chartTile(byKey(audience, 'sessions_by_device'), { x: 16, y: 0, w: 8, h }, 'pie'),
+                    ]),
+                    chartTile(byKey(charts, 'retention'), { x: 0, y: retentionRow, w: 24, h }, 'retention-grid'),
                 ],
             },
         ],
