@@ -167,11 +167,12 @@ def run_connection_test(
         config if isinstance(config, Mapping) else {}, new_connection_test_table()
     )
     steps = list(described.steps)
+    resolved_config = batch_exports_api.resolve_destination_test_config(
+        integration.team_id, destination_type=test_type, config=test_config, integration_id=integration.id
+    )
     executor = get_executor(integration.team_id)
     for index in range(len(steps)):
-        step = executor.destination_run_test_step(
-            test_type, test_config, integration.team_id, integration_id=integration.id, step=index
-        )
+        step = executor.destination_run_test_step(test_type, resolved_config, integration.team_id, step=index)
         steps[index] = step
         if step.result is not None and step.result.status == DestinationConnectionTestStepStatus.FAILED:
             field: Literal["integration", "config"] = (

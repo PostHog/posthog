@@ -8,7 +8,7 @@ also holds the messages the user sees.
 import socket
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -16,7 +16,6 @@ import psycopg
 import structlog
 from psycopg import errors as pg_errors
 
-from posthog.models.integration.postgres import MISSING_CERT_PATH
 from posthog.psycopg_helpers import UserServerCursor
 
 from products.warehouse_sources.backend.facade.destinations import probe_motherduck_destination
@@ -28,6 +27,10 @@ CONNECT_TIMEOUT_SECONDS = 5
 STATEMENT_TIMEOUT_MILLISECONDS = 5_000
 MOTHERDUCK_CONNECT_TIMEOUT_SECONDS = 15
 
+# A file that does not exist. libpq reads ~/.postgresql by default, and web pods cannot read that
+# directory, so the connection names this path for the root certificate, client certificate and key.
+MISSING_CERT_PATH = "/tmp/posthog/batch-exports/MISSING.crt"
+
 UNREACHABLE = "unreachable"
 AUTHENTICATION = "authentication"
 UNKNOWN_DATABASE = "unknown_database"
@@ -35,8 +38,11 @@ MISSING_PRIVILEGE = "missing_privilege"
 
 
 @contextmanager
-def _ssl_root_cert_path(ssl_root_cert: str) -> Iterator[str]:
-    if ssl_root_cert in ("system", MISSING_CERT_PATH):
+def _ssl_root_cert_path(ssl_root_cert: str | None) -> Iterator[str]:
+    if ssl_root_cert is None:
+        yield MISSING_CERT_PATH
+        return
+    if ssl_root_cert == "system":
         yield ssl_root_cert
         return
     with tempfile.NamedTemporaryFile(mode="w", suffix=".crt") as cert_file:
@@ -74,7 +80,7 @@ def _query_deadline(connection: psycopg.Connection, timeout_seconds: float) -> I
 def probe_postgres(config: Mapping[str, Any], team_id: int) -> str | None:
     """Connect to the destination with a short timeout and check that a writer can create tables.
 
-    `config` holds `host`, `port`, `user`, `password`, `ssl_mode`, `ssl_root_cert`, `database` and
+    `config` holds `host`, `port`, `user`, `password`, `ssl_mode`, `ssl_root_cert` (a PEM, `system`, or `None` for no custom root), `database` and
     `schema`. The writer creates a schema that does not exist yet, so a missing schema needs the
     CREATE privilege on the database instead.
     """
@@ -135,10 +141,10 @@ def probe_postgres(config: Mapping[str, Any], team_id: int) -> str | None:
     return None
 
 
-def probe_motherduck(config: Mapping[str, Any]) -> str | None:
+def probe_motherduck(config: Mapping[str, Any], team_id: int) -> str | None:
     """Connect to the destination's MotherDuck database and check that a writer can create tables.
 
-    `config` holds `access_token`, `database` and `schema`.
+    `config` holds `access_token`, `database` and `schema`. The probe does not use `team_id`.
     """
     return probe_motherduck_destination(
         config["access_token"],
@@ -146,3 +152,21 @@ def probe_motherduck(config: Mapping[str, Any]) -> str | None:
         config["schema"],
         timeout_seconds=MOTHERDUCK_CONNECT_TIMEOUT_SECONDS,
     )
+
+
+class UnsupportedDestinationTypeError(ValueError):
+    pass
+
+
+# Keyed by the destination type, which is the `ExternalDataDestination.Type` value.
+DESTINATION_PROBES: dict[str, Callable[[Mapping[str, Any], int], str | None]] = {
+    "Postgres": probe_postgres,
+    "MotherDuck": probe_motherduck,
+}
+
+
+def check_connection(destination_type: str, config: Mapping[str, Any], team_id: int) -> str | None:
+    probe = DESTINATION_PROBES.get(destination_type)
+    if probe is None:
+        raise UnsupportedDestinationTypeError(f"Destination type {destination_type} has no connection check")
+    return probe(config, team_id)

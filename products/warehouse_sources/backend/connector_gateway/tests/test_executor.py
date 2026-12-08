@@ -1,10 +1,12 @@
 from typing import Any
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from products.batch_exports.backend.facade.contracts import DestinationTestStep, DestinationTestStepResult
+from products.warehouse_sources.backend.connector_gateway import destination_checks
 from products.warehouse_sources.backend.connector_gateway.executor import LocalExecutor, get_executor
 from products.warehouse_sources.backend.facade import connector_executor as connector_executor_facade
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
@@ -57,11 +59,10 @@ class _SourceWithoutOptionalCalls:
     pass
 
 
-# (case name, executor method, source method, executor args, executor kwargs, expected source args, expected source kwargs, result)
-DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
+# (case name, executor method, executor args, executor kwargs, expected source args, expected source kwargs, result)
+DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
     (
-        "validate_defaults",
-        "validate",
+        "validate_credentials_defaults",
         "validate_credentials",
         (),
         {},
@@ -70,8 +71,7 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         (True, None),
     ),
     (
-        "validate_schema_and_version",
-        "validate",
+        "validate_credentials_schema_and_version",
         "validate_credentials",
         (),
         {"schema_name": "orders", "api_version": "2024-01-01"},
@@ -80,8 +80,7 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         (False, "bad key"),
     ),
     (
-        "validate_custom_source_owner",
-        "validate",
+        "validate_credentials_custom_source_owner",
         "validate_credentials",
         (),
         {"source_id": "src-1", "owner_user_id": 42, "api_version": "v2"},
@@ -90,48 +89,25 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         (True, None),
     ),
     (
-        "validate_ignores_require_ssl_without_access_method",
-        "validate",
-        "validate_credentials",
-        (),
-        {"require_ssl": True},
-        (CONFIG, TEAM_ID),
-        {"schema_name": None, "api_version": None},
-        (True, None),
-    ),
-    (
-        "validate_access_method_defaults",
-        "validate",
+        "validate_credentials_for_access_method_defaults",
         "validate_credentials_for_access_method",
-        (),
-        {"access_method": "direct"},
+        ("direct",),
+        {},
         (CONFIG, TEAM_ID, "direct"),
         {"schema_name": None, "api_version": None, "require_ssl": False},
         (True, None),
     ),
     (
-        "validate_access_method_require_ssl",
-        "validate",
+        "validate_credentials_for_access_method_require_ssl",
         "validate_credentials_for_access_method",
-        (),
-        {"access_method": "warehouse", "require_ssl": True, "api_version": "v1", "schema_name": "orders"},
+        ("warehouse",),
+        {"require_ssl": True, "api_version": "v1", "schema_name": "orders"},
         (CONFIG, TEAM_ID, "warehouse"),
         {"schema_name": "orders", "api_version": "v1", "require_ssl": True},
         (False, "SSL required"),
     ),
     (
-        "validate_access_method_ignores_custom_source_arguments",
-        "validate",
-        "validate_credentials_for_access_method",
-        (),
-        {"access_method": "direct", "source_id": "src-1", "owner_user_id": 42},
-        (CONFIG, TEAM_ID, "direct"),
-        {"schema_name": None, "api_version": None, "require_ssl": False},
-        (True, None),
-    ),
-    (
-        "discover_schemas_defaults",
-        "discover_schemas",
+        "get_schemas_defaults",
         "get_schemas",
         (),
         {},
@@ -140,8 +116,7 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         [SCHEMA],
     ),
     (
-        "discover_schemas_names_refresh_and_version",
-        "discover_schemas",
+        "get_schemas_names_refresh_and_version",
         "get_schemas",
         (),
         {"names": ["orders"], "force_refresh": True, "api_version": "v3"},
@@ -150,8 +125,7 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         [],
     ),
     (
-        "describe_schema",
-        "describe_schema",
+        "describe_pinned_schema",
         "describe_pinned_schema",
         ("orders", {"pinned": True}),
         {},
@@ -160,8 +134,7 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         SCHEMA,
     ),
     (
-        "describe_schema_not_described",
-        "describe_schema",
+        "describe_pinned_schema_not_described",
         "describe_pinned_schema",
         ("orders", {}),
         {},
@@ -170,7 +143,6 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
         None,
     ),
     (
-        "get_endpoint_permissions",
         "get_endpoint_permissions",
         "get_endpoint_permissions",
         (["orders", "refunds"],),
@@ -182,7 +154,6 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
     (
         "get_connection_metadata_defaults",
         "get_connection_metadata",
-        "get_connection_metadata",
         (),
         {},
         (CONFIG, TEAM_ID),
@@ -191,7 +162,6 @@ DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tup
     ),
     (
         "get_connection_metadata_require_ssl",
-        "get_connection_metadata",
         "get_connection_metadata",
         (),
         {"require_ssl": True},
@@ -208,7 +178,6 @@ class TestLocalExecutor:
         self,
         _name: str,
         method: str,
-        source_method: str,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         expected_args: tuple[Any, ...],
@@ -220,9 +189,9 @@ class TestLocalExecutor:
             returned = getattr(LocalExecutor(), method)(SOURCE_TYPE, CONFIG, TEAM_ID, *args, **kwargs)
 
         assert returned is result
-        assert source.calls == [(source_method, expected_args, expected_kwargs)]
+        assert source.calls == [(method, expected_args, expected_kwargs)]
 
-    @parameterized.expand([(case[0], case[1], case[3], case[4]) for case in DELEGATION_CASES])
+    @parameterized.expand([(case[0], case[1], case[2], case[3]) for case in DELEGATION_CASES])
     def test_source_error_propagates(
         self, _name: str, method: str, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> None:
@@ -241,7 +210,97 @@ class TestLocalExecutor:
     def test_access_method_check_refuses_source_without_it(self) -> None:
         with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: _SourceWithoutOptionalCalls()}):
             with pytest.raises(TypeError):
-                LocalExecutor().validate(SOURCE_TYPE, CONFIG, TEAM_ID, access_method="direct")
+                LocalExecutor().validate_credentials_for_access_method(SOURCE_TYPE, CONFIG, TEAM_ID, "direct")
+
+
+POSTGRES_CONFIG = {
+    "host": "db.example.com",
+    "port": 5432,
+    "user": "writer",
+    "password": "hunter2",
+    "ssl_mode": "require",
+    "ssl_root_cert": "system",
+    "database": "analytics",
+    "schema": "posthog",
+}
+MOTHERDUCK_CONFIG = {"access_token": "md-token", "database": "analytics", "schema": "synced"}
+TEST_STEP = DestinationTestStep(
+    name="Check credentials",
+    description="Checks the credentials",
+    result=DestinationTestStepResult(status="Passed", message=None),
+)
+
+
+class TestLocalExecutorDestinations:
+    @parameterized.expand(
+        [
+            ("postgres_usable", "Postgres", POSTGRES_CONFIG, None),
+            ("postgres_unreachable", "Postgres", POSTGRES_CONFIG, "unreachable"),
+            ("motherduck_usable", "MotherDuck", MOTHERDUCK_CONFIG, None),
+            ("motherduck_busy", "MotherDuck", MOTHERDUCK_CONFIG, "busy"),
+        ]
+    )
+    def test_check_connection_runs_the_probe_for_the_destination_type(
+        self, _name: str, destination_type: str, config: dict[str, Any], failure: str | None
+    ) -> None:
+        probe = MagicMock(return_value=failure)
+        other_probe = MagicMock()
+        probes = {destination_type: probe, "Other": other_probe}
+        with patch.dict(destination_checks.DESTINATION_PROBES, probes, clear=True):
+            returned = LocalExecutor().destination_check_connection(destination_type, config, TEAM_ID)
+
+        assert returned == failure
+        probe.assert_called_once_with(config, TEAM_ID)
+        other_probe.assert_not_called()
+
+    def test_motherduck_probe_uses_the_timeout(self) -> None:
+        with patch.object(destination_checks, "probe_motherduck_destination", return_value="busy") as probe:
+            returned = LocalExecutor().destination_check_connection("MotherDuck", MOTHERDUCK_CONFIG, TEAM_ID)
+
+        assert returned == "busy"
+        probe.assert_called_once_with(
+            "md-token",
+            "analytics",
+            "synced",
+            timeout_seconds=destination_checks.MOTHERDUCK_CONNECT_TIMEOUT_SECONDS,
+        )
+
+    @parameterized.expand([("postgres", "Postgres"), ("motherduck", "MotherDuck")])
+    def test_check_connection_errors_propagate(self, _name: str, destination_type: str) -> None:
+        error = FakeSourceError("probe crashed")
+        with patch.dict(destination_checks.DESTINATION_PROBES, {destination_type: MagicMock(side_effect=error)}):
+            with pytest.raises(FakeSourceError) as raised:
+                LocalExecutor().destination_check_connection(destination_type, {}, TEAM_ID)
+
+        assert raised.value is error
+
+    @parameterized.expand([("redshift", "Redshift"), ("s3", "S3"), ("empty", "")])
+    def test_check_connection_rejects_a_type_without_a_probe(self, _name: str, destination_type: str) -> None:
+        with pytest.raises(destination_checks.UnsupportedDestinationTypeError):
+            LocalExecutor().destination_check_connection(destination_type, {}, TEAM_ID)
+
+    @parameterized.expand([("first_step", 0), ("later_step", 2)])
+    def test_run_test_step_executes_the_resolved_config(self, _name: str, step: int) -> None:
+        resolved = {"bucket_name": "exports", "region": None, "integration": {"config": {}}}
+        with patch(
+            "products.warehouse_sources.backend.connector_gateway.executor.batch_exports_api.execute_destination_test_step",
+            return_value=TEST_STEP,
+        ) as execute_step:
+            returned = LocalExecutor().destination_run_test_step("AwsS3", resolved, TEAM_ID, step=step)
+
+        assert returned is TEST_STEP
+        execute_step.assert_called_once_with(destination_type="AwsS3", config=resolved, step=step)
+
+    def test_run_test_step_error_propagates(self) -> None:
+        error = FakeSourceError("step crashed")
+        with patch(
+            "products.warehouse_sources.backend.connector_gateway.executor.batch_exports_api.execute_destination_test_step",
+            side_effect=error,
+        ):
+            with pytest.raises(FakeSourceError) as raised:
+                LocalExecutor().destination_run_test_step("AwsS3", {}, TEAM_ID, step=0)
+
+        assert raised.value is error
 
 
 @pytest.mark.parametrize(
