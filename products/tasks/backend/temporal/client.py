@@ -596,13 +596,17 @@ def execute_bake_dev_stack_image_workflow(
     )
 
 
-def execute_build_sandbox_image_workflow(image_id: str, team_id: int, *, refresh: bool = False) -> None:
+def execute_build_sandbox_image_workflow(
+    image_id: str, team_id: int, *, refresh: bool = False, started_by_user_id: int | None = None
+) -> None:
     """Start (or restart) the scan → build → publish workflow for a custom sandbox image."""
     client = sync_connect()
     asyncio.run(
         client.start_workflow(
             "build-sandbox-image",
-            BuildSandboxImageInput(image_id=image_id, team_id=team_id, refresh=refresh),
+            BuildSandboxImageInput(
+                image_id=image_id, team_id=team_id, refresh=refresh, started_by_user_id=started_by_user_id
+            ),
             id=f"build-sandbox-image-{image_id}",
             id_reuse_policy=WorkflowIDReusePolicy.TERMINATE_IF_RUNNING,
             task_queue=settings.TASKS_TASK_QUEUE,

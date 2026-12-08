@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.sdk import (
     OffsetPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
+    SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
     frozen,
@@ -47,6 +48,9 @@ class _CommunicationsPaginator(OffsetPaginator):
                 max_pages=COMMUNICATIONS_MAX_PAGES,
             )
             raise ValueError(COMMUNICATIONS_PAGE_LIMIT_ERROR)
+
+
+_CHILD_PAGINATORS: dict[str, type[OffsetPaginator]] = {"communications": _CommunicationsPaginator}
 
 
 @frozen
@@ -100,6 +104,13 @@ def _endpoint(
     *,
     paginator_type: type[OffsetPaginator] = OffsetPaginator,
 ) -> Endpoint:
+    if not endpoint_config.paginated:
+        return {
+            "method": endpoint_config.method,
+            "path": endpoint_config.path,
+            "data_selector": "$",
+            "paginator": SinglePagePaginator(),
+        }
     endpoint: Endpoint = {
         "method": endpoint_config.method,
         "path": endpoint_config.path,
@@ -179,7 +190,9 @@ def virtuous_source(
             db_incremental_field_last_value=None,
             page_size_param=None,
             parent_endpoint_extra=_endpoint(ENDPOINTS[fanout.parent_name]),
-            child_endpoint_extra=_endpoint(endpoint_config, paginator_type=_CommunicationsPaginator),
+            child_endpoint_extra=_endpoint(
+                endpoint_config, paginator_type=_CHILD_PAGINATORS.get(endpoint, OffsetPaginator)
+            ),
             resume_hook=save_fanout_checkpoint,
             initial_paginator_state=resume_config.fanout_state if resume_config is not None else None,
             resume_parent_pagination=True,

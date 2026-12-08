@@ -2130,9 +2130,9 @@ jobs:
             # passes, and a new finding, a stale or new ledger line or a new unknown fails the
             # job. A crossing (public-surface, model-crossings, get-model) only
             # reports. A finding on a line the pull request adds or edits becomes an annotation, and
-            # the step summary splits the rows that block from the rows that only report. The full
-            # view (`--all`) lists every row, which the default view can cut short. The script only
-            # reports; Hoglint's exit decides the step. It runs before the scaffold, which edits
+            # the step summary splits the rows that block from the rows that only report. The script
+            # reads Hoglint's JSON (`--json`, every row, none cut) and only reports; Hoglint's exit
+            # decides the step. It runs before the scaffold, which edits
             # tracked files that compare would read as part of the change. Exit 1 (violations) and 2
             # (a blocking incomplete result or a config error) come from the tree, so they are a
             # deterministic failure. Exit 2 with a line about "the base engine" is not: compare
@@ -2142,15 +2142,15 @@ jobs:
             - name: Check boundaries (hoglint)
               id: hoglint
               run: |
-                  output="$RUNNER_TEMP/hoglint.txt"
+                  output="$RUNNER_TEMP/hoglint.json"
                   errors="$RUNNER_TEMP/hoglint-stderr.txt"
                   status=0
                   if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
+                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
                   else
-                      timeout --kill-after=10s 5m hoglint check --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" || true
+                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
                   fi
                   transient=false
                   case "$status" in

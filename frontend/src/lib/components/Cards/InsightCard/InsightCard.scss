@@ -54,10 +54,6 @@
     overflow: auto;
     border-radius: 0 0 var(--radius) var(--radius);
 
-    &.DataVisualization > .bg-surface-primary {
-        border-radius: 0;
-    }
-
     .LineGraph {
         padding: 0.5rem;
     }
@@ -78,6 +74,13 @@
     // scrollbar that overlaps the chart's rightmost points and blocks hover there.
     &--Metric {
         overflow: hidden;
+    }
+}
+
+// Tailwind's rounded utility uses !important, so this override must be in the same layer.
+@layer utilities {
+    .InsightCard__viz.DataVisualization > .bg-surface-primary {
+        border-radius: 0 !important;
     }
 }
 

@@ -50,13 +50,16 @@ _HOST_UNREACHABLE_MARKERS = (
     "enetunreach",
 )
 
-# A managed provider (observed on Neon) refuses PostHog's IP address, either because it isn't on the
-# project's IP allow list or because the project blocks public access. Deterministic until the
-# customer changes that network policy. Mirrors the non-retryable treatment on the batch path
-# (PostgresSource.get_non_retryable_errors).
+# A managed provider refuses PostHog's IP address, either because it isn't on the project's IP
+# allow list or because the project blocks public access. Deterministic until the customer changes
+# that network policy. Mirrors the non-retryable treatment on the batch path
+# (PostgresSource.get_non_retryable_errors): Neon words it "is not allowed to connect to this
+# endpoint" / "access this endpoint from a blocked network", and Supabase/Supavisor's pooler words
+# the same rejection as "FATAL: (EADDRNOTALLOWED) address not in tenant allow_list: ...".
 _IP_NOT_ALLOWED_MARKERS = (
     "is not allowed to connect to this endpoint",
     "access this endpoint from a blocked network",
+    "address not in tenant allow_list",
 )
 
 # A managed provider (observed on Neon) blocks the connection once the account or project has

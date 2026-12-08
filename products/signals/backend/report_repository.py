@@ -4,7 +4,11 @@ from pydantic import ValidationError
 
 from products.signals.backend.artefact_attribution import ArtefactAttribution
 from products.signals.backend.models import SignalReport, SignalReportArtefact
-from products.signals.backend.report_generation.select_repo import RepoSelectionResult, persisted_repo_selection
+from products.signals.backend.report_generation.select_repo import (
+    RepoSelectionResult,
+    persisted_repo_selection,
+    repo_selection_set_by_person,
+)
 
 INBOX_REPOSITORY_REASON = "Repository changed in the inbox."
 
@@ -24,7 +28,11 @@ def update_report_repository(*, report: SignalReport, repository: str, attributi
         except ValidationError:
             # A malformed legacy row must not block the correction that replaces it.
             previous = None
-        if previous is not None and (previous.repository or "").lower() == repository:
+        if (
+            previous is not None
+            and (previous.repository or "").lower() == repository
+            and (attribution.user_id is None or repo_selection_set_by_person(report.team_id, str(report.id)))
+        ):
             return False
         SignalReportArtefact.append_status(
             team_id=report.team_id,

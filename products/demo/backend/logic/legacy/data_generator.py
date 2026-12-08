@@ -9,7 +9,8 @@ from posthog.models import Person, Team
 from posthog.models.utils import UUIDT
 from posthog.persons_db import persons_db_connection
 
-from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import ReplaySummarySeed
 
 
 class DataGenerator:
@@ -90,7 +91,7 @@ class DataGenerator:
     def populate_session_recording(self, person: Person, distinct_id: str, index: int):
         pass
 
-    def bulk_import_events(self):
+    def bulk_import_events(self) -> None:
         from posthog.models.event.util import create_event
 
         for event_data in self.events:
@@ -99,13 +100,14 @@ class DataGenerator:
             timestamp = data["timestamp"]
             distinct_id = data["distinct_id"]
             session_id = data["session_id"]
-            produce_replay_summary(
+            session_replay_api.seed_replay_summary(
                 team_id=self.team.pk,
-                session_id=session_id,
-                distinct_id=distinct_id,
-                first_timestamp=timestamp,
-                last_timestamp=timestamp,
-                ensure_analytics_event_in_session=False,
+                summary=ReplaySummarySeed(
+                    session_id=session_id,
+                    distinct_id=distinct_id,
+                    first_timestamp=timestamp,
+                    last_timestamp=timestamp,
+                ),
             )
 
     def add_if_not_contained(self, array, value):

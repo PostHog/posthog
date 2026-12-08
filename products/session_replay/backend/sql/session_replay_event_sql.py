@@ -274,11 +274,11 @@ def DROP_SESSION_REPLAY_EVENTS_TABLE_SQL() -> str:
 
 
 def DROP_KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL() -> str:
-    return f"DROP TABLE IF EXISTS kafka_session_replay_events"
+    return "DROP TABLE IF EXISTS kafka_session_replay_events"
 
 
 def DROP_SESSION_REPLAY_EVENTS_TABLE_MV_SQL() -> str:
-    return f"DROP TABLE IF EXISTS session_replay_events_mv"
+    return "DROP TABLE IF EXISTS session_replay_events_mv"
 
 
 def TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL() -> str:
