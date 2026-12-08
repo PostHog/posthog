@@ -10,6 +10,7 @@ from parameterized import parameterized
 
 from posthog.psycopg_helpers import (
     UserServerAsyncCursor,
+    UserServerClientCursor,
     UserServerCursor,
     prefer_routable_addresses,
     resolve_psycopg_hostaddr_with_timeout,
@@ -197,11 +198,12 @@ class _FakeUserDatabaseServer:
 
 
 class TestRefuseBinaryResults:
-    def test_user_server_cursor_refuses_a_binary_format_result(self) -> None:
+    @pytest.mark.parametrize("cursor_class", [UserServerCursor, UserServerClientCursor])
+    def test_user_server_cursor_refuses_a_binary_format_result(self, cursor_class: type[psycopg.Cursor]) -> None:
         server = _FakeUserDatabaseServer(binary_column_format=1)
         try:
             with psycopg.connect(
-                host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
+                host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=cursor_class
             ) as connection:
                 with connection.cursor() as cursor:
                     with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):

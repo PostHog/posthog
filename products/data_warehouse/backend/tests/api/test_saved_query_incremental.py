@@ -11,6 +11,7 @@ from products.data_warehouse.backend.presentation.views.saved_query.incremental_
     CheckIncrementalThrottle,
 )
 from products.data_warehouse.backend.presentation.views.saved_query.viewset import DataWarehouseSavedQueryViewSet
+from products.data_warehouse.backend.tests.api.test_saved_query import log_in_with_access_to_source
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 GROUPED = "SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events GROUP BY day"
@@ -246,7 +247,10 @@ class TestSavedQueryIncremental(APIBaseTest):
         assert "timestamp" in response.json()["key_candidates"]
         assert "*" not in response.json()["key_candidates"]
 
-    def test_check_incremental_expands_star_against_the_querys_connection(self):
+    @parameterized.expand([("member_of_the_project", None, 200), ("denied_the_source", "none", 400)])
+    def test_check_incremental_expands_star_against_the_querys_connection(
+        self, _name: str, source_access_level: str | None, expected_status: int
+    ):
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_id=str(uuid.uuid4()),
@@ -264,13 +268,15 @@ class TestSavedQueryIncremental(APIBaseTest):
             url_pattern="",
             columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
         )
+        if source_access_level is not None:
+            log_in_with_access_to_source(self, source, source_access_level)
 
         response = self.client.post(
             self._url("check_incremental/"), {"query": "SELECT * FROM orders", "connection_id": str(source.pk)}
         )
 
-        assert response.status_code == 200, response.json()
-        assert response.json()["key_candidates"] == ["id"]
+        assert response.status_code == expected_status, response.json()
+        assert response.json().get("key_candidates") == (["id"] if expected_status == 200 else None)
 
     def test_a_star_query_saves_with_a_config_naming_an_expanded_column(self):
         response = self._create(

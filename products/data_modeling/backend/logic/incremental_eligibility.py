@@ -16,6 +16,8 @@ They have to reject them because they combine partial aggregates across refreshe
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Optional
 
+from rest_framework import exceptions
+
 from posthog.schema import HogQLQueryModifiers
 
 from posthog.hogql import ast
@@ -35,12 +37,15 @@ from posthog.hogql.database.models import (
     StructDatabaseField,
     UUIDDatabaseField,
 )
+from posthog.hogql.direct_connection import get_direct_connection_source_none_or_raise
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.functions.clickhouse.datetime import DATE_GENERATOR_FUNCTIONS
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import has_aggregation
 from posthog.hogql.resolver import ResolverFactory, resolve_types
 from posthog.hogql.visitor import TraversingVisitor, clear_locations, clone_expr
+
+from posthog.models.team import Team
 
 if TYPE_CHECKING:
     from posthog.models import User
@@ -134,6 +139,10 @@ def definition_database(
     team_id: int, *, user: Optional["User"] = None, connection_id: Optional[str] = None
 ) -> Database:
     """The team's HogQL schema with every saved query read as its definition, never as its materialized table."""
+    if user is not None and connection_id is not None:
+        get_direct_connection_source_none_or_raise(
+            Team.objects.get(pk=team_id), connection_id, user=user, error_factory=exceptions.ValidationError
+        )
     return Database.create_for(
         team_id=team_id,
         user=user,

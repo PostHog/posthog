@@ -1,4 +1,5 @@
 import uuid
+import asyncio
 from collections.abc import Iterator
 from datetime import timedelta
 
@@ -12,6 +13,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from posthog.sync import database_sync_to_async
+from posthog.test.waiting import wait_until
 
 from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
@@ -356,6 +358,62 @@ async def test_a_build_that_finishes_after_materialization_is_turned_off_leaves_
         )
     )()
     assert (view.table_id, live_built_tables, _built_table_exists(node)) == (None, 0, False)
+
+
+async def test_an_incremental_run_keeps_a_row_just_above_a_high_precision_decimal_watermark(
+    activity_environment, ateam, adag, ajob, shop_schema
+):
+    orders = sql.Identifier(shop_schema, "orders")
+    _run_in_warehouse(sql.SQL("ALTER TABLE {} ALTER COLUMN position TYPE numeric(30, 20)").format(orders))
+    _run_in_warehouse(sql.SQL("UPDATE {} SET position = 1.00000000000000011 + id * 0.00000000000000001").format(orders))
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        query=ORDERS_QUERY,
+        incremental_config={**ID_INCREMENTAL_CONFIG, "incremental_key": "position"},
+    )
+
+    await _materialize(activity_environment, ateam, adag, ajob, node)
+    _run_in_warehouse(sql.SQL("INSERT INTO {} VALUES (4, 3, 7, 1.00000000000000015)").format(orders))
+    second = await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert second.incremental
+    assert _built_rows(node, "id", "amount") == [(1, 10), (2, 20), (3, 5), (4, 7)]
+
+
+def _build_waits_on_its_lock(node: Node) -> bool:
+    lock_key = _view_id(node).int >> 65
+    return bool(
+        _run_in_warehouse(
+            sql.SQL(
+                "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = {} AND objid = {}"
+            ).format(sql.Literal(lock_key >> 32), sql.Literal(lock_key & 0xFFFFFFFF))
+        )
+    )
+
+
+async def test_cancelling_a_build_on_a_server_that_ignores_the_cancel_ends_the_build(
+    activity_environment, ateam, adag, ajob, shop_schema
+):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+
+    with (
+        psycopg.connect(make_conninfo(**_warehouse_dsn()), autocommit=True) as lock_holder,
+        patch.object(psycopg.Connection, "cancel_safe"),
+        patch("products.data_modeling.backend.temporal.activities.materialize_view.CONNECTION_CANCEL_GRACE_SECONDS", 0),
+    ):
+        lock_holder.execute("SELECT pg_advisory_lock(%s)", [_view_id(node).int >> 65])
+        build = asyncio.ensure_future(_materialize(activity_environment, ateam, adag, ajob, node))
+        await asyncio.to_thread(wait_until, lambda: _build_waits_on_its_lock(node), timeout=30)
+        activity_environment.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(build, timeout=30)
 
 
 async def test_a_cancelled_build_writes_nothing(ateam, adag, ajob, shop_schema):

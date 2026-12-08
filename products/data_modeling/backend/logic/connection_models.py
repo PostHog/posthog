@@ -1,3 +1,6 @@
+import os
+import math
+import socket
 import threading
 import contextlib
 import dataclasses
@@ -20,6 +23,7 @@ from posthog.hogql.parser import parse_select
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.psycopg_helpers import UserServerClientCursor
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Subject
@@ -64,6 +68,7 @@ INCREMENT_STAGE_TABLE = "posthog_increment"
 POSTGRES_IDENTIFIER_MAX_BYTES = 63
 BUILD_STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
 DROP_STATEMENT_TIMEOUT_MS = 30 * 1000
+CANCEL_REQUEST_TIMEOUT_SECONDS = 10
 COLUMN_PROBE_STATEMENT_TIMEOUT_MS = 30 * 1000
 SWAP_LOCK_TIMEOUT = "5s"
 SWAP_ATTEMPTS = 3
@@ -120,7 +125,16 @@ class ConnectionBuildControl:
         self.cancelled.set()
         if self.connection is not None:
             with contextlib.suppress(psycopg.Error):
-                self.connection.cancel_safe()
+                self.connection.cancel_safe(timeout=CANCEL_REQUEST_TIMEOUT_SECONDS)
+
+    def shut_down(self) -> None:
+        if self.connection is None:
+            return
+        with (
+            contextlib.suppress(OSError, psycopg.Error),
+            socket.socket(fileno=os.dup(self.connection.fileno())) as duplicate,
+        ):
+            duplicate.shutdown(socket.SHUT_RDWR)
 
 
 def compile_connection_view(
@@ -329,7 +343,7 @@ def _build_table(
     connection: psycopg.Connection, compiled: DirectCompilation, build_table_name: str, config: IncrementalConfig | None
 ) -> tuple[int, Any]:
     build_table = sql.Identifier(MODELS_SCHEMA, build_table_name)
-    with connection.transaction(), psycopg.ClientCursor(connection) as cursor:
+    with connection.transaction(), UserServerClientCursor(connection) as cursor:
         cursor.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", [MODELS_SCHEMA])
         if cursor.fetchone() is None:
             cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(MODELS_SCHEMA)))
@@ -367,7 +381,7 @@ def _merge_into_table(
 ) -> tuple[int, Any]:
     target = sql.Identifier(MODELS_SCHEMA, table_name)
     stage = sql.Identifier(INCREMENT_STAGE_TABLE)
-    with connection.transaction(), psycopg.ClientCursor(connection) as cursor:
+    with connection.transaction(), UserServerClientCursor(connection) as cursor:
         cursor.execute(
             sql.SQL("CREATE TEMP TABLE {} ON COMMIT DROP AS ").format(stage) + sql.SQL(compiled.sql),
             compiled.values or None,
@@ -392,7 +406,7 @@ def _merge_into_table(
     return written, watermark
 
 
-def _check_unique_keys(cursor: psycopg.ClientCursor, relation: sql.Identifier, config: IncrementalConfig) -> None:
+def _check_unique_keys(cursor: UserServerClientCursor, relation: sql.Identifier, config: IncrementalConfig) -> None:
     keys = ", ".join(config.unique_key)
     any_null = sql.SQL(" OR ").join(sql.SQL("{} IS NULL").format(sql.Identifier(key)) for key in config.unique_key)
     cursor.execute(sql.SQL("SELECT 1 FROM {} WHERE {} LIMIT 1").format(relation, any_null))
@@ -417,11 +431,16 @@ def _max_key(connection: psycopg.Connection, relation: sql.Identifier, key: str)
 def _storable_watermark(value: Any) -> Any:
     if not isinstance(value, Decimal):
         return value
-    return int(value) if value == value.to_integral_value() else float(value)
+    if value == value.to_integral_value():
+        return int(value)
+    lower_bound = float(value)
+    while Decimal(repr(lower_bound)) > value:
+        lower_bound = math.nextafter(lower_bound, -math.inf)
+    return lower_bound
 
 
 def _query_columns(connection: psycopg.Connection, compiled: DirectCompilation) -> list[tuple[str, int]]:
-    with psycopg.ClientCursor(connection) as cursor:
+    with UserServerClientCursor(connection) as cursor:
         cursor.execute(
             sql.SQL("SELECT * FROM ({}) AS query LIMIT 0").format(sql.SQL(compiled.sql)), compiled.values or None
         )

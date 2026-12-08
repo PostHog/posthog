@@ -8,8 +8,9 @@ from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccess
 from posthog.models import User
 from posthog.rbac.query_access import assert_user_can_read_sql
 
+from ..facade.contracts import MaterializationForbiddenError, MaterializationRefusedError
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
-from .connection_models import compile_connection_view
+from .connection_models import assert_user_can_build_on_connection, compile_connection_view
 
 
 def assert_user_can_read_saved_query(
@@ -26,6 +27,7 @@ def assert_user_can_read_saved_query(
     engine = saved_query.engine
     if engine.is_connection_model and engine.connection_id is not None:
         _assert_user_can_read_on_connection(saved_query, engine.connection_id, user, database)
+        _assert_user_can_build_on_connection(saved_query, user)
         return
     assert_user_can_read_sql(saved_query.sql, saved_query.team_id, user, database=database)
 
@@ -38,4 +40,13 @@ def _assert_user_can_read_on_connection(
     except TableAccessDeniedError as err:
         raise exceptions.PermissionDenied(str(err))
     except (ExposedHogQLError, ResolutionError) as err:
+        raise exceptions.ValidationError(str(err))
+
+
+def _assert_user_can_build_on_connection(saved_query: DataWarehouseSavedQuery, user: User) -> None:
+    try:
+        assert_user_can_build_on_connection(saved_query, user)
+    except MaterializationForbiddenError as err:
+        raise exceptions.PermissionDenied(str(err))
+    except MaterializationRefusedError as err:
         raise exceptions.ValidationError(str(err))

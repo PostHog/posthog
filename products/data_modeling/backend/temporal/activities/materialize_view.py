@@ -156,9 +156,14 @@ from . import (
 LOGGER = get_logger(__name__)
 
 CONNECTION_BUILD_THREADS = 8
+CONNECTION_BUILDS_PER_TEAM = 2
 CONNECTION_CANCEL_RETRY_SECONDS = 1
+CONNECTION_CANCEL_GRACE_SECONDS = 20
 _connection_build_executor = ThreadPoolExecutor(
     max_workers=CONNECTION_BUILD_THREADS, thread_name_prefix="connection-model-build"
+)
+_connection_build_slots: collections.defaultdict[int, asyncio.Semaphore] = collections.defaultdict(
+    lambda: asyncio.Semaphore(CONNECTION_BUILDS_PER_TEAM)
 )
 tracer = trace.get_tracer(__name__)
 
@@ -2217,12 +2222,12 @@ async def _materialize_on_connection(
     objects: MatviewInputObjects, logger: FilteringBoundLogger
 ) -> MaterializeViewResult:
     control = ConnectionBuildControl()
-    build = asyncio.create_task(
-        database_sync_to_async_pool(materialize_on_connection, executor=_connection_build_executor)(
-            objects.saved_query, objects.job, control
+    async with Heartbeater(), _connection_build_slots[objects.team.pk]:
+        build = asyncio.create_task(
+            database_sync_to_async_pool(materialize_on_connection, executor=_connection_build_executor)(
+                objects.saved_query, objects.job, control
+            )
         )
-    )
-    async with Heartbeater():
         try:
             built = await asyncio.shield(build)
         except asyncio.CancelledError:
@@ -2241,9 +2246,11 @@ async def _materialize_on_connection(
 
 
 async def _stop_connection_build(build: asyncio.Task, control: ConnectionBuildControl) -> None:
+    deadline = time.monotonic() + CONNECTION_CANCEL_GRACE_SECONDS
     while not build.done():
+        stop = control.cancel if time.monotonic() < deadline else control.shut_down
         with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.to_thread(control.cancel)
+            await asyncio.to_thread(stop)
             await asyncio.wait({build}, timeout=CONNECTION_CANCEL_RETRY_SECONDS)
     build.exception()
 

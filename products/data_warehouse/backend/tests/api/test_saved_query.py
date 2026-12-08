@@ -105,6 +105,22 @@ def _hogql_database_builds(trigger: str) -> float:
     return REGISTRY.get_sample_value("hogql_database_build_total", {"trigger": trigger}) or 0.0
 
 
+def log_in_with_access_to_source(test: APIBaseTest, source: ExternalDataSource, access_level: str) -> None:
+    test.organization.available_product_features = [
+        {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+    ]
+    test.organization.save()
+    member = test._create_user("member@example.com")
+    AccessControl.objects.create(
+        team=test.team,
+        resource="external_data_source",
+        resource_id=str(source.pk),
+        organization_member=OrganizationMembership.objects.get(user=member, organization=test.organization),
+        access_level=access_level,
+    )
+    test.client.force_login(member)
+
+
 class TestSavedQuery(APIBaseTest):
     def test_query_rejects_excessive_view_expansion_before_execution(self) -> None:
         previous = ""
@@ -396,21 +412,6 @@ class TestSavedQuery(APIBaseTest):
             format="json",
         )
 
-    def _log_in_with_access_to_source(self, source: ExternalDataSource, access_level: str) -> None:
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
-        ]
-        self.organization.save()
-        member = self._create_user("member@example.com")
-        AccessControl.objects.create(
-            team=self.team,
-            resource="external_data_source",
-            resource_id=str(source.pk),
-            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
-            access_level=access_level,
-        )
-        self.client.force_login(member)
-
     @parameterized.expand(
         [
             ("allowed", True, None, 200, str),
@@ -432,7 +433,7 @@ class TestSavedQuery(APIBaseTest):
     ) -> None:
         source = self._direct_postgres_source_with_orders(view_materialization_enabled=view_materialization_enabled)
         if source_access_level is not None:
-            self._log_in_with_access_to_source(source, source_access_level)
+            log_in_with_access_to_source(self, source, source_access_level)
 
         with (
             patch(
@@ -440,7 +441,9 @@ class TestSavedQuery(APIBaseTest):
                 side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
             ),
             patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
+            patch("products.data_modeling.backend.logic.node_materialization.sync_connect") as sync_connect,
         ):
+            sync_connect.return_value = AsyncMock()
             saved = self._save_view_on_connection(
                 source,
                 "SELECT id FROM orders WHERE id > 1",
@@ -450,6 +453,9 @@ class TestSavedQuery(APIBaseTest):
             materialized = self.client.post(
                 f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/materialize"
             )
+            ran = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/run/"
+            )
 
         self.assertEqual(saved.status_code, 201, saved.content)
         self.assertEqual(saved.json()["query"]["connectionId"], str(source.pk))
@@ -457,7 +463,9 @@ class TestSavedQuery(APIBaseTest):
         self.assertTrue(saved.json()["engine"]["capabilities"]["materialize"]["available"])
         self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
         self.assertEqual(materialized.status_code, expected_status, materialized.content)
+        self.assertEqual(ran.status_code, expected_status, ran.content)
         self.assertEqual(schedule_materialization.called, expected_status == 200)
+        self.assertEqual(sync_connect.return_value.start_workflow.called, expected_status == 200)
 
     def test_a_catalog_build_checks_the_connection_models_flag_at_most_once(self) -> None:
         source = self._direct_postgres_source_with_orders()

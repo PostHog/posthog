@@ -221,3 +221,7 @@ class UserServerAsyncCursor(_RefuseBinaryResultsMixin, psycopg.AsyncCursor):
 
 class UserServerServerCursor(_RefuseBinaryResultsMixin, psycopg.ServerCursor):
     """Server cursor for a connection to a database server that a user controls."""
+
+
+class UserServerClientCursor(_RefuseBinaryResultsMixin, psycopg.ClientCursor):
+    """Client-side binding cursor for a connection to a database server that a user controls."""
