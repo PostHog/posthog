@@ -1384,6 +1384,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         except Person.DoesNotExist:
             return False
         except StaticCohortRemovalBusy:
+            # The Postgres delete has committed, so the stored count must follow it.
+            self._refresh_count(team_id=team_id)
+            self.save(update_fields=["count"])
             raise
         except Exception as err:
             logger.exception(

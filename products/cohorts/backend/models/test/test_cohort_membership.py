@@ -41,6 +41,11 @@ class TestReAddDuringPendingStaticCohortDelete(ClickhouseTestMixin, BaseTest):
         person = create_person(team=self.team, distinct_ids=["d1"])
         cohort = Cohort.objects.create(team=self.team, groups=[], is_static=True, name="test cohort")
         cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.id)
+        member_rows_query = (
+            "SELECT id, person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s"
+        )
+        query_params = {"team_id": self.team.id, "cohort_id": cohort.id}
+        [(old_row_id, _)] = sync_execute(member_rows_query, query_params)
 
         with (
             patch(
@@ -53,14 +58,14 @@ class TestReAddDuringPendingStaticCohortDelete(ClickhouseTestMixin, BaseTest):
 
         with patch(failing_redis_call, side_effect=RedisConnectionError("redis down")):
             cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.id)
+        re_added_row_ids = {row_id for row_id, _ in sync_execute(member_rows_query, query_params)} - {old_row_id}
 
         remove_person_from_static_cohort_in_clickhouse(**queued.call_args.kwargs)
 
-        rows = sync_execute(
-            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
-            {"team_id": self.team.id, "cohort_id": cohort.id},
-        )
-        assert [str(row[0]) for row in rows] == [str(person.uuid)]
+        rows = sync_execute(member_rows_query, query_params)
+        assert [(row_id, str(person_id)) for row_id, person_id in rows] == [
+            (row_id, str(person.uuid)) for row_id in re_added_row_ids
+        ]
 
     def test_background_delete_removes_the_rows_when_the_row_id_read_misses_them(self):
         person = create_person(team=self.team, distinct_ids=["d1"])
@@ -295,11 +300,16 @@ class TestRemoveUserByUuid(BaseTest):
         person = create_person(team=self.team, distinct_ids=["d1"])
         cohort = self._create_static_cohort()
         add_cohort_members(cohort, [person])
+        cohort.count = 1
+        cohort.save(update_fields=["count"])
 
         with self.assertRaises(StaticCohortRemovalBusy):
             cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
 
         assert mock_remove_ch.call_count == 1
+        # The Postgres delete committed before the 503, so the stored count follows it.
+        cohort.refresh_from_db()
+        assert cohort.count == 0
 
     @parameterized.expand(
         [
