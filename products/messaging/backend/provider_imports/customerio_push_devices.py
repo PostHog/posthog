@@ -156,12 +156,20 @@ def _device(
     return ImportedPushDevice(
         distinct_id=distinct_id,
         token=device["id"].strip(),
-        kind=PushTokenKind.FID if str(attributes.get("token_type", "")).lower() == "fid" else PushTokenKind.TOKEN,
+        kind=_kind(device, attributes),
         app_identifier=str(attributes.get("app_identifier") or "").strip(),
         enabled=not _is_off(attributes.get("push_enabled")),
         opted_out=opted_out,
         left_categories=left_categories,
     )
+
+
+def _kind(device: dict[str, Any], attributes: dict[str, Any]) -> PushTokenKind:
+    if str(device.get("platform") or "").strip().lower() == "web":
+        return PushTokenKind.WEB
+    if str(attributes.get("token_type", "")).lower() == "fid":
+        return PushTokenKind.FID
+    return PushTokenKind.TOKEN
 
 
 def _is_off(value: Any, off: tuple[str, ...] = ("false", "0")) -> bool:

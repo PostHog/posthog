@@ -6,6 +6,7 @@ from typing import Any
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
 from unittest.mock import MagicMock, patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 import requests
@@ -510,6 +511,10 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         )
         devices = "products.messaging.backend.provider_imports.customerio_push_devices"
         self.enterContext(patch(f"{devices}.customerio_pace_seconds", return_value=0))
+        # Without pacing, the fake key's real budget would shed the requests these tests make.
+        self.enterContext(
+            override_settings(CUSTOMERIO_EGRESS_PER_SECOND_BUDGET=10_000, CUSTOMERIO_EGRESS_PER_MINUTE_BUDGET=10_000)
+        )
         self.enterContext(patch(f"{devices}.RATE_LIMIT_BACKOFF_SECONDS", 0))
 
     def _capture(self, *, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
@@ -572,6 +577,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
                     device(APNS_TOKEN, app_identifier="com.example.app"),
                     device("fid-1", "android", token_type="fid"),
                     device(OTHER_APP_TOKEN, app_identifier="com.other.app"),
+                    device("https://fcm.googleapis.com/fcm/send/browser-1:APA91b", "web"),
                 ],
             ),
             person(2, "new@example.com", devices=[device(FCM_TOKEN, "android", token_type="token")]),
@@ -615,6 +621,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             "other_app": 1,
             "no_person": 1,
             "disabled": 1,
+            "web": 1,
             "marketing_opt_outs": 2,
             "topic_opt_outs": 1,
             "push_off_email_id": 2,

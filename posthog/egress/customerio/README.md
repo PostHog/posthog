@@ -13,13 +13,14 @@ The same fingerprint is the `scope` label on `egress_api_requests_total`. Import
 
 ## Budget
 
-`customerio:api_key:<fingerprint>` allows 300 requests a minute, set by `CUSTOMERIO_EGRESS_PER_MINUTE_BUDGET` (`limiter.py`).
+`customerio:api_key:<fingerprint>` allows 5 requests a second and 300 a minute, set by `CUSTOMERIO_EGRESS_PER_SECOND_BUDGET` and `CUSTOMERIO_EGRESS_PER_MINUTE_BUDGET` (`limiter.py`).
 That is half of the documented 10 requests a second, because the customer's own App API traffic shares the limit and the gate can't see it.
 So the caller also backs off on a 429.
+The per-second window stops imports that run at the same time from bursting past Customer.io's limit together.
 
 ## Lanes and callers
 
-The default reserve applies, so `BATCH` calls are shed at 210 a minute.
+The default reserve applies, so `BATCH` calls are shed at 3 a second and 210 a minute.
 
 `CustomerIOClient.get_customers_with_devices` in `products/messaging/backend/services/customerio_client.py` is the caller, with the source `messaging_provider_import`.
 It reads the devices of imported people in the push devices step of the Workflows import from Customer.io (`products/messaging/backend/provider_imports/customerio_push_devices.py`). It only reads.
