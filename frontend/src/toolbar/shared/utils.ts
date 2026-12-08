@@ -166,6 +166,8 @@ export async function requestOAuthTokens({
 }): Promise<{ status: number; accessToken: string | null; refreshToken: string | null; error: string | null }> {
     const response = await safeFetch(`${uiHost}/oauth/token/`, {
         method: 'POST',
+        // A redirect would resend the code and verifier to an origin the caller never checked.
+        redirect: 'error',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
             grant_type: 'authorization_code',

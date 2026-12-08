@@ -1294,6 +1294,7 @@ describe('toolbar toolbarConfigLogic', () => {
             // fetch is the token exchange.
             const tokenExchangeCall = (global.fetch as jest.Mock).mock.calls[0]
             expect(tokenExchangeCall[0]).toBe('https://us.posthog.com/oauth/token/')
+            expect(tokenExchangeCall[1].redirect).toBe('error')
             const body = new URLSearchParams(tokenExchangeCall[1].body)
             expect(body.get('redirect_uri')).toBe('https://us.posthog.com/toolbar_oauth/callback')
         })
@@ -1367,19 +1368,21 @@ describe('toolbar toolbarConfigLogic', () => {
             expect(localStorage.getItem(PKCE_STORAGE_KEY)).toBeNull()
         })
 
+        const otherHostPkce = JSON.stringify({ verifier: 'v', ts: Date.now(), uiHost: 'https://us.posthog.com' })
+        const noHostPkce = JSON.stringify({ verifier: 'v', ts: Date.now() })
+
+        // The last column is what storage holds afterwards: a verifier for another host stays for its own callback.
         it.each([
             [
                 'the verifier has expired',
                 JSON.stringify({ verifier: 'v', ts: Date.now() - 11 * 60 * 1000, uiHost: 'http://localhost' }),
+                null,
             ],
-            ['the PKCE data is corrupted', 'not-valid-json{{{'],
-            ['no PKCE data exists', null],
-            [
-                'the verifier was created for another uiHost',
-                JSON.stringify({ verifier: 'v', ts: Date.now(), uiHost: 'https://us.posthog.com' }),
-            ],
-            ['the verifier names no uiHost', JSON.stringify({ verifier: 'v', ts: Date.now() })],
-        ])('aborts token exchange when %s', async (_label, pkce) => {
+            ['the PKCE data is corrupted', 'not-valid-json{{{', null],
+            ['no PKCE data exists', null, null],
+            ['the verifier was created for another uiHost', otherHostPkce, otherHostPkce],
+            ['the verifier names no uiHost', noHostPkce, noHostPkce],
+        ])('aborts token exchange when %s', async (_label, pkce, storedAfter) => {
             const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
             if (pkce === null) {
                 localStorage.removeItem(PKCE_STORAGE_KEY)
@@ -1398,6 +1401,7 @@ describe('toolbar toolbarConfigLogic', () => {
             // HEAD check fires but token exchange does not
             expect((global.fetch as jest.Mock).mock.calls).toHaveLength(1)
             expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('/toolbar_oauth/check')
+            expect(localStorage.getItem(PKCE_STORAGE_KEY)).toBe(storedAfter)
             warnSpy.mockRestore()
         })
     })

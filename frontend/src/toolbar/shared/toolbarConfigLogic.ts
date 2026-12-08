@@ -961,6 +961,35 @@ function startCodeExchange(
 
 const PKCE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
+/** Consumes the stored PKCE verifier when it is usable for `uiHost`, else returns null. */
+function takePkceVerifier(uiHost: string): string | null {
+    let pkceData: { verifier?: string; ts?: number; uiHost?: string } = {}
+    try {
+        pkceData = JSON.parse(localStorage.getItem(PKCE_STORAGE_KEY) || '{}')
+    } catch {
+        toolbarLogger.warn('auth', 'Failed to parse PKCE data from localStorage')
+    }
+
+    // A hash-supplied uiHost can change between sign-in and callback, so the verifier only goes
+    // to the host it was created for. It stays stored, so a stray callback for another host
+    // cannot break a sign-in still pending on its own host.
+    if (pkceData.verifier && pkceData.uiHost !== uiHost) {
+        toolbarLogger.warn('auth', 'PKCE verifier was created for a different uiHost')
+        return null
+    }
+    localStorage.removeItem(PKCE_STORAGE_KEY)
+
+    if (!pkceData.verifier) {
+        toolbarLogger.warn('auth', 'No PKCE verifier found, cannot exchange code')
+        return null
+    }
+    if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
+        toolbarLogger.warn('auth', 'PKCE verifier expired')
+        return null
+    }
+    return pkceData.verifier
+}
+
 async function exchangeCodeForTokens(
     uiHost: string,
     { code, clientId, project }: ToolbarAuthParams,
@@ -974,32 +1003,8 @@ async function exchangeCodeForTokens(
     }
     actions.setAuthStatus('authenticating')
 
-    let pkceData: { verifier?: string; ts?: number; uiHost?: string } = {}
-    try {
-        const raw = localStorage.getItem(PKCE_STORAGE_KEY)
-        pkceData = JSON.parse(raw || '{}')
-    } catch {
-        toolbarLogger.warn('auth', 'Failed to parse PKCE data from localStorage')
-    }
-    localStorage.removeItem(PKCE_STORAGE_KEY)
-
-    if (!pkceData.verifier) {
-        toolbarLogger.warn('auth', 'No PKCE verifier found, cannot exchange code')
-        actions.setAuthStatus('idle')
-        return false
-    }
-    if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
-        toolbarLogger.warn('auth', 'PKCE verifier expired')
-        actions.setAuthStatus('idle')
-        return false
-    }
-    // A hash-supplied uiHost can change between sign-in and callback, so only send the
-    // verifier to the host it was created for, or another host could redeem the code.
-    if (pkceData.uiHost !== uiHost) {
-        toolbarLogger.warn('auth', 'PKCE verifier was created for a different uiHost, discarding', {
-            stored: pkceData.uiHost,
-            current: uiHost,
-        })
+    const verifier = takePkceVerifier(uiHost)
+    if (!verifier) {
         actions.setAuthStatus('idle')
         return false
     }
@@ -1009,7 +1014,7 @@ async function exchangeCodeForTokens(
     // and logs, never reported to error tracking.
     const startTime = performance.now()
     try {
-        const res = await requestOAuthTokens({ uiHost, code, clientId, verifier: pkceData.verifier })
+        const res = await requestOAuthTokens({ uiHost, code, clientId, verifier })
         const access = res.accessToken
         const refresh = res.refreshToken
         // A refresh token is optional: impersonation-minted tokens are refresh-less by design
