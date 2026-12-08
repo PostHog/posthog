@@ -487,3 +487,93 @@ class TestBroadcastShapeAPI(APIBaseTest):
         self._assert_refused(self.client.post(self._url(flow.id, "/revisions/1/restore"), {}, format="json"))
         flow.refresh_from_db()
         assert flow.draft is None
+
+
+JUDGE = "products.workflows.backend.services.broadcast_ab_test_judge"
+BATCH_DISPATCH = (
+    "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+)
+
+
+@patch(BATCH_DISPATCH)
+class TestBroadcastABTestReadsAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.broadcast = HogFlow.objects.create(
+            team=self.team,
+            name="Launch",
+            origin_product="broadcasts",
+            trigger=TRIGGER["config"],
+            actions=[TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT],
+            edges=AB_TEST_EDGES,
+        )
+
+    def _results(self, ab_test: dict | None, decision: dict | None = None) -> Any:
+        job = HogFlowBatchJob.objects.create(
+            team=self.team, hog_flow=self.broadcast, filters={}, ab_test=ab_test, ab_test_decision=decision
+        )
+        return self.client.get(
+            f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/batch_jobs/{job.id}/ab_test/"
+        )
+
+    @parameterized.expand(
+        [
+            ("split_read_now", "split", None, 0.95, "Variant B is ahead, with a 95% chance to beat variant A.", None),
+            (
+                "split_too_close",
+                "split",
+                None,
+                0.6,
+                "No clear winner yet: variant B has a 60% chance to beat variant A.",
+                None,
+            ),
+            (
+                "pilot_judged",
+                "pilot",
+                {
+                    "arm": "control",
+                    "reason": "judged",
+                    "test_chance_to_win": 0.7,
+                    "samples": {"control": 2000, "test": 2000},
+                    "rates": {"control": 0.04, "test": 0.05},
+                    "decided_at": "2026-12-07T12:00:00+00:00",
+                },
+                None,
+                "Variant B didn't clearly win, so the rest of the audience gets variant A.",
+                "control",
+            ),
+        ]
+    )
+    def test_reads_each_variant_and_a_plain_verdict(self, _dispatch, _name, mode, decision, chance, verdict, decided):
+        live = MagicMock(
+            control_samples=2000, control_rate=0.04, test_samples=2000, test_rate=0.05, test_chance_to_win=chance
+        )
+        with patch(f"{JUDGE}.read_ab_test", return_value=live) as read:
+            response = self._results(
+                {"mode": mode, "metric": "clicks", "deadline_hours": 4, "experiment_id": 7, "flag_key": "f"}, decision
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        body = response.json()
+        assert body["control"] == {"samples": 2000, "rate": 0.04}
+        assert body["test"] == {"samples": 2000, "rate": 0.05}
+        assert round(body["lift"], 2) == 0.25
+        assert body["verdict"] == verdict
+        assert body["decided_arm"] == decided
+        # A judged pilot's counts are frozen, so the report never reads the experiment again.
+        assert read.called == (decision is None)
+
+    def test_a_send_without_a_test_has_no_results(self, _dispatch):
+        assert self._results(None).status_code == status.HTTP_404_NOT_FOUND
+
+    def test_estimates_a_pilot_of_the_saved_test(self, _dispatch):
+        with patch("products.workflows.backend.services.ab_tests.pilot_expected_outcomes", return_value=80) as expected:
+            response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/ab_test_estimate/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {
+            "expected_outcomes_per_arm": 80,
+            "required_outcomes_per_arm": 100,
+            "deadline_hours": 4,
+        }
+        assert expected.call_args.kwargs["deadline_hours"] == 4

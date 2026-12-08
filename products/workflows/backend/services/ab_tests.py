@@ -15,7 +15,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
 
-from products.workflows.backend.facade.contracts import WorkflowStale
+from products.workflows.backend.facade.contracts import BroadcastPilotEstimate, WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric, HogFlowABTestMode
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
@@ -481,6 +481,46 @@ def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], 
         _refuse_untracked_clicks(actions, edges, step)
 
 
+def broadcast_deadline_hours(config: dict[str, Any]) -> int:
+    return config.get("deadline_hours") or (4 if config.get("metric") == HogFlowABTestMetric.CLICKS else 24)
+
+
+def broadcast_pilot_estimate(team: Team, user: User, config: dict[str, Any], audience_filters: dict) -> int:
+    """The outcomes one 10% pilot arm can expect by its deadline, from the project's recent broadcasts."""
+    from products.workflows.backend.services.ab_test_pilot_gate import pilot_expected_outcomes  # noqa: PLC0415
+
+    clicks = config.get("metric") == HogFlowABTestMetric.CLICKS
+    return pilot_expected_outcomes(
+        team,
+        audience_filters=audience_filters,
+        # Any broadcast's clicks count, since a new broadcast has no click history of its own.
+        series={"kind": "EventsNode", "event": _CLICK_EVENT} if clicks else _goal_series(config.get("goal") or {}),
+        per_send=clicks,
+        deadline_hours=broadcast_deadline_hours(config),
+        user=user,
+    )
+
+
+def estimate_broadcast_pilot(
+    *, team_id: int, user_id: int, actions: list[dict[str, Any]], audience_filters: dict[str, Any]
+) -> BroadcastPilotEstimate | None:
+    """The pilot gate's estimate for a broadcast's saved test, or None for a broadcast without one."""
+    step = next((action for action in actions or [] if action.get("type") == AB_TEST_ACTION_TYPE), None)
+    if step is None:
+        return None
+    from products.workflows.backend.services.ab_test_pilot_gate import PILOT_MIN_OUTCOMES_PER_ARM  # noqa: PLC0415
+
+    config = step.get("config") or {}
+    team = Team.objects.get(id=team_id)
+    return BroadcastPilotEstimate(
+        expected_outcomes_per_arm=broadcast_pilot_estimate(
+            team, User.objects.get(id=user_id), config, audience_filters
+        ),
+        required_outcomes_per_arm=PILOT_MIN_OUTCOMES_PER_ARM,
+        deadline_hours=broadcast_deadline_hours(config),
+    )
+
+
 def start_broadcast_ab_test(
     *,
     team_id: int,
@@ -517,27 +557,16 @@ def start_broadcast_ab_test(
             }
         )
     clicks = config.get("metric") == HogFlowABTestMetric.CLICKS
-    deadline_hours = config.get("deadline_hours") or (4 if clicks else 24)
+    deadline_hours = broadcast_deadline_hours(config)
     # The goal window counts conversions, and stays whole even when the deadline judges the test sooner.
     days = ab_test_judging_days(actions, edges, step)
     user = User.objects.get(id=user_id)
     series = _workflow_events(_CLICK_EVENT, workflow_id) if clicks else _goal_series(config.get("goal") or {})
     if config.get("mode") == "pilot":
         # The gate queries HogQL, which Django startup must not import.
-        from products.workflows.backend.services.ab_test_pilot_gate import (  # noqa: PLC0415
-            PILOT_MIN_OUTCOMES_PER_ARM,
-            pilot_expected_outcomes,
-        )
+        from products.workflows.backend.services.ab_test_pilot_gate import PILOT_MIN_OUTCOMES_PER_ARM  # noqa: PLC0415
 
-        expected = pilot_expected_outcomes(
-            team,
-            audience_filters=audience_filters,
-            # The send's own click series names this new broadcast, which has no history yet.
-            series={"kind": "EventsNode", "event": _CLICK_EVENT} if clicks else series,
-            per_send=clicks,
-            deadline_hours=deadline_hours,
-            user=user,
-        )
+        expected = broadcast_pilot_estimate(team, user, config, audience_filters)
         if expected < PILOT_MIN_OUTCOMES_PER_ARM:
             outcomes = "link clicks" if clicks else "conversions"
             raise serializers.ValidationError(

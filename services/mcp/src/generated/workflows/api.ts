@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 33 enabled ops
+ * PostHog API - MCP 35 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -725,6 +725,18 @@ export const HogFlowsPartialUpdateBody = () => zod
     })
     .describe('Mixin for serializers to add user access control fields')
 
+/**
+ * How many outcomes a pilot send of this broadcast's saved A/B test can expect per variant.
+ */
+export const HogFlowsAbTestEstimateRetrieveParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this hog flow.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
 export const HogFlowsActionsEmailPartialUpdateParams = () => zod.object({
     action_id: zod.string().describe('Id of the function_email or email_sandbox step to edit.'),
     id: zod.string().describe('A UUID string identifying this hog flow.'),
@@ -823,6 +835,19 @@ export const HogFlowsActionsEmailPartialUpdateBody = () => zod.object({
 })
 
 export const HogFlowsBatchJobsListParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this hog flow.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * The A/B test results of one broadcast send: each variant's rate, the verdict, and any decision.
+ */
+export const HogFlowsBatchJobsAbTestRetrieveParams = () => zod.object({
+    batch_job_id: zod.string().describe('ID of the send.'),
     id: zod.string().describe('A UUID string identifying this hog flow.'),
     project_id: zod
         .string()

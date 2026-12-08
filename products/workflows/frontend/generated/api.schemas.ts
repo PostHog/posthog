@@ -1167,6 +1167,15 @@ export interface PatchedHogFlowUpdateApi {
     readonly warnings?: readonly HogFlowWarningApi[]
 }
 
+export interface BroadcastPilotEstimateApi {
+    /** Link clicks or goal conversions one 10% pilot variant can expect by the deadline, from the project's broadcasts of the last 30 days. */
+    expected_outcomes_per_arm: number
+    /** The fewest expected outcomes per variant that a pilot send accepts. */
+    required_outcomes_per_arm: number
+    /** The deadline the estimate assumes, in hours. */
+    deadline_hours: number
+}
+
 /**
  * * `update_content` - update_content
  * * `update_column` - update_column
@@ -1320,6 +1329,125 @@ export interface HogFlowBatchJobApi {
     readonly created_by: UserBasicApi
     /** When the batch run was last updated. */
     readonly updated_at: string
+}
+
+/**
+ * * `split` - Split
+ * * `pilot` - Pilot
+ */
+export type HogFlowABTestModeEnumApi = (typeof HogFlowABTestModeEnumApi)[keyof typeof HogFlowABTestModeEnumApi]
+
+export const HogFlowABTestModeEnumApi = {
+    Split: 'split',
+    Pilot: 'pilot',
+} as const
+
+/**
+ * * `conversion` - Conversion
+ * * `clicks` - Clicks
+ */
+export type HogFlowABTestMetricEnumApi = (typeof HogFlowABTestMetricEnumApi)[keyof typeof HogFlowABTestMetricEnumApi]
+
+export const HogFlowABTestMetricEnumApi = {
+    Conversion: 'conversion',
+    Clicks: 'clicks',
+} as const
+
+/**
+ * * `control` - Control
+ * * `test` - Test
+ */
+export type HogFlowABTestDecidedArmEnumApi =
+    (typeof HogFlowABTestDecidedArmEnumApi)[keyof typeof HogFlowABTestDecidedArmEnumApi]
+
+export const HogFlowABTestDecidedArmEnumApi = {
+    Control: 'control',
+    Test: 'test',
+} as const
+
+/**
+ * * `judged` - Judged
+ * * `judge_failed` - Judge Failed
+ * * `tests_off` - Tests Off
+ */
+export type HogFlowABTestDecisionReasonEnumApi =
+    (typeof HogFlowABTestDecisionReasonEnumApi)[keyof typeof HogFlowABTestDecisionReasonEnumApi]
+
+export const HogFlowABTestDecisionReasonEnumApi = {
+    Judged: 'judged',
+    JudgeFailed: 'judge_failed',
+    TestsOff: 'tests_off',
+} as const
+
+export interface BroadcastABTestArmApi {
+    /** People in this arm the test counted. */
+    samples: number
+    /** Share of those people who reached the metric, from 0 to 1. */
+    rate: number
+}
+
+export interface BroadcastABTestResultsApi {
+    /** split: each variant went to half the audience. pilot: each went to 10%, and the rest of the audience gets the decided variant at the deadline.
+     *
+     * * `split` - Split
+     * * `pilot` - Pilot */
+    mode: HogFlowABTestModeEnumApi
+    /** clicks: link clicks. conversion: the broadcast's goal.
+     *
+     * * `conversion` - Conversion
+     * * `clicks` - Clicks */
+    metric: HogFlowABTestMetricEnumApi
+    /** Hours from the pilot's end to judging it. */
+    deadline_hours: number
+    /** The experiment that counts this send's results. */
+    experiment_id: number
+    /**
+     * Pilot only. When every pilot email had been sent, skipped or failed.
+     * @nullable
+     */
+    pilot_ended_at: string | null
+    /**
+     * Pilot only. When the pilot is judged.
+     * @nullable
+     */
+    deadline: string | null
+    /** Pilot only. The variant the rest of the audience gets: control is variant A, test is variant B.
+     *
+     * * `control` - Control
+     * * `test` - Test */
+    decided_arm: HogFlowABTestDecidedArmEnumApi | null
+    /** judged: read at the deadline. judge_failed: the results couldn't be read within an hour of the deadline, so control was sent. tests_off: A/B tests were turned off for the project.
+     *
+     * * `judged` - Judged
+     * * `judge_failed` - Judge Failed
+     * * `tests_off` - Tests Off */
+    decision_reason: HogFlowABTestDecisionReasonEnumApi | null
+    /**
+     * When the pilot was decided.
+     * @nullable
+     */
+    decided_at: string | null
+    /**
+     * When the rest of the audience started getting the decided variant.
+     * @nullable
+     */
+    released_at: string | null
+    /** Variant A. */
+    control: BroadcastABTestArmApi
+    /** Variant B. */
+    test: BroadcastABTestArmApi
+    /**
+     * Variant B's rate relative to variant A's, as a fraction: 0.2 is 20% higher.
+     * @nullable
+     */
+    lift: number | null
+    /**
+     * The chance variant B beats variant A, from 0 to 1, or null before there's enough data.
+     * @nullable
+     */
+    test_chance_to_win: number | null
+    /** The result in one plain sentence, as the broadcast report shows it. */
+    verdict: string
 }
 
 /**

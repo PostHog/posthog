@@ -89,6 +89,48 @@ const broadcastsCreate = (): ToolBase<ReturnType<typeof BroadcastsCreateSchema>,
     },
 })
 
+const BroadcastsAbTestEstimateSchema = () => {
+    const HogFlowsAbTestEstimateRetrieveParams = orvalSchemas.HogFlowsAbTestEstimateRetrieveParams()
+    return HogFlowsAbTestEstimateRetrieveParams.omit({ project_id: true })
+}
+
+const broadcastsAbTestEstimate = (): ToolBase<
+    ReturnType<typeof BroadcastsAbTestEstimateSchema>,
+    Schemas.BroadcastPilotEstimate
+> => ({
+    name: 'broadcasts-ab-test-estimate',
+    schema: BroadcastsAbTestEstimateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof BroadcastsAbTestEstimateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.BroadcastPilotEstimate>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/ab_test_estimate/`,
+        })
+        return result
+    },
+})
+
+const BroadcastsAbTestResultsSchema = () => {
+    const HogFlowsBatchJobsAbTestRetrieveParams = orvalSchemas.HogFlowsBatchJobsAbTestRetrieveParams()
+    return HogFlowsBatchJobsAbTestRetrieveParams.omit({ project_id: true })
+}
+
+const broadcastsAbTestResults = (): ToolBase<
+    ReturnType<typeof BroadcastsAbTestResultsSchema>,
+    Schemas.BroadcastABTestResults
+> => ({
+    name: 'broadcasts-ab-test-results',
+    schema: BroadcastsAbTestResultsSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof BroadcastsAbTestResultsSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.BroadcastABTestResults>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/batch_jobs/${encodeURIComponent(String(params.batch_job_id))}/ab_test/`,
+        })
+        return result
+    },
+})
+
 const WorkflowsConvertToBroadcastSchema = () => {
     const HogFlowsConvertToBroadcastParams = orvalSchemas.HogFlowsConvertToBroadcastParams()
     return HogFlowsConvertToBroadcastParams.omit({ project_id: true })
@@ -1263,6 +1305,8 @@ const workflowsVersionStats = (): ToolBase<
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'broadcasts-create': broadcastsCreate,
+    'broadcasts-ab-test-estimate': broadcastsAbTestEstimate,
+    'broadcasts-ab-test-results': broadcastsAbTestResults,
     'workflows-convert-to-broadcast': workflowsConvertToBroadcast,
     'workflows-create': workflowsCreate,
     'workflows-data-suggestions-create': workflowsDataSuggestionsCreate,
