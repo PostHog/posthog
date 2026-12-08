@@ -196,21 +196,22 @@ class TestUser(BaseTest):
 
     @parameterized.expand(
         [
-            ("posthog_email_on_cloud", "staff@posthog.com", "US", True),
-            ("mixed_case_posthog_email_on_cloud", "Staff@PostHog.com", "EU", True),
-            ("other_domain_on_cloud", "staff@example.com", "US", False),
-            ("lookalike_domain_on_cloud", "staff@notposthog.com", "US", False),
-            ("other_domain_in_local_dev", "staff@example.com", "LOCAL", False),
-            ("other_domain_on_self_hosted", "staff@example.com", None, True),
+            ("posthog_email_on_cloud", "staff@posthog.com", "US", False, True),
+            ("mixed_case_posthog_email_on_cloud", "Staff@PostHog.com", "EU", False, True),
+            ("other_domain_on_cloud", "staff@example.com", "US", False, False),
+            ("lookalike_domain_on_cloud", "staff@notposthog.com", "US", False, False),
+            ("other_domain_in_local_dev", "staff@example.com", "LOCAL", True, False),
+            ("other_domain_in_default_local_dev", "staff@example.com", None, True, False),
+            ("other_domain_on_self_hosted", "staff@example.com", None, False, True),
         ]
     )
     def test_saving_a_staff_user_requires_a_posthog_email(
-        self, _name: str, email: str, cloud_deployment: str | None, allowed: bool
+        self, _name: str, email: str, cloud_deployment: str | None, debug: bool, allowed: bool
     ) -> None:
         user = User.objects.create(email=email)
         user.is_staff = True
 
-        with self.settings(CLOUD_DEPLOYMENT=cloud_deployment):
+        with self.settings(CLOUD_DEPLOYMENT=cloud_deployment, DEBUG=debug):
             if allowed:
                 user.save()
             else:

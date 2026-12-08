@@ -493,9 +493,9 @@ To connect to ClickHouse using a tool like DataGrip or PyCharm, use these connec
 
 ## Extra: Accessing the Django Admin
 
-If you cannot access the Django admin <http://localhost:8000/admin/>, it could be that your local user is not set up as a staff user. You can connect to the database, find your `posthog_user` and set `is_staff` to `true`. This should make the admin page accessible.
-
-Only a user with an `@posthog.com` email address can be staff. On a local instance, saving a staff user with another email address fails, and so does logging in as that user.
+To access the Django admin <http://localhost:8000/admin/>, you need a staff account. Local development requires staff accounts to have an `@posthog.com` email address.
+If your local account is not a staff account, sign in with your demo account instead.
+If you don't have one, run `hogli dev:demo-data` and use the login link printed by the command.
 
 ## Extra: Sending emails
 

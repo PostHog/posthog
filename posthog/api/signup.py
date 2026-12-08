@@ -339,7 +339,7 @@ class SignupSerializer(serializers.Serializer):
         domain = self.validated_data.get("email", "").split("@")[-1].lower()
         return domain in settings.EMAIL_VERIFICATION_SKIP_FOR_DOMAINS
 
-    def create(self, validated_data, **kwargs):
+    def create(self, validated_data: dict[str, Any], **kwargs: Any) -> User:
         if settings.DEMO:
             return self.enter_demo(validated_data)
 
