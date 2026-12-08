@@ -38,8 +38,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.facade.testing import create_playlist_row, create_recording_row
 from products.warehouse_sources.backend.models import DataWarehouseTable, ExternalDataSource
 
 from ee.api.test.base import APILicensedTest
@@ -414,7 +413,7 @@ class TestAccessControlResourceLevelAPI(BaseAccessControlTest):
         self._org_membership(OrganizationMembership.Level.ADMIN)
         res = self._put_global_access_control({"resource": "session_recording", "access_level": "viewer"})
         assert res.status_code == status.HTTP_200_OK, res.json()
-        playlist = SessionRecordingPlaylist.objects.create(team=self.team, created_by=self.user, short_id="abc123")
+        playlist = create_playlist_row(team_id=self.team.id, created_by_id=self.user.id, short_id="abc123")
 
         res = self.client.get(f"/api/projects/@current/session_recording_playlists/{playlist.short_id}/access_controls")
         assert res.status_code == status.HTTP_200_OK, res.json()
@@ -2559,14 +2558,13 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
     def test_object_search_finds_objects_whose_deleted_flag_is_null(self):
         # SessionRecording.deleted has no default, so rows carry NULL, which filter(deleted=False)
         # drops: the picker returned nothing at all for the resource
-        recording = SessionRecording.objects.create(team=self.team, session_id="abc-123")
-        assert recording.deleted is None
+        recording_id = create_recording_row(team_id=self.team.id, session_id="abc-123")
 
         res = self.client.get(
             "/api/projects/@current/access_control_object_search?resource=session_recording&search=abc-123"
         )
         assert res.status_code == status.HTTP_200_OK, res.json()
-        assert [(r["id"], r["name"]) for r in res.json()["results"]] == [(str(recording.id), "abc-123")]
+        assert [(r["id"], r["name"]) for r in res.json()["results"]] == [(recording_id, "abc-123")]
 
     def test_object_rules_write_addresses_objects_by_pk(self):
         notebook = Notebook.objects.create(team=self.team, title="Q3 planning", created_by=self.user)

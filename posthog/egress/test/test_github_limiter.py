@@ -20,6 +20,7 @@ from posthog.egress.github.limiter import (
     classify_github_resource,
     consume_github_installation_sync,
     get_observed_core_limit,
+    github_agent_read_key,
     github_installation_key,
     has_interactive_demand,
     installation_id_from_key,
@@ -28,6 +29,7 @@ from posthog.egress.github.limiter import (
     observed_core_limit_cache_key,
     remember_observed_core_limit,
 )
+from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import DEFAULT_RESERVE, Priority, resolve_policy
 
 
@@ -59,6 +61,31 @@ class GitHubLimiterTestCase(SimpleTestCase):
 
 
 class TestGitHubTierBudgets(GitHubLimiterTestCase):
+    @parameterized.expand(
+        [
+            (GitHubRateResource.CORE, ((25, 60.0), (450, 3600.0)), 18),
+            (GitHubRateResource.SEARCH, ((2, 60.0),), 2),
+        ]
+    )
+    def test_agent_allowance_is_shared_but_keeps_other_callers_capacity(self, resource, limits, allowed):
+        key = github_agent_read_key(self.installation_id, resource=resource)
+        self.assertEqual(resolve_policy(key).limits, limits)
+        for _ in range(allowed):
+            self.assertTrue(OutboundRateLimiter().consume_sync(key, priority=Priority.BATCH, source="test"))
+        self.assertFalse(OutboundRateLimiter().consume_sync(key, priority=Priority.BATCH, source="another_run"))
+        self.assertTrue(
+            consume_github_installation_sync(
+                self.installation_id, priority=Priority.BATCH, source="other", resource=resource
+            )
+        )
+        self.assertTrue(
+            OutboundRateLimiter().consume_sync(
+                github_agent_read_key(f"other-{self.installation_id}", resource=resource),
+                priority=Priority.BATCH,
+                source="test",
+            )
+        )
+
     # Guards the tier math: if the 90% derivation, the /18 minute scaling, the clamps, or the
     # settings-as-ceiling contract regress, 5k-tier installations get budgeted above their real
     # GitHub limit (the limiter never fires) or the operator's emergency knob stops reaching traffic.
@@ -197,6 +224,11 @@ class TestClassifyGithubResource(SimpleTestCase):
             ("core_repo_call", "/repos/o/r/pulls/1", GitHubRateResource.CORE),
             ("graphql_routes_to_core", "/graphql", GitHubRateResource.CORE),
             ("access_tokens_is_core", "/app/installations/1/access_tokens", GitHubRateResource.CORE),
+            (
+                "raw_file_under_search_is_core",
+                "https://raw.githubusercontent.com/search/code/main/README.md",
+                GitHubRateResource.CORE,
+            ),
         ]
     )
     def test_classify(self, _name: str, url: str, expected: GitHubRateResource) -> None:
