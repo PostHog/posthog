@@ -36,6 +36,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql_queries.access_controlled_resources import (
     _TRANSITIVE_SYSTEM_TABLE_SCOPES,
     _references_data_warehouse,
+    definitions_scan,
     queried_access_controlled_resources,
     shared_warehouse_lookups,
 )
@@ -436,6 +437,31 @@ class TestQueriedAccessControlledResources(BaseTest):
             team=self.team, table_name="events", field_name="in_selection", expression="matchesInsight('{}')"
         )
         assert queried_access_controlled_resources(HogQLQuery(query=query), self.team) is None
+
+    @parameterized.expand(
+        [
+            ("expression", "<EventsQuery select={['count()']} />"),
+            ("nested_in_call", "length(toString(<EventsQuery select={['count()']} />))"),
+        ]
+    )
+    def test_definition_with_query_tag_partitions_on_every_scope(self, _name: str, expression: str) -> None:
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="tagged", expression=expression
+        )
+        assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) is None
+
+    def test_editing_a_cohort_reading_definition_changes_the_definitions_digest(self) -> None:
+        expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="in_group", expression="person_id IN COHORT 1"
+        )
+        before = definitions_scan(self.team).digest
+        expression.expression = "person_id IN COHORT 2"
+        expression.save()
+        edited = definitions_scan(self.team).digest
+        expression.expression = "1"
+        expression.save()
+        assert before and edited and before != edited
+        assert definitions_scan(self.team).digest is None
 
     def test_deeply_nested_definition_metadata_does_not_break_the_scan(self):
         nested: dict = {}

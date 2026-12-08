@@ -1215,6 +1215,19 @@ class TestQueryRunner(BaseTest):
 
         assert "restricted_objects" not in runner.get_cache_payload()
 
+    def test_cache_key_changes_when_a_cohort_reading_definition_is_edited(self):
+        from products.data_tools.backend.facade.models import DataWarehouseExpression  # noqa: PLC0415
+
+        TestQueryRunner = self.setup_test_query_runner_class(AnalyticsQueryRunner)
+        expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="in_group", expression="person_id IN COHORT 1"
+        )
+        keys = [TestQueryRunner(query={"some_attr": "bla"}, team=self.team, user=self.user).get_cache_key()]
+        expression.expression = "1"
+        expression.save()
+        keys.append(TestQueryRunner(query={"some_attr": "bla"}, team=self.team, user=self.user).get_cache_key())
+        assert keys[0] != keys[1]
+
     @time_machine.travel("2023-02-04T13:37:42Z", tick=False)
     def test_restricted_user_does_not_receive_pre_enforcement_cached_results(self) -> None:
         self.organization.available_product_features = [

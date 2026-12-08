@@ -201,7 +201,7 @@ from posthog.event_usage import AnalyticsProps, EventSource, groups, report_team
 from posthog.exceptions import APIQueriesBudgetExceeded, QueryRanConcurrently
 from posthog.exceptions_capture import capture_exception
 from posthog.git import get_git_commit_short
-from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.access_controlled_resources import definitions_scan, queried_access_controlled_resources
 from posthog.hogql_queries.dashboard_v2_batch_scope import DASHBOARD_V2_BATCH_ONLY_KINDS, in_dashboard_v2_batch
 from posthog.hogql_queries.phase_times import compute_phase_times
 from posthog.hogql_queries.query_failure_handling import (
@@ -4017,9 +4017,17 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
         # Partition only by the access-controlled tables this query reads that the user is restricted
         # from - so queries on events, persons and other non-access-controlled tables share one cache
         # entry (incl. userless cache warming).
+        definitions = definitions_scan(self.team)
         queried_resources = queried_access_controlled_resources(
-            self.query, self.team, bypassed_scopes=self._bypassed_access_scopes, modifiers=self.modifiers
+            self.query,
+            self.team,
+            bypassed_scopes=self._bypassed_access_scopes,
+            modifiers=self.modifiers,
+            definitions=definitions,
         )
+
+        if definitions.digest:
+            payload["definitions_digest"] = definitions.digest
 
         if isinstance(self.user, User) and not self.team.organization.is_feature_available(
             AvailableFeature.ACCESS_CONTROL

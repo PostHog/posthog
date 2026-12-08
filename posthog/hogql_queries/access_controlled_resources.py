@@ -1,3 +1,5 @@
+import json
+import hashlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -104,6 +106,12 @@ class _SavedViewRow:
     managed_viewset_id: object | None
 
 
+@frozen
+class _DefinitionScan:
+    scopes: Optional[frozenset[str]]
+    digest: Optional[str]
+
+
 @frozen(frozen=False)
 class _WarehouseCatalog:
     """Warehouse reads shared by one fingerprint and every view definition it walks.
@@ -119,7 +127,7 @@ class _WarehouseCatalog:
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
     # One entry once looked up. The list is shared with every catalog that `for_next_fingerprint` returns.
-    definition_scopes: list[Optional[frozenset[str]]] = field(default_factory=list)
+    definition_scans: list["_DefinitionScan"] = field(default_factory=list)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -131,23 +139,23 @@ class _WarehouseCatalog:
             looked_up_table_names=self.looked_up_table_names,
             view_queries=self.view_queries,
             looked_up_names=self.looked_up_names,
-            definition_scopes=self.definition_scopes,
+            definition_scans=self.definition_scans,
         )
 
-    def definitions_scopes(self, *, expression_team_id: int) -> Optional[frozenset[str]]:
-        """The scopes that the definitions a query reaches without naming them add to its cache key.
+    def definitions_scan(self, *, expression_team_id: int) -> "_DefinitionScan":
+        """What the definitions a query reaches without naming them add to its cache key.
 
         A saved expression is a field on a table, and a view link is a field that joins a table or a saved view. Neither
         shows in the query text. Either can read a saved view by name, so a team with any of them has every saved view
-        read. A definition that may read cohort membership adds `cohort`. One that holds an insight selection gives None,
-        meaning every scope, as the selection does in a query. `expression_team_id` is the team whose expressions the
-        HogQL database loads, which is the parent of a child team.
+        read. A definition that may read cohort membership adds `cohort`. One that holds an insight selection or a query
+        tag gives None, meaning every scope, as the selection does in a query. `expression_team_id` is the team whose
+        expressions the HogQL database loads, which is the parent of a child team.
         """
-        if not self.definition_scopes:
-            self.definition_scopes.append(self._look_up_definition_scopes(expression_team_id))
-        return self.definition_scopes[0]
+        if not self.definition_scans:
+            self.definition_scans.append(self._scan_definitions(expression_team_id))
+        return self.definition_scans[0]
 
-    def _look_up_definition_scopes(self, expression_team_id: int) -> Optional[frozenset[str]]:
+    def _scan_definitions(self, expression_team_id: int) -> "_DefinitionScan":
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.data_tools.backend.facade.models import (  # noqa: PLC0415
             DataWarehouseExpression,
@@ -167,7 +175,7 @@ class _WarehouseCatalog:
             )
         )
         if not expression_texts and not joins:
-            return frozenset()
+            return _DefinitionScan(scopes=frozenset(), digest=None)
         view_queries = list(
             DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list("query", flat=True)
         )
@@ -184,9 +192,15 @@ class _WarehouseCatalog:
         ]
         view_texts = [query.get("query") for query in view_queries if isinstance(query, dict)]
         definitions = [text for text in (*expression_texts, *join_texts, *view_texts) if isinstance(text, str)]
-        if _mentions_insight_selection(definitions):
-            return None
-        return frozenset({"cohort"}) if _may_read_cohort_membership(definitions) else frozenset()
+        scopes: Optional[frozenset[str]]
+        if _mentions_insight_selection(definitions) or _hogql_contains_insight_selection(definitions):
+            scopes = None
+        else:
+            scopes = frozenset({"cohort"}) if _may_read_cohort_membership(definitions) else frozenset()
+        # A definition that adds scopes also joins the cache key by content. Without it, an edit that drops the cohort
+        # read gives the same key as before the edit, and a user denied the cohort is served the earlier result.
+        digest = hashlib.sha256(json.dumps(sorted(definitions)).encode()).hexdigest() if scopes != frozenset() else None
+        return _DefinitionScan(scopes=scopes, digest=digest)
 
     def has_table(self, names: set[str]) -> bool:
         # Deferred to break the query_runner -> this module -> hogql import cycle.
@@ -333,6 +347,10 @@ def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:
     return shared[team_id].for_next_fingerprint()
 
 
+def definitions_scan(team: "Team") -> _DefinitionScan:
+    return _catalog_for_fingerprint(team.pk).definitions_scan(expression_team_id=team.parent_team_id or team.pk)
+
+
 def queried_access_controlled_resources(
     query: BaseModel,
     team: "Team",
@@ -340,6 +358,7 @@ def queried_access_controlled_resources(
     bypassed_scopes: frozenset[str] = frozenset(),
     modifiers: HogQLQueryModifiers | None = None,
     _catalog: Optional[_WarehouseCatalog] = None,
+    definitions: Optional[_DefinitionScan] = None,
 ) -> Optional[set[str]]:
     """The set of access-control scope names a query reads, e.g. "notebook", "warehouse_table".
     Empty when the query reads no access-controlled table.
@@ -353,6 +372,8 @@ def queried_access_controlled_resources(
     A bypassed scope is left out, and so is the parent it falls back to through `RESOURCE_FALLBACK_MAP`,
     because the principal never reaches those rules. A system table that carries a bypassed scope keeps
     it: system tables gate such a principal on its readable scopes, not on warehouse access control.
+
+    `definitions` is a scan the caller already made with `definitions_scan`, so the lookup does not run twice.
 
     `_catalog` carries the warehouse reads and the saved views already walked into nested calls. Each
     view is walked once per fingerprint: its scopes join the top-level result the first time, so a
@@ -368,9 +389,7 @@ def queried_access_controlled_resources(
         query, team, bypassed_scopes=bypassed_scopes, modifiers=effective_modifiers, _catalog=_catalog
     )
     if scopes is not None and _catalog is None:
-        definition_scopes = _catalog_for_fingerprint(team.pk).definitions_scopes(
-            expression_team_id=team.parent_team_id or team.pk
-        )
+        definition_scopes = (definitions or definitions_scan(team)).scopes
         scopes = None if definition_scopes is None else {*scopes, *definition_scopes}
     if scopes is not None and _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters):
         scopes = {*scopes, "cohort"}
