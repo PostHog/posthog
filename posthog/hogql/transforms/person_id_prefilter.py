@@ -37,6 +37,8 @@ is. A second resolution of the whole query would bind the fields inside the expa
 scope of the expression field, where a SELECT alias such as `... AS event_person_id` can capture them.
 """
 
+from typing import TypeGuard
+
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.lazy_join_tags import PERSON_DISTINCT_ID_OVERRIDES
@@ -80,11 +82,12 @@ class _PersonIdPrefilter(TraversingVisitor):
 
 def _resolved_prefilter(node: ast.SelectQuery, context: HogQLContext) -> ast.Expr | None:
     select_from = node.select_from
+    events_type = select_from.type if select_from is not None else None
     if (
         node.where is None
         or not isinstance(node.type, ast.SelectQueryType)
         or select_from is None
-        or not _is_events(select_from.type)
+        or not _is_events(events_type)
         # A PREWHERE runs before a join, before FINAL merges the rows of a key, and before ARRAY JOIN gives an array
         # column's name to its elements. Each of these can keep a row that the PREWHERE drops.
         or select_from.next_join is not None
@@ -92,7 +95,6 @@ def _resolved_prefilter(node: ast.SelectQuery, context: HogQLContext) -> ast.Exp
         or node.array_join_op is not None
     ):
         return None
-    events_type = select_from.type
 
     for conjunct in top_level_conjuncts(node.where):
         match conjunct:
@@ -136,10 +138,9 @@ def _person_events(table: str, person_ids: list[str]) -> ast.Expr:
     )
 
 
-def _is_events(table_type: ast.Type | None) -> bool:
-    if isinstance(table_type, ast.TableAliasType):
-        table_type = table_type.table_type
-    return isinstance(table_type, ast.TableType) and isinstance(table_type.table, EventsTable)
+def _is_events(table_type: ast.Type | None) -> TypeGuard[ast.TableType | ast.TableAliasType]:
+    inner = table_type.table_type if isinstance(table_type, ast.TableAliasType) else table_type
+    return isinstance(inner, ast.TableType) and isinstance(inner.table, EventsTable)
 
 
 def _unwrap_hidden_alias(expr: ast.Expr) -> ast.Expr:
