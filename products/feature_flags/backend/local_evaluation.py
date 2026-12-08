@@ -60,7 +60,9 @@ from products.feature_flags.backend.cache_keys import EU_CROSS_REGION_MIRROR_CAC
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.facade.references import flag_dependency_properties, referenced_cohort_ids
 from products.feature_flags.backend.flags_cache import (
+    _blank_inactive_filters,
     _compare_flag_fields,
+    _is_unevaluable,
     defer_flags_cache_rebuild,
     get_team_ids_with_recently_updated_flags,
     get_teams_with_flags_queryset,
@@ -766,11 +768,14 @@ def _get_flags_response_for_local_evaluation_batch(teams: list[Team]) -> dict[in
                 cohorts={
                     str(cohort_id): cohort_definitions[cohort_id].properties
                     for flag in flags_data
+                    if not _is_unevaluable(flag)
                     for cohort_id in flag_cohort_ids[flag["key"]]
                 },
                 **team_config_by_team_id.get(tid, CACHED_SETTING_DEFAULTS),
             )
             results[tid] = _apply_flag_dependency_transformation(response_data, flag_id_to_key)
+            # The dependency transform must read inactive flags' filters, so active flags' chains stay the same.
+            _blank_inactive_filters(results[tid]["flags"])
         except SoftTimeLimitExceeded:
             raise
         except Exception:

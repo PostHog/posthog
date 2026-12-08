@@ -468,8 +468,9 @@ def _blank_inactive_filters(flags_data: list[dict[str, Any]]) -> None:
     flag entry itself stays, so a dependency condition on it still resolves to
     false rather than raising DependencyNotFound.
 
-    Order-independent: dependency and cohort extraction guard on ``_is_unevaluable``
-    themselves.
+    In this module the order does not matter, because dependency and cohort extraction
+    guard on ``_is_unevaluable`` themselves. The local evaluation builder must call it
+    after its dependency-chain transform, which reads every flag's filters.
     """
     for flag in flags_data:
         if _is_unevaluable(flag):
@@ -935,13 +936,13 @@ def _compare_flag_fields(db_flag: dict, cached_flag: dict, *, tolerate_blanked_f
     tolerate. See plans/verify-flags-cache-loose-comparison.md.
 
     ``tolerate_blanked_filters`` exempts ``filters`` when both sides agree the flag
-    is unevaluable. Only the ``flags.json`` writers blank those filters, and entries
-    predating that still hold the full blob while the two writers deploy
-    independently, so the blob and ``{"groups": []}`` both occur and the matcher
+    is unevaluable. The ``flags.json`` entry has two writers that deploy
+    independently, so the full blob and ``{"groups": []}`` both occur and the matcher
     ignores either one. It is opt-in because ``local_evaluation`` shares this
-    function for ``flags_with_cohorts.json``, which has a single writer and no
-    blanking: there any ``filters`` difference is real drift worth repairing. A
-    disagreement about ``active`` itself is reported in both modes.
+    function for ``flags_with_cohorts.json``, which has a single writer: there any
+    ``filters`` difference, including an entry written before that writer blanked
+    inactive flags, is drift worth repairing. A disagreement about ``active`` itself
+    is reported in both modes.
     """
     field_diffs = []
 

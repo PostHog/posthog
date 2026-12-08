@@ -1114,6 +1114,66 @@ class TestLocalEvaluationBatch(BaseTest):
         assert str(referenced_cohort.pk) in results[team.id]["cohorts"]
         assert str(unreferenced_cohort.pk) not in results[team.id]["cohorts"]
 
+    def test_batch_blanks_inactive_flag_filters_and_keeps_their_entries(self) -> None:
+        team = self._create_team_with_project("Inactive Flags Team")
+
+        shared_cohort = self._create_cohort(team, "shared")
+        inactive_only_cohort = self._create_cohort(team, "inactive-only")
+
+        def cohort_prop(cohort: Cohort) -> dict[str, Any]:
+            return {"key": "id", "type": "cohort", "value": cohort.pk}
+
+        def depends_on(flag: FeatureFlag) -> dict[str, Any]:
+            return {"key": str(flag.id), "type": "flag", "value": True, "operator": "flag_evaluates_to"}
+
+        disabled = FeatureFlag.objects.create(
+            team=team,
+            key="disabled",
+            active=False,
+            filters={
+                "groups": [{"properties": [cohort_prop(shared_cohort), cohort_prop(inactive_only_cohort)]}],
+                "multivariate": {"variants": [{"key": "a", "rollout_percentage": 100}]},
+                "payloads": {"a": '{"x": 1}'},
+            },
+        )
+        FeatureFlag.objects.create(
+            team=team,
+            key="archived",
+            active=False,
+            archived=True,
+            filters={
+                "groups": [{"properties": [cohort_prop(inactive_only_cohort)]}],
+                "aggregation_group_type_index": 0,
+            },
+        )
+        enabled_filters = {
+            "groups": [{"properties": [cohort_prop(shared_cohort), depends_on(disabled)], "rollout_percentage": 100}]
+        }
+        FeatureFlag.objects.create(team=team, key="enabled", filters=enabled_filters)
+        in_cycle = FeatureFlag.objects.create(team=team, key="in-cycle", filters={"groups": []})
+        disabled_in_cycle = FeatureFlag.objects.create(
+            team=team,
+            key="disabled-in-cycle",
+            active=False,
+            filters={"groups": [{"properties": [depends_on(in_cycle)]}]},
+        )
+        in_cycle.filters = {"groups": [{"properties": [depends_on(disabled_in_cycle)], "rollout_percentage": 100}]}
+        in_cycle.save()
+
+        response = _get_flags_response_for_local_evaluation_batch([team])[team.id]
+        flags = {flag["key"]: flag for flag in response["flags"]}
+
+        assert {key: flag["filters"] for key, flag in flags.items() if not flag["active"]} == {
+            "disabled": {"groups": []},
+            "archived": {"groups": []},
+            "disabled-in-cycle": {"groups": []},
+        }
+        enabled_props = flags["enabled"]["filters"]["groups"][0]["properties"]
+        assert enabled_props[0] == cohort_prop(shared_cohort)
+        assert enabled_props[1]["dependency_chain"] == ["disabled"]
+        assert flags["in-cycle"]["filters"]["groups"][0]["properties"][0]["dependency_chain"] == []
+        assert set(response["cohorts"]) == {str(shared_cohort.pk)}
+
     def test_batch_static_cohort_excluded(self):
         """Static cohorts cannot be locally evaluated and should not appear in the response."""
         team = self._create_team_with_project("Static Cohort Team")
