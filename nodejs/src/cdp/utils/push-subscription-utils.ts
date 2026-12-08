@@ -183,14 +183,18 @@ export type DeviceBindingStatus = 'verified' | 'unbound' | 'mismatched'
 export function deviceBindingStatus(
     personProperties: Record<string, any>,
     recipient: { teamId: number; appIdentifier: string; distinctId: string },
-    token: string,
+    { token, propertyKeys }: DeviceSubscription,
+    encryptedFields: EncryptedFields,
     bindingKeys: string
 ): DeviceBindingStatus {
     const binding = personProperties[deviceBindingKey(recipient.appIdentifier, token)]
     if (binding === undefined) {
         return 'unbound'
     }
-    return bindingMatches(binding, { ...recipient, token }, bindingKeys) ? 'verified' : 'mismatched'
+    const canonicalKey = deviceSubscriptionKey(recipient.appIdentifier, token)
+    const subscribed =
+        propertyKeys.includes(canonicalKey) || decryptedToken(personProperties[canonicalKey], encryptedFields) === token
+    return subscribed && bindingMatches(binding, { ...recipient, token }, bindingKeys) ? 'verified' : 'mismatched'
 }
 
 /**

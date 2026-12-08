@@ -2611,39 +2611,54 @@ describe('PushNotificationService', () => {
             }
         )
 
-        it('in enforce mode, retries before any channel sends when the requirement cannot be read', async () => {
-            const channels = [await seedChannel('firebase', { mode: 'required' }), await seedChannel('apns')]
+        it.each([
+            ['reschedules the send', 0, false],
+            ['fails the step once retries run out', 3, true],
+        ])(
+            'in enforce mode, when the requirement cannot be read, sends to no channel and %s',
+            async (_case, tries, finished) => {
+                const channels = [await seedChannel('firebase', { mode: 'required' }), await seedChannel('apns')]
+                const invocation = sendTo(channels, everyKindOfDevice())
+                invocation.queueMetadata = { tries }
 
-            const result = await serviceIn('enforce', failingLookup()).executeSendPushNotification(
-                sendTo(channels, everyKindOfDevice())
-            )
+                const result = await serviceIn('enforce', failingLookup()).executeSendPushNotification(invocation)
 
-            expect(sentTokens()).toEqual([])
-            expect(result.finished).toBe(false)
-            expect(result.logs).toContainEqual(
-                expect.objectContaining({
-                    message: expect.stringContaining('Could not check whether this app requires verified devices'),
-                })
-            )
-            expect(JSON.stringify(result.logs)).not.toContain('ECONNREFUSED')
-        })
-
-        it('in enforce mode, retries when the requirement read does not finish in time', async () => {
-            const channel = await seedChannel('firebase', { mode: 'optional' })
-            const service = serviceIn('enforce', new PushDeviceBindingRequirementsService(hub.postgres, 200))
-
-            const result = await hub.postgres.transaction(PostgresUse.COMMON_WRITE, 'holdPushChannels', async (tx) => {
-                await hub.postgres.query(
-                    tx,
-                    'LOCK TABLE posthog_integration IN ACCESS EXCLUSIVE MODE',
-                    undefined,
-                    'lockPushChannels'
+                expect(sentTokens()).toEqual([])
+                expect(result.finished).toBe(finished)
+                expect(result.metrics.filter((metric) => metric.metric_name === 'push_failed')).toEqual(
+                    finished ? [expect.objectContaining({ count: 1 })] : []
                 )
-                return await service.executeSendPushNotification(sendTo(channel, everyKindOfDevice()))
-            })
+                expect(result.logs).toContainEqual(
+                    expect.objectContaining({
+                        message: expect.stringContaining('Could not check whether this app requires verified devices'),
+                    })
+                )
+                expect(JSON.stringify(result.logs)).not.toContain('ECONNREFUSED')
+            }
+        )
 
-            expect(sentTokens()).toEqual([])
-            expect(result.finished).toBe(false)
+        it.each([
+            [
+                'the person has devices only for another app',
+                failingLookup,
+                { [deviceSubscriptionKey('other-app', 'other')]: encryptedFields.encrypt('other') },
+            ],
+            [
+                'the only subscription cannot be read',
+                undefined,
+                { [deviceSubscriptionKey('test-project', 'corrupt')]: 'not-an-encrypted-token' },
+            ],
+        ] as const)('in enforce mode, skips as having no device when %s', async (_case, requirements, properties) => {
+            const channel = await seedChannel('firebase', { mode: 'required' })
+            const skipsBefore = await metricValues('push_notification_skipped_total', ['platform', 'reason'])
+
+            const result = await serviceIn('enforce', requirements?.()).executeSendPushNotification(
+                sendTo(channel, properties)
+            )
+
+            expect(result.execResult).toEqual({ delivered: 0, skipped: 1, failed: 0 })
+            const skipsAfter = await metricValues('push_notification_skipped_total', ['platform', 'reason'])
+            expect(countsAdded(skipsBefore, skipsAfter)).toEqual({ 'fcm:no_token': 1 })
         })
 
         it.each([
@@ -2661,13 +2676,16 @@ describe('PushNotificationService', () => {
                     sendTo(channel, {
                         ...everyKindOfDevice(),
                         '$device_push_subscription_test-project': encryptedFields.encrypt('legacy-only'),
+                        [deviceBindingKey('test-project', 'legacy-only')]: verifiedDevice('legacy-only', { teamId })[
+                            deviceBindingKey('test-project', 'legacy-only')
+                        ],
                     })
                 )
 
                 expect(sentTokens()).toEqual([...everyToken, 'legacy-only'].sort())
                 const platform = kind === 'firebase' ? 'fcm' : 'apns'
                 expect(countsAdded(before, await unverifiedDeviceCounts())).toEqual(
-                    mode === 'shadow' ? { [`${platform}:mismatched`]: 3, [`${platform}:unbound`]: 2 } : {}
+                    mode === 'shadow' ? { [`${platform}:mismatched`]: 4, [`${platform}:unbound`]: 1 } : {}
                 )
             }
         )

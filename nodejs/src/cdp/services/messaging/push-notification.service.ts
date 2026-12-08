@@ -459,15 +459,22 @@ export class PushNotificationService {
                 `Could not look up the person for distinct_id: ${params.distinctId.trim()}`
             )
         }
-        let appsRequiringBinding: ReadonlySet<string>
+        let appsRequiringBinding: ReadonlySet<string> = new Set()
+        let channelIds = integrationIds
         try {
-            appsRequiringBinding = await this.appsRequiringDeviceBinding(invocation, recipient)
-        } catch {
-            return rescheduleBeforeSending(new Error(`${DEVICE_BINDING_LOOKUP_FAILED}.`), DEVICE_BINDING_LOOKUP_FAILED)
+            appsRequiringBinding = await this.appsRequiringDeviceBinding(invocation, recipient, integrationIds)
+        } catch (error) {
+            if (tries < this.fetchUtils.maxRetries) {
+                return rescheduleBeforeSending(error, DEVICE_BINDING_LOOKUP_FAILED)
+            }
+            channelIds = []
+            otherErrorCount++
+            firstError = `${DEVICE_BINDING_LOOKUP_FAILED}.`
+            addLog('error', firstError)
         }
         const deviceSkips: { platform: PushPlatform; reason: DeviceSkip }[] = []
         let unregisteredCount = 0
-        for (const integrationId of integrationIds) {
+        for (const integrationId of channelIds) {
             // Nobody to read tokens from, so every channel is skipped the way a person with no device is. A
             // transactional push checks the channel first, so its outcome doesn't tell whether the person exists.
             const checksChannelFirst = invocation.state.transactionalPush === true
@@ -771,19 +778,17 @@ export class PushNotificationService {
             if (!enforced) {
                 return 'no_token'
             }
-            const legacyKey = `${DEVICE_SUBSCRIPTION_PREFIX}${appIdentifier}`
-            const registered = Object.keys(recipient.properties ?? {}).some(
-                (key) => key === legacyKey || key.startsWith(`${legacyKey}:`)
-            )
-            return registered ? 'unverified_device' : 'no_token'
+            const registered = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
+            return registered.length > 0 ? 'unverified_device' : 'no_token'
         }
         const devices = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
         if (recipient.properties && appsRequiringBinding.has(appIdentifier)) {
-            for (const { token } of devices) {
+            for (const device of devices) {
                 const binding = deviceBindingStatus(
                     recipient.properties,
                     bindingRecipient,
-                    token,
+                    device,
+                    this.encryptedFields,
                     this.deviceBindingKeys
                 )
                 if (binding !== 'verified') {
@@ -796,14 +801,27 @@ export class PushNotificationService {
 
     private async appsRequiringDeviceBinding(
         invocation: CyclotronJobInvocationHogFunction,
-        recipient: PushRecipient | null
+        recipient: PushRecipient | null,
+        integrationIds: number[]
     ): Promise<ReadonlySet<string>> {
         const policy = this.workflowDeviceBinding
-        if (
-            policy.mode === 'off' ||
-            invocation.state.transactionalPush === true ||
-            !Object.keys(recipient?.properties ?? {}).some((key) => key.startsWith(DEVICE_SUBSCRIPTION_PREFIX))
-        ) {
+        const properties = recipient?.properties
+        if (policy.mode === 'off' || invocation.state.transactionalPush === true || !properties) {
+            return new Set()
+        }
+        const channels = await Promise.all(
+            integrationIds.map((id) => this.integrationManager.get(id).catch(() => null))
+        )
+        const hasCandidateDevice = channels.some((channel) => {
+            const appIdentifier = channel?.kind === 'firebase' ? channel.config.project_id : channel?.config.bundle_id
+            const legacyKey = `${DEVICE_SUBSCRIPTION_PREFIX}${appIdentifier}`
+            return (
+                channel?.team_id === invocation.teamId &&
+                !!appIdentifier &&
+                Object.keys(properties).some((key) => key === legacyKey || key.startsWith(`${legacyKey}:`))
+            )
+        })
+        if (!hasCandidateDevice) {
             return new Set()
         }
         if (policy.mode === 'enforce') {

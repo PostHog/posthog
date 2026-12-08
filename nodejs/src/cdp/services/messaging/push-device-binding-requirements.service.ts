@@ -8,7 +8,6 @@ type RequiredPushAppRow = { team_id: number; app_id: string }
 export class PushDeviceBindingRequirementsService {
     private postgres: PostgresRouter
     private cachedRequiredApps: LazyLoader<Set<string>>
-    private primaryReads = new Map<number, Promise<Set<string>>>()
 
     constructor(
         postgres: PostgresRouter,
@@ -31,14 +30,7 @@ export class PushDeviceBindingRequirementsService {
         if (!fromPrimary) {
             return (await this.cachedRequiredApps.get(String(teamId))) ?? new Set()
         }
-        let read = this.primaryReads.get(teamId)
-        if (!read) {
-            read = this.fetchRequiredApps([teamId], PostgresUse.COMMON_WRITE)
-                .then((requiredApps) => requiredApps[String(teamId)])
-                .finally(() => this.primaryReads.delete(teamId))
-            this.primaryReads.set(teamId, read)
-        }
-        return await read
+        return (await this.fetchRequiredApps([teamId], PostgresUse.COMMON_WRITE))[String(teamId)]
     }
 
     private async fetchRequiredApps(teamIds: number[], use: PostgresUse): Promise<Record<string, Set<string>>> {
