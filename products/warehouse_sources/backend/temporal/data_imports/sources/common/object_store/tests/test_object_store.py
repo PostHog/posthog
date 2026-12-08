@@ -977,26 +977,38 @@ class TestReadTable:
         row_ids: list[int] = [row["id"] for table in tables for row in table.to_pylist()]
         assert sorted(row_ids) == list(range(400))
 
+    @pytest.mark.parametrize(
+        "_name, repeated, wide_read_first",
+        [
+            ("unique_wide_rows_after_narrow_rows", False, False),
+            # A repeated value is dictionary encoded, so the wide file's footer counts it once.
+            ("repeated_wide_rows_after_narrow_rows", True, False),
+            ("narrow_rows_after_wide_rows", False, True),
+        ],
+    )
     def test_each_delta_file_gets_a_batch_size_for_its_own_rows(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, _name: str, repeated: bool, wide_read_first: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 2_000_000)
         path = str(tmp_path / "notes")
         wide_ids = list(range(1000, 1400))
-        write_deltalake(path, pa.table({"id": wide_ids, "body": [f"{i:05d}" + "x" * 20_000 for i in wide_ids]}))
-        # Delta lists the newest file first, so the narrow file is read before any wide row is seen.
-        write_deltalake(
-            path, pa.table({"id": list(range(400)), "body": [f"{i:05d}" for i in range(400)]}), mode="append"
+        wide = pa.table(
+            {"id": wide_ids, "body": ["x" * 20_000 if repeated else f"{i:05d}" + "x" * 20_000 for i in wide_ids]}
         )
+        narrow = pa.table({"id": list(range(400)), "body": [f"{i:05d}" for i in range(400)]})
+        # Delta lists the newest file first, so the file written last is read first.
+        first_written, last_written = (narrow, wide) if wide_read_first else (wide, narrow)
+        write_deltalake(path, first_written)
+        write_deltalake(path, last_written, mode="append")
         store = local_store(tmp_path)
 
         tables = list(iter_delta_tables(store.delta_uri("notes"), {}, "notes", batch_rows=150))
 
-        narrow = [table.num_rows for table in tables if table.column("id")[0].as_py() < 1000]
-        wide = [table.num_rows for table in tables if table.column("id")[0].as_py() >= 1000]
-        assert narrow == [150, 150, 100]
-        assert sum(wide) == 400
-        assert 50 <= max(wide) <= 100
+        narrow_batches = [table.num_rows for table in tables if table.column("id")[0].as_py() < 1000]
+        wide_batches = [table.num_rows for table in tables if table.column("id")[0].as_py() >= 1000]
+        assert narrow_batches == [150, 150, 100]
+        assert sum(wide_batches) == 400
+        assert 50 <= max(wide_batches) <= 100
 
     def test_a_column_outside_the_delta_schema_does_not_shrink_batches(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

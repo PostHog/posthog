@@ -42,8 +42,11 @@ DELTA_BATCH_BYTES = 64 * 1024 * 1024
 # reports huge rows could make one tiny batch per row. A real row group reaches this cap only above
 # DELTA_MAX_BATCHES_PER_ROW_GROUP * DELTA_BATCH_BYTES, which is 64 GiB.
 DELTA_MAX_BATCHES_PER_ROW_GROUP = 1024
-# Rows decoded from the first data file of a read to measure the decoded row width.
+# Rows decoded from each data file to measure its decoded row width.
 DELTA_SAMPLE_ROWS = 100
+# The width sample reads its pages through a buffer of this size, so it fetches the start of each
+# column chunk and not the whole chunk.
+DELTA_SAMPLE_BUFFER_BYTES = 1024 * 1024
 DELTA_MISSING_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0)
 
 # Arrow batches from wide files can be large, so the pipeline's batcher flushes before this many bytes.

@@ -8,6 +8,7 @@ from typing import ClassVar, cast
 import pyarrow as pa
 import pyarrow.fs as pa_fs
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 from deltalake import DeltaTable
 from deltalake.exceptions import DeltaError, DeltaProtocolError, TableNotFoundError
 from structlog.types import FilteringBoundLogger
@@ -27,6 +28,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     DELTA_BATCH_ROWS,
     DELTA_MAX_BATCHES_PER_ROW_GROUP,
     DELTA_MISSING_RETRY_DELAYS_SECONDS,
+    DELTA_SAMPLE_BUFFER_BYTES,
     DELTA_SAMPLE_ROWS,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
@@ -108,6 +110,30 @@ def _footer_sizes(fragment: ds.FileFragment, columns: frozenset[str]) -> _Footer
     return _FooterSizes(row_bytes=row_bytes, largest_row_group_rows=largest_row_group_rows)
 
 
+def _sampled_row_bytes(fragment: ds.FileFragment, columns: frozenset[str]) -> float:
+    """Decoded bytes per row of the file's first rows, over the columns the read keeps.
+
+    The Parquet footer counts a dictionary-encoded value once, but each row decodes to the whole value,
+    so only decoded rows show the real width. The rows are decoded one at a time, and the sample stops
+    at DELTA_BATCH_BYTES, so a file of very wide rows can't take more than one batch budget here.
+    """
+    if not isinstance(fragment, ds.ParquetFileFragment):
+        return 0.0
+    # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
+    parquet = pq.ParquetFile(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES)
+    kept = [name for name in parquet.schema_arrow.names if name in columns]
+    if not kept:
+        return 0.0
+    rows = 0
+    decoded_bytes = 0
+    for batch in parquet.iter_batches(batch_size=1, columns=kept, use_threads=False):
+        rows += batch.num_rows
+        decoded_bytes += batch.nbytes
+        if rows >= DELTA_SAMPLE_ROWS or decoded_bytes >= DELTA_BATCH_BYTES:
+            break
+    return decoded_bytes / rows if rows else 0.0
+
+
 def _min_batch_rows(sizes: _FooterSizes) -> int:
     return max(1, -(-sizes.largest_row_group_rows // DELTA_MAX_BATCHES_PER_ROW_GROUP))
 
@@ -150,10 +176,6 @@ class DeltaRead:
         if fragments is not None and not fragments:
             return
         yielded = False
-        # The Parquet footer counts a dictionary-encoded value once, but each row decodes to the
-        # whole value. So the widest decoded row seen so far also sizes the batches, and the first
-        # file is sampled before its scan starts.
-        decoded_row_bytes = 0.0
         columns = frozenset(self.dataset.schema.names)
         try:
             # One scan per file, so each file gets a batch size for its own row width, and a batch
@@ -162,13 +184,10 @@ class DeltaRead:
                 file_name = fragment.path if with_file_names else None
                 with self._opened(fragment) as opened:
                     sizes = _footer_sizes(opened, columns)
-                    min_rows = _min_batch_rows(sizes)
-                    if not decoded_row_bytes:
-                        decoded_row_bytes = self._sampled_row_bytes(opened, sizes, min_rows)
-                    rows = _batch_rows(max(decoded_row_bytes, sizes.row_bytes), batch_rows, min_rows)
+                    row_bytes = max(sizes.row_bytes, _sampled_row_bytes(opened, columns))
+                    rows = _batch_rows(row_bytes, batch_rows, _min_batch_rows(sizes))
                     for batch in self._scanner([opened], rows).to_batches():
                         if batch.num_rows:
-                            decoded_row_bytes = max(decoded_row_bytes, batch.nbytes / batch.num_rows)
                             yielded = True
                             yield self._tagged(pa.Table.from_batches([batch]), with_version, with_file_names, file_name)
         except pa.ArrowInvalid as e:
@@ -183,13 +202,6 @@ class DeltaRead:
             # An empty snapshot still has to reach the pipeline as a schema, or the table is dropped and
             # never recreated.
             yield self._tagged(self.dataset.schema.empty_table(), with_version, with_file_names, None)
-
-    def _sampled_row_bytes(self, fragment: ds.FileFragment, sizes: _FooterSizes, min_rows: int) -> float:
-        # The footer bounds the sample too, so a file of wide rows decodes no more than one batch budget.
-        # The sample goes through the read's own scanner, so it decodes only the columns the read keeps.
-        rows = _batch_rows(sizes.row_bytes, DELTA_SAMPLE_ROWS, min_rows)
-        sample = self._scanner([fragment], rows).head(rows)
-        return sample.nbytes / sample.num_rows if sample.num_rows else 0.0
 
     @contextmanager
     def _opened(self, fragment: ds.FileFragment) -> Iterator[ds.FileFragment]:
