@@ -548,17 +548,17 @@ function replaceSurveyResponseKeys(
     unmappedResponseKeys: Set<string>
 ): string {
     let nextValue = value
-    for (const [sourceKey, targetKey] of responseKeyMap) {
-        nextValue = nextValue.replaceAll(sourceKey, targetKey)
-    }
     for (const sourceKey of unmappedResponseKeys) {
         nextValue = nextValue.replace(
             new RegExp(`(?<!\\\\)\\{event\\.properties\\[['"]${escapeRegExp(sourceKey)}['"]\\]\\}`, 'g'),
             ''
         )
-        nextValue = nextValue.replaceAll(sourceKey, '')
     }
-    return nextValue
+    const longestSourceKeyFirst = [...responseKeyMap.keys(), ...unmappedResponseKeys]
+        .sort((a, b) => b.length - a.length)
+        .map(escapeRegExp)
+        .join('|')
+    return nextValue.replace(new RegExp(longestSourceKeyFirst, 'g'), (sourceKey) => responseKeyMap.get(sourceKey) ?? '')
 }
 
 export function remapSurveyResponseProperties<T>(value: T, survey: SurveyNotificationContext): T {
