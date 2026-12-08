@@ -114,7 +114,7 @@ export function opensAsBroadcast(broadcast: Pick<HogFlowApi, 'origin_product' | 
     return !broadcast.origin_product && isBroadcastShaped(broadcast.actions as FlowStep[])
 }
 
-type FlowEdge = { from?: string; to?: string }
+type FlowEdge = { from?: string; to?: string; type?: string; index?: number }
 
 export type BroadcastChannel = 'email' | 'push'
 
@@ -138,6 +138,9 @@ export function getBroadcastChannel(actions: FlowStep[] | null | undefined): Bro
  */
 export function canEditInWizard(actions: FlowStep[] | null | undefined, edges: FlowEdge[] | null | undefined): boolean {
     const steps = actions ?? []
+    if (isABTestBroadcastShape(steps, edges ?? [])) {
+        return true
+    }
     const trigger = steps.filter((step) => step.type === 'trigger')
     const message = steps.filter((step) => MESSAGE_TYPES.includes(step.type ?? ''))
     const exit = steps.filter((step) => step.type === 'exit')
@@ -153,6 +156,26 @@ export function canEditInWizard(actions: FlowStep[] | null | undefined, edges: F
         paths.size === 2 &&
         paths.has(`${trigger[0].id}->${message[0].id}`) &&
         paths.has(`${message[0].id}->${exit[0].id}`)
+    )
+}
+
+/** An A/B test broadcast: trigger -> ab_test -> one email per variant -> one exit both emails join. */
+function isABTestBroadcastShape(steps: FlowStep[], edges: FlowEdge[]): boolean {
+    const [trigger, abTest, exit] = ['trigger', 'ab_test', 'exit'].map((type) => steps.filter((s) => s.type === type))
+    const emails = steps.filter((step) => step.type === 'function_email')
+    if (steps.length !== 5 || trigger.length !== 1 || abTest.length !== 1 || emails.length !== 2 || exit.length !== 1) {
+        return false
+    }
+    const paths = new Set(edges.map((edge) => `${edge.from}->${edge.to}:${edge.type === 'branch' ? edge.index : ''}`))
+    const branches = new Set(
+        edges.filter((edge) => edge.from === abTest[0].id && edge.type === 'branch').map((edge) => edge.to)
+    )
+    return (
+        trigger[0].config?.filters?.audience_type !== 'accounts' &&
+        paths.size === 5 &&
+        paths.has(`${trigger[0].id}->${abTest[0].id}:`) &&
+        branches.size === 2 &&
+        emails.every((email) => branches.has(email.id) && paths.has(`${email.id}->${exit[0].id}:`))
     )
 }
 

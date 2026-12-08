@@ -25,6 +25,7 @@ import {
     getMissingSenderIds,
     getSenderIds,
 } from '../broadcastWizardLogic'
+import { BroadcastABTestPanel } from './BroadcastABTestPanel'
 import { BroadcastChannelSwitch } from './BroadcastChannelSwitch'
 import { isMissingContentError } from './broadcastContentErrors'
 import { BroadcastPushComposer } from './BroadcastPushComposer'
@@ -42,8 +43,12 @@ export function BroadcastContentStep(): JSX.Element {
         emailStepSensitive,
         aiEmailDraftStatus,
         channel,
+        abTest,
+        editingVariant,
     } = useValues(broadcastWizardLogic)
-    const { setEmail, setEmailSettings } = useActions(broadcastWizardLogic)
+    const { setEmail, setEmailSettings, setABTest } = useActions(broadcastWizardLogic)
+    const abTestsEnabled = useFeatureFlag('WORKFLOWS_AB_TESTS')
+    const editingB = !!abTest && editingVariant === 'b'
     const { integrations, integrationsLoading } = useValues(integrationsLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { loadIntegrations } = useActions(integrationsLogic)
@@ -173,14 +178,25 @@ export function BroadcastContentStep(): JSX.Element {
                 />
             ) : null}
             {aiEmailDraftStatus ? <AiEmailDraftStatus {...aiEmailDraftStatus} /> : null}
+            {abTestsEnabled || abTest ? <BroadcastABTestPanel /> : null}
             <EmailTemplater
+                key={editingB ? 'variant-b' : 'variant-a'}
                 type="native_email"
                 templating="liquid"
                 liveChanges
                 quillHeader={todayRailNav}
-                value={editorValue as unknown as EmailTemplate}
+                // Variant B always sends from variant A's sender to variant A's recipient.
+                value={
+                    (editingB
+                        ? { ...abTest.email, from: editorValue.from, to: editorValue.to }
+                        : editorValue) as unknown as EmailTemplate
+                }
                 defaultValue={DEFAULT_BROADCAST_EMAIL as unknown as EmailTemplate}
-                onChange={(value) => setEmail(value as unknown as BroadcastEmailValue)}
+                onChange={(value) =>
+                    editingB
+                        ? setABTest({ ...abTest, email: value as unknown as BroadcastEmailValue })
+                        : setEmail(value as unknown as BroadcastEmailValue)
+                }
                 variables={buildSampleGlobals({ type: 'batch' }, null)}
                 fieldErrors={fieldErrors}
             />

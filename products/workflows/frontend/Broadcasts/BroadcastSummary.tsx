@@ -34,6 +34,7 @@ import { EmailViewerModal } from '../Workflows/EmailViewerModal'
 import type { MessageAsset } from '../Workflows/messageAssetsApi'
 import { BroadcastAudienceCohorts } from './audience/BroadcastAudienceCohorts'
 import { broadcastAudienceCohortsLogic } from './audience/broadcastAudienceCohortsLogic'
+import { BroadcastABTestReport } from './BroadcastABTestReport'
 import { BroadcastEmailPreview } from './BroadcastEmailPreview'
 import { BroadcastHistory } from './BroadcastHistory'
 import { manageDisabledReason, sendErrorActions, summaryActions } from './broadcastLifecycle'
@@ -669,6 +670,12 @@ export function BroadcastSummary(): JSX.Element {
                                                     runStartedAt={latestBatchJob.created_at}
                                                     channel={channel}
                                                 />
+                                                {broadcast?.actions?.some((action) => action.type === 'ab_test') ? (
+                                                    <BroadcastABTestReport
+                                                        broadcastId={broadcast.id}
+                                                        runId={latestBatchJob.id}
+                                                    />
+                                                ) : null}
                                                 <BroadcastPerformance
                                                     runId={latestBatchJob.id}
                                                     runStartedAt={latestBatchJob.created_at}

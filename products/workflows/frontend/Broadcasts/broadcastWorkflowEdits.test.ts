@@ -14,7 +14,13 @@ import {
     opensInWizard,
     sendNowDisabledReason,
 } from './broadcastsLogic'
-import { DEFAULT_BROADCAST_CONVERSION, DEFAULT_BROADCAST_EMAIL, buildBroadcastPayload } from './broadcastWizardLogic'
+import {
+    BroadcastABTest,
+    DEFAULT_BROADCAST_CONVERSION,
+    DEFAULT_BROADCAST_EMAIL,
+    buildBroadcastPayload,
+    readABTest,
+} from './broadcastWizardLogic'
 
 const trigger = (filters: Record<string, any> = { properties: [] }): Record<string, any> => ({
     id: 'trigger_node',
@@ -303,5 +309,36 @@ describe('broadcast edits to broadcast-shaped workflows', () => {
             },
             ios_sound: { value: 'chime' },
         })
+    })
+
+    it('adds an A/B test the wizard can read back and edit, and removes it again', () => {
+        const abTest: BroadcastABTest = {
+            email: { ...DEFAULT_BROADCAST_EMAIL, subject: 'Variant B subject', html: '<p>B</p>' },
+            metric: 'clicks',
+            deadlineHours: 6,
+            mode: 'pilot',
+        }
+        const save = (broadcast: Record<string, any>, test: BroadcastABTest | null): Record<string, any> =>
+            buildBroadcastPayload({
+                name: 'Launch',
+                audienceProperties: [],
+                goalEnabled: false,
+                conversion: DEFAULT_BROADCAST_CONVERSION,
+                email: { ...DEFAULT_BROADCAST_EMAIL, subject: 'Variant A subject' },
+                emailRateLimit: null,
+                broadcast: broadcast as unknown as HogFlowApi,
+                abTest: test,
+            })
+
+        const withTest = save({ actions: [trigger(), email(), exit], edges }, abTest)
+        expect(canEditInWizard(withTest.actions, withTest.edges)).toBe(true)
+        expect(readABTest(withTest as unknown as HogFlowApi)).toMatchObject({
+            ...abTest,
+            email: { subject: 'Variant B subject' },
+        })
+
+        const withoutTest = save(withTest, null)
+        expect(withoutTest.actions.map((action: any) => action.id)).toEqual(['trigger_node', 'email_1', 'exit_node'])
+        expect(withoutTest.edges).toEqual(edges)
     })
 })

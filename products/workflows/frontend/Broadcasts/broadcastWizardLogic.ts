@@ -187,6 +187,18 @@ export const DEFAULT_BROADCAST_EMAIL: BroadcastEmailValue = {
 }
 
 /** Settings on the email step that the email content itself does not carry. */
+export type BroadcastABTestMode = 'split' | 'pilot'
+export type BroadcastEditingVariant = 'a' | 'b'
+
+/** A broadcast A/B test: variant B's email and how the two variants are judged. Variant A is `email`. */
+export interface BroadcastABTest {
+    email: BroadcastEmailValue
+    metric: 'clicks' | 'conversion'
+    // Null leaves the deadline at its default: 4 hours for clicks and 24 for a goal.
+    deadlineHours: number | null
+    mode: BroadcastABTestMode
+}
+
 export interface BroadcastEmailSettings {
     /** The opt-out category. People who opted out of it are skipped. */
     messageCategoryId: string | null
@@ -370,7 +382,30 @@ const EXIT_ACTION_ID = 'exit_node'
 
 function findAction(broadcast: HogFlowApi, type: string): Record<string, any> | undefined {
     const flowActions = (broadcast.actions ?? []) as unknown as Record<string, any>[]
-    return flowActions.find((action) => action.type === type)
+    // In an A/B test the broadcast's email is variant A, on the test's first branch.
+    return (type === 'function_email' && abTestVariantAction(broadcast, 0)) || flowActions.find((a) => a.type === type)
+}
+
+function abTestVariantAction(broadcast: HogFlowApi, index: number): Record<string, any> | undefined {
+    const flowActions = (broadcast.actions ?? []) as unknown as Record<string, any>[]
+    const abTest = flowActions.find((action) => action.type === 'ab_test')
+    const edge =
+        abTest && broadcast.edges?.find((e) => e.from === abTest.id && e.type === 'branch' && e.index === index)
+    return edge ? flowActions.find((action) => action.id === edge.to) : undefined
+}
+
+export function readABTest(broadcast: HogFlowApi): BroadcastABTest | null {
+    const config = findAction(broadcast, 'ab_test')?.config
+    if (!config) {
+        return null
+    }
+    const variantB = abTestVariantAction(broadcast, 1)?.config?.inputs?.email?.value
+    return {
+        email: { ...DEFAULT_BROADCAST_EMAIL, ...variantB },
+        metric: config.metric === 'conversion' ? 'conversion' : 'clicks',
+        deadlineHours: config.deadline_hours ?? null,
+        mode: config.mode === 'pilot' ? 'pilot' : 'split',
+    }
 }
 
 function readAudience(broadcast: HogFlowApi): AnyPropertyFilter[] | undefined {
@@ -449,6 +484,8 @@ export interface broadcastWizardLogicValues {
     currentStepHasErrors: boolean
     duplicating: boolean
     effectiveTimezone: string
+    abTest: BroadcastABTest | null
+    editingVariant: BroadcastEditingVariant
     email: BroadcastEmailValue
     emailBrand: EmailBrand | null
     emailBrandLoading: boolean
@@ -494,6 +531,7 @@ export interface broadcastWizardLogicValues {
     sendAt: string | null
     sourceRecord: string | null
     stepValidationErrors: Record<BroadcastWizardStep, string[]>
+    stepValidationErrorsWithoutTest: Record<BroadcastWizardStep, string[]>
     summaryStatus: BroadcastStatus
     summaryTab: BroadcastSummaryTab
     tags: string[]
@@ -763,6 +801,12 @@ export interface broadcastWizardLogicActions {
     setEmail: (email: BroadcastEmailValue) => {
         email: BroadcastEmailValue
     }
+    setABTest: (abTest: BroadcastABTest | null) => {
+        abTest: BroadcastABTest | null
+    }
+    setEditingVariant: (variant: BroadcastEditingVariant) => {
+        variant: BroadcastEditingVariant
+    }
     setEmailRateLimit: (emailRateLimit: HogFlowEmailSendingRateLimitApi | null) => {
         emailRateLimit: HogFlowEmailSendingRateLimitApi | null
     }
@@ -914,7 +958,7 @@ export interface broadcastWizardLogicMeta {
             review: string | null
             schedule: string | null
         }
-        stepValidationErrors: (
+        stepValidationErrorsWithoutTest: (
             goalEnabled: boolean,
             conversion: HogFlowConversionApi,
             email: BroadcastEmailValue,
@@ -934,6 +978,12 @@ export interface broadcastWizardLogicMeta {
                 review: string | null
                 schedule: string | null
             }
+        ) => Record<BroadcastWizardStep, string[]>
+        stepValidationErrors: (
+            stepValidationErrorsWithoutTest: Record<BroadcastWizardStep, string[]>,
+            abTest: BroadcastABTest | null,
+            goalEnabled: boolean,
+            scheduleMode: BroadcastScheduleMode
         ) => Record<BroadcastWizardStep, string[]>
         currentStepHasErrors: (
             stepValidationErrors: Record<BroadcastWizardStep, string[]>,
@@ -1010,6 +1060,8 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             settings: Pick<BroadcastEmailSettings, 'utmTagsEnabled' | 'utmParams' | 'utmParamsFromDefault'>
         ) => ({ settings }),
         setEmail: (email: BroadcastEmailValue) => ({ email }),
+        setABTest: (abTest: BroadcastABTest | null) => ({ abTest }),
+        setEditingVariant: (variant: BroadcastEditingVariant) => ({ variant }),
         setChannel: (channel: BroadcastChannel) => ({ channel }),
         requestChannel: (channel: BroadcastChannel) => ({ channel }),
         setSavingForEmailEditor: (saving: boolean) => ({ saving }),
@@ -1395,6 +1447,24 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 },
             },
         ],
+        abTest: [
+            null as BroadcastABTest | null,
+            {
+                setABTest: (_, { abTest }) => abTest,
+                // Only an email broadcast can test variants.
+                setChannel: (state, { channel }) => (channel === 'email' ? state : null),
+                hydrateFromBroadcast: (_, { broadcast }) => readABTest(broadcast),
+                applyExternalEdit: (state, { broadcast, base }) =>
+                    changedElsewhere(broadcast, base, readABTest) ? readABTest(broadcast) : state,
+            },
+        ],
+        editingVariant: [
+            'a' as BroadcastEditingVariant,
+            {
+                setEditingVariant: (_, { variant }) => variant,
+                setABTest: (state, { abTest }) => (abTest ? state : 'a'),
+            },
+        ],
         channel: [
             'email' as BroadcastChannel,
             {
@@ -1743,7 +1813,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 review: rateLimitMessage,
             }),
         ],
-        stepValidationErrors: [
+        stepValidationErrorsWithoutTest: [
             (s) => [
                 s.goalEnabled,
                 s.conversion,
@@ -1857,6 +1927,33 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 )
 
                 return errors
+            },
+        ],
+        stepValidationErrors: [
+            (s) => [s.stepValidationErrorsWithoutTest, s.abTest, s.goalEnabled, s.scheduleMode],
+            (
+                errors: Record<BroadcastWizardStep, string[]>,
+                abTest: BroadcastABTest | null,
+                goalEnabled: boolean,
+                scheduleMode: BroadcastScheduleMode
+            ): Record<BroadcastWizardStep, string[]> => {
+                if (!abTest) {
+                    return errors
+                }
+                const content = [
+                    !abTest.email.subject && 'Add a subject line to variant B',
+                    !abTest.email.html && !abTest.email.text && !abTest.email.design && 'Add content to variant B',
+                    abTest.metric === 'conversion' &&
+                        !goalEnabled &&
+                        'Add a goal to judge the test on, or judge it on link clicks',
+                ].filter((error): error is string => !!error)
+                const schedule = scheduleMode === 'recurring' ? ['A broadcast with an A/B test can only send once'] : []
+                return {
+                    ...errors,
+                    content: [...errors.content, ...content],
+                    schedule: [...errors.schedule, ...schedule],
+                    review: [...errors.review, ...content, ...schedule],
+                }
             },
         ],
         currentStepHasErrors: [
@@ -2242,6 +2339,10 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         },
         setEmailSettings: () => {
             // Tracking and category live on the email step, so they share its autosave and pending flag.
+            actions.setEmail(values.email)
+        },
+        setABTest: () => {
+            // Variant B and the test's settings save with the email.
             actions.setEmail(values.email)
         },
         requestChannel: ({ channel }) => {
@@ -3394,7 +3495,83 @@ export function buildBroadcastPayload(values: {
     // caller that carries the wizard's tags state may write them.
     tags?: string[]
     broadcast?: HogFlowApi | null
+    // Undefined leaves any A/B test as saved. Null removes it.
+    abTest?: BroadcastABTest | null
 }): Record<string, any> {
+    const payload = buildBroadcastSteps(values)
+    if (values.abTest === undefined || (values.abTest === null && !payload.actions.some(isABTestStep))) {
+        return payload
+    }
+    return { ...payload, ...abTestSteps(payload.actions, values) }
+}
+
+const AB_TEST_ACTION_ID = 'ab_test_node'
+const VARIANT_B_ACTION_ID = 'email_b'
+
+function isABTestStep(action: Record<string, any>): boolean {
+    return action.type === 'ab_test'
+}
+
+// Rebuilds the steps around variant A: trigger, test, one email per variant, exit. Without a test, trigger, email, exit.
+function abTestSteps(
+    actions: Record<string, any>[],
+    values: Parameters<typeof buildBroadcastSteps>[0] & { abTest?: BroadcastABTest | null }
+): { actions: Record<string, any>[]; edges: Record<string, any>[] } {
+    const variantBId = values.broadcast ? abTestVariantAction(values.broadcast, 1)?.id : undefined
+    const trigger = actions.find((action) => action.type === 'trigger')!
+    const exit = actions.find((action) => action.type === 'exit')!
+    const variantA = actions.find((action) => MESSAGE_ACTION_TYPES.includes(action.type) && action.id !== variantBId)!
+    const toExit = (from: string): Record<string, any> => ({ from, to: exit.id, type: 'continue' })
+    if (!values.abTest) {
+        return {
+            actions: [trigger, variantA, exit],
+            edges: [{ from: trigger.id, to: variantA.id, type: 'continue' }, toExit(variantA.id)],
+        }
+    }
+    const { abTest } = values
+    const existingTest = actions.find(isABTestStep)
+    const test = {
+        created_at: 0,
+        updated_at: 0,
+        id: AB_TEST_ACTION_ID,
+        name: 'A/B test',
+        description: 'Splits the audience between the two variants.',
+        ...existingTest,
+        type: 'ab_test',
+        config: {
+            ...existingTest?.config,
+            arms: [
+                { key: 'control', weight: 50 },
+                { key: 'test', weight: 50 },
+            ],
+            metric: abTest.metric,
+            goal: abTest.metric === 'conversion' ? values.conversion : null,
+            mode: abTest.mode,
+            deadline_hours: abTest.deadlineHours ?? undefined,
+        },
+    }
+    // Variant B sends from the same sender to the same people as variant A.
+    const variantB = {
+        ...messageAction(
+            'email',
+            { ...values, email: { ...abTest.email, from: values.email.from, to: values.email.to } },
+            actions.find((action) => action.id === variantBId) ?? { id: VARIANT_B_ACTION_ID }
+        ),
+        name: 'Variant B',
+    } as Record<string, any>
+    return {
+        actions: [trigger, test, variantA, variantB, exit],
+        edges: [
+            { from: trigger.id, to: test.id, type: 'continue' },
+            { from: test.id, to: variantA.id, type: 'branch', index: 0 },
+            { from: test.id, to: variantB.id, type: 'branch', index: 1 },
+            toExit(variantA.id),
+            toExit(variantB.id),
+        ],
+    }
+}
+
+function buildBroadcastSteps(values: Parameters<typeof buildBroadcastPayload>[0]): Record<string, any> {
     const existing = values.broadcast
     const channel = values.channel ?? 'email'
     // The email sending limit means nothing to a push send.
@@ -3404,6 +3581,7 @@ export function buildBroadcastPayload(values: {
         // survive, such as step conditions or a test-account exclusion on a workflow moved to broadcasts.
         // origin_product and the exit condition stay as they were. A channel switch replaces the message
         // step under the same id, so the edges still hold.
+        const variantBId = abTestVariantAction(existing, 1)?.id
         return {
             name: values.name,
             ...(values.tags !== undefined ? { tags: values.tags } : {}),
@@ -3418,7 +3596,7 @@ export function buildBroadcastPayload(values: {
                               filters: { ...action.config?.filters, properties: values.audienceProperties },
                           },
                       }
-                    : MESSAGE_ACTION_TYPES.includes(action.type)
+                    : MESSAGE_ACTION_TYPES.includes(action.type) && action.id !== variantBId
                       ? messageAction(channel, values, action)
                       : action
             ),
