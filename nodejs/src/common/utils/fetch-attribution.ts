@@ -5,3 +5,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 // attributed logs wrap their fetch in `fetchAttribution.run({...}, ...)`.
 // Lives in its own module so tests that mock `./request` don't replace it with undefined.
 export const fetchAttribution = new AsyncLocalStorage<Record<string, unknown>>()
+
+// request.ts sends calls made inside this store to the egress sidecar as the `destination` role.
+export const destinationProxyScope = new AsyncLocalStorage<true>()

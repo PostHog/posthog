@@ -51,6 +51,7 @@ describe('secure HTTP/2 requests', () => {
     const http1OriginProtocols: string[] = []
     let http1ConnectionCount = 0
     const proxyAuthorities: string[] = []
+    const proxyAuthorizations: Array<string | undefined> = []
     const openSockets = new Set<net.Socket>()
     const openHttp2Sessions = new Set<http2.ServerHttp2Session>()
     const pendingConcurrentResponses: Array<() => void> = []
@@ -126,6 +127,7 @@ describe('secure HTTP/2 requests', () => {
         })
         connectProxy.on('connect', (request, clientSocket, head) => {
             proxyAuthorities.push(request.url ?? '')
+            proxyAuthorizations.push(request.headers['proxy-authorization'])
             const requestedPort = Number(request.url?.split(':').at(-1))
             const originSocket = net.connect(requestedPort, '127.0.0.1', () => {
                 clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
@@ -169,6 +171,7 @@ describe('secure HTTP/2 requests', () => {
         http1OriginProtocols.length = 0
         http1ConnectionCount = 0
         proxyAuthorities.length = 0
+        proxyAuthorizations.length = 0
         jest.resetModules()
         requestModule = require('./request') as RequestModule
     })
@@ -363,6 +366,62 @@ describe('secure HTTP/2 requests', () => {
             // A single dispatcher map keyed only by the idle timeout would hand the direct request the proxied
             // dispatcher, and the second authority would show up here.
             expect(proxyAuthorities).toEqual([authority])
+        }, 10000)
+    })
+
+    describe('CDP destination proxy role', () => {
+        type CdpFetchModule = typeof import('~/cdp/utils/cdp-fetch')
+        let cdpFetch: CdpFetchModule
+
+        const basicAuth = (credentials: string): string => `Basic ${Buffer.from(credentials).toString('base64')}`
+
+        const loadWithProxyHost = (proxyHost: string): void => {
+            process.env.HTTPS_PROXY = `http://pod-1:x@${proxyHost}:${serverPort(connectProxy)}`
+            jest.resetModules()
+            requestModule = require('./request') as RequestModule
+            cdpFetch = require('~/cdp/utils/cdp-fetch') as CdpFetchModule
+        }
+
+        afterEach(() => {
+            process.env.HTTPS_PROXY = `http://127.0.0.1:${serverPort(connectProxy)}`
+        })
+
+        const sendBoth = async (options: Partial<import('./request').FetchOptions>): Promise<void> => {
+            const authority = `127.0.0.1:${serverPort(plainOrigin)}`
+            const destination = await cdpFetch.cdpTrackedFetch({
+                url: `http://${authority}/destination`,
+                fetchParams: { timeoutMs: 2000, ...options },
+                templateId: 'template-webhook',
+            })
+            const other = await requestModule.fetch(`http://${authority}/other`, { timeoutMs: 2000, ...options })
+
+            expect(destination.fetchError).toBeNull()
+            expect(await destination.fetchResponse?.text()).toBe('/destination')
+            expect(await other.text()).toBe('/other')
+        }
+
+        it.each<[string, Partial<import('./request').FetchOptions>]>([
+            ['HTTP/1.1', {}],
+            ['HTTP/2', { allowH2: true }],
+            ['grouped HTTP/2', { allowH2: true, http2ConnectionGroup: 'team-1' }],
+        ])(
+            'sends a CDP destination call on the %s pool as role destination and any other call as the pod',
+            async (_pool, options) => {
+                loadWithProxyHost('127.0.0.1')
+
+                await sendBoth(options)
+
+                expect(proxyAuthorizations).toEqual([basicAuth('destination:x'), basicAuth('pod-1:x')])
+            },
+            10000
+        )
+
+        it('keeps the configured proxy user when the proxy is not the local sidecar', async () => {
+            loadWithProxyHost('localhost')
+
+            await sendBoth({})
+
+            expect(proxyAuthorizations).toEqual([basicAuth('pod-1:x'), basicAuth('pod-1:x')])
         }, 10000)
     })
 

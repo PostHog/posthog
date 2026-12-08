@@ -28,7 +28,7 @@ import { buildIntegerMatcher, buildIntegerMatcherWithPercentage } from '~/common
 import { ColdStartGate } from './cold-start-gate'
 import { installedConnectionRateLimiter } from './connection-rate-limiter'
 import { isProdEnv } from './env-utils'
-import { fetchAttribution } from './fetch-attribution'
+import { destinationProxyScope, fetchAttribution } from './fetch-attribution'
 import { parseJSON } from './json-parse'
 import { logger } from './logger'
 import { checkOobDomain } from './oob-domains'
@@ -482,6 +482,24 @@ class InsecureAgent extends Agent {
 const proxyUrl =
     process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy || ''
 
+// The egress sidecar reads the client's role from the proxy username, and only its ACL defines `destination`, the
+// role that lets CDP destination calls reach any host a customer configures.
+const LOCAL_SIDECAR_HOST = '127.0.0.1'
+const DESTINATION_PROXY_ROLE = 'destination'
+const destinationProxyUrl = localSidecarUrlWithRole(proxyUrl, DESTINATION_PROXY_ROLE)
+
+function localSidecarUrlWithRole(url: string, role: string): string | null {
+    if (!URL.canParse(url)) {
+        return null
+    }
+    const sidecarUrl = new URL(url)
+    if (sidecarUrl.hostname !== LOCAL_SIDECAR_HOST) {
+        return null
+    }
+    sidecarUrl.username = role
+    return sidecarUrl.toString()
+}
+
 // The percentage form rolls per call rather than per team, so a destination that fails through the proxy gets a fresh
 // draw on its next retry.
 const proxyTeamMatcher = buildIntegerMatcherWithPercentage(requestConfig.EXTERNAL_REQUEST_PROXY_TEAMS)
@@ -523,17 +541,39 @@ function useProxyForTeam(): boolean {
 
 type SecureRoute = 'proxy' | 'direct'
 
-const routeOf = (useProxy: boolean): SecureRoute => (useProxy ? 'proxy' : 'direct')
+// A ProxyAgent sends the same Proxy-Authorization on every tunnel it opens, so each proxy role needs its own
+// dispatchers.
+type SecurePool = 'direct' | 'proxy' | 'destination_proxy'
+
+function securePoolFor(useProxy: boolean): SecurePool {
+    if (!useProxy) {
+        return 'direct'
+    }
+    return destinationProxyUrl && destinationProxyScope.getStore() ? 'destination_proxy' : 'proxy'
+}
+
+const routeOf = (pool: SecurePool): SecureRoute => (pool === 'direct' ? 'direct' : 'proxy')
+
+function proxyUriOf(pool: SecurePool): string | null {
+    switch (pool) {
+        case 'direct':
+            return null
+        case 'proxy':
+            return proxyUrl
+        case 'destination_proxy':
+            return destinationProxyUrl
+    }
+}
 
 // A proxied request goes through a CONNECT tunnel. The proxy handles SSRF blocking (private IP rejection) at the
 // network level, so we skip httpStaticLookup and look up the name only to key the connection limit. NOTE: undici's
 // ProxyAgent does not read NO_PROXY, so a carve-out set in the environment does not apply here.
 function makeSecureDispatcher({
-    useProxy,
+    pool,
     allowH2,
     keepAliveTimeoutMs = requestConfig.EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS,
 }: {
-    useProxy: boolean
+    pool: SecurePool
     allowH2: boolean
     keepAliveTimeoutMs?: number
 }): Dispatcher {
@@ -541,9 +581,10 @@ function makeSecureDispatcher({
         ? requestConfig.EXTERNAL_REQUEST_H2_CONNECTIONS
         : requestConfig.EXTERNAL_REQUEST_CONNECTIONS
 
-    if (useProxy) {
+    const proxyUri = proxyUriOf(pool)
+    if (proxyUri) {
         return new ProxyAgent({
-            uri: proxyUrl,
+            uri: proxyUri,
             keepAliveTimeout: keepAliveTimeoutMs,
             connections,
             // undici 8 tunnels only https targets by default. The proxy applies its checks to the tunnel, so a plain
@@ -657,8 +698,11 @@ function admittingTunnel(connect: buildConnector.connector): buildConnector.conn
     }
 }
 
-const sharedSecureAgent = makeSecureDispatcher({ useProxy: false, allowH2: false })
-const sharedSecureProxyAgent = proxyUrl ? makeSecureDispatcher({ useProxy: true, allowH2: false }) : null
+const sharedSecureAgent = makeSecureDispatcher({ pool: 'direct', allowH2: false })
+const sharedSecureProxyAgents: Record<Exclude<SecurePool, 'direct'>, Dispatcher | null> = {
+    proxy: proxyUrl ? makeSecureDispatcher({ pool: 'proxy', allowH2: false }) : null,
+    destination_proxy: destinationProxyUrl ? makeSecureDispatcher({ pool: 'destination_proxy', allowH2: false }) : null,
+}
 const sharedInsecureAgent = new InsecureAgent()
 
 // undici only reads the value when the first HTTP/2 request builds its pool, and treats 0 as unbounded, so a bad
@@ -675,11 +719,12 @@ if (
 type SecureDispatcher = { dispatcher: Dispatcher; gate: ColdStartGate | null; release?: () => void }
 type GroupedSecureDispatcher = { dispatcher: Dispatcher; gate: ColdStartGate; pending: number; evicted: boolean }
 
-// undici sets the idle timeout per dispatcher, so each distinct idle timeout gets its own HTTP/2 dispatcher. The two
-// routes keep separate maps so a caller cannot exhaust one route's budget with timeouts it only ever uses on the other.
-const sharedSecureH2Agents: Record<SecureRoute, Map<number, SecureDispatcher>> = {
+// undici sets the idle timeout per dispatcher, so each distinct idle timeout gets its own HTTP/2 dispatcher. Each pool
+// keeps a separate map so a caller cannot exhaust one pool's budget with timeouts it only ever uses on another.
+const sharedSecureH2Agents: Record<SecurePool, Map<number, SecureDispatcher>> = {
     direct: new Map(),
     proxy: new Map(),
+    destination_proxy: new Map(),
 }
 const MAX_SECURE_H2_AGENTS = 8
 const groupedSecureH2Agents = new Map<string, GroupedSecureDispatcher>()
@@ -699,11 +744,11 @@ function assertValidH2IdleTimeout(idleTimeoutMs: number): void {
 }
 
 function getSecureH2Agent(
-    useProxy: boolean,
+    pool: SecurePool,
     idleTimeoutMs = requestConfig.EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS
 ): SecureDispatcher {
     assertValidH2IdleTimeout(idleTimeoutMs)
-    const agents = sharedSecureH2Agents[routeOf(useProxy)]
+    const agents = sharedSecureH2Agents[pool]
     let agent = agents.get(idleTimeoutMs)
     if (!agent) {
         if (sharedAgentsClosed) {
@@ -713,7 +758,7 @@ function getSecureH2Agent(
             throw new InvalidRequestError(`http2IdleTimeoutMs takes at most ${MAX_SECURE_H2_AGENTS} distinct values`)
         }
         agent = {
-            dispatcher: makeSecureDispatcher({ useProxy, allowH2: true, keepAliveTimeoutMs: idleTimeoutMs }),
+            dispatcher: makeSecureDispatcher({ pool, allowH2: true, keepAliveTimeoutMs: idleTimeoutMs }),
             gate: new ColdStartGate(idleTimeoutMs),
         }
         agents.set(idleTimeoutMs, agent)
@@ -722,12 +767,12 @@ function getSecureH2Agent(
 }
 
 function getGroupedSecureH2Agent(
-    useProxy: boolean,
+    pool: SecurePool,
     group: string,
     idleTimeoutMs = requestConfig.EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS
 ): SecureDispatcher {
     assertValidH2IdleTimeout(idleTimeoutMs)
-    const key = `${routeOf(useProxy)}:${idleTimeoutMs}:${group}`
+    const key = `${pool}:${idleTimeoutMs}:${group}`
     let agent = groupedSecureH2Agents.get(key)
     if (agent) {
         groupedSecureH2Agents.delete(key)
@@ -736,7 +781,7 @@ function getGroupedSecureH2Agent(
             throw new undiciErrors.ClientDestroyedError()
         }
         agent = {
-            dispatcher: makeSecureDispatcher({ useProxy, allowH2: true, keepAliveTimeoutMs: idleTimeoutMs }),
+            dispatcher: makeSecureDispatcher({ pool, allowH2: true, keepAliveTimeoutMs: idleTimeoutMs }),
             gate: new ColdStartGate(idleTimeoutMs),
             pending: 0,
             evicted: false,
@@ -785,22 +830,22 @@ function getSecureDispatcher(options: {
     http2IdleTimeoutMs?: number
     http2ConnectionGroup?: string
 }): SecureDispatcher {
-    const useProxy = useProxyForTeam()
+    const pool = securePoolFor(useProxyForTeam())
     if (options.http2ConnectionGroup !== undefined && !options.allowH2) {
         throw new InvalidRequestError('http2ConnectionGroup requires allowH2')
     }
-    // useProxyForTeam only returns true when a proxy URL was configured, so the agent exists whenever it is needed.
+    // securePoolFor only returns a proxy pool when its URL is configured, so the agent exists whenever it is needed.
     const secure = options.allowH2
         ? options.http2ConnectionGroup !== undefined
-            ? getGroupedSecureH2Agent(useProxy, options.http2ConnectionGroup, options.http2IdleTimeoutMs)
-            : getSecureH2Agent(useProxy, options.http2IdleTimeoutMs)
+            ? getGroupedSecureH2Agent(pool, options.http2ConnectionGroup, options.http2IdleTimeoutMs)
+            : getSecureH2Agent(pool, options.http2IdleTimeoutMs)
         : {
-              dispatcher: useProxy && sharedSecureProxyAgent ? sharedSecureProxyAgent : sharedSecureAgent,
+              dispatcher: (pool !== 'direct' && sharedSecureProxyAgents[pool]) || sharedSecureAgent,
               gate: null,
           }
     // Counted here because every route decision passes through this function. A throw from getSecureH2Agent leaves
     // the request uncounted, which is right: it never picked a route.
-    externalRequestRouteCounter.inc({ route: routeOf(useProxy) })
+    externalRequestRouteCounter.inc({ route: routeOf(pool) })
     return secure
 }
 
@@ -820,7 +865,7 @@ export async function closeSharedAgents(gracePeriodMs = 5000): Promise<void> {
     sharedAgentsClosed = true
     const agents = [
         sharedSecureAgent,
-        ...(sharedSecureProxyAgent ? [sharedSecureProxyAgent] : []),
+        ...Object.values(sharedSecureProxyAgents).filter((agent): agent is Dispatcher => agent !== null),
         sharedInsecureAgent,
         ...Object.values(sharedSecureH2Agents).flatMap((route) => [...route.values()].map((h2) => h2.dispatcher)),
         ...[...groupedSecureH2Agents.values()].map((h2) => h2.dispatcher),
