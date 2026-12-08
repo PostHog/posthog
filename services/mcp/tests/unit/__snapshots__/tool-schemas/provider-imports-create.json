@@ -3,7 +3,7 @@
     "properties": {
         "provider": {
             "description": "Pass `customerio`. Every other email tool needs an API key, which this tool never takes, so the call returns 400.",
-            "enum": ["customerio", "resend", "postmark", "sendgrid", "mailgun", "mailchimp", "loops"],
+            "enum": ["customerio", "resend", "postmark", "sendgrid", "mailgun", "mailchimp", "loops", "brevo"],
             "type": "string"
         },
         "settings": {
