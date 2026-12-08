@@ -4258,6 +4258,159 @@
           "row_count": null,
           "type": "system"
       },
+      "system.anomaly_scores": {
+          "certification": null,
+          "description": "Anomaly scores of the series of saved trends insights; one row per insight, series and completed bucket, from the newest scoring of that bucket. Only insights that exist and that you can view have rows. `score` ranks buckets within one series only, so never compare, rank or average it across series: aggregate `flag` instead, such as the share of flagged buckets per series. A bucket that was never scored has no row, and is unknown rather than normal. Values are as they were at scoring time, so they can differ from the live chart. Join to `system.insights` on insight_id. Bound `bucket_start` with a constant range, such as `bucket_start > now() - INTERVAL 7 DAY`, so the read skips older scores.",
+          "fields": {
+              "insight_id": {
+                  "chain": null,
+                  "description": "Insight the series belongs to; joins to insights.id.",
+                  "fields": null,
+                  "hogql_value": "insight_id",
+                  "id": null,
+                  "name": "insight_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "series_key": {
+                  "chain": null,
+                  "description": "Stable key of the series within the insight: one per series and breakdown value.",
+                  "fields": null,
+                  "hogql_value": "series_key",
+                  "id": null,
+                  "name": "series_key",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "series_label": {
+                  "chain": null,
+                  "description": "Label of the series as the insight shows it.",
+                  "fields": null,
+                  "hogql_value": "series_label",
+                  "id": null,
+                  "name": "series_label",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "breakdown_value": {
+                  "chain": null,
+                  "description": "Breakdown value of the series; NULL for an insight without a breakdown.",
+                  "fields": null,
+                  "hogql_value": "breakdown_value",
+                  "id": null,
+                  "name": "breakdown_value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "interval": {
+                  "chain": null,
+                  "description": "Bucket size of the series: 'hour', 'day', 'week' or 'month'.",
+                  "fields": null,
+                  "hogql_value": "interval",
+                  "id": null,
+                  "name": "interval",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "bucket_start": {
+                  "chain": null,
+                  "description": "Start of the scored bucket.",
+                  "fields": null,
+                  "hogql_value": "bucket_start",
+                  "id": null,
+                  "name": "bucket_start",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "value": {
+                  "chain": null,
+                  "description": "Value of the series in the bucket when it was scored.",
+                  "fields": null,
+                  "hogql_value": "value",
+                  "id": null,
+                  "name": "value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "score": {
+                  "chain": null,
+                  "description": "How unusual the bucket is for its own series; higher is more unusual. Compares only within one series. NULL on a warm-up row, where the series had too little history to score: unknown, not 0.",
+                  "fields": null,
+                  "hogql_value": "score",
+                  "id": null,
+                  "name": "score",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "flag": {
+                  "chain": null,
+                  "description": "1 if the detector flagged the bucket as anomalous, 0 if not; the column to count or average across series. NULL on a warm-up row, where the series had too little history to score: unknown, not 0.",
+                  "fields": null,
+                  "hogql_value": "flag",
+                  "id": null,
+                  "name": "flag",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector": {
+                  "chain": null,
+                  "description": "Detector that scored the bucket.",
+                  "fields": null,
+                  "hogql_value": "detector",
+                  "id": null,
+                  "name": "detector",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "detector_version": {
+                  "chain": null,
+                  "description": "Version of the detector settings that scored the bucket.",
+                  "fields": null,
+                  "hogql_value": "detector_version",
+                  "id": null,
+                  "name": "detector_version",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "profile": {
+                  "chain": null,
+                  "description": "Scoring profile the detector settings came from.",
+                  "fields": null,
+                  "hogql_value": "profile",
+                  "id": null,
+                  "name": "profile",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "scored_at": {
+                  "chain": null,
+                  "description": "When the bucket was scored.",
+                  "fields": null,
+                  "hogql_value": "scored_at",
+                  "id": null,
+                  "name": "scored_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.anomaly_scores",
+          "name": "system.anomaly_scores",
+          "row_count": null,
+          "type": "system"
+      },
       "system.annotations": {
           "certification": null,
           "description": "Annotations: dated notes overlaid on insight/dashboard charts; one row per annotation.",
@@ -22182,6 +22335,159 @@
           },
           "id": "system.alert_checks",
           "name": "system.alert_checks",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.anomaly_scores": {
+          "certification": null,
+          "description": "Anomaly scores of the series of saved trends insights; one row per insight, series and completed bucket, from the newest scoring of that bucket. Only insights that exist and that you can view have rows. `score` ranks buckets within one series only, so never compare, rank or average it across series: aggregate `flag` instead, such as the share of flagged buckets per series. A bucket that was never scored has no row, and is unknown rather than normal. Values are as they were at scoring time, so they can differ from the live chart. Join to `system.insights` on insight_id. Bound `bucket_start` with a constant range, such as `bucket_start > now() - INTERVAL 7 DAY`, so the read skips older scores.",
+          "fields": {
+              "insight_id": {
+                  "chain": null,
+                  "description": "Insight the series belongs to; joins to insights.id.",
+                  "fields": null,
+                  "hogql_value": "insight_id",
+                  "id": null,
+                  "name": "insight_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "series_key": {
+                  "chain": null,
+                  "description": "Stable key of the series within the insight: one per series and breakdown value.",
+                  "fields": null,
+                  "hogql_value": "series_key",
+                  "id": null,
+                  "name": "series_key",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "series_label": {
+                  "chain": null,
+                  "description": "Label of the series as the insight shows it.",
+                  "fields": null,
+                  "hogql_value": "series_label",
+                  "id": null,
+                  "name": "series_label",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "breakdown_value": {
+                  "chain": null,
+                  "description": "Breakdown value of the series; NULL for an insight without a breakdown.",
+                  "fields": null,
+                  "hogql_value": "breakdown_value",
+                  "id": null,
+                  "name": "breakdown_value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "interval": {
+                  "chain": null,
+                  "description": "Bucket size of the series: 'hour', 'day', 'week' or 'month'.",
+                  "fields": null,
+                  "hogql_value": "interval",
+                  "id": null,
+                  "name": "interval",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "bucket_start": {
+                  "chain": null,
+                  "description": "Start of the scored bucket.",
+                  "fields": null,
+                  "hogql_value": "bucket_start",
+                  "id": null,
+                  "name": "bucket_start",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "value": {
+                  "chain": null,
+                  "description": "Value of the series in the bucket when it was scored.",
+                  "fields": null,
+                  "hogql_value": "value",
+                  "id": null,
+                  "name": "value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "score": {
+                  "chain": null,
+                  "description": "How unusual the bucket is for its own series; higher is more unusual. Compares only within one series. NULL on a warm-up row, where the series had too little history to score: unknown, not 0.",
+                  "fields": null,
+                  "hogql_value": "score",
+                  "id": null,
+                  "name": "score",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "flag": {
+                  "chain": null,
+                  "description": "1 if the detector flagged the bucket as anomalous, 0 if not; the column to count or average across series. NULL on a warm-up row, where the series had too little history to score: unknown, not 0.",
+                  "fields": null,
+                  "hogql_value": "flag",
+                  "id": null,
+                  "name": "flag",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector": {
+                  "chain": null,
+                  "description": "Detector that scored the bucket.",
+                  "fields": null,
+                  "hogql_value": "detector",
+                  "id": null,
+                  "name": "detector",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "detector_version": {
+                  "chain": null,
+                  "description": "Version of the detector settings that scored the bucket.",
+                  "fields": null,
+                  "hogql_value": "detector_version",
+                  "id": null,
+                  "name": "detector_version",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "profile": {
+                  "chain": null,
+                  "description": "Scoring profile the detector settings came from.",
+                  "fields": null,
+                  "hogql_value": "profile",
+                  "id": null,
+                  "name": "profile",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "scored_at": {
+                  "chain": null,
+                  "description": "When the bucket was scored.",
+                  "fields": null,
+                  "hogql_value": "scored_at",
+                  "id": null,
+                  "name": "scored_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.anomaly_scores",
+          "name": "system.anomaly_scores",
           "row_count": null,
           "type": "system"
       },

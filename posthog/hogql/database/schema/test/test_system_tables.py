@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import time_machine
-from posthog.test.base import BaseTest, NonAtomicBaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin, NonAtomicBaseTest, _create_event
 
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -201,6 +201,8 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "platform_alert_events.team_id",
         "system___platform_insight_alerts.team_id",
     ),
+    # Scores read from the project's events, kept to the live insights of the guarded insights table
+    "anomaly_scores": ("events.team_id", "system__insights.team_id"),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
     # Usage rows read from ClickHouse's app_metrics2, which carries the guard
     "event_definition_usage": "app_metrics2.team_id",
@@ -298,6 +300,8 @@ class TestSystemTablesTeamScoping(BaseTest):
             # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
             "alert_checks",
             "_platform_insight_alert_events",
+            # ClickHouse-backed anomaly scores of insights; covered by TestSystemAnomalyScoresTable.
+            "anomaly_scores",
             # ClickHouse-backed usage rows of the definitions; covered by test_definition_usage.py.
             "event_definition_usage",
             "property_definition_usage",
@@ -1926,6 +1930,88 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
         history_reads = [read.split("LIMIT 1", 1)[0] for read in printed.split("FROM platform_alert_events WHERE")[1:]]
         assert history_reads
         assert all(("platform_alert_events.occurred_at" in read) is bounded for read in history_reads)
+
+
+class TestSystemAnomalyScoresTable(ClickhouseTestMixin, NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def _score(
+        self,
+        insight_id: int,
+        bucket_start: datetime,
+        *,
+        event: str = "$anomaly_score",
+        source: str = "insight",
+        detector_version: str = "v1",
+        scored_at: datetime | None = None,
+        score: float | None = 0.5,
+        flag: int | None = 0,
+    ) -> None:
+        _create_event(
+            team=self.team,
+            event=event,
+            distinct_id="$posthog_anomaly_scorer",
+            timestamp=bucket_start,
+            properties={
+                "$anomaly_source": source,
+                "$anomaly_insight_id": insight_id,
+                "$anomaly_series_key": "series",
+                "$anomaly_interval": "day",
+                "$anomaly_bucket_start": bucket_start.isoformat(),
+                "$anomaly_value": 10.0,
+                "$anomaly_score": score,
+                "$anomaly_flag": flag,
+                "$anomaly_detector_version": detector_version,
+                "$anomaly_scored_at": (scored_at or bucket_start + timedelta(hours=1)).isoformat(),
+            },
+        )
+
+    def test_anomaly_scores_keep_the_newest_score_of_each_bucket_of_live_readable_insights(self):
+        watched = Insight.objects.create(team=self.team, name="watched")
+        hidden = Insight.objects.create(team=self.team, name="denied")
+        deleted = Insight.objects.create(team=self.team, name="deleted", deleted=True)
+        day = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        warm_up = day - timedelta(days=1)
+
+        self._score(watched.id, warm_up, score=None, flag=None)
+        self._score(watched.id, day, detector_version="v1", scored_at=day + timedelta(hours=1), score=1.0, flag=0)
+        self._score(watched.id, day, detector_version="v2", scored_at=day + timedelta(hours=2), score=4.0, flag=1)
+        self._score(watched.id, day, event="$anomaly_score_shadow", scored_at=day + timedelta(hours=3))
+        self._score(watched.id, day, source="metric", scored_at=day + timedelta(hours=3))
+        for insight_id in (hidden.id, deleted.id, hidden.id + deleted.id + watched.id):
+            self._score(insight_id, day)
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="insight",
+            resource_id=str(hidden.id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        columns = "SELECT insight_id, bucket_start, score, flag, detector_version FROM system.anomaly_scores"
+        rows = execute_hogql_query(f"{columns} ORDER BY bucket_start", team=self.team, user=self.user).results
+        bounded_sql = f"{columns} WHERE bucket_start >= toDateTime('{day.strftime('%Y-%m-%d %H:%M:%S')}')"
+        bounded = execute_hogql_query(bounded_sql, team=self.team, user=self.user).results
+        context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            database=Database.create_for(team=self.team, user=self.user),
+        )
+        printed, _ = prepare_and_print_ast(parse_select(bounded_sql), context, dialect="clickhouse")
+
+        assert rows == [
+            (watched.id, warm_up, None, None, "v1"),
+            (watched.id, day, 4.0, 1, "v2"),
+        ]
+        assert bounded == [(watched.id, day, 4.0, 1, "v2")]
+        assert "greaterOrEquals(events.timestamp, toDateTime64(minus(" in printed
 
 
 class TestDataWarehouseSourcesLiveQueryability(BaseTest):

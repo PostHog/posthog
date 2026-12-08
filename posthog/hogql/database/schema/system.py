@@ -848,6 +848,37 @@ def _is_column_of(expr: ast.Expr, column: str, table_type: ast.Type) -> bool:
     return isinstance(field_type, ast.FieldType) and field_type.name == column and field_type.table_type is table_type
 
 
+def _constant_bounds(
+    table: LazyTable, node: ast.SelectQuery, column: str
+) -> list[tuple[ast.CompareOperationOp, ast.Expr]]:
+    """The constant range bounds on `column` of `table` in the query's top-level conjuncts, each as the operator that
+    compares the column to the bound. A lazy table's select passes them under its own deduplication, which the outer
+    filter cannot cross."""
+    # The table to add does not say which alias it reads for, and each alias is resolved in turn. A field keeps
+    # the type of the alias it was resolved against, so a bound applies only when one alias of this table is
+    # left and the field is on that alias.
+    if node.type is None:
+        return []
+    unresolved = [table_type for table_type in node.type.tables.values() if _reads_table(table_type, table)]
+    if len(unresolved) != 1:
+        return []
+    bounds: list[tuple[ast.CompareOperationOp, ast.Expr]] = []
+    for conjunct in _conjuncts(node.where) + _conjuncts(node.prewhere):
+        if isinstance(conjunct, ast.Call) and conjunct.name in HOGQL_COMPARISON_MAPPING and len(conjunct.args) == 2:
+            conjunct = ast.CompareOperation(
+                op=HOGQL_COMPARISON_MAPPING[conjunct.name], left=conjunct.args[0], right=conjunct.args[1]
+            )
+        if not isinstance(conjunct, ast.CompareOperation) or conjunct.op not in _RANGE_OPS:
+            continue
+        for field, bound, op in (
+            (conjunct.left, conjunct.right, conjunct.op),
+            (conjunct.right, conjunct.left, _FLIPPED_RANGE_OPS[conjunct.op]),
+        ):
+            if _is_column_of(field, column, unresolved[0]) and is_time_or_interval_constant(bound):
+                bounds.append((op, clone_expr(bound, clear_types=True)))
+    return bounds
+
+
 class _AlertChecksTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
@@ -862,37 +893,13 @@ class _AlertChecksTable(ScopedLazyTable):
         return rows
 
     def _checked_at_bounds(self, node: ast.SelectQuery) -> list[ast.Expr]:
-        """The constant bounds on `checked_at` in the query's top-level conjuncts, as bounds on `occurred_at`. The
-        outer filter cannot pass the deduplication, so without them every read covers the full retention window.
-        Two copies of one check share `occurred_at`, so a bound keeps or drops both and the deduplication is the same.
-        """
-        # The table to add does not say which alias it reads for, and each alias is resolved in turn. A field keeps
-        # the type of the alias it was resolved against, so a bound applies only when one alias of this table is
-        # left and the field is on that alias.
-        if node.type is None:
-            return []
-        unresolved = [table for table in node.type.tables.values() if _reads_table(table, self)]
-        if len(unresolved) != 1:
-            return []
-        bounds: list[ast.Expr] = []
-        for conjunct in _conjuncts(node.where) + _conjuncts(node.prewhere):
-            if isinstance(conjunct, ast.Call) and conjunct.name in HOGQL_COMPARISON_MAPPING and len(conjunct.args) == 2:
-                conjunct = ast.CompareOperation(
-                    op=HOGQL_COMPARISON_MAPPING[conjunct.name], left=conjunct.args[0], right=conjunct.args[1]
-                )
-            if not isinstance(conjunct, ast.CompareOperation) or conjunct.op not in _RANGE_OPS:
-                continue
-            for field, bound, op in (
-                (conjunct.left, conjunct.right, conjunct.op),
-                (conjunct.right, conjunct.left, _FLIPPED_RANGE_OPS[conjunct.op]),
-            ):
-                if _is_column_of(field, "checked_at", unresolved[0]) and is_time_or_interval_constant(bound):
-                    bounds.append(
-                        ast.CompareOperation(
-                            op=op, left=ast.Field(chain=["occurred_at"]), right=clone_expr(bound, clear_types=True)
-                        )
-                    )
-        return bounds
+        """The bounds on `checked_at` as bounds on `occurred_at`. Without them every read covers the full retention
+        window. Two copies of one check share `occurred_at`, so a bound keeps or drops both and the deduplication is
+        the same."""
+        return [
+            ast.CompareOperation(op=op, left=ast.Field(chain=["occurred_at"]), right=bound)
+            for op, bound in _constant_bounds(self, node, "checked_at")
+        ]
 
     def to_printed_clickhouse(self, context: HogQLContext) -> str:
         return "alert_checks"
@@ -946,6 +953,138 @@ alert_checks: _AlertChecksTable = _AlertChecksTable(
         "query_duration_ms": IntegerDatabaseField(
             name="query_duration_ms", nullable=True, description="How long the insight query took, in milliseconds."
         ),
+    },
+)
+
+# The reads of `$anomaly_score` events in products/signals/backend/anomaly_scores/read.py apply the same rules; keep
+# the two in sync. A bucket is the start its event declares, because ingestion can move the event timestamp, so the
+# events read reaches `_ANOMALY_SCORE_TIMESTAMP_DRIFT` past a bound on `bucket_start`. A bucket scored again, such as
+# under a new detector version, has an event per scoring, and the newest one wins. The insights filter runs before that
+# deduplication so it prunes the rows to sort, and it carries the reader's insight access rules.
+_ANOMALY_SCORES_SELECT = """
+    SELECT
+        toInt(properties.$anomaly_insight_id) AS insight_id,
+        properties.$anomaly_series_key AS series_key,
+        properties.$anomaly_series_label AS series_label,
+        properties.$anomaly_breakdown_value AS breakdown_value,
+        properties.$anomaly_interval AS `interval`,
+        coalesce(toDateTime(properties.$anomaly_bucket_start), timestamp) AS bucket_start,
+        toFloat(properties.$anomaly_value) AS value,
+        toFloat(properties.$anomaly_score) AS score,
+        toInt(properties.$anomaly_flag) AS flag,
+        properties.$anomaly_detector AS detector,
+        properties.$anomaly_detector_version AS detector_version,
+        properties.$anomaly_profile AS profile,
+        toDateTime(properties.$anomaly_scored_at) AS scored_at
+    FROM events
+    WHERE event = '$anomaly_score'
+        AND properties.$anomaly_source = 'insight'
+        AND notEmpty(ifNull(series_key, ''))
+        AND insight_id IN (SELECT id FROM system.insights WHERE deleted = 0)
+    ORDER BY scored_at DESC
+    LIMIT 1 BY insight_id, series_key, bucket_start
+"""
+_ANOMALY_SCORE_TIMESTAMP_DRIFT = ast.Call(name="toIntervalHour", args=[ast.Constant(value=1)])
+
+
+class _AnomalyScoresTable(ScopedLazyTable):
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        rows = parse_select(_ANOMALY_SCORES_SELECT)
+        assert isinstance(rows, ast.SelectQuery) and rows.where is not None
+        rows.where = ast.And(exprs=[rows.where, *self._timestamp_bounds(node)])
+        return rows
+
+    def _timestamp_bounds(self, node: ast.SelectQuery) -> list[ast.Expr]:
+        """The bounds on `bucket_start` as bounds on the event timestamp, widened by the drift. The events of one
+        bucket share its start and lie within the drift of it, so a bound keeps or drops all of them and the
+        deduplication is the same."""
+        bounds: list[ast.Expr] = []
+        for op, bound in _constant_bounds(self, node, "bucket_start"):
+            widen = (
+                ast.ArithmeticOperationOp.Sub
+                if op in (ast.CompareOperationOp.Gt, ast.CompareOperationOp.GtEq)
+                else ast.ArithmeticOperationOp.Add
+            )
+            bounds.append(
+                ast.CompareOperation(
+                    op=op,
+                    left=ast.Field(chain=["timestamp"]),
+                    right=ast.ArithmeticOperation(
+                        op=widen, left=bound, right=clone_expr(_ANOMALY_SCORE_TIMESTAMP_DRIFT)
+                    ),
+                )
+            )
+        return bounds
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "anomaly_scores"
+
+    def to_printed_hogql(self) -> str:
+        return "anomaly_scores"
+
+
+anomaly_scores: _AnomalyScoresTable = _AnomalyScoresTable(
+    access_scope="insight",
+    description=(
+        "Anomaly scores of the series of saved trends insights; one row per insight, series and completed bucket, "
+        "from the newest scoring of that bucket. Only insights that exist and that you can view have rows. `score` "
+        "ranks buckets within one series only, so never compare, rank or average it across series: aggregate `flag` "
+        "instead, such as the share of flagged buckets per series. A bucket that was never scored has no row, and is "
+        "unknown rather than normal. Values are as they were at scoring time, so they can differ from the live chart. "
+        "Join to `system.insights` on insight_id. Bound `bucket_start` with a constant range, such as "
+        "`bucket_start > now() - INTERVAL 7 DAY`, so the read skips older scores."
+    ),
+    fields={
+        "insight_id": IntegerDatabaseField(
+            name="insight_id", description="Insight the series belongs to; joins to insights.id."
+        ),
+        "series_key": StringDatabaseField(
+            name="series_key",
+            description="Stable key of the series within the insight: one per series and breakdown value.",
+        ),
+        "series_label": StringDatabaseField(
+            name="series_label", nullable=True, description="Label of the series as the insight shows it."
+        ),
+        "breakdown_value": StringDatabaseField(
+            name="breakdown_value",
+            nullable=True,
+            description="Breakdown value of the series; NULL for an insight without a breakdown.",
+        ),
+        "interval": StringDatabaseField(
+            name="interval", description="Bucket size of the series: 'hour', 'day', 'week' or 'month'."
+        ),
+        "bucket_start": DateTimeDatabaseField(name="bucket_start", description="Start of the scored bucket."),
+        "value": FloatDatabaseField(
+            name="value", nullable=True, description="Value of the series in the bucket when it was scored."
+        ),
+        "score": FloatDatabaseField(
+            name="score",
+            nullable=True,
+            description=(
+                "How unusual the bucket is for its own series; higher is more unusual. Compares only within one "
+                "series. NULL on a warm-up row, where the series had too little history to score: unknown, not 0."
+            ),
+        ),
+        "flag": IntegerDatabaseField(
+            name="flag",
+            nullable=True,
+            description=(
+                "1 if the detector flagged the bucket as anomalous, 0 if not; the column to count or average across "
+                "series. NULL on a warm-up row, where the series had too little history to score: unknown, not 0."
+            ),
+        ),
+        "detector": StringDatabaseField(name="detector", nullable=True, description="Detector that scored the bucket."),
+        "detector_version": StringDatabaseField(
+            name="detector_version",
+            nullable=True,
+            description="Version of the detector settings that scored the bucket.",
+        ),
+        "profile": StringDatabaseField(
+            name="profile", nullable=True, description="Scoring profile the detector settings came from."
+        ),
+        "scored_at": DateTimeDatabaseField(name="scored_at", nullable=True, description="When the bucket was scored."),
     },
 )
 
@@ -5763,6 +5902,7 @@ class SystemTables(TableNode):
             name="_platform_insight_alert_instances", table=platform_insight_alert_instances, hidden=True
         ),
         "alert_checks": TableNode(name="alert_checks", table=alert_checks),
+        "anomaly_scores": TableNode(name="anomaly_scores", table=anomaly_scores),
         "_platform_insight_alert_events": TableNode(
             name="_platform_insight_alert_events", table=platform_insight_alert_events, hidden=True
         ),

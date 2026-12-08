@@ -1,0 +1,38 @@
+# Anomaly scores
+
+## Scored buckets (`system.anomaly_scores`)
+
+Scheduled anomaly scoring checks the series of saved trends insights, one completed bucket at a time.
+This table has one row per insight, series and bucket, from the newest scoring of that bucket.
+Use it to join scores to insights, dashboards or alert checks in SQL.
+For a ranked list of anomalous series, or the full history of one insight with unscored gaps filled in, use the `anomaly-search` and `anomaly-insight-get` tools instead.
+
+### Columns
+
+{{ schema_columns('system.anomaly_scores') }}
+
+### Key Relationships
+
+- `insight_id` joins to `system.insights.id`
+- `series_key` tells the series of one insight apart, one per series and breakdown value
+
+### Important Notes
+
+- `score` ranks buckets within one series only. Never compare, rank or average it across series. Count or average `flag` instead
+- A warm-up row has NULL `score` and `flag`: the series had too little history to score. It is unknown, not 0
+- A bucket that was never scored has no row. Do not read a missing bucket as normal
+- `value` is the series value when the bucket was scored, so it can differ from the live chart after late data arrives
+- Always bound `bucket_start` with a constant range in the top-level `WHERE`, such as `bucket_start > now() - INTERVAL 7 DAY`. Without that bound, or with the bound inside an `OR`, the query reads every score of the project
+- You only see the scores of insights that exist and that you can view
+
+```sql
+-- Series with the most flagged daily buckets in the last 14 days
+SELECT s.insight_id, i.name, s.series_label, countIf(s.flag = 1) AS flagged, countIf(s.flag IS NOT NULL) AS scored
+FROM system.anomaly_scores AS s
+INNER JOIN system.insights AS i ON i.id = s.insight_id
+WHERE s.bucket_start > now() - INTERVAL 14 DAY
+  AND s.interval = 'day'
+GROUP BY s.insight_id, i.name, s.series_key, s.series_label
+HAVING flagged > 0
+ORDER BY flagged / scored DESC
+```
