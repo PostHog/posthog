@@ -1310,6 +1310,9 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         API layer can redact them. This rebuilds the full config the REST
         engine consumes.
         """
+        # Checked here so every path (validation, preview, sync) rejects them before a secret is stored.
+        if any(not isinstance(getattr(config, field), str | None) for field in _ALL_AUTH_SECRET_FIELDS):
+            raise ManifestValidationError(_NON_TEXT_SECRET_MESSAGE)
         raw: Any = config.manifest_json
         # `manifest_json` is declared as a JSON string, but the create/validate API can hand us an
         # already-parsed object when a client submits the manifest as JSON rather than a JSON-encoded
@@ -1344,8 +1347,6 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         source_id: Optional[str] = None,
         owner_user_id: Optional[int] = None,
     ) -> tuple[bool, str | None]:
-        if any(not isinstance(getattr(config, field), str | None) for field in _ALL_AUTH_SECRET_FIELDS):
-            return False, _NON_TEXT_SECRET_MESSAGE
         try:
             manifest = self._assemble_manifest(config)
             # Graph-level fan-out rules apply on every validation path —

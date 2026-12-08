@@ -1064,12 +1064,20 @@ class TestCustomSourceOAuth2SecretAdoption(BaseTest):
         assert (ok, err) == (False, "To add an OAuth2 client secret, enter the refresh token again too.")
         assert "client_secret" not in CustomOAuth2Integration.objects.for_team(self.team.pk).get().sensitive_config
 
-    def test_non_text_secret_is_rejected(self):
-        ok, err = CustomSource().validate_credentials(
-            self._static_config(auth_oauth2_client_secret=[None]), team_id=self.team.pk, owner_user_id=self.user.pk
-        )
+    @parameterized.expand(
+        [
+            ("client_secret", {"auth_oauth2_client_secret": [None]}),
+            ("refresh_token", {"auth_oauth2_refresh_token": 123}),
+        ]
+    )
+    def test_non_text_secret_is_rejected_before_it_is_stored(self, _name, overrides):
+        config = self._static_config(**overrides)
 
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
         assert (ok, err) == (False, "Enter each credential as text.")
+        with self.assertRaisesMessage(ManifestValidationError, "Enter each credential as text."):
+            CustomSource().preview_resource(config, self.team.pk, "users", 1, owner_user_id=self.user.pk)
+
         assert not CustomOAuth2Integration.objects.for_team(self.team.pk).exists()
 
     @patch(SOURCE_MODULE)
