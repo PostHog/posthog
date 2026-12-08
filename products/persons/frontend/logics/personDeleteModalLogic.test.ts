@@ -17,14 +17,16 @@ const PERSON: PersonType = {
 describe('personDeleteModalLogic', () => {
     let logic: ReturnType<typeof personDeleteModalLogic.build>
     let deletedUrl: URL | null
+    let deleteResponse: [number, Record<string, string>?]
 
     beforeEach(() => {
         deletedUrl = null
+        deleteResponse = [204]
         useMocks({
             delete: {
                 '/api/projects/:team_id/persons/:id/': ({ request }) => {
                     deletedUrl = new URL(request.url)
-                    return [204]
+                    return deleteResponse
                 },
             },
         })
@@ -47,5 +49,21 @@ describe('personDeleteModalLogic', () => {
 
         expect(deletedUrl?.pathname).toEqual('/api/projects/997/persons/123/')
         expect(deletedUrl?.search).toEqual(expectedSearch)
+    })
+
+    it.each([
+        ['an already deleted person', { detail: 'Person not found.' }, 'deletePersonSuccess', null],
+        ['a missing project', { detail: 'Project not found.' }, 'deletePersonFailure', PERSON],
+    ])('handles a 404 for %s', async (_name, body, expectedAction, expectedModal) => {
+        deleteResponse = [404, body]
+        const callback = jest.fn()
+        logic.actions.showPersonDeleteModal(PERSON, callback)
+
+        await expectLogic(logic, () => {
+            logic.actions.deletePerson(PERSON, false, false)
+        }).toDispatchActions([expectedAction])
+
+        expect(logic.values.personDeleteModal).toEqual(expectedModal)
+        expect(callback).toHaveBeenCalledTimes(expectedModal ? 0 : 1)
     })
 })

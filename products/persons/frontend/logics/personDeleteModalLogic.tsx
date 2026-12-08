@@ -3,6 +3,7 @@ import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
 import api, { ApiConfig } from 'lib/api'
+import { isScopeNotFoundError } from 'lib/api-error'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { toParams } from 'lib/utils/url'
 
@@ -126,10 +127,25 @@ export const personDeleteModalLogic = kea<personDeleteModalLogicType>([
                         params.delete_recordings = true
                     }
 
-                    // nosemgrep: prefer-codegen-api -- The schema excludes person destroy, so no generated function covers it. Destroy deletes synchronously, unlike the queued bulk_delete, and shares its URL with retrieve.
-                    await api.delete(
-                        `${getPersonsRetrieveUrl(String(ApiConfig.getCurrentTeamId()), String(person.id))}?${toParams(params)}`
-                    )
+                    try {
+                        // nosemgrep: prefer-codegen-api -- The schema excludes person destroy, so no generated function covers it. Destroy deletes synchronously, unlike the queued bulk_delete, and shares its URL with retrieve.
+                        await api.delete(
+                            `${getPersonsRetrieveUrl(String(ApiConfig.getCurrentTeamId()), String(person.id))}?${toParams(params)}`
+                        )
+                    } catch (error: any) {
+                        // A 404 means neither store holds the person any more, so the list only needs a reload.
+                        if (error?.status !== 404 || isScopeNotFoundError(error)) {
+                            throw error
+                        }
+                        lemonToast.info(
+                            <>
+                                The person <strong>{asDisplay(person)}</strong> was already deleted.
+                            </>
+                        )
+                        values.personDeleteCallback?.(person, deleteEvents)
+                        actions.showPersonDeleteModal(null)
+                        return person
+                    }
                     posthog.capture('delete person', params)
 
                     lemonToast.success(
