@@ -3771,3 +3771,80 @@ class TestUserGitHubIntegrationScopedAccessToken(BaseTest):
         else:
             assert self._github().get_access_token() == expected_token
         mock_client_request.assert_not_called()
+
+
+class TestVerifyUserInstallationAccess(SimpleTestCase):
+    @staticmethod
+    def _response(status_code: int, body: dict[str, Any]) -> MagicMock:
+        response = MagicMock(status_code=status_code, headers={})
+        response.json.return_value = body
+        return response
+
+    @parameterized.expand(
+        [
+            ("organization_owner", 200, "Organization", 200, "admin", True, True),
+            ("organization_member", 200, "Organization", 200, "member", True, False),
+            ("pending_organization_owner", 200, "Organization", 200, "admin_pending", True, False),
+            ("outside_collaborator", 200, "Organization", 404, None, True, False),
+            ("personal_account_owner", 200, "User", None, None, True, True),
+            ("another_personal_account", 200, "OtherUser", None, None, True, False),
+            ("member_without_owner_requirement", 200, "Organization", 200, "member", False, True),
+            ("no_access_to_installation", 404, "Organization", 200, "admin", True, False),
+        ]
+    )
+    @patch("posthog.models.github_integration_base.GitHubIntegrationBase.client_request")
+    @patch("posthog.models.github_integration_base.github_request")
+    def test_owner_requirement_accepts_only_the_installation_account_owner(
+        self,
+        _name: str,
+        installation_status: int,
+        account_kind: str,
+        membership_status: int | None,
+        membership_role: str | None,
+        require_installation_owner: bool,
+        expected: bool,
+        mock_github_request: MagicMock,
+        mock_client_request: MagicMock,
+    ) -> None:
+        account = (
+            {"type": "Organization", "login": "acme", "id": 9}
+            if account_kind == "Organization"
+            else {"type": "User", "login": "octo", "id": 7 if account_kind == "User" else 8}
+        )
+        role, state = ("admin", "pending") if membership_role == "admin_pending" else (membership_role, "active")
+
+        def github_request(method: str, url: str, **kwargs: Any) -> MagicMock:
+            if "/user/installations/" in url:
+                return self._response(installation_status, {"total_count": 1, "repositories": []})
+            if url.endswith("/user"):
+                return self._response(200, {"id": 7, "login": "octo"})
+            if "/user/memberships/orgs/acme" in url:
+                return self._response(membership_status or 404, {"role": role, "state": state})
+            raise AssertionError(url)
+
+        mock_github_request.side_effect = github_request
+        mock_client_request.return_value = self._response(200, {"account": account})
+
+        assert (
+            GitHubIntegrationBase.verify_user_installation_access(
+                "12345", "gho_user", require_installation_owner=require_installation_owner
+            )
+            is expected
+        )
+
+    @patch("posthog.models.github_integration_base.GitHubIntegrationBase.client_request")
+    @patch("posthog.models.github_integration_base.github_request")
+    def test_owner_requirement_raises_when_github_cannot_answer(
+        self, mock_github_request: MagicMock, mock_client_request: MagicMock
+    ) -> None:
+        mock_github_request.side_effect = lambda method, url, **kwargs: (
+            self._response(200, {"total_count": 1, "repositories": []})
+            if "/user/installations/" in url
+            else self._response(502, {"message": "Bad gateway"})
+        )
+        mock_client_request.return_value = self._response(
+            200, {"account": {"type": "Organization", "login": "acme", "id": 9}}
+        )
+
+        with pytest.raises(requests.RequestException):
+            GitHubIntegrationBase.verify_user_installation_access("12345", "gho_user", require_installation_owner=True)
