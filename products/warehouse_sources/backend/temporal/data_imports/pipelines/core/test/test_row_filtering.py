@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -321,3 +322,54 @@ class TestApplyRowFiltersToTable:
                 source_column_names=table.column_names,
                 preserve_column_names=True,
             )
+
+    def test_mixed_numeric_comparisons_avoid_float64_precision_loss(self) -> None:
+        float_table = pa.table({"id": [1], "account_id": pa.array([9007199254740992.0], type=pa.float64())})
+        int_eq = ValidatedRowFilter(
+            column="account_id", operator="=", value=9007199254740993, category=ColumnTypeCategory.INTEGER
+        )
+        int_lt = ValidatedRowFilter(
+            column="account_id", operator="<", value=9007199254740993, category=ColumnTypeCategory.INTEGER
+        )
+        assert apply_row_filters_to_table(float_table, [int_eq])["id"].to_pylist() == []
+        assert apply_row_filters_to_table(float_table, [int_lt])["id"].to_pylist() == [1]
+
+        int_table = pa.table({"id": [1, 2], "amount": pa.array([9007199254740992, 9007199254740993], type=pa.int64())})
+        num_eq = ValidatedRowFilter(
+            column="amount", operator="=", value=Decimal("9007199254740993"), category=ColumnTypeCategory.NUMERIC
+        )
+        assert apply_row_filters_to_table(int_table, [num_eq])["id"].to_pylist() == [2]
+
+        num_half_eq = ValidatedRowFilter(
+            column="account_id",
+            operator="=",
+            value=Decimal("9007199254740992.5"),
+            category=ColumnTypeCategory.NUMERIC,
+        )
+        assert apply_row_filters_to_table(float_table, [num_half_eq])["id"].to_pylist() == []
+
+        price_table = pa.table({"id": [1, 2], "price": pa.array([0.1, 0.2], type=pa.float64())})
+        price_eq = ValidatedRowFilter(
+            column="price", operator="=", value=Decimal("0.1"), category=ColumnTypeCategory.NUMERIC
+        )
+        assert apply_row_filters_to_table(price_table, [price_eq])["id"].to_pylist() == [1]
+
+    def test_exact_decimal_in_handles_hash_colliding_values(self) -> None:
+        modulus = Decimal(sys.hash_info.modulus)
+        colliding = [Decimal(1) + modulus * k for k in range(1, 50)]
+        assert len({hash(v) for v in colliding}) == 1
+        oversized = Decimal("1" + "0" * 78)
+        filter_values = [*colliding, oversized]
+
+        target = colliding[25]
+        other = Decimal(1) + modulus * 99
+        table = pa.table({"id": [1, 2, 3], "val": pa.array([target, other, None], type=pa.decimal128(38, 0))})
+
+        in_filter = ValidatedRowFilter(
+            column="val", operator="IN", value=filter_values, category=ColumnTypeCategory.NUMERIC
+        )
+        not_in_filter = ValidatedRowFilter(
+            column="val", operator="NOT IN", value=filter_values, category=ColumnTypeCategory.NUMERIC
+        )
+        assert apply_row_filters_to_table(table, [in_filter])["id"].to_pylist() == [1]
+        assert apply_row_filters_to_table(table, [not_in_filter])["id"].to_pylist() == [2]

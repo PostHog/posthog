@@ -1326,6 +1326,7 @@ class PipelineV3(Generic[ResumableData]):
             self._logger,
             log_prefix="V3 Pipeline: ",
             staging_run_uuid=self._s3_batch_writer.get_run_uuid(),
+            redact_value_in_logs=bool(self._pipeline_row_filters),
         )
         self._last_incremental_field_value = incremental_values.last_value
         self._earliest_incremental_field_value = incremental_values.earliest_value
@@ -1570,6 +1571,7 @@ class PipelineV3(Generic[ResumableData]):
             self._logger,
             log_prefix="V3 Pipeline: ",
             staging_run_uuid=self._s3_batch_writer.get_run_uuid(),
+            redact_value_in_logs=bool(self._pipeline_row_filters),
         )
         await commit_source_cursor(
             self._source_cursor_manager,

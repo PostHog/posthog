@@ -837,6 +837,7 @@ async def update_incremental_field_values(
     logger: FilteringBoundLogger,
     log_prefix: str = "",
     staging_run_uuid: str | None = None,
+    redact_value_in_logs: bool = False,
 ) -> IncrementalFieldValues:
     last_value = get_incremental_field_value(schema, pa_table)
 
@@ -848,9 +849,14 @@ async def update_incremental_field_values(
         # The loader promotes the staged value only when the run completes, so the largest value
         # read is the watermark with or without an order. A descending read stages it at the end.
         if resource.sort_mode != "desc":
-            await logger.adebug(
-                f"{log_prefix}Updating incremental_field_last_value with {last_incremental_field_value}"
-            )
+            if redact_value_in_logs:
+                await logger.adebug(
+                    f"{log_prefix}Updating incremental_field_last_value (value omitted due to row filters)"
+                )
+            else:
+                await logger.adebug(
+                    f"{log_prefix}Updating incremental_field_last_value with {last_incremental_field_value}"
+                )
             if staging_run_uuid is not None:
                 await database_sync_to_async_pool(schema.stage_incremental_field_value)(
                     staging_run_uuid, last_incremental_field_value
@@ -865,7 +871,12 @@ async def update_incremental_field_values(
             )
             if earliest_advanced:
                 earliest_incremental_field_value = earliest_value
-                await logger.adebug(f"{log_prefix}Updating incremental_field_earliest_value with {earliest_value}")
+                if redact_value_in_logs:
+                    await logger.adebug(
+                        f"{log_prefix}Updating incremental_field_earliest_value (value omitted due to row filters)"
+                    )
+                else:
+                    await logger.adebug(f"{log_prefix}Updating incremental_field_earliest_value with {earliest_value}")
 
             if staging_run_uuid is not None:
                 # The high-water mark is staged with every checkpoint so a resumed attempt can inherit it
@@ -941,12 +952,19 @@ async def finalize_desc_sort_incremental_value(
     logger: FilteringBoundLogger,
     log_prefix: str = "",
     staging_run_uuid: str | None = None,
+    redact_value_in_logs: bool = False,
 ) -> None:
     if resource.sort_mode == "desc" and last_incremental_field_value is not None:
-        await logger.adebug(
-            f"{log_prefix}Sort mode is 'desc' -> updating incremental_field_last_value "
-            f"with {last_incremental_field_value}"
-        )
+        if redact_value_in_logs:
+            await logger.adebug(
+                f"{log_prefix}Sort mode is 'desc' -> updating incremental_field_last_value "
+                "(value omitted due to row filters)"
+            )
+        else:
+            await logger.adebug(
+                f"{log_prefix}Sort mode is 'desc' -> updating incremental_field_last_value "
+                f"with {last_incremental_field_value}"
+            )
         await database_sync_to_async_pool(schema.refresh_from_db)()
         if staging_run_uuid is not None:
             await database_sync_to_async_pool(schema.stage_incremental_field_value)(

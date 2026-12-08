@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import operator as py_operator
+from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -59,23 +61,62 @@ def _is_coercible_to_string(col_type: pa.DataType) -> bool:
     )
 
 
+def _to_exact_decimal(value: Decimal | int | float | str) -> Decimal | None:
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, float):
+        return Decimal.from_float(value) if math.isfinite(value) else None
+    try:
+        dec = Decimal(value) if isinstance(value, int) else Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return dec if dec.is_finite() else None
+
+
+def _int_fits_float64_exactly(value: int) -> bool:
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return False
+    return math.isfinite(as_float) and int(as_float) == value
+
+
+def _decimal_fits_float64_for_float_col(value: Decimal) -> bool:
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return False
+    if not math.isfinite(as_float):
+        return False
+    # At or above 2^52 every float64 is an exact integer (ULP >= 1), so Decimal.from_float has no
+    # binary-fraction mismatch and exact Decimal comparison avoids rounding thresholds onto neighbor floats.
+    if abs(value) >= (1 << 52):
+        return Decimal.from_float(as_float) == value
+    return True
+
+
 def _evaluate_exact_decimal_mask(
     raw_items: Sequence[Decimal | int | float | str | None], operator: str, decimals: Sequence[Decimal]
 ) -> pa.Array:
-    """Exact Python `Decimal` fallback when operands exceed PyArrow's 76-digit `decimal256` limit."""
+    """Exact Python `Decimal` fallback when Arrow widening would overflow or lose precision.
+
+    Uses sorted binary search for `IN` / `NOT IN` so adversarial `Decimal` hash collisions cannot
+    degrade membership lookups to O(N * M).
+    """
     if operator in ("IN", "NOT IN"):
-        value_set = set(decimals)
+        sorted_values = sorted(decimals)
         is_not_in = operator == "NOT IN"
         results: list[bool | None] = []
         for item in raw_items:
             if item is None:
                 results.append(False)
                 continue
-            dec = item if isinstance(item, Decimal) else Decimal(str(item))
-            if not dec.is_finite():
+            dec = _to_exact_decimal(item)
+            if dec is None:
                 results.append(False)
                 continue
-            matched = dec in value_set
+            idx = bisect_left(sorted_values, dec)
+            matched = idx < len(sorted_values) and sorted_values[idx] == dec
             results.append(not matched if is_not_in else matched)
         return pa.array(results, type=pa.bool_())
 
@@ -86,8 +127,8 @@ def _evaluate_exact_decimal_mask(
         if item is None:
             results.append(None)
             continue
-        dec = item if isinstance(item, Decimal) else Decimal(str(item))
-        if not dec.is_finite():
+        dec = _to_exact_decimal(item)
+        if dec is None:
             results.append(None)
             continue
         results.append(bool(compare(dec, target)))
@@ -323,10 +364,15 @@ def _evaluate_column_filter(column: pa.ChunkedArray, row_filter: ValidatedRowFil
             target_col, target_vals = _coerce_integer_column_and_values(column, raw_values)
             return _evaluate_filter_mask(target_col, row_filter.operator, target_vals)
         if pa.types.is_floating(col_type):
-            return _evaluate_filter_mask(
-                pc.cast(column, pa.float64()),
-                row_filter.operator,
-                pa.array([float(v) for v in raw_values], type=pa.float64()),
+            ints = [int(v) for v in raw_values]
+            if all(_int_fits_float64_exactly(v) for v in ints):
+                return _evaluate_filter_mask(
+                    pc.cast(column, pa.float64()),
+                    row_filter.operator,
+                    pa.array([float(v) for v in ints], type=pa.float64()),
+                )
+            return _evaluate_exact_decimal_mask(
+                pc.cast(column, pa.float64()).to_pylist(), row_filter.operator, [Decimal(v) for v in ints]
             )
         if pa.types.is_decimal(col_type):
             decimals = [Decimal(v) for v in raw_values]
@@ -348,12 +394,24 @@ def _evaluate_column_filter(column: pa.ChunkedArray, row_filter: ValidatedRowFil
             if coerced is None:
                 return _evaluate_exact_decimal_mask(column.to_pylist(), row_filter.operator, decimals)
             return _evaluate_filter_mask(coerced[0], row_filter.operator, coerced[1])
-        if pa.types.is_floating(col_type) or pa.types.is_integer(col_type):
-            # Cast float16/float32/integer columns to float64 because PyArrow lacks float16 compare kernels.
-            return _evaluate_filter_mask(
-                pc.cast(column, pa.float64()),
-                row_filter.operator,
-                pa.array([float(v) for v in raw_values], type=pa.float64()),
+        if pa.types.is_integer(col_type):
+            decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in raw_values]
+            decimal_col = pc.cast(column, pa.decimal128(38, 0))
+            coerced = _coerce_decimal_column_and_values(decimal_col, decimals)
+            if coerced is None:
+                return _evaluate_exact_decimal_mask(column.to_pylist(), row_filter.operator, decimals)
+            return _evaluate_filter_mask(coerced[0], row_filter.operator, coerced[1])
+        if pa.types.is_floating(col_type):
+            decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in raw_values]
+            if all(_decimal_fits_float64_for_float_col(d) for d in decimals):
+                # Cast float16/float32 columns to float64 because PyArrow lacks float16 compare kernels.
+                return _evaluate_filter_mask(
+                    pc.cast(column, pa.float64()),
+                    row_filter.operator,
+                    pa.array([float(d) for d in decimals], type=pa.float64()),
+                )
+            return _evaluate_exact_decimal_mask(
+                pc.cast(column, pa.float64()).to_pylist(), row_filter.operator, decimals
             )
         if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
             decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in raw_values]

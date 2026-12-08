@@ -3963,3 +3963,36 @@ class TestPipelineRowFilters:
                 await pipeline._process_batch(pa_table=colliding_batch, batch_index=0, row_count=2)
 
         stage_batch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pipeline_row_filters_omit_excluded_cursor_value_from_sync_logs(self) -> None:
+        pipeline = _make_pipeline()
+        cast(MagicMock, pipeline._schema).should_use_incremental_field = True
+        cast(MagicMock, pipeline._schema).incremental_field = "id"
+        cast(MagicMock, pipeline._schema).incremental_field_type = IncrementalFieldType.Integer
+        cast(MagicMock, pipeline._schema).sync_type_config = {
+            "incremental_field": "id",
+            "incremental_field_type": IncrementalFieldType.Integer,
+        }
+        cast(MagicMock, pipeline._resource).preserve_column_names = False
+        cast(MagicMock, pipeline._resource).sort_mode = "asc"
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="status", operator="=", value="public", category=ColumnTypeCategory.STRING),
+        )
+        pipeline._last_incremental_field_value = None
+        pipeline._earliest_incremental_field_value = None
+
+        secret_cursor = 987654321
+        excluded_batch = pa.table({"id": [secret_cursor], "status": ["private"]})
+
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract.database_sync_to_async_pool",
+            side_effect=lambda fn: AsyncMock(side_effect=fn),
+        ):
+            kept = await pipeline._process_batch(pa_table=excluded_batch, batch_index=0, row_count=1)
+
+        assert kept == 0
+        assert pipeline._last_incremental_field_value == secret_cursor
+        debug_messages = [str(call.args[0]) for call in cast(AsyncMock, pipeline._logger.adebug).call_args_list]
+        assert any("Updating incremental_field_last_value" in msg for msg in debug_messages)
+        assert all(str(secret_cursor) not in msg for msg in debug_messages)

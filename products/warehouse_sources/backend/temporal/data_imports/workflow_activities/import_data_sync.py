@@ -775,12 +775,6 @@ async def _import_data_with_reporting(
                 max_seconds=settings.DATA_WAREHOUSE_IMPORT_RIDE_OUT_MAX_SECONDS,
             )
 
-        if schema.should_use_incremental_field:
-            await logger.adebug(f"Incremental last value being used is: {processed_incremental_last_value}")
-
-        if processed_incremental_earliest_value:
-            await logger.adebug(f"Incremental earliest value being used is: {processed_incremental_earliest_value}")
-
         # None for a source that reads everything, which is most of them.
         history_start = await database_sync_to_async_pool(history_start_for_schema)(schema, inputs.run_id)
         if history_start is not None:
@@ -824,6 +818,19 @@ async def _import_data_with_reporting(
             supports_pushdown=supports_row_filter_pushdown,
             pushdown_columns=pushdown_columns,
         )
+
+        redact_cursor_in_logs = bool(partitioned_row_filters.pipeline)
+        if schema.should_use_incremental_field:
+            if redact_cursor_in_logs and processed_incremental_last_value is not None:
+                await logger.adebug("Incremental last value is set (value omitted due to row filters)")
+            else:
+                await logger.adebug(f"Incremental last value being used is: {processed_incremental_last_value}")
+
+        if processed_incremental_earliest_value:
+            if redact_cursor_in_logs:
+                await logger.adebug("Incremental earliest value is set (value omitted due to row filters)")
+            else:
+                await logger.adebug(f"Incremental earliest value being used is: {processed_incremental_earliest_value}")
 
         if SourceRegistry.is_registered(source_type):
             new_source = SourceRegistry.get_source(source_type)
