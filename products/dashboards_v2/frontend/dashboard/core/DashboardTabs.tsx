@@ -6,12 +6,11 @@ import { useEffect, useState } from 'react'
 import { IconExternal, IconPlus } from '@posthog/icons'
 import { Button, Input, Tabs, TabsList, TabsTrigger } from '@posthog/quill'
 
-import { hasDangerousScheme } from 'lib/utils/url'
-
 import { useGridDrag } from '../../grid/drag/gridDrag'
 import { ActionContextMenu } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
 import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR, colorCss } from '../../panels/core/accentColors'
+import { isOpenableHref } from '../../panels/markdown/markdownContent'
 import { type DashboardTab, isGridTab } from '../document/dashboardTypes'
 import { useDashboard } from './dashboardContext'
 
@@ -274,7 +273,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
                             // eslint-disable-next-line react/forbid-elements
                             <a
                                 key={tab.id}
-                                href={hasDangerousScheme(tab.href) ? undefined : tab.href}
+                                href={isOpenableHref(tab.href) ? tab.href : undefined}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className={clsx('quill-tabs__trigger DashboardTabs__link', insertClass)}
