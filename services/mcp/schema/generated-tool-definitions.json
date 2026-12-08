@@ -3510,7 +3510,7 @@
         }
     },
     "cdp-functions-invocations-create": {
-        "description": "Test-invoke a function with a mock event payload. Sends the function configuration and test data to the plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to simulate external calls like fetch() without making real HTTP requests. Omit 'configuration' to test the saved function as it runs now. To test config that is staged for review, pass 'use_draft: true' instead so the test uses the staged secret inputs and exercises exactly what publishing would ship. Only server-side destinations and transformations can be test-invoked. A source webhook runs on an incoming HTTP request, so test one by sending a request to its webhook URL instead, which runs it for real.",
+        "description": "Test-invoke a function with a mock event payload. Sends the function configuration and test data to the plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to simulate external calls like fetch() without making real HTTP requests. Omit 'configuration' to test the saved function as it runs now. To test config that is staged for review, pass 'use_draft: true' instead so the test uses the staged secret inputs and exercises exactly what publishing would ship. Only server-side destinations and transformations can be test-invoked. A source webhook runs on an incoming HTTP request, so it can't be test-invoked. A request to its webhook URL runs it for real and ingests what you send, so send one only when the user explicitly asks for a live run, never as a fallback for a test.",
         "category": "Functions",
         "feature": "hog_functions",
         "summary": "Test-invoke function",

@@ -1093,8 +1093,8 @@ def _require_testable_function_type(function_type: str | None) -> None:
         return
     if function_type in (HogFunctionType.SOURCE_WEBHOOK, HogFunctionType.WAREHOUSE_SOURCE_WEBHOOK):
         message = (
-            "A source webhook runs on an incoming HTTP request, so it can't be test-invoked. To test it, send a "
-            "request to its webhook URL. That runs the function for real."
+            "A source webhook runs on an incoming HTTP request, so it can't be test-invoked. A request to its "
+            "webhook URL runs the function for real and ingests what it sends, so it isn't a test."
         )
     else:
         message = (
