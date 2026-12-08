@@ -124,10 +124,10 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
                     raise BoardSpecInvalid("The document's tiles point at shared panels too many times.")
                 ref_products[memo_key] = _panel_products({**shared[ref], **panel})
             products = ref_products[memo_key]
-            tile_key = json.dumps([node.get("id"), own_json, digest])
+            tile_key = json.dumps(["tile", node.get("id"), own_json, digest])
         else:
             products = _panel_products(panel)
-            tile_key = json.dumps([node.get("id"), own_json])
+            tile_key = json.dumps(["tile", node.get("id"), own_json])
         if products:
             found.update(_GatedTile(product=product, project=project, key=tile_key) for product, project in products)
     return found
