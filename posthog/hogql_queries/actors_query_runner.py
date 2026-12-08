@@ -350,6 +350,8 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
 
     def input_columns(self) -> list[str]:
         strategy_input_cols = self.strategy.input_columns()
+        if self.query.includeEventDistinctIds is False:
+            strategy_input_cols = [column for column in strategy_input_cols if column != "event_distinct_ids"]
         if self.query.select:
             selected_columns = list(self.query.select)
 
@@ -365,7 +367,7 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
 
             return selected_columns
 
-        return self.strategy.input_columns()
+        return strategy_input_cols
 
     # TODO: Figure out a more sure way of getting the actor id than using the alias or chain name
     def source_id_column(self, source_query: ast.SelectQuery | ast.SelectSetQuery) -> list[int | str] | None:
@@ -393,7 +395,15 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
             return None
         raise ValueError("Source query must have an id column")
 
-    def source_distinct_id_column(self, source_query: ast.SelectQuery | ast.SelectSetQuery) -> str | None:
+    def implicit_source_distinct_id_column(self, source_query: ast.SelectQuery | ast.SelectSetQuery) -> str | None:
+        if (
+            not self.calculating
+            or self.query.includeEventDistinctIds is False
+            or not isinstance(self.query.source, InsightActorsQuery)
+            or not isinstance(self.query.source.source, TrendsQuery)
+        ):
+            return None
+
         if isinstance(source_query, ast.SelectQuery):
             select = source_query.select
         else:
@@ -544,7 +554,7 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
                     # query back so the cohort calculator resolves the actor id from its table.
                     # Skipping the persons join is fine — we only need the set of actor ids.
                     return source_query
-                source_distinct_id_column = self.source_distinct_id_column(source_query)
+                source_distinct_id_column = self.implicit_source_distinct_id_column(source_query)
                 source_alias = "source"
 
                 # If we aren't joining with the origin, give the source the origin_id
@@ -560,12 +570,8 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
                 )
                 # If we're calculating, which involves hydrating for the actors modal, we include event_distinct_ids
                 # See https://github.com/PostHog/posthog/pull/27131
-                if (
-                    self.calculating
-                    and isinstance(self.query.source, InsightActorsQuery)
-                    and isinstance(self.query.source.source, TrendsQuery)
-                    and source_distinct_id_column is not None
-                    and all(getattr(field, "chain", None) != ["event_distinct_ids"] for field in select_query.select)
+                if source_distinct_id_column is not None and all(
+                    getattr(field, "chain", None) != ["event_distinct_ids"] for field in select_query.select
                 ):
                     select_query.select.append(ast.Field(chain=[source_distinct_id_column]))
 

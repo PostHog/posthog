@@ -5121,6 +5121,8 @@ export namespace Schemas {
       filterTestAccounts?: boolean | null;
       /** Currently only person filters supported. No filters for querying groups. See `filter_conditions()` in actor_strategies.py. */
       fixedProperties?: (PersonPropertyFilter | PersonMetadataPropertyFilter | CohortPropertyFilter | HogQLPropertyFilter | EmptyPropertyFilter)[] | null;
+      /** Automatically include event distinct IDs for actors from a trends query. Defaults to true. */
+      includeEventDistinctIds?: boolean | null;
       kind?: 'ActorsQuery';
       limit?: number | null;
       /** Modifiers used when performing the query */
@@ -10612,6 +10614,8 @@ export namespace Schemas {
       filterTestAccounts?: boolean | null;
       /** Currently only person filters supported. No filters for querying groups. See `filter_conditions()` in actor_strategies.py. */
       fixedProperties?: (PersonPropertyFilter | PersonMetadataPropertyFilter | CohortPropertyFilter | HogQLPropertyFilter | EmptyPropertyFilter)[] | null;
+      /** Automatically include event distinct IDs for actors from a trends query. Defaults to true. */
+      includeEventDistinctIds?: boolean | null;
       kind?: 'ActorsQuery';
       limit?: number | null;
       /** Modifiers used when performing the query */

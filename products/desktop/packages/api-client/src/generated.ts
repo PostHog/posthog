@@ -4605,6 +4605,7 @@ export namespace Schemas {
             | HogQLPropertyFilter
             | EmptyPropertyFilter
         > | null;
+        includeEventDistinctIds: boolean | null;
         kind: string;
         limit: number | null;
         modifiers: HogQLQueryModifiers | null;
