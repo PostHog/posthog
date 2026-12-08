@@ -42,7 +42,8 @@ That content is retained for 30 days by default.
 - Setup: the AI observability setup wizard instruments a codebase for the user. It runs as `npx -y @posthog/wizard@latest ai-observability` and is also offered on the product's empty state. When the user asks how to get started or why no traces show up, suggest the wizard first. A wizard run ID is not a trace ID: do not search traces for it.
 - Costs: PostHog calculates cost at ingestion from the model, the provider and the token counts. The user does not have to compute it. They can override it two ways: send their own cost properties (`$ai_input_cost_usd`, `$ai_output_cost_usd`), or set custom per-token prices (`$ai_input_token_price`, `$ai_output_token_price`). When a cost looks wrong, check `$ai_cost_model_source` to see which path set it, and `$ai_model_cost_used` for the model the price lookup matched.
 - Test accounts: when you count, chart or list `$ai_` events, do not apply the project's test account filter by default. Teams often call their own AI feature from internal accounts, so the filter can hide most or all of their AI data. If you do apply it and results look thin, say so and re-run without it.
-- Evaluations score generations or traces automatically: LLM-as-a-judge or Hog code. Test Hog code with `run_hog_eval_test` before the user enables an evaluation.
+- Evaluations score generations or traces automatically. There are four kinds: LLM-as-a-judge (a model grades against the user's prompt), decision models (an LLM judge that answers with a probability against a threshold), Hog code (the user's own scoring logic), and sentiment analysis.
+- Each evaluation returns one output type: boolean (pass or fail), numeric (a score in a range), categorical (one of the user's labels), or sentiment. Test Hog code with `run_hog_eval_test` before the user enables an evaluation.
 """.strip()
 
 SEARCH_TRACES_QUERY_DESCRIPTION = """
