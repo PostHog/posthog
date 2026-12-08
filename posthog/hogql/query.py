@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from time import sleep
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, TypeVar, Union, cast
 
 from django.utils import timezone
 
@@ -210,6 +210,26 @@ class _EmbeddedSelectSettingsValidator(TraversingVisitor):
         super().visit_select_query(node)
 
 
+_QueryUser = TypeVar("_QueryUser")
+
+
+def resolve_query_user(user: _QueryUser | None, context: Optional[HogQLContext]) -> _QueryUser | User | None:
+    """Pick the user a query runs as, from the `user` argument or the caller's context.
+
+    The executor compiles with its own `user` argument and replaces the user on the caller's context,
+    so a user set only on the context would be dropped. The query would then apply only the team's
+    default property rules, and the member's and role's rules would not apply.
+    """
+    context_user = context.user if context is not None else None
+    if context_user is None or context_user is user:
+        return user
+    if user is None:
+        return context_user
+    if user != context_user:
+        raise ValueError("The user argument and the user on the HogQL context are different users")
+    return user
+
+
 @dataclasses.dataclass(frozen=False)
 class HogQLQueryExecutor:
     query: Union[str, ast.SelectQuery, ast.SelectSetQuery] | None
@@ -262,6 +282,7 @@ class HogQLQueryExecutor:
 
     @tracer.start_as_current_span("HogQLQueryExecutor.__post_init__")
     def __post_init__(self):
+        self.user = resolve_query_user(self.user, self.context)
         if self.context is self.__uninitialized_context:
             self.context = HogQLContext(
                 team_id=self.team.pk,

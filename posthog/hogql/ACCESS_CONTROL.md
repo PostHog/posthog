@@ -52,6 +52,7 @@ database = Database.create_for(team=team, user=user, user_access_control=user_ac
 ```
 
 `HogQLQueryRunner` and `QueryRunnerWithHogQLContext` (`posthog/hogql_queries/query_runner.py`) do this automatically when constructed with a user.
+`execute_hogql_query` takes the user from its `user` argument or from the `HogQLContext` you pass, and raises a `ValueError` when the two name different users.
 The MCP `execute-sql` tool goes through the same path (`posthog/api/query.py` runs queries as `request.user`).
 
 **Fail closed:** if you forget to pass the user, all access-controlled system tables are removed (`_compute_system_table_access_decision` in `posthog/hogql/database/database.py` returns every scoped table as denied for `user=None`), and all warehouse tables/views are denied (`_is_warehouse_table_denied` / `_is_warehouse_view_denied` fail closed when `user_access_control is None`).

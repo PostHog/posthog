@@ -15,11 +15,12 @@ from posthog.hogql.database.schema.web_analytics_preaggregated import (
 )
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
-from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
 from posthog.hogql.restricted_properties import WEB_DIMENSIONAL_MIRRORED_COLUMNS
 
 from posthog.constants import AvailableFeature
 from posthog.models.event.util import create_event
+from posthog.models.user import User
 
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.access_control.backend.property_access_control import PropertyAccessLevel
@@ -325,6 +326,37 @@ class TestRestrictPropertiesInHogQL(BaseTest):
         assert "JSONExtract" not in sql
         assert "'secret_field'" not in sql
         assert not any("secret_field" in str(v) for v in context.values.values())
+
+    @parameterized.expand([("user_argument", True, False), ("context_user", False, True)])
+    def test_executor_applies_member_rule_from_either_user(
+        self, _name: str, pass_user_argument: bool, pass_context_user: bool
+    ) -> None:
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.event_prop,
+            access_level=PropertyAccessLevel.NONE.value,
+            organization_member=self.organization_membership,
+        )
+        executor = HogQLQueryExecutor(
+            query="SELECT properties.secret_field FROM events",
+            team=self.team,
+            user=self.user if pass_user_argument else None,
+            context=HogQLContext(team_id=self.team.pk, user=self.user if pass_context_user else None),
+        )
+        sql, context = executor.generate_clickhouse_sql()
+        assert "NULL AS secret_field" in sql
+        assert "JSONExtract" not in sql
+        assert not any("secret_field" in str(v) for v in context.values.values())
+
+    def test_executor_refuses_a_context_user_that_differs_from_the_user_argument(self) -> None:
+        other_user = User.objects.create_and_join(self.organization, "other@example.com", None)
+        with self.assertRaises(ValueError):
+            HogQLQueryExecutor(
+                query="SELECT 1",
+                team=self.team,
+                user=self.user,
+                context=HogQLContext(team_id=self.team.pk, user=other_user),
+            )
 
     def test_non_property_fields_not_affected(self):
         PropertyAccessControl.objects.create(

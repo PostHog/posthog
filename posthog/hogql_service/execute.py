@@ -5,7 +5,7 @@ from django.contrib.auth.models import AnonymousUser
 from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql import ast
-from posthog.hogql.query import HogQLQueryExecutor, hogql_execution_override
+from posthog.hogql.query import HogQLQueryExecutor, hogql_execution_override, resolve_query_user
 from posthog.hogql.timings import HogQLTimings
 
 from posthog.hogql_client.contract import ExecuteRequest
@@ -39,6 +39,8 @@ def execute_through_request(
     timings: HogQLTimings | None = None,
     **arguments: Any,
 ) -> HogQLQueryResponse:
+    # The wire form of the context leaves out its user, so take that user before the context is serialized.
+    user = resolve_query_user(user, arguments.get("context"))
     if user is not None and not isinstance(user, User):
         raise ValueError(f"A {type(user).__name__} principal has no wire form")
     request = ExecuteRequest.from_call(query, **arguments)
