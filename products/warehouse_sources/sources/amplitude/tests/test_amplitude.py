@@ -27,6 +27,7 @@ from products.warehouse_sources.sources.amplitude.amplitude import (
 )
 from products.warehouse_sources.sources.amplitude.settings import (
     ANNOTATIONS_ENDPOINT,
+    AVERAGE_SESSION_LENGTH_ENDPOINT,
     COHORTS_ENDPOINT,
     COMPOSITION_ENDPOINT,
     COMPOSITION_PROPERTIES,
@@ -36,9 +37,11 @@ from products.warehouse_sources.sources.amplitude.settings import (
     EXPERIMENTS_ENDPOINT,
     FLAGS_ENDPOINT,
     GROUP_PROPERTIES_ENDPOINT,
+    HOLDOUTS_ENDPOINT,
     LOOKUP_TABLES_ENDPOINT,
     RETENTION_ENDPOINT,
     REVENUE_LTV_ENDPOINT,
+    USER_COUNTS_ENDPOINT,
 )
 from products.warehouse_sources.sources.amplitude.source import MISSING_MANAGEMENT_KEY_MESSAGE, AmplitudeSource
 from products.warehouse_sources.sources.sdk.testing import (
@@ -449,6 +452,7 @@ class TestExperimentManagementRows:
             (EXPERIMENTS_ENDPOINT, "experiments", "true"),
             (FLAGS_ENDPOINT, "flags", "true"),
             (DEPLOYMENTS_ENDPOINT, "deployments", None),
+            (HOLDOUTS_ENDPOINT, "holdouts", None),
         ]
     )
     def test_walks_cursor_pages_with_the_management_key(
@@ -526,6 +530,7 @@ class TestParseChartDate:
     @parameterized.expand(
         [
             ("iso", "2025-12-30", date(2026, 1, 5), date(2025, 12, 30)),
+            ("iso_midnight_datetime", "2025-12-30T00:00:00", date(2026, 1, 5), date(2025, 12, 30)),
             ("dated_label_same_year", "Jan 04, 2026", date(2026, 1, 5), date(2026, 1, 4)),
             ("dated_label_previous_year", "Dec 31, 2025", date(2026, 1, 5), date(2025, 12, 31)),
             ("month_day_year_comma", "Dec 04, 2026", date(2026, 12, 4), date(2026, 12, 4)),
@@ -700,12 +705,72 @@ class TestDashboardCharts:
 
     @parameterized.expand(
         [
+            (
+                "user_counts",
+                USER_COUNTS_ENDPOINT,
+                [
+                    {"series": [[120, 95]], "seriesMeta": ["All users"], "xValues": ["2026-01-04", "2026-01-05"]},
+                    {"series": [[30, 12]], "seriesMeta": ["All users"], "xValues": ["2026-01-04", "2026-01-05"]},
+                ],
+                ["active", "new"],
+                [
+                    {"date": date(2026, 1, 4), "metric": "active", "users": 120},
+                    {"date": date(2026, 1, 5), "metric": "active", "users": 95},
+                    {"date": date(2026, 1, 4), "metric": "new", "users": 30},
+                    {"date": date(2026, 1, 5), "metric": "new", "users": 12},
+                ],
+            ),
+            (
+                "user_counts_empty_series",
+                USER_COUNTS_ENDPOINT,
+                [{"series": [], "xValues": ["2026-01-05"]}, {}],
+                ["active", "new"],
+                [],
+            ),
+            (
+                "average_session_length",
+                AVERAGE_SESSION_LENGTH_ENDPOINT,
+                [
+                    {
+                        "series": [[312.5, None]],
+                        "seriesMeta": [{"segmentIndex": 0}],
+                        "xValues": ["2025-12-31T00:00:00", "2026-01-05T00:00:00"],
+                    }
+                ],
+                [None],
+                [
+                    {"date": date(2025, 12, 31), "average_length_seconds": 312.5},
+                    {"date": date(2026, 1, 5), "average_length_seconds": None},
+                ],
+            ),
+        ]
+    )
+    def test_daily_series_charts_emit_one_row_per_date(
+        self,
+        _name: str,
+        endpoint: str,
+        charts: list[dict[str, Any]],
+        expected_metrics: list[str | None],
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json={"data": chart}) for chart in charts])
+
+        assert result.raised is None
+        assert result.params("m") == expected_metrics
+        assert set(result.params("start")) == {"20251008"}
+        assert set(result.params("end")) == {"20260105"}
+        assert result.rows == expected_rows
+
+    @parameterized.expand(
+        [
             (RETENTION_ENDPOINT, 400),
             (COMPOSITION_ENDPOINT, 400),
             (COMPOSITION_ENDPOINT, 401),
             (COMPOSITION_ENDPOINT, 403),
             (COMPOSITION_ENDPOINT, 404),
             (REVENUE_LTV_ENDPOINT, 400),
+            (USER_COUNTS_ENDPOINT, 400),
+            (AVERAGE_SESSION_LENGTH_ENDPOINT, 400),
         ]
     )
     def test_http_errors_propagate(self, endpoint: str, status: int) -> None:

@@ -1041,6 +1041,7 @@ tools:
             `scratch` template is the exception: fill in its `<ALL CAPS>` placeholders first.
         exclude_params:
             - config.max_messages_per_day
+            - config.combine_messages
         requires_ai_consent: true
     vision-scanners-scouts-templates-list:
         operation: vision_scanners_scouts_templates_list

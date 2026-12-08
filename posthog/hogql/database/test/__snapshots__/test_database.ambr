@@ -16819,11 +16819,11 @@
       },
       "system.task_runs": {
           "certification": null,
-          "description": "Execution runs of the tasks in system.tasks.",
+          "description": "Execution runs of the tasks in system.tasks. Runs of internal tasks are excluded, because system.tasks excludes them.",
           "fields": {
               "id": {
                   "chain": null,
-                  "description": "Task run UUID.",
+                  "description": "Task run UUID; matches the run_id property on task run analytics events.",
                   "fields": null,
                   "hogql_value": "id",
                   "id": null,
@@ -34746,11 +34746,11 @@
       },
       "system.task_runs": {
           "certification": null,
-          "description": "Execution runs of the tasks in system.tasks.",
+          "description": "Execution runs of the tasks in system.tasks. Runs of internal tasks are excluded, because system.tasks excludes them.",
           "fields": {
               "id": {
                   "chain": null,
-                  "description": "Task run UUID.",
+                  "description": "Task run UUID; matches the run_id property on task run analytics events.",
                   "fields": null,
                   "hogql_value": "id",
                   "id": null,

@@ -4,8 +4,10 @@ import time
 import asyncio
 
 import structlog
+from asgiref.sync import sync_to_async
 from temporalio.exceptions import ApplicationError
 
+from products.replay_vision.backend.temporal.activities.observation_state import attempt_can_publish
 from products.replay_vision.backend.temporal.network_capture import NetworkCollector, SessionNetworkPayload
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
@@ -75,6 +77,11 @@ async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
         )
         return
 
+    if inputs.attempt_created_at is not None and not await sync_to_async(attempt_can_publish)(
+        inputs.observation_id, inputs.attempt_created_at
+    ):
+        # A retry owns the row now, and the Redis key is shared by every attempt, so stash nothing.
+        return
     try:
         await store_data_in_redis(redis_client, redis_key, payload.model_dump_json())
     except Exception:

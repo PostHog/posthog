@@ -11,10 +11,14 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.formbricks import formbricks
 from products.warehouse_sources.sources.formbricks._config import FormbricksSourceConfig
 from products.warehouse_sources.sources.formbricks.formbricks import (
+    CLOUD_UNSUPPORTED_ERROR,
     DEFAULT_HOST,
     HTTP_NOT_ALLOWED_ERROR,
+    ORGANIZATION_ACCESS_ERROR,
     PAGE_SIZE,
+    FormbricksCloudUnsupportedError,
     FormbricksHostNotAllowedError,
+    FormbricksOrganizationAccessError,
     FormbricksResumeConfig,
     FormbricksRetryableError,
     _build_initial_params,
@@ -30,6 +34,11 @@ from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, Sou
 _fetch_page_unwrapped = formbricks._fetch_page.__wrapped__  # type: ignore[attr-defined]
 
 RESPONSES_CONFIG = FORMBRICKS_ENDPOINTS["responses"]
+ORGANIZATION_ENDPOINTS = [name for name, config in FORMBRICKS_ENDPOINTS.items() if config.organization_scoped]
+
+
+def _me(organization_id: str = "org_1") -> ScriptedResponse:
+    return ScriptedResponse(json={"data": {"organizationId": organization_id, "workspacePermissions": []}})
 
 
 def _full_page(start: int) -> list[dict[str, str]]:
@@ -108,6 +117,85 @@ class TestGetRows:
         assert len(result.requests) == 1
         assert result.requests[0].origin == DEFAULT_HOST
         assert result.requests[0].param("skip") == "0"
+
+    @parameterized.expand(
+        [
+            ("users", "/api/v2/organizations/org%2F1/users"),
+            ("teams", "/api/v2/organizations/org%2F1/teams"),
+            ("workspace_teams", "/api/v2/organizations/org%2F1/workspace-teams"),
+        ]
+    )
+    def test_organization_endpoint_resolves_organization_id_first(self, endpoint: str, expected_path: str) -> None:
+        result = self._driver().run(
+            endpoint,
+            [_me("org/1"), ScriptedResponse(json={"data": _full_page(0)}), ScriptedResponse(json={"data": []})],
+        )
+        assert result.raised is None
+        assert len(result.rows) == PAGE_SIZE
+        assert result.urls[0] == f"{DEFAULT_HOST}/api/v2/me"
+        assert [request.url.split("?")[0] for request in result.requests[1:]] == [f"{DEFAULT_HOST}{expected_path}"] * 2
+        assert result.params("skip")[1:] == ["0", "250"]
+        assert result.params("sortBy")[1:] == ["createdAt", "createdAt"]
+        assert result.params("order")[1:] == ["asc", "asc"]
+
+    def test_organization_endpoint_resume_skips_organization_lookup(self) -> None:
+        resume_url = f"{DEFAULT_HOST}/api/v2/organizations/org_1/teams?limit=250&skip=250&sortBy=createdAt&order=asc"
+        result = self._driver().run(
+            "teams",
+            [ScriptedResponse(json={"data": [{"id": "team_1"}]})],
+            resume_state=FormbricksResumeConfig(next_url=resume_url),
+        )
+        assert result.raised is None
+        assert result.urls == [resume_url]
+
+    @parameterized.expand(
+        [
+            (
+                "me_unauthorized",
+                [ScriptedResponse(status=401, json={"error": {"code": 401}})],
+                FormbricksOrganizationAccessError,
+                ORGANIZATION_ACCESS_ERROR,
+            ),
+            (
+                "me_forbidden",
+                [ScriptedResponse(status=403, json={"error": {"code": 403}})],
+                FormbricksOrganizationAccessError,
+                ORGANIZATION_ACCESS_ERROR,
+            ),
+            (
+                "users_on_cloud",
+                [
+                    _me(),
+                    ScriptedResponse(
+                        status=400,
+                        json={
+                            "error": {
+                                "code": 400,
+                                "message": "Bad Request",
+                                "details": [
+                                    {
+                                        "field": "organizationId",
+                                        "issue": "This endpoint is not supported on Formbricks Cloud",
+                                    }
+                                ],
+                            }
+                        },
+                    ),
+                ],
+                FormbricksCloudUnsupportedError,
+                CLOUD_UNSUPPORTED_ERROR,
+            ),
+        ]
+    )
+    def test_organization_endpoint_errors_are_non_retryable(
+        self, _name: str, script: list[ScriptedResponse], expected: type[Exception], expected_key: str
+    ) -> None:
+        result = self._driver().run("users", script)
+        assert isinstance(result.raised, expected)
+        # The pipeline stops retrying when a non-retryable key appears in the message.
+        matched = [key for key in FormbricksSource().get_non_retryable_errors() if key in str(result.raised)]
+        assert matched == [expected_key]
+        assert len(result.requests) == len(script)
 
     def test_unpaginated_endpoint_fetches_once_without_params(self) -> None:
         result = self._driver().run("surveys", [ScriptedResponse(json={"data": [{"id": "s1"}]})])
@@ -279,13 +367,16 @@ class TestCheckAccess:
 class TestFormbricksSourceResponse:
     @parameterized.expand([(e,) for e in FORMBRICKS_ENDPOINTS])
     def test_source_response_shape(self, endpoint: str) -> None:
+        script = [_me()] if endpoint in ORGANIZATION_ENDPOINTS else []
         result = SourceDriver(FormbricksSource(), FormbricksSourceConfig(api_key="fb-key")).run(
-            endpoint, [ScriptedResponse(json={"data": []})]
+            endpoint, [*script, ScriptedResponse(json={"data": []})]
         )
         assert result.raised is None
         assert result.response is not None
         assert result.response.name == endpoint
-        assert result.response.primary_keys == ["id"]
+        # Workspace-team rows are a join with no id; a team holds one grant per workspace.
+        expected_keys = ["workspaceId", "teamId"] if endpoint == "workspace_teams" else ["id"]
+        assert result.response.primary_keys == expected_keys
         assert result.response.sort_mode == "asc"
         if endpoint == "responses":
             # Responses can grow large, so they partition on the stable creation timestamp.

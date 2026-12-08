@@ -1012,6 +1012,7 @@ const inboxReportsList = (): ToolBase<
                 created_after: params.created_after,
                 created_before: params.created_before,
                 exclude: params.exclude,
+                for_you_first: params.for_you_first,
                 has_implementation_pr: params.has_implementation_pr,
                 include_all_statuses: params.include_all_statuses,
                 include_source_metadata: params.include_source_metadata,
@@ -2046,6 +2047,9 @@ const scoutConfigList = (): ToolBase<
                           'run_interval_minutes',
                           'run_cron_schedule',
                           'last_run_at',
+                          'spend_limit_usd',
+                          'spend_limit_window',
+                          'spend_limit_reached',
                           'tags',
                           'source_product',
                       ])
@@ -2068,6 +2072,9 @@ const scoutConfigList = (): ToolBase<
                               'run_interval_minutes',
                               'run_cron_schedule',
                               'last_run_at',
+                              'spend_limit_usd',
+                              'spend_limit_window',
+                              'spend_limit_reached',
                               'tags',
                               'source_product',
                           ])
@@ -2159,7 +2166,7 @@ const ScoutConfigUpdateSchema = () => {
         .extend(SignalsScoutConfigUpdateBody.shape)
         .extend({
             spend_limit_usd: SignalsScoutConfigUpdateBody.shape['spend_limit_usd'].describe(
-                'Most this scout may spend per window, in USD. Null means no limit. One run can go over it.'
+                'Most USD this scout may spend per window. Null means no limit. The scout can go over it by the cost of one run.'
             ),
             spend_limit_window: SignalsScoutConfigUpdateBody.shape['spend_limit_window'].describe(
                 'Rolling window for `spend_limit_usd`. Set both fields, or set both to null.'
@@ -3986,7 +3993,7 @@ const SignalsScoutConfigUpdateSchema = () => {
         .extend(SignalsScoutConfigUpdateBody.shape)
         .extend({
             spend_limit_usd: SignalsScoutConfigUpdateBody.shape['spend_limit_usd'].describe(
-                'Most this scout may spend per window, in USD. Null means no limit. One run can go over it.'
+                'Most USD this scout may spend per window. Null means no limit. The scout can go over it by the cost of one run.'
             ),
             spend_limit_window: SignalsScoutConfigUpdateBody.shape['spend_limit_window'].describe(
                 'Rolling window for `spend_limit_usd`. Set both fields, or set both to null.'

@@ -1,5 +1,6 @@
 from typing import Optional, cast
 
+import pytds
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from posthog.exceptions_capture import capture_exception
@@ -32,17 +33,27 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sch
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.base import SQLSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
+from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_CONNECT_TIMED_OUT_ERROR,
+    MSSQL_DOMAIN_LOGIN_ERROR,
+    MSSQL_LOGIN_TIMED_OUT_ERROR,
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
+    MSSQL_SERVER_CONNECTION_FAILED_ERROR,
+    MSSQL_SERVER_UNREACHABLE_ERROR,
+    MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import (
     _DEAD_CONNECTION_ERROR,
     _DEADLOCK_VICTIM_ERROR,
+    _DROPPED_CONNECTION_ERRORS,
+    _FILTER_VALUE_OUT_OF_RANGE_ERROR,
+    _NAMED_INSTANCE_ERROR,
+    _REDIRECT_ERROR,
     _SSH_HANDSHAKE_EOF_ERROR,
     _TABLE_NOT_FOUND_ERROR,
-    _TRANSIENT_CONNECTION_ERROR,
     MSSQL_METADATA_TIMEOUT_ERROR,
     MSSQL_ROW_READ_TIMEOUT_ERROR,
     MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS,
-    MSSQL_SERVER_CONNECTION_FAILED_ERRORS,
-    MSSQL_SERVER_UNREACHABLE_ERRORS,
     MSSQLImplementation,
     MSSQLMetadataTimeoutError,
     MSSQLResumeState,
@@ -63,8 +74,8 @@ _FIREWALL_BLOCKED_ERROR = (
 )
 
 # The two connect-time conditions the sync path maps below, reached through the connect form
-# instead. Both need the network cause named, not just the two values: FreeTDS reports a wrong host
-# or port and a server it cannot reach at all in the same words.
+# instead. Both need the network cause named, not just the two values: a wrong host or port and a
+# server that cannot be reached at all fail the TCP connect in the same way.
 _SERVER_UNREACHABLE_VALIDATION_ERROR = (
     "Could not reach your SQL Server on the host and port given. Check the host and port are "
     "correct, and that PostHog's IP addresses are allowed through your firewall."
@@ -89,8 +100,8 @@ _SSH_TUNNEL_GENERIC_ERROR = (
     "try again."
 )
 
-# DB-Lib error 20002 at setup, usually paired with 20017 ("Unexpected EOF from the server"): the server
-# dropped the connection mid-handshake. Mirrors the Postgres source's wording for the same failure.
+# `MSSQL_SERVER_CONNECTION_FAILED_ERROR` at setup: the TCP connect succeeded and the peer then dropped
+# the connection during the login. Mirrors the Postgres source's wording for the same failure.
 _CONNECTION_DROPPED_ERROR = (
     "Your SQL Server closed the connection while PostHog was connecting. Check your host, port, and "
     "encryption settings, and that no firewall or SSH tunnel is dropping the connection."
@@ -104,6 +115,39 @@ _TEMPDB_ALLOCATION_FAILED_EXHAUSTED_MESSAGE = (
     "1105), and it was still out of space after every retry. tempdb is shared across all sessions on "
     "your server, so another workload may be holding the space — check tempdb's free space and "
     "autogrowth settings. This sync is still enabled and will run again on its next schedule."
+)
+
+# The server has no certificate to encrypt with, and the source is set to require encryption.
+# The text is python-tds's own, and it arrives inside `MSSQL_SERVER_CONNECTION_FAILED_ERROR`, so
+# its entry comes before that one in each map.
+_ENCRYPTION_NOT_SUPPORTED_ERROR = "You requested encryption but it is not supported by server"
+_ENCRYPTION_NOT_SUPPORTED_MESSAGE = (
+    "Your SQL Server does not support encrypted connections, and this source is set to require "
+    'encryption. Enable encryption on the server, or set "Require encryption?" to No.'
+)
+
+_RESPONSE_TOO_LARGE_MESSAGE = (
+    "SQL Server sent more data than PostHog can read while listing your tables. Check that the host and "
+    "port point to your SQL Server. If they do, contact support."
+)
+
+_UNSUPPORTED_LOGIN_CHARACTER_MESSAGE = (
+    "PostHog can't log in with a user name, password or database name that contains an emoji or another "
+    "character outside the Basic Multilingual Plane. Change that value on your SQL Server, then try again."
+)
+
+_DOMAIN_LOGIN_MESSAGE = (
+    "PostHog can't log in with a Windows domain user (DOMAIN\\user). Create a SQL Server login for "
+    "PostHog and use that user name and password, then try again."
+)
+_NAMED_INSTANCE_MESSAGE = (
+    "PostHog can't look up a named instance (host\\instance). Enter the host without the instance name, "
+    "and the TCP port that the instance listens on, then try again."
+)
+_REDIRECT_MESSAGE = (
+    "Your SQL Server redirects connections to another host, and PostHog does not follow redirects. Enter the "
+    "host of the server that holds the database. On Azure SQL, set the connection policy to Proxy. For an "
+    "availability group, enter the listener or the primary replica. Then try again."
 )
 
 # SQL Server error 1222 — the same transient, customer-side lock contention `get_retryable_errors`
@@ -120,22 +164,28 @@ MSSQLErrors = {
     # disabled), not a problem with the database field. Surface the same wording the sibling SQL
     # sources use and match the stable prefix, not the volatile "'<username>'." that follows it.
     "Login failed for user": "Invalid user or password",
-    **dict.fromkeys(MSSQL_SERVER_UNREACHABLE_ERRORS, _SERVER_UNREACHABLE_VALIDATION_ERROR),
     # Azure SQL error 40615 — the server-level firewall rejected the connecting client IP. The full
     # message echoes the server name and client IP, so match the stable, distinctive phrase instead.
     "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
-    "connection timed out": _CONNECTION_TIMED_OUT_ERROR,
-    # DB-Lib error 20002, the generic connect-time failure `get_non_retryable_errors` below also
-    # matches (and leaves unmapped there since the cause varies). Map it here too so a credential
-    # check that hits it names the likely causes instead of falling through to `capture_exception`.
-    **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, _CONNECTION_DROPPED_ERROR),
-    # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login itself
-    # succeeded but the driver's post-connect `SET` batch then fails outright (`db_sqlexec` returns
-    # FAIL in `_mssql.pyx`) — the same mid-handshake drop class as the DB-Lib 20002 "connection
-    # failed" above, just surfacing one step later. Unlike that entry, a sync hitting this is kept
-    # retryable (see `get_retryable_errors` below) rather than disabled outright.
-    "Could not set connection properties": _CONNECTION_DROPPED_ERROR,
+    # A TCP connect that timed out also carries `MSSQL_SERVER_UNREACHABLE_ERROR`, so this more
+    # specific entry comes first.
+    MSSQL_CONNECT_TIMED_OUT_ERROR: _CONNECTION_TIMED_OUT_ERROR,
+    MSSQL_SERVER_UNREACHABLE_ERROR: _SERVER_UNREACHABLE_VALIDATION_ERROR,
+    # The generic login-time failure `get_non_retryable_errors` below also matches (and leaves
+    # unmapped there since the cause varies). Map it here too so a credential check that hits it
+    # names the likely causes instead of falling through to `capture_exception`.
+    _ENCRYPTION_NOT_SUPPORTED_ERROR: _ENCRYPTION_NOT_SUPPORTED_MESSAGE,
+    MSSQL_RESPONSE_TOO_LARGE_ERROR: _RESPONSE_TOO_LARGE_MESSAGE,
+    MSSQL_SERVER_CONNECTION_FAILED_ERROR: _CONNECTION_DROPPED_ERROR,
+    MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR: _UNSUPPORTED_LOGIN_CHARACTER_MESSAGE,
+    MSSQL_DOMAIN_LOGIN_ERROR: _DOMAIN_LOGIN_MESSAGE,
+    _REDIRECT_ERROR: _REDIRECT_MESSAGE,
+    _NAMED_INSTANCE_ERROR: _NAMED_INSTANCE_MESSAGE,
     "Lock request time out period exceeded": _LOCK_TIMEOUT_VALIDATION_ERROR,
+    # The server accepted the login and then closed the connection, on every attempt of the
+    # discovery retry.
+    _DEAD_CONNECTION_ERROR: _CONNECTION_DROPPED_ERROR,
+    **dict.fromkeys(_DROPPED_CONNECTION_ERRORS, _CONNECTION_DROPPED_ERROR),
 }
 
 _MSSQL_IMPLEMENTATION = MSSQLImplementation()
@@ -183,33 +233,19 @@ class MSSQLSource(
 
     def get_retryable_errors(self) -> set[str]:
         return {
-            # DB-Lib error 20017 — the SQL Server closed the TCP connection during query
-            # execution (server restart, query timeout, or a brief network interruption).
-            # A fresh connection from the next Temporal retry resolves it; keep it out of
-            # error tracking so it doesn't surface as noise.
-            "Unexpected EOF from the server",
-            # pymssql's own InterfaceError, raised when `Cursor.execute` calls `cancel()` to
-            # clear pending results and finds the connection already dead (`assert_connected`
-            # in pymssql's `_mssql.pyx`). It's the same underlying DBPROCESS-death class as the
-            # 20017 case above — the driver's own retry loop tried to reuse a connection that
-            # died between opening and the query running — just surfaced through a different
-            # internal code path. A fresh connection from the next Temporal retry resolves it.
-            # Also matched by `_is_transient_connection_error` so schema discovery (and
-            # `validate_credentials`, which shares it) retries in-process instead of surfacing
-            # this as captured error-tracking noise.
+            # python-tds's `ClosedConnectionError`: the SQL Server closed the TCP connection during
+            # query execution (server restart, an idle cull, a failover). Every later statement on
+            # that connection raises it again. A fresh connection from the next Temporal retry
+            # resolves it; keep it out of error tracking so it doesn't surface as noise.
+            # `_is_transient_connection_error` matches the same failure by type, so schema
+            # discovery (and `validate_credentials`, which shares it) retries in-process instead.
             _DEAD_CONNECTION_ERROR,
-            # DB-Lib error 20047, the same DBPROCESS-death class raised directly (see
-            # `_is_transient_connection_error` in mssql.py): the TDS connection died mid-stream
-            # during the row read itself, past the point `retry_on_transient_connection_error`
-            # covers (that helper only wraps schema discovery). A fresh connection from the next
-            # Temporal retry resolves it.
-            _TRANSIENT_CONNECTION_ERROR,
-            # pymssql's `connect()` wraps this as an `InterfaceError` when the login itself
-            # succeeded but the driver's post-connect `SET` batch then fails outright
-            # (`db_sqlexec` returns FAIL in `_mssql.pyx`) — the same connection-death class as
-            # "Not connected to any MS SQL server" above, just surfacing one step earlier in the
-            # handshake. A fresh connection from the next Temporal retry resolves it.
-            "Could not set connection properties",
+            # The same failure when the network dropped the connection instead of the server
+            # closing it. python-tds does not wrap the socket error.
+            *_DROPPED_CONNECTION_ERRORS,
+            # The server accepted the TCP connect and then took longer than the login limit, as a
+            # busy server or a slow link does.
+            MSSQL_LOGIN_TIMED_OUT_ERROR,
             # SQL Server error 1222. A metadata statement waited longer than the `SET LOCK_TIMEOUT`
             # that `MSSQLImplementation.connect` sets, because another session held a lock on the
             # catalog or on the table. The lock belongs to the customer's own workload and goes
@@ -236,20 +272,28 @@ class MSSQLSource(
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
-            # Azure SQL error 40615 — the server-level firewall rejected PostHog's client IP. This
-            # also surfaces the DB-Lib 20002 "connection failed" below, but that generic entry has no
-            # message; keep this first so the actionable firewall guidance wins. Match the stable
-            # phrase, not the volatile server name / client IP the rest of the message echoes.
+            # Azure SQL error 40615 — the server-level firewall rejected PostHog's client IP. Match
+            # the stable phrase, not the volatile server name / client IP the rest of the message
+            # echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
-            # This combined handshake-drop message also carries "Unexpected EOF from the server",
-            # which `get_retryable_errors` above matches; this entry wins because it's checked
-            # first (see `import_data_sync.py`), same as it already did for the pre-rename wording.
-            **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, None),
-            # pymssql DB-Lib error 20009 — the server host can't be reached for the whole
+            _ENCRYPTION_NOT_SUPPORTED_ERROR: _ENCRYPTION_NOT_SUPPORTED_MESSAGE,
+            # The server sent more than a metadata connection reads. The same catalog answers the
+            # same way on a retry.
+            MSSQL_RESPONSE_TOO_LARGE_ERROR: _RESPONSE_TOO_LARGE_MESSAGE,
+            # The peer accepted the TCP connect and then dropped the login. This message can also
+            # carry a text that `get_retryable_errors` above matches, such as "Connection reset by
+            # peer"; this entry wins because it's checked first (see `import_data_sync.py`).
+            MSSQL_SERVER_CONNECTION_FAILED_ERROR: None,
+            # The TCP connect failed, so the server host can't be reached for the whole
             # connection attempt. On a managed instance this is a persistent connectivity issue
             # (security group doesn't allow PostHog's IPs, the instance is stopped, or the
             # hostname is wrong), not a momentary blip, so retrying the job won't recover it.
-            **dict.fromkeys(MSSQL_SERVER_UNREACHABLE_ERRORS, _SERVER_UNREACHABLE_SYNC_ERROR),
+            MSSQL_SERVER_UNREACHABLE_ERROR: _SERVER_UNREACHABLE_SYNC_ERROR,
+            MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR: _UNSUPPORTED_LOGIN_CHARACTER_MESSAGE,
+            MSSQL_DOMAIN_LOGIN_ERROR: _DOMAIN_LOGIN_MESSAGE,
+            _REDIRECT_ERROR: _REDIRECT_MESSAGE,
+            _NAMED_INSTANCE_ERROR: _NAMED_INSTANCE_MESSAGE,
+            _FILTER_VALUE_OUT_OF_RANGE_ERROR: "One of this table's row filters has a number that is too large for SQL Server. Change the filter value, then re-enable the sync.",
             # SQL Server error 18456 — the login was rejected (wrong username/password, or the login
             # is disabled). Deterministic until the customer fixes the credentials, so retrying just
             # replays the same rejection; surface the same actionable wording as the validation path
@@ -290,8 +334,8 @@ class MSSQLSource(
             # identical 209. Match the stable error text, not the column name that follows it.
             "Ambiguous column name": "A view you're syncing has a column name that exists in more than one of the tables it reads, so SQL Server can't resolve it. Fix or refresh the view definition at the source, then re-enable the sync.",
             # SQL Server error 245 — an implicit type conversion fails on a specific row's value
-            # (e.g. converting the varchar 'SFDR' to int). Our SELECT does no casts and the
-            # incremental predicate only ever compares like types, so this conversion lives in the
+            # (e.g. converting the varchar 'SFDR' to int). Our SELECT converts only text columns to
+            # Unicode and the values it compares to the type of their column, so this conversion lives in the
             # view body or a computed column we're reading from. It's fixed by the source data +
             # view definition, so retrying replays the identical 245. Match the stable error text,
             # not the volatile value / data type that follow it.
@@ -347,7 +391,7 @@ class MSSQLSource(
         api_version: str | None = None,
     ) -> list[SourceSchema]:
         # Schema discovery opens a fresh connection on its own periodic cadence. A transient TDS
-        # connection death mid-fetch (DB-Lib 20047, "DBPROCESS is dead or not enabled") recovers on
+        # connection death mid-fetch (see `_is_transient_connection_error`) recovers on
         # a fresh connection, so retry the whole connect-and-discover cycle in-process rather than
         # failing the discovery activity — and surfacing captured error-tracking noise — on the
         # first blip.
@@ -468,11 +512,13 @@ class MSSQLSource(
     def validate_credentials(
         self, config: MSSQLSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None
     ) -> tuple[bool, str | None]:
-        from pymssql import InterfaceError, OperationalError
-
         is_ssh_valid, ssh_valid_errors = self.ssh_tunnel_is_valid(config, team_id)
         if not is_ssh_valid:
             return is_ssh_valid, ssh_valid_errors
+
+        # Before the host check, which would report the whole string as a host it cannot resolve.
+        if "\\" in config.host:
+            return False, _NAMED_INSTANCE_MESSAGE
 
         valid_host, host_errors = self.is_database_host_valid(
             config.host, team_id, using_ssh_tunnel=config.ssh_tunnel.enabled if config.ssh_tunnel else False
@@ -488,11 +534,9 @@ class MSSQLSource(
             # The host policy refused the host, or its lookup never answered. Both carry their own
             # user-facing wording and neither is a PostHog defect, so they are not captured.
             return False, str(e)
-        except (OperationalError, InterfaceError) as e:
-            # pymssql's own `connect()` wraps a driver-level connect failure (e.g. "Could not set
-            # connection properties") as `InterfaceError` rather than `OperationalError`, so both
-            # need the same `MSSQLErrors` lookup rather than just one falling through to
-            # `capture_exception` below as unclassified noise.
+        except (pytds.Error, ConnectionError) as e:
+            # The base class, because python-tds raises a closed connection as an `InterfaceError`,
+            # which is not a `DatabaseError`. It does not wrap a connection that the network drops.
             error_msg = " ".join(str(n) for n in e.args)
             for key, value in MSSQLErrors.items():
                 if key in error_msg:

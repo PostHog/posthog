@@ -48,10 +48,10 @@ def _datetime_incremental_field(name: str) -> IncrementalField:
 # Core Greenhouse Harvest (recruiting) objects. The major streams expose documented
 # `updated_after` / `created_after` server-side filters and ship incremental; the small
 # reference endpoints (departments, offices, sources, rejection/close reasons) have no
-# timestamp filter and ship full refresh. Per-parent fan-out streams (activity feeds,
-# per-application interviews/scorecards) are intentionally deferred to a later pass.
-# The v3-only lookups (stages, openings, roles, custom fields) filter on `updated_at` /
-# `created_at` server-side and ship incremental.
+# timestamp filter and ship full refresh. The v3-only collections (stages, openings, roles,
+# custom fields, tags, demographic and EEOC answers, notes) filter on `updated_at` /
+# `created_at` server-side and ship incremental. v3 replaced the per-candidate v1
+# activity feed with the top-level `notes` list.
 GREENHOUSE_ENDPOINTS: dict[str, GreenhouseEndpointConfig] = {
     "candidates": GreenhouseEndpointConfig(
         name="candidates",
@@ -242,6 +242,50 @@ GREENHOUSE_ENDPOINTS: dict[str, GreenhouseEndpointConfig] = {
     "custom_field_options": GreenhouseEndpointConfig(
         name="custom_field_options",
         path="/custom_field_options",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "candidate_tags": GreenhouseEndpointConfig(
+        name="candidate_tags",
+        path="/candidate_tags",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "demographic_answers": GreenhouseEndpointConfig(
+        name="demographic_answers",
+        path="/demographic_answers",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "eeoc": GreenhouseEndpointConfig(
+        name="eeoc",
+        path="/eeoc",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "notes": GreenhouseEndpointConfig(
+        name="notes",
+        path="/notes",
         v3_only=True,
         primary_keys=["id"],
         partition_key="created_at",

@@ -65,6 +65,7 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 
 import { Hub, Team } from '../../../types'
+import { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
@@ -255,7 +256,11 @@ describe('EmailService', () => {
     let ses: FakeSes
     const createService = (
         config: Partial<EmailServiceConfig> = {},
-        limiters: { workflowEmailRateLimiter?: RateLimiterService; teamEmailRateLimiter?: RateLimiterService } = {},
+        limiters: {
+            workflowEmailRateLimiter?: RateLimiterService
+            teamEmailRateLimiter?: RateLimiterService
+            sesCopyBucket?: SesBucket
+        } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
             teamConfigDb?: PostgresRouter
@@ -285,7 +290,8 @@ describe('EmailService', () => {
             undefined,
             limiters.workflowEmailRateLimiter ?? null,
             limiters.teamEmailRateLimiter ?? null,
-            collaborators.attachmentStore ?? null
+            collaborators.attachmentStore ?? null,
+            limiters.sesCopyBucket ?? null
         )
     // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
     // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
@@ -311,9 +317,8 @@ describe('EmailService', () => {
                 )
             ),
     })
-    let limiterRedis: RedisV2 | undefined
-    const createRateLimiter = (name: string): RateLimiterService => {
-        limiterRedis ??= createRedisV2PoolFromConfig({
+    const limiterValkeyPool = (poolMaxSize: number): RedisV2 =>
+        createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
                 ? {
                       url: hub.CDP_REDIS_HOST,
@@ -321,8 +326,11 @@ describe('EmailService', () => {
                   }
                 : { url: hub.REDIS_URL },
             poolMinSize: hub.REDIS_POOL_MIN_SIZE,
-            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
+            poolMaxSize,
         })
+    let limiterRedis: RedisV2 | undefined
+    const createRateLimiter = (name: string): RateLimiterService => {
+        limiterRedis ??= limiterValkeyPool(hub.REDIS_POOL_MAX_SIZE)
         return new RateLimiterService(onTestClock(limiterRedis), { name })
     }
     const unreachableValkey: RedisV2 = {
@@ -1749,6 +1757,174 @@ describe('EmailService', () => {
                 expect(transactional.logs.map((log) => log.message).join(' ')).not.toContain(
                     'reached its email sending limit'
                 )
+            })
+        })
+
+        describe('global SES bucket', () => {
+            let bucket: SesBucket
+            let chargesBeforeReadsValkey: RedisV2 | undefined
+
+            const bucketOn = (valkey: RedisV2): SesBucket => ({
+                limiter: new RateLimiterService(valkey, { name: 'ses-copies-test' }),
+                key: `@posthog-test/ses/global/${randomUUID()}`,
+                capacity: 10,
+                refillPerSecond: 0,
+            })
+
+            const tokensLeft = (capacity = 10): Promise<number> =>
+                bucket.limiter.claimUpTo({ ...bucket, capacity, requested: capacity })
+
+            beforeEach(() => {
+                chargesBeforeReadsValkey ??= limiterValkeyPool(1)
+                bucket = bucketOn(chargesBeforeReadsValkey)
+            })
+
+            it.each([
+                {
+                    name: 'charges each cc and bcc copy',
+                    cc: 'a@example.com, b@example.com',
+                    bcc: 'c@example.com',
+                    isTest: false,
+                    delivered: { cc: ['a@example.com', 'b@example.com'], bcc: ['c@example.com'] },
+                    left: 7,
+                },
+                {
+                    name: 'charges nothing for a send to one recipient',
+                    cc: undefined,
+                    bcc: undefined,
+                    isTest: false,
+                    delivered: { cc: undefined, bcc: undefined },
+                    left: 10,
+                },
+                {
+                    name: 'charges no copy that the suppression list removed',
+                    cc: 'bounced@example.com, a@example.com',
+                    bcc: undefined,
+                    isTest: false,
+                    delivered: { cc: ['a@example.com'], bcc: undefined },
+                    left: 9,
+                },
+                {
+                    name: 'charges nothing for a test send',
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
+                    isTest: true,
+                    delivered: { cc: ['a@example.com'], bcc: ['b@example.com'] },
+                    left: 10,
+                },
+            ])('$name', async ({ cc, bcc, isTest, delivered, left }) => {
+                await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
+                    team.id,
+                    ['bounced@example.com']
+                )
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
+                const chargedBefore = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'charged' })
+
+                const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, isTest)
+
+                expect(result.error).toBeUndefined()
+                expect(ses.sent.map((message) => ({ cc: message.cc, bcc: message.bcc }))).toEqual([delivered])
+                expect(await tokensLeft()).toBe(left)
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'charged' })).toBe(
+                    chargedBefore + 10 - left
+                )
+            })
+
+            const copies = (count: number): string =>
+                Array.from({ length: count }, (_, copy) => `copy-${copy}@example.com`).join(', ')
+
+            const sesAnswers = (fault: FakeSesFault) => (): void => ses.failWith(fault)
+
+            it.each<[string, (sender: EmailService) => void, string, number]>([
+                [
+                    'SES refuses the send',
+                    sesAnswers({ status: 400, type: 'MessageRejected', message: 'Rejected' }),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'SES throttles the send',
+                    sesAnswers({ status: 429, type: 'ThrottlingException', message: 'Rate exceeded' }),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'the request never leaves the worker',
+                    (sender) =>
+                        (sender.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'the connection drops after SES accepted the send',
+                    sesAnswers('accept-then-drop-connection'),
+                    copies(2),
+                    58,
+                ],
+                [
+                    'the connection drops on a send to as many recipients as SES takes',
+                    sesAnswers('drop-connection'),
+                    copies(49),
+                    11,
+                ],
+                [
+                    'the connection drops on a send to more recipients than SES takes',
+                    sesAnswers('drop-connection'),
+                    copies(50),
+                    60,
+                ],
+            ])('charges the copies only when SES may have sent them: %s', async (_name, arrange, cc, leftOfSixty) => {
+                const sender = createService({}, { sesCopyBucket: bucket })
+                arrange(sender)
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc })
+
+                await sender.executeSendEmail(invocation)
+
+                expect(await tokensLeft(60)).toBe(leftOfSixty)
+            })
+
+            it('sends at once from an empty bucket and leaves the copies as debt that a capacity raise only repays', async () => {
+                await tokensLeft()
+                invocation.queueParameters = createEmailParams({
+                    from: { integrationId: 1 },
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
+                })
+
+                const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+
+                expect(result.finished).toBe(true)
+                expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                expect(await tokensLeft(12)).toBe(0)
+            })
+
+            it('counts the copies without charging them when no bucket is configured', async () => {
+                const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
+
+                await createService().executeSendEmail(invocation)
+
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })).toBe(before + 1)
+            })
+
+            it('finishes the send while the charge waits on Valkey, and counts an error when Valkey fails', async () => {
+                const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })
+                let failValkey: (error: Error) => void = () => {}
+                const heldValkey: RedisV2 = {
+                    useClient: () => new Promise((_, reject) => (failValkey = reject)),
+                    usePipeline: () => new Promise((_, reject) => (failValkey = reject)),
+                }
+                const sender = createService({}, { sesCopyBucket: bucketOn(heldValkey) })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
+
+                const result = await sender.executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before)
+                failValkey(new Error('connection lost'))
+                await new Promise((resolve) => setImmediate(resolve))
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
             })
         })
 
@@ -4577,6 +4753,20 @@ describe('EmailService', () => {
             expect(result.error).toBeUndefined()
             const [sent] = ses.sent
             expect(sent).toMatchObject(expectedParts)
+        })
+
+        it.each([
+            ['this team', () => String(team.id), 'width: 100%;max-width: 560px;'],
+            ['another team', () => String(team.id + 1), 'max-width: 320px;min-width: 560px;'],
+        ])('sends Unlayer columns that fit the screen only to listed teams: %s', async (_name, teams, columnStyle) => {
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                html: '<div class="u-col u-col-100" style="max-width: 320px;min-width: 560px;display: table-cell;">Hi</div>',
+            })
+            const result = await createService({ fluidColumnsTeams: teams() }).executeSendEmail(invocation)
+            expect(result.error).toBeUndefined()
+            const [sent] = ses.sent
+            expect(sent.html).toContain(`style="${columnStyle}display: table-cell;"`)
         })
 
         it('should not include preheader span if not in params', async () => {

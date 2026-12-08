@@ -231,7 +231,7 @@ async def test_strict_sends_the_query_the_client_was_built_with(
     _name: str, kwargs: dict[str, Any], expected_query: str, fetches_socials: bool
 ) -> None:
     with override_settings(HARMONIC_API_KEY="test-key"):
-        client = AsyncHarmonicClient(**kwargs)
+        client = AsyncHarmonicClient(priority=Priority.BATCH, **kwargs)
     client.session = MagicMock()
     mock_request = AsyncMock(side_effect=[_found({"name": "Example Corp"})])
     with patch(HARMONIC_REQUEST, new=mock_request):
@@ -240,6 +240,11 @@ async def test_strict_sends_the_query_the_client_was_built_with(
     sent_query = mock_request.call_args.kwargs["json"]["query"]
     assert sent_query == expected_query
     assert ("socials" in sent_query) is fetches_socials
+
+
+def test_client_requires_an_explicit_lane() -> None:
+    with override_settings(HARMONIC_API_KEY="test-key"), pytest.raises(TypeError, match="priority"):
+        AsyncHarmonicClient()  # type: ignore[call-arg]
 
 
 @pytest.mark.asyncio
@@ -471,7 +476,7 @@ async def test_enrich_companies_batch_keeps_lookup_when_wait_recording_fails() -
         patch(ASYNCIO_TO_THREAD, new=_fake_to_thread),
         patch(HARMONIC_REQUEST, new=AsyncMock(return_value=_found({"name": "a.com"}))),
         patch(
-            "ee.billing.salesforce_enrichment.harmonic_client.record_harmonic_admission_wait",
+            "posthog.egress.harmonic.limiter.record_harmonic_admission_wait",
             side_effect=RuntimeError("metric"),
         ),
     ):
@@ -585,7 +590,7 @@ async def test_enrich_companies_batch_fills_the_request_budget_while_responses_a
         patch(ASYNCIO_SLEEP, new=advance_clock),
         patch(ASYNCIO_TO_THREAD, new=_fake_to_thread),
         patch(HARMONIC_REQUEST, new=request),
-        patch("ee.billing.salesforce_enrichment.harmonic_client.record_harmonic_admission_wait") as wait_record,
+        patch("ee.billing.salesforce_enrichment.harmonic_client.record_admission_wait_harmonic") as wait_record,
     ):
         task = asyncio.create_task(client.enrich_companies_batch(domains))
         try:

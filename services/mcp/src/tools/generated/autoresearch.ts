@@ -62,6 +62,9 @@ const autoresearchCreate = (): ToolBase<
         if (params.agent_reasoning_effort !== undefined) {
             body['agent_reasoning_effort'] = params.agent_reasoning_effort
         }
+        if (params.research_mode !== undefined) {
+            body['research_mode'] = params.research_mode
+        }
         if (params.success_auc !== undefined) {
             body['success_auc'] = params.success_auc
         }
@@ -121,6 +124,8 @@ const autoresearchList = (): ToolBase<
                     'training_phase',
                     'next_research_at',
                     'research_backoff_failed_runs',
+                    'research_mode',
+                    'research_mode_source',
                     'last_scored_at',
                     'created_at',
                     'updated_at',
@@ -315,6 +320,9 @@ const autoresearchPartialUpdate = (): ToolBase<
         }
         if (params.agent_reasoning_effort !== undefined) {
             body['agent_reasoning_effort'] = params.agent_reasoning_effort
+        }
+        if (params.research_mode !== undefined) {
+            body['research_mode'] = params.research_mode
         }
         if (params.success_auc !== undefined) {
             body['success_auc'] = params.success_auc
@@ -934,6 +942,9 @@ const autoresearchTrainingRunsList = (): ToolBase<
                     'iteration_budget',
                     'iteration_count',
                     'best_holdout_score',
+                    'verdict',
+                    'verdict_reason',
+                    'verdict_applied',
                     'error',
                     'task_id',
                     'task_run_id',

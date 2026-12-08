@@ -3930,6 +3930,9 @@ class TestHogFlowAPI(APIBaseTest):
             "conversion": {
                 "events": [
                     {"filters": {"events": []}},
+                    {"filters": []},
+                    {"filters": False},
+                    {"filters": ""},
                     {"filters": {"actions": [{"id": str(action.id), "type": "actions", "order": 0}], "events": []}},
                 ],
             },
@@ -4426,6 +4429,35 @@ class TestHogFlowAPI(APIBaseTest):
             payload = mock_invoke.call_args.kwargs["payload"]
             assert payload["globals"] == {"event": {"event": "$pageview", "distinct_id": "test-distinct-id"}}
             assert payload["mock_async_functions"] is True
+
+    @parameterized.expand(
+        [
+            ("no_globals", {}, "required"),
+            ("globals_without_event", {"globals": {"person": {"id": "p"}}}, "missing_event"),
+            ("event_not_an_object", {"globals": {"event": "$pageview"}}, "missing_event"),
+        ]
+    )
+    def test_a_test_invocation_without_an_event_is_refused_before_the_executor(
+        self, _name: str, body: dict, expected_code: str
+    ):
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
+        )
+        create = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+        assert create.status_code == 201, create.json()
+
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
+        ) as mock_invoke:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{create.json()['id']}/invocations/", body, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["type"] == "validation_error"
+        assert response.json()["attr"] == "globals"
+        assert response.json()["code"] == expected_code
+        mock_invoke.assert_not_called()
 
     @parameterized.expand(
         [

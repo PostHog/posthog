@@ -2704,6 +2704,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
 
         `webhook_tables`, read after `build_schemas` runs, limits which tables a registered webhook may turn on.
         """
+        # A migration item carries its type in the stored item, not in the request the viewset checks.
+        helpers.refuse_if_source_type_paused(self.team_id, source_type)
         resolved = self._resolve_stored_credential(source_type, payload)
         if resolved.error_response is not None:
             return resolved.error_response

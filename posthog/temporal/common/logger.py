@@ -592,7 +592,13 @@ def configure_logger(
                 structlog.processors.CallsiteParameter.FUNC_NAME,
                 structlog.processors.CallsiteParameter.LINENO,
             },
-            additional_ignores=["posthog.temporal.common.logger", "WrapperLogger"],
+            # The warehouse customer logger writes its stdout copy from its own module, so skip that module
+            # to report the line's real caller.
+            additional_ignores=[
+                "posthog.temporal.common.logger",
+                "WrapperLogger",
+                "products.warehouse_sources.backend.logger",
+            ],
         ),
     ]
 

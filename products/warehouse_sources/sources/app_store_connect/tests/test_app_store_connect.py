@@ -663,8 +663,14 @@ class TestCheckAppIds:
         with patch(f"{MODULE}._make_session", return_value=session):
             return check_app_ids("issuer", "KEY123", PRIVATE_KEY_PEM, app_ids), api
 
-    def test_a_readable_filter_saves(self) -> None:
-        message, _ = self._message("A1", [_resource("apps", "A1", name="Acme")])
+    @parameterized.expand(
+        [
+            ("plain_id", "1234567890"),
+            ("store_link", "https://apps.apple.com/us/app/acme/id1234567890"),
+        ]
+    )
+    def test_a_readable_filter_saves(self, _name: str, app_ids: str) -> None:
+        message, _ = self._message(app_ids, [_resource("apps", "1234567890", name="Acme")])
 
         assert message is None
 
@@ -718,6 +724,20 @@ class TestAppIdFilter:
             ("comma_separated", "A1,A2", frozenset({"A1", "A2"})),
             ("comma_and_space_separated", " A1 , A2 ", frozenset({"A1", "A2"})),
             ("trailing_comma", "A1,", frozenset({"A1"})),
+            ("store_link", "https://apps.apple.com/us/app/example-app/id1234567890", frozenset({"1234567890"})),
+            (
+                "store_link_with_query",
+                "https://apps.apple.com/app/id1234567890?platform=iphone",
+                frozenset({"1234567890"}),
+            ),
+            ("store_link_and_plain_id", "apps.apple.com/us/app/example/id111, 222", frozenset({"111", "222"})),
+            ("id_prefixed", "id1234567890", frozenset({"1234567890"})),
+            ("slug_that_looks_like_an_id", "https://apps.apple.com/us/app/id111/id222", frozenset({"222"})),
+            ("store_link_trailing_slash", "https://apps.apple.com/us/app/example/id222/", frozenset({"222"})),
+            ("comma_in_link_query", "https://apps.apple.com/us/app/example/id222?ct=email,333", frozenset({"222"})),
+            ("comma_in_link_fragment", "https://apps.apple.com/us/app/example/id222#a,333", frozenset({"222"})),
+            ("link_query_then_spaced_id", "apps.apple.com/app/id222?ct=a,b, 333", frozenset({"222", "333"})),
+            ("bundle_id_untouched", "com.example.id123", frozenset({"com.example.id123"})),
         ]
     )
     def test_parses_the_filter_field(self, _name: str, raw: str | None, expected: frozenset[str]) -> None:

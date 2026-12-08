@@ -90,6 +90,8 @@ def emit_observation_signal_summaries(
 
         emitted: list[EmittedSignal] = []
         any_failed = False
+        # Empty for callers that predate the field, which keeps their keys unchanged across the deploy.
+        attempt_key = f"{inputs.attempt_created_at.timestamp():.6f}:" if inputs.attempt_created_at else ""
         for index, signal in enumerate(inputs.signals):
             if signal.confidence < MIN_SIGNAL_CONFIDENCE:
                 continue
@@ -106,8 +108,9 @@ def emit_observation_signal_summaries(
                     source_type=VISION_SIGNALS_SOURCE_TYPE,
                     # Unique per finding so several issues from one observation don't collide on dedup.
                     source_id=f"observation:{observation.id}:{index}",
-                    # Same key on a retry, so a re-run after a lost attempt re-emits nothing.
-                    idempotency_key=f"observation:{observation.id}:{index}",
+                    # Same key on an activity retry, so a re-run after a lost attempt re-emits nothing, but a new key
+                    # per scan attempt, so an abandoned attempt's findings cannot block a person's retry.
+                    idempotency_key=f"observation:{observation.id}:{attempt_key}{index}",
                     description=signal.description,
                     weight=SIGNAL_WEIGHT,
                     extra={

@@ -27,6 +27,28 @@ describe('rankingsReport', () => {
         ])
     })
 
+    it.each([
+        [
+            'a brand has a value on some day',
+            [{ date: '2026-10-02', domain: 'example.com', answers: 4, visibility: 0.5 }],
+            true,
+        ],
+        [
+            'no brand has a value on any day',
+            [{ date: '2026-10-02', domain: 'example.com', answers: 0, visibility: null }],
+            false,
+        ],
+    ])('has data to draw when %s', (_, daily, hasData) => {
+        const rankings: AEOPromptSetRankingsApi = {
+            ...EXAMPLE_PROMPT_SET_RANKINGS,
+            window_from: '2026-10-01',
+            window_to: '2026-10-03',
+            daily,
+        }
+
+        expect(rankingsChart(rankings).hasData).toBe(hasData)
+    })
+
     it('orders the lines like the brands table and keeps the color of a brand when the ranks change', () => {
         const [own, rival, metrics] = EXAMPLE_PROMPT_SET_RANKINGS.brands
         const chartFor = (brands: AEOPromptSetRankingsApi['brands']): [string, number][] =>

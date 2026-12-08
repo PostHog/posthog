@@ -54,7 +54,6 @@ DEV_STACK_IMAGE_BAKE_FEATURE_FLAG = "tasks-dev-stack-image-bake"
 # Routes a plain default-template run onto the hogland (Firecracker) sandbox backend.
 HOGLAND_SANDBOX_FEATURE_FLAG = "tasks-hogland-sandbox"
 HOGLAND_HOTPLUG_GOLDEN_FEATURE_FLAG = "tasks-hogland-hotplug-golden"
-PI_CLOUD_RUNTIME_FEATURE_FLAG = "pi-harness"
 GITLAB_TASKS_FEATURE_FLAG = "tasks-gitlab"
 # Per-user gate for reading a model or effort request out of a PostHog AI message.
 PROMPT_MODEL_SWITCH_FEATURE_FLAG = "phai-prompt-model-switch"

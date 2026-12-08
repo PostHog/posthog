@@ -3,9 +3,8 @@ use uuid::Uuid;
 
 use crate::storage::error::StorageResult;
 use crate::storage::types::{
-    DeletePersonsOutcome, Person, PersonListEntry, PersonTombstoneQueueEntry,
-    PersonVersionFloorResult, SplitResult, TombstoneTarget, TombstonedDeleteOutcome,
-    TombstonedPerson,
+    Person, PersonListEntry, PersonTombstoneQueueEntry, PersonVersionFloorResult, SplitResult,
+    TombstoneTarget, TombstonedDeleteOutcome, TombstonedPerson,
 };
 
 /// Person lookup operations by ID, UUID, and distinct ID
@@ -54,13 +53,6 @@ pub trait PersonLookup: Send + Sync {
     ) -> StorageResult<Vec<((i64, String), Option<Person>)>>;
 
     // Deletes
-
-    /// Tombstones the persons and reports the versions written for the ClickHouse tombstones.
-    async fn delete_persons(
-        &self,
-        team_id: i64,
-        uuids: &[Uuid],
-    ) -> StorageResult<DeletePersonsOutcome>;
 
     /// Delete persons that are still tombstoned, at most `max_rows` dependent rows per call:
     /// persons that fit the budget go whole, the first that does not is trimmed with the leftover

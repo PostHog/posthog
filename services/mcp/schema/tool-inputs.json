@@ -2299,6 +2299,14 @@
                     "description": "Controls how much prompt content is included in list results. 'full' includes the full prompt, 'preview' includes a short prompt_preview, and 'none' omits prompt content entirely.",
                     "type": "string",
                     "enum": ["full", "preview", "none"]
+                },
+                "limit": {
+                    "description": "Number of results to return per page.",
+                    "type": "number"
+                },
+                "offset": {
+                    "description": "The initial index from which to return the results.",
+                    "type": "number"
                 }
             }
         },

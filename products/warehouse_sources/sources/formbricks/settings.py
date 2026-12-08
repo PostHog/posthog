@@ -27,6 +27,9 @@ class FormbricksEndpointConfig:
     # endpoints whose docs are silent (contact_attribute_keys, webhooks) risks a non-retryable
     # 400 from a strict validator; those small reference tables can rely on limit/skip alone.
     supports_sort: bool = False
+    # Organizations API paths carry an `{organization_id}` placeholder, resolved from the
+    # organization the API key belongs to (GET /api/v2/me).
+    organization_scoped: bool = False
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: Optional[str] = None
     partition_key: Optional[str] = None
@@ -79,6 +82,31 @@ FORMBRICKS_ENDPOINTS: dict[str, FormbricksEndpointConfig] = {
         name="webhooks",
         path="/api/v2/management/webhooks",
         paginated=True,
+    ),
+    # Organizations API (v2). The API key needs organization read access. `users` is only served by
+    # self-hosted Formbricks; Formbricks Cloud answers it with HTTP 400.
+    "users": FormbricksEndpointConfig(
+        name="users",
+        path="/api/v2/organizations/{organization_id}/users",
+        paginated=True,
+        supports_sort=True,
+        organization_scoped=True,
+    ),
+    "teams": FormbricksEndpointConfig(
+        name="teams",
+        path="/api/v2/organizations/{organization_id}/teams",
+        paginated=True,
+        supports_sort=True,
+        organization_scoped=True,
+    ),
+    "workspace_teams": FormbricksEndpointConfig(
+        name="workspace_teams",
+        path="/api/v2/organizations/{organization_id}/workspace-teams",
+        paginated=True,
+        supports_sort=True,
+        organization_scoped=True,
+        # Join rows have no id of their own; a team holds one grant per workspace.
+        primary_keys=["workspaceId", "teamId"],
     ),
 }
 

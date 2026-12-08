@@ -70,7 +70,8 @@ from products.tasks.backend.logic.services.sandbox import (
     workload_for_origin_product,
 )
 from products.tasks.backend.logic.services.sandbox_usage import enforce_active_session_cap
-from products.tasks.backend.models import TASK_OWNERSHIP_VERSION_STATE_KEY, SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.models import SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import (
     StepTimer,
     increment_resume_mode,
@@ -426,7 +427,13 @@ def _repository_snapshot_integration_id(ctx: TaskProcessingContext, *, has_repo:
     from whenever the snapshot was taken. A fresh clone with the read-only mint is the only tree
     that holds both guarantees.
     """
-    if not has_repo or ctx.custom_image_name or ctx.github_read_access or ctx.github_token_scope is not None:
+    if (
+        not has_repo
+        or ctx.custom_image_name
+        or ctx.github_read_access
+        or ctx.github_token_scope is not None
+        or ctx.github_api_read_access_requested
+    ):
         return None
     return ctx.github_integration_id
 
@@ -493,7 +500,11 @@ def _resolve_sandbox_github_token(
     one only after the create-time Desktop gate passed. So a repo-less run with no integration
     stays credential-less, and an entitled discussion can clone a private repository and push.
     """
-    if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads"):
+    if (
+        ctx.agent_egress_git_reads
+        or (ctx.state or {}).get("agent_egress_git_reads")
+        or ctx.github_api_read_access_requested
+    ):
         return ""
     if ctx.github_read_access:
         github_token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories) or ""
@@ -585,7 +596,7 @@ def _load_task(ctx: TaskProcessingContext) -> Task:
         task = Task.objects.select_related("created_by", "github_user_integration", "team").get(id=ctx.task_id)
     except Task.DoesNotExist as e:
         raise TaskNotFoundError(f"Task {ctx.task_id} not found", {"task_id": ctx.task_id}, cause=e)
-    context_ownership_version = (ctx.state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
+    context_ownership_version = OwnershipVersion.raw(ctx.state)
     if context_ownership_version != task.ownership_version:
         raise TaskInvalidStateError(
             f"TaskRun {ctx.run_id} belongs to a previous task owner",
@@ -680,7 +691,11 @@ def _build_environment_variables(
                     f"Skipped reserved/blocked sandbox environment variable keys from '{sandbox_environment.name}': {', '.join(sorted(skipped_keys))}",
                 )
 
-    if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True:
+    if (
+        ctx.agent_egress_git_reads
+        or (ctx.state or {}).get("agent_egress_git_reads") is True
+        or ctx.github_api_read_access_requested
+    ):
         environment_variables.pop("GITHUB_TOKEN", None)
         environment_variables.pop("GH_TOKEN", None)
     elif github_token:
@@ -1641,7 +1656,11 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
     """
     ctx = input.context
 
-    if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True:
+    if (
+        ctx.agent_egress_git_reads
+        or (ctx.state or {}).get("agent_egress_git_reads") is True
+        or ctx.github_api_read_access_requested
+    ):
         raise ValueError("Git egress does not support snapshot resume")
 
     with log_activity_execution(

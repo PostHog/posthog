@@ -56,6 +56,7 @@ export function VariableEditor({
     const [name, setName] = useState(config.name)
     const [label, setLabel] = useState(filter.label ?? '')
     const [source, setSource] = useState<VariableSource>(config.source)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [options, setOptions] = useState((config.options ?? []).join('\n'))
     const [query, setQuery] = useState(config.query ?? '')
     const [multi, setMulti] = useState(!!config.multi)

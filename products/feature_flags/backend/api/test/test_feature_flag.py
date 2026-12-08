@@ -10040,12 +10040,14 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
 
         with patch("posthoganalytics.feature_enabled", return_value=True):
             serializer = self._validated_patch_serializer(dependency, body)
-            self._create_flag(
+            dependent = self._create_flag(
                 [
                     {"properties": [self._flag_condition(dependency)], "rollout_percentage": 100},
                     {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
                 ]
             )
+            # Created after validation, so the runtime check runs against a dependent that already evaluates on the server.
+            FeatureFlag.objects.filter(pk=dependent.pk).update(evaluation_runtime="server")
             with self.assertRaises(ValidationError) as caught:
                 serializer.save()
 
@@ -15654,7 +15656,14 @@ class TestFeatureFlagBulkDelete(APIBaseTest):
         assert by_key["mixed_aggregation"]["rollout_state"] == "partial"
         assert by_key["mixed_aggregation"]["active_variant"] is None
 
-    def test_bulk_delete_with_dependent_flags(self):
+    @parameterized.expand(
+        [
+            ("well_formed_dependent", []),
+            ("dependent_with_null_properties_group", [{"rollout_percentage": 100, "properties": None}]),
+            ("version_2_dependent", None),
+        ]
+    )
+    def test_bulk_delete_with_dependent_flags(self, _name: str, extra_groups: list[dict] | None):
         """Test that flags with dependents cannot be deleted."""
         # Create a flag that other flags depend on
         base_flag = FeatureFlag.objects.create(
@@ -15663,19 +15672,41 @@ class TestFeatureFlagBulkDelete(APIBaseTest):
             key="base_flag",
             filters={"groups": [{"rollout_percentage": 100, "properties": []}]},
         )
-        # Create a flag that depends on the base flag
-        FeatureFlag.objects.create(
-            team=self.team,
-            created_by=self.user,
-            key="dependent_flag",
-            filters={
+        if extra_groups is None:
+            # A legacy row marked version 2 that still carries a groups array naming the base flag.
+            # The SQL candidate query matches it on that array, and the model cannot read it as v1.
+            # It also names a flag outside the delete batch, which the fallback must ignore.
+            other_flag = FeatureFlag.objects.create(
+                team=self.team,
+                created_by=self.user,
+                key="other_flag",
+                filters={"groups": [{"rollout_percentage": 100, "properties": []}]},
+            )
+            dependent_filters = {
+                "version": 2,
                 "groups": [
                     {
                         "rollout_percentage": 100,
-                        "properties": [{"key": str(base_flag.id), "type": "flag", "value": "true"}],
+                        "properties": [
+                            {"key": str(base_flag.id), "type": "flag", "value": "true"},
+                            {"key": str(other_flag.id), "type": "flag", "value": "true"},
+                        ],
                     }
+                ],
+            }
+        else:
+            dependent_filters = {
+                "groups": [
+                    *extra_groups,
+                    {
+                        "rollout_percentage": 100,
+                        "properties": [{"key": str(base_flag.id), "type": "flag", "value": "true"}],
+                    },
                 ]
-            },
+            }
+        # Create a flag that depends on the base flag
+        FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="dependent_flag", filters=dependent_filters
         )
 
         response = self.client.post(

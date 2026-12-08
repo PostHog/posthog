@@ -13,7 +13,7 @@ from psycopg import sql
 from psycopg.pq import TransactionStatus
 from sshtunnel import BaseSSHTunnelForwarderError
 
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
@@ -1006,13 +1006,18 @@ class TestRedshiftSourceNonRetryableErrors:
         is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
         assert is_non_retryable
 
-    def test_ssl_exchange_error_response_is_non_retryable(self):
-        # The endpoint answers libpq's SSL request with an error, so every attempt fails the same
-        # way. Schema discovery must skip it rather than retry and report each attempt.
-        error_msg = (
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            # The endpoint answers libpq's SSL request with an error, so every attempt fails the same
+            # way. Schema discovery must skip it rather than retry and report each attempt.
             'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
-            "server sent an error response during SSL exchange"
-        )
+            "server sent an error response during SSL exchange",
+            str(psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)),
+        ],
+        ids=["ssl_exchange_error_response", "binary_result_refused"],
+    )
+    def test_permanent_server_failures_are_non_retryable(self, error_msg):
         source = RedshiftSource()
         assert error_message_matches(error_msg, {**Any_Source_Errors, **source.get_non_retryable_errors()})
         assert not error_message_matches(error_msg, source.get_retryable_errors())

@@ -39,6 +39,9 @@ from posthog.resource_limits import LimitKey, check_count_limit
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.board_specs.backend.facade import api as board_specs_api
 from products.dashboards.backend.facade import contracts
 from products.dashboards.backend.facade.contracts import (
@@ -112,9 +115,22 @@ def _refs_in_given_order(dashboard_ids: Sequence[int]) -> tuple[DashboardRef, ..
 
 
 def home_dashboard_insights(*, team: "Team", user: User, limit: int) -> DashboardInsights | None:
-    homepage = UserHomeSettings.objects.filter(team=team, user=user).values_list("homepage", flat=True).first()
-    match = re.search(r"/dashboard/(\d+)", str((homepage or {}).get("pathname") or ""))
-    dashboard_id = int(match.group(1)) if match else team.primary_dashboard_id
+    settings = (
+        UserHomeSettings.objects.filter(team=team, user=user)
+        .values("homepage", "primary_dashboard_id", "primary_dashboard_is_personal")
+        .first()
+    ) or {}
+    match = re.search(r"/dashboard/(\d+)", str((settings.get("homepage") or {}).get("pathname") or ""))
+    dashboard_id: int | None
+    if match:
+        dashboard_id = int(match.group(1))
+    elif settings.get("primary_dashboard_is_personal") and (
+        settings["primary_dashboard_id"] is None
+        or viewable_dashboard_ref(settings["primary_dashboard_id"], team=team, user=user) is not None
+    ):
+        dashboard_id = settings["primary_dashboard_id"]
+    else:
+        dashboard_id = team.primary_dashboard_id
     if dashboard_id is None:
         return None
     return dashboard_insights(team=team, user=user, dashboard_id=dashboard_id, limit=limit)
@@ -158,11 +174,28 @@ def viewable_dashboard_ref(dashboard_id: int, *, team: "Team", user: User) -> Da
     """The dashboard as a ref when it is live in this team and the user may view it, else None.
 
     Object-level access rules can hide one dashboard from a user who has team-wide dashboard access.
+    Those rules fall back to the default level in a project the user was denied, so project access is checked first.
     """
     dashboard = Dashboard.objects.filter(team_id=team.id, pk=dashboard_id).first()
     if dashboard is None:
         return None
-    if UserAccessControl(user=user, team=team).check_access_level_for_object(dashboard, "viewer") is False:
+    subject = Subject(user_id=user.pk)
+    allowed = authorization.check(
+        [
+            CheckRequest(resource=Resource.project(team.project_id), action=Action.VIEW, subject=subject),
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.DASHBOARD,
+                    id=str(dashboard.pk),
+                    project_id=dashboard.team_id,
+                    created_by_id=dashboard.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            ),
+        ]
+    )
+    if not all(allowed):
         return None
     return DashboardRef(id=dashboard.id, name=dashboard.name)
 

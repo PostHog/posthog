@@ -13,6 +13,7 @@ export type AgentErrorClassification =
   | "turn_ended_without_response"
   | "subscription_usage_limit"
   | "task_spend_limit"
+  | "gateway_usage_limit"
   | "upstream_request_rejected"
   | "agent_error";
 
@@ -39,7 +40,7 @@ const CODEX_PROVIDER_ERROR_STATUS_PATTERN = /unexpected status\s*5\d\d\b/i;
 // refusal carries no HTTP status in the text, but it is transient.
 const UPSTREAM_CAPACITY_UNAVAILABLE_PATTERN = /\bcapacity unavailable\b/i;
 const UPSTREAM_RATE_LIMIT_PATTERN =
-  /\brate limit (?:exceeded|reached)\b|\brate_limit_exceeded\b|\bmodel is at capacity\b|\b(?:API Error:|unexpected status)\s*429\b/i;
+  /\brate limit (?:exceeded|reached)\b|\brate_limit_exceeded\b|\bmodel is at capacity\b|\b(?:API Error:|unexpected status|exceeded retry limit, last status:)\s*429\b/i;
 const CODEX_SERVER_OVERLOADED_PATTERN = /\bSelected model is at capacity\b/i;
 const SANDBOX_TASK_SPEND_LIMIT_PATTERN =
   /This agent run reached its spend limit/i;
@@ -50,6 +51,7 @@ const TURN_ENDED_WITHOUT_RESPONSE_PATTERN =
 // loosely rather than a fixed string. Update this if the real wording turns
 // out to differ.
 const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
+const LEADING_STATUS_PATTERN = /\b(?:API Error:|unexpected status)\s*(\d+)/i;
 
 /**
  * Classify error strings surfaced by agent adapters. Transient upstream
@@ -113,6 +115,9 @@ export function classifyAgentError(
   }
   if (SUBSCRIPTION_USAGE_LIMIT_PATTERN.test(text)) {
     return "subscription_usage_limit";
+  }
+  if (text.match(LEADING_STATUS_PATTERN)?.[1] === "402") {
+    return "gateway_usage_limit";
   }
   if (isUpstreamRequestRejected(text)) {
     return "upstream_request_rejected";

@@ -9,7 +9,8 @@ Three rails make SQL injection impossible by construction:
 1. Column must exist in the schema's `schema_metadata`, and is quoted via `IdentifierQuoter`.
 2. Operator is looked up from `_CANONICAL_OPERATORS`, never passed through from input.
 3. Value is type-checked against the column's `ColumnTypeCategory` and always leaves as
-   a bound parameter — the render helpers emit placeholders only.
+   a bound parameter — the render helpers emit placeholders only. The MSSQL source has its
+   own renderer, `_render_row_filters`, which writes a long `IN` list as literals.
 """
 
 from __future__ import annotations
@@ -510,7 +511,7 @@ def render_named_conditions(
 ) -> tuple[list[str], dict[str, Any]]:
     """Render filters as pyformat-named conditions (`%(name)s`) + a params dict.
 
-    Used by MySQL/MSSQL. Columns are quoted via `quoter`; values leave only as params.
+    Used by MySQL. Columns are quoted via `quoter`; values leave only as params.
     """
     conditions: list[str] = []
     params: dict[str, Any] = {}

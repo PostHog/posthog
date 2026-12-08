@@ -1156,13 +1156,16 @@ class TestNodeSuspension:
             'encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>'
             "</Error>",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
-            "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
+            "url: /v1/statement (Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection "
             "failed: 407 Request rejected by proxy')))",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by NewConnectionError('Failed to establish a new connection: "
             "[Errno 111] Connection refused'))",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by ConnectTimeoutError('Connection to trino.example.com timed out.'))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by NameResolutionError(\"HTTPSConnection(host='trino.example.com', "
+            "port=443): Failed to resolve 'trino.example.com' ([Errno -2] Name or service not known)\"))",
             "Managed warehouse shadow activity did not finalize: Activity cancelled",
         ],
     )

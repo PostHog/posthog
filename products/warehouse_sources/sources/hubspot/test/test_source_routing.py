@@ -103,6 +103,18 @@ class TestGetSchemasAppendSupport:
         assert schemas[0].supports_incremental is True
         assert schemas[0].supports_append is False
 
+    @pytest.mark.parametrize(
+        "name,incremental_fields",
+        [("audit_logs", ["occurredAt"]), ("blog_posts", ["updated"]), ("marketing_events", []), ("owners", [])],
+    )
+    def test_metadata_tables_offer_merge_only_on_a_server_side_filter(
+        self, name: str, incremental_fields: list[str]
+    ) -> None:
+        [schema] = HubspotSource().get_schemas(HubspotSourceOldConfig(hubspot_secret_key="k"), 1, names=[name])
+        assert [f["field"] for f in schema.incremental_fields] == incremental_fields
+        assert schema.supports_incremental is bool(incremental_fields)
+        assert schema.supports_append is False
+
 
 class TestSourceForPipelineRouting:
     """Verify that source_for_pipeline routes to the right get_rows/get_rows_via_search path."""

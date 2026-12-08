@@ -25,7 +25,6 @@ use personhog_proto::personhog::types::v1::{
     DeleteGroupsBatchForTeamRequest, DeleteGroupsBatchForTeamResponse,
     DeleteHashKeyOverridesByTeamsRequest, DeleteHashKeyOverridesByTeamsResponse,
     DeletePersonsBatchForTeamRequest, DeletePersonsBatchForTeamResponse,
-    DeletePersonsMode as ProtoDeletePersonsMode, DeletePersonsRequest, DeletePersonsResponse,
     DeleteTombstonedPersonsRequest, DeleteTombstonedPersonsResponse,
     DistinctIdRow as ProtoDistinctIdRow, DistinctIdWithVersion,
     DistinctIdWriteAction as ProtoDistinctIdWriteAction,
@@ -52,16 +51,15 @@ use personhog_proto::personhog::types::v1::{
     ListPersonsForTeamResponse, PersonDistinctIds, PersonListEntry as ProtoPersonListEntry,
     PersonTombstoneQueueEntry, PersonVersionFloorResult, PersonWithDistinctIds,
     PersonWithTeamDistinctId, PersonsByDistinctIdsInTeamResponse, PersonsByDistinctIdsResponse,
-    PersonsResponse, RaiseOutcome as ProtoRaiseOutcome, RaisePersonVersionFloorResult,
-    RaisePersonVersionFloorsRequest, RaisePersonVersionFloorsResponse, ResolvePersonIdsRequest,
-    ResolvePersonIdsResponse, ResolvedPersonId, RestoreOutcome as ProtoRestoreOutcome,
-    RestorePersonResult, RestorePersonsRequest, RestorePersonsResponse,
-    SetPersonDistinctIdVersionFloorRequest, SetPersonDistinctIdVersionFloorResponse,
-    SplitPersonRequest, SplitPersonResponse, SplitResult as ProtoSplitResult, TeamDistinctId,
-    TombstonedDistinctId, TombstonedPerson, UpdateGroupRequest, UpdateGroupResponse,
-    UpdateGroupTypeMappingRequest, UpdateGroupTypeMappingResponse, UpsertHashKeyOverridesRequest,
-    UpsertHashKeyOverridesResponse, VersionFloorOutcome as ProtoVersionFloorOutcome,
-    WriteDistinctIdsRequest, WriteDistinctIdsResponse,
+    PersonsResponse, ResolvePersonIdsRequest, ResolvePersonIdsResponse, ResolvedPersonId,
+    RestoreOutcome as ProtoRestoreOutcome, RestorePersonResult, RestorePersonsRequest,
+    RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
+    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
+    SplitResult as ProtoSplitResult, TeamDistinctId, TombstonedDistinctId, TombstonedPerson,
+    UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
+    UpdateGroupTypeMappingResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
+    VersionFloorOutcome as ProtoVersionFloorOutcome, WriteDistinctIdsRequest,
+    WriteDistinctIdsResponse,
 };
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -449,61 +447,6 @@ impl PersonHogReplica for PersonHogReplicaService {
     // ============================================================
     // Person deletes
     // ============================================================
-
-    async fn delete_persons(
-        &self,
-        request: Request<DeletePersonsRequest>,
-    ) -> Result<Response<DeletePersonsResponse>, Status> {
-        let req = request.into_inner();
-
-        if req.person_uuids.len() > 1000 {
-            return Err(Status::invalid_argument(
-                "Maximum 1000 person UUIDs per request",
-            ));
-        }
-
-        let uuids: Vec<Uuid> = req
-            .person_uuids
-            .iter()
-            .map(|s| Uuid::parse_str(s))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?;
-
-        match ProtoDeletePersonsMode::try_from(req.mode) {
-            Ok(ProtoDeletePersonsMode::Unspecified | ProtoDeletePersonsMode::Tombstone) => {}
-            Ok(ProtoDeletePersonsMode::Hard) => {
-                return Err(Status::invalid_argument(
-                    "DELETE_PERSONS_MODE_HARD is not supported: tombstone the persons, or delete a deleted team's persons with DeletePersonsBatchForTeam",
-                ))
-            }
-            Err(_) => {
-                return Err(Status::invalid_argument(format!(
-                    "Unknown DeletePersonsMode {}",
-                    req.mode
-                )))
-            }
-        }
-
-        let outcome = self
-            .storage
-            .delete_persons(req.team_id, &uuids)
-            .await
-            .map_err(|e| log_and_convert_error(e, "delete_persons"))?;
-
-        let tombstoned = outcome.tombstones.is_some();
-        let tombstones = outcome
-            .tombstones
-            .unwrap_or_default()
-            .into_iter()
-            .map(tombstone_to_proto)
-            .collect();
-
-        Ok(Response::new(DeletePersonsResponse {
-            deleted_count: outcome.deleted,
-            tombstoned,
-            tombstones,
-        }))
-    }
 
     async fn delete_persons_batch_for_team(
         &self,
@@ -1750,41 +1693,6 @@ impl PersonHogReplica for PersonHogReplicaService {
             next_after_person_id,
         }))
     }
-    async fn raise_person_version_floors(
-        &self,
-        request: Request<RaisePersonVersionFloorsRequest>,
-    ) -> Result<Response<RaisePersonVersionFloorsResponse>, Status> {
-        let req = request.into_inner();
-        check_floor_batch(
-            req.floors
-                .iter()
-                .map(|f| (f.person_uuid.as_str(), f.min_version)),
-        )?;
-        let floors: Vec<(Uuid, i64)> = req
-            .floors
-            .iter()
-            .map(|f| parse_uuid(&f.person_uuid).map(|uuid| (uuid, f.min_version)))
-            .collect::<Result<_, _>>()?;
-        reject_duplicate_uuids(floors.iter().map(|(uuid, _)| *uuid))?;
-
-        let results = self
-            .storage
-            .raise_person_version_floors(req.team_id, &floors)
-            .await
-            .map_err(|e| log_and_convert_error(e, "raise_person_version_floors"))?;
-
-        Ok(Response::new(RaisePersonVersionFloorsResponse {
-            results: results
-                .into_iter()
-                .map(|r| RaisePersonVersionFloorResult {
-                    person_uuid: r.uuid.to_string(),
-                    outcome: raise_outcome_to_proto(r.outcome) as i32,
-                    version: r.version,
-                })
-                .collect(),
-        }))
-    }
-
     async fn restore_persons(
         &self,
         request: Request<RestorePersonsRequest>,
@@ -2020,15 +1928,6 @@ fn distinct_id_row_to_proto(row: storage::types::DistinctIdRow) -> ProtoDistinct
         version: row.version,
         is_deleted: row.is_deleted,
         person_is_deleted: row.person_is_deleted,
-    }
-}
-
-fn raise_outcome_to_proto(outcome: storage::types::RaiseOutcome) -> ProtoRaiseOutcome {
-    match outcome {
-        storage::types::RaiseOutcome::Raised => ProtoRaiseOutcome::Raised,
-        storage::types::RaiseOutcome::AtOrAbove => ProtoRaiseOutcome::AtOrAbove,
-        storage::types::RaiseOutcome::NotLive => ProtoRaiseOutcome::NotLive,
-        storage::types::RaiseOutcome::Missing => ProtoRaiseOutcome::Missing,
     }
 }
 

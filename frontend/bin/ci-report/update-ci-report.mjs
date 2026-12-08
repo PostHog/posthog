@@ -16,6 +16,7 @@ export const MARKER = '<!-- posthog-ci-report -->'
 export const SECTIONS = [
     { id: 'trunk-lane', title: 'Trunk lane' },
     { id: 'required-reviewers', title: 'Required reviewers' },
+    { id: 'pr-description', title: 'PR description' },
     { id: 'complexity-python', title: 'Complexity (Python)' },
     { id: 'complexity-ts', title: 'Complexity (TypeScript)' },
     { id: 'duplication-python', title: 'Duplication (Python)' },

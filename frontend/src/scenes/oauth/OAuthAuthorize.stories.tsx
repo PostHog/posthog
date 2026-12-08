@@ -301,7 +301,18 @@ const GITHUB_INTEGRATION = {
     created_at: '2023-01-31T00:00:00Z',
 }
 
-const setupStepDecorators = (integrations: (typeof GITHUB_INTEGRATION)[]): Decorator[] => [
+const EXISTING_GITHUB_INSTALLATION = {
+    installation_id: '12345',
+    account_name: 'example',
+    account_type: 'Organization',
+    source_team_id: null,
+    source_team_name: null,
+}
+
+const setupStepDecorators = (
+    integrations: (typeof GITHUB_INTEGRATION)[],
+    existingInstallations: (typeof EXISTING_GITHUB_INSTALLATION)[] = []
+): Decorator[] => [
     withContentSceneHeight,
     withSetupStep,
     withOAuthApplication({ name: 'Claude', required_scopes: [] }),
@@ -312,6 +323,14 @@ const setupStepDecorators = (integrations: (typeof GITHUB_INTEGRATION)[]): Decor
                 results: [{ id: MOCK_TEAM_ID, name: 'Default project', organization: MOCK_ORGANIZATION_ID }],
             },
             '/api/projects/:team_id/integrations/': { results: integrations },
+            '/api/projects/:team_id/integrations/github/available_installations/': {
+                installations: existingInstallations,
+                personal_github_connected: existingInstallations.length > 0,
+                personal_github_login: existingInstallations.length > 0 ? 'example-user' : null,
+                personal_discovery_status: existingInstallations.length > 0 ? 'ok' : 'not_connected',
+                discovery_id: '33333333-3333-4333-8333-333333333333',
+                discovered_at: '2023-01-31T00:00:00Z',
+            },
             '/api/projects/:team_id/integrations/:id/github_repos/': {
                 repositories: [
                     {
@@ -391,6 +410,21 @@ export const SetupStepConnectGitHub: Story = {
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
+}
+
+export const SetupStepUseExistingGitHubInstallation: Story = {
+    decorators: setupStepDecorators([], [EXISTING_GITHUB_INSTALLATION]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => {
+        await openSetupStep(canvasElement, 'github')
+        await waitFor(() => {
+            if (!canvasElement.querySelector('[data-attr="oauth-setup-step-use-github-installation"]')) {
+                throw new Error('Waiting for the existing installation')
+            }
+        })
+    },
 }
 
 export const SetupStepPickRepository: Story = {

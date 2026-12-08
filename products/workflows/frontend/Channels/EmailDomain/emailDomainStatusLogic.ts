@@ -32,6 +32,13 @@ const MAX_VERIFICATION_RECORD_ATTEMPTS = 3
 // A DMARC or apex SPF record often exists before the person adds anything, so finding one proves nothing about setup.
 const RECORD_KINDS_THAT_PREDATE_SETUP: EmailDomainSetupRecordKindEnumApi[] = ['dmarc', 'spf']
 
+// Readiness never checks the SPF record of the sending domain, because SPF passes through the MAIL FROM domain.
+// A sending subdomain can hold a CNAME, which leaves no room for a TXT record, so a missing one must not read as a blocker.
+const OPTIONAL_RECORD_KINDS: EmailDomainSetupRecordKindEnumApi[] = ['spf']
+
+export const isRecordOptional = (record: EmailDomainStatusRecordApi): boolean =>
+    OPTIONAL_RECORD_KINDS.includes(record.kind)
+
 const isRecordFound = (record: EmailDomainStatusRecordApi): boolean => record.status !== 'pending'
 const isSetupEvidence = (record: EmailDomainStatusRecordApi): boolean =>
     isRecordFound(record) && !RECORD_KINDS_THAT_PREDATE_SETUP.includes(record.kind)
@@ -43,6 +50,7 @@ export interface emailDomainStatusLogicValues {
     currentTeamId: number | null // teamLogic
     allRecordsFound: boolean
     domainVerified: boolean
+    expectedRecords: EmailDomainStatusRecordApi[]
     foundCount: number
     integrationId: number | null
     lastCheckFailed: boolean
@@ -141,11 +149,12 @@ export interface emailDomainStatusLogicMeta {
             sendingStopped: boolean
         ) => boolean
         records: (status: EmailDomainStatusApi | null) => EmailDomainStatusRecordApi[]
-        foundCount: (records: EmailDomainStatusRecordApi[]) => number
-        allRecordsFound: (records: EmailDomainStatusRecordApi[], foundCount: number) => boolean
+        expectedRecords: (records: EmailDomainStatusRecordApi[]) => EmailDomainStatusRecordApi[]
+        foundCount: (expectedRecords: EmailDomainStatusRecordApi[]) => number
+        allRecordsFound: (expectedRecords: EmailDomainStatusRecordApi[], foundCount: number) => boolean
         setupEvidenceFound: (records: EmailDomainStatusRecordApi[]) => boolean
         missingRecords: (
-            records: EmailDomainStatusRecordApi[],
+            expectedRecords: EmailDomainStatusRecordApi[],
             pollingStopped: boolean,
             status: EmailDomainStatusApi | null
         ) => EmailDomainStatusRecordApi[]
@@ -300,28 +309,33 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
             (s) => [s.status],
             (status: EmailDomainStatusApi | null): EmailDomainStatusRecordApi[] => status?.records ?? [],
         ],
-        foundCount: [
+        expectedRecords: [
             (s) => [s.records],
-            (records: EmailDomainStatusRecordApi[]): number => records.filter(isRecordFound).length,
+            (records: EmailDomainStatusRecordApi[]): EmailDomainStatusRecordApi[] =>
+                records.filter((record) => !isRecordOptional(record) || isRecordFound(record)),
+        ],
+        foundCount: [
+            (s) => [s.expectedRecords],
+            (expectedRecords: EmailDomainStatusRecordApi[]): number => expectedRecords.filter(isRecordFound).length,
         ],
         allRecordsFound: [
-            (s) => [s.records, s.foundCount],
-            (records: EmailDomainStatusRecordApi[], foundCount: number): boolean =>
-                records.length > 0 && foundCount === records.length,
+            (s) => [s.expectedRecords, s.foundCount],
+            (expectedRecords: EmailDomainStatusRecordApi[], foundCount: number): boolean =>
+                expectedRecords.length > 0 && foundCount === expectedRecords.length,
         ],
         setupEvidenceFound: [
             (s) => [s.records],
             (records: EmailDomainStatusRecordApi[]): boolean => records.some(isSetupEvidence),
         ],
         missingRecords: [
-            (s) => [s.records, s.pollingStopped, s.status],
+            (s) => [s.expectedRecords, s.pollingStopped, s.status],
             (
-                records: EmailDomainStatusRecordApi[],
+                expectedRecords: EmailDomainStatusRecordApi[],
                 pollingStopped: boolean,
                 status: EmailDomainStatusApi | null
             ): EmailDomainStatusRecordApi[] =>
                 pollingStopped || status?.status === 'temporary_failure'
-                    ? records.filter((record) => !isRecordFound(record))
+                    ? expectedRecords.filter((record) => !isRecordFound(record))
                     : [],
         ],
     }),

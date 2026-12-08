@@ -24,16 +24,15 @@ from posthog.models.person.util import (
     QueuedPersonTombstone,
     create_person as create_person_in_ch,
     publish_person_tombstone,
-    tombstone_persons_in_postgres,
 )
 from posthog.personhog_client.fake_client import get_active_fake
-from posthog.test.persons import create_person
+from posthog.test.persons import create_person, tombstone_person
 
 
 class TestResolvePersonTombstoneQueue(ClickhouseTestMixin, BaseTest):
     def _tombstoned(self, distinct_id: str, *, published: bool) -> UUID:
         person = create_person(team_id=self.team.pk, distinct_ids=[distinct_id])
-        [tombstone] = tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+        tombstone = tombstone_person(self.team.pk, person.uuid)
         if published:
             publish_person_tombstone(self.team.pk, tombstone)
         return person.uuid
@@ -77,7 +76,7 @@ class TestResolvePersonTombstoneQueue(ClickhouseTestMixin, BaseTest):
 
     def test_a_live_distinct_id_keeps_the_person_queued(self) -> None:
         person = create_person(team_id=self.team.pk, distinct_ids=["queue-did"])
-        [tombstone] = tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+        tombstone = tombstone_person(self.team.pk, person.uuid)
         create_person_in_ch(uuid=str(person.uuid), team_id=self.team.pk, version=tombstone.version, is_deleted=True)
 
         with patch("posthog.dags.person_tombstone_queue.publish_person_tombstone") as publish:
@@ -112,7 +111,7 @@ class TestResolvePersonTombstoneQueue(ClickhouseTestMixin, BaseTest):
         get_active_fake().add_person(
             team_id=self.team.pk, person_id=1_000_001, uuid=str(person_uuid), distinct_ids=["queue-absent"]
         )
-        tombstone_persons_in_postgres(self.team.pk, [person_uuid])
+        tombstone_person(self.team.pk, person_uuid)
 
         result = self._resolve()
 
@@ -142,7 +141,7 @@ class TestResolvePersonTombstoneQueue(ClickhouseTestMixin, BaseTest):
         other = Team.objects.create(organization=self.organization)
         ours = self._tombstoned("queue-ours", published=True)
         theirs = create_person(team=other, distinct_ids=["queue-theirs"])
-        tombstone_persons_in_postgres(other.pk, [theirs.uuid])
+        tombstone_person(other.pk, theirs.uuid)
         raised = 0
 
         def flaky(team_id: int, tombstones: list) -> set[UUID]:
@@ -211,7 +210,7 @@ class TestResolvePersonTombstoneQueue(ClickhouseTestMixin, BaseTest):
         shared = uuid4()
         for team in (self.team, other):
             person = create_person(team=team, distinct_ids=[f"queue-shared-{team.pk}"], uuid=shared)
-            tombstone_persons_in_postgres(team.pk, [person.uuid])
+            tombstone_person(team.pk, person.uuid)
 
         with patch("posthog.dags.person_tombstone_queue.publish_person_tombstone"):
             result = self._resolve()

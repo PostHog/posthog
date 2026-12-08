@@ -175,7 +175,11 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
     )
 
     engine = models.CharField(
-        max_length=64, help_text="Answer engine: claude-web-search, openai-web-search, exa-answer."
+        max_length=64,
+        help_text=(
+            "Answer engine: claude-web-search or openai-web-search. "
+            "Older rows may hold exa-answer or perplexity-web-search."
+        ),
     )
     model = models.CharField(max_length=128, help_text="Engine model that answered.")
     # db_default so existing rows read as web-search checks without a table rewrite.

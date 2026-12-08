@@ -1014,6 +1014,10 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                         actions.setScannerValue('scope', null)
                     }
                 }
+                // Left behind, it keeps the scan pinned after the card says it is detached.
+                if (values.scanner?.scope) {
+                    actions.setScannerValue('scope', null)
+                }
             },
 
             // Changing type keeps the rest of the form: it spreads `current`, so an experiment

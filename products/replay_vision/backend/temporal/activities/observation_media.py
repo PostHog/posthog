@@ -15,7 +15,7 @@ from temporalio.exceptions import ApplicationError
 from posthog.dataclasses import frozen
 
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.models.replay_observation import ReplayObservation
+from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.media_types import (
@@ -133,14 +133,17 @@ async def _load_render_source(inputs: ObservationMediaInputs) -> _RenderSource:
     if duration_s <= 0:
         raise ApplicationError(f"Analysis asset {asset.id} has no video duration", non_retryable=True)
 
-    # Read before any media asset is created, so a deleted observation leaves no asset behind.
+    # Read before any media asset is created, so a deleted observation leaves no asset behind. Only a succeeded
+    # row gets frames: a row its run failed, or a retry has since reset, holds no result these frames belong to.
     observation = (
-        await ReplayObservation.objects.filter(pk=inputs.observation_id, team_id=inputs.team_id)
+        await ReplayObservation.objects.filter(
+            pk=inputs.observation_id, team_id=inputs.team_id, status=ObservationStatus.SUCCEEDED
+        )
         .values_list("scanner_result", flat=True)
         .afirst()
     )
     if observation is None:
-        raise ApplicationError(f"Observation {inputs.observation_id} is gone", non_retryable=True)
+        raise ApplicationError(f"Observation {inputs.observation_id} is gone or has no result", non_retryable=True)
     scanner_result = observation or {}
     return _RenderSource(
         source_s3_uri=f"s3://{settings.OBJECT_STORAGE_BUCKET}/{asset.content_location}",

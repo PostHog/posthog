@@ -83,6 +83,26 @@ Small filled dots at `{ dataIndex, value, yAxisId, color }`.
 DOM rather than a series, because a sparse series would make `drawLine` stitch a line through the `NaN` gaps.
 `radius` defaults to 3.
 
+### `AnnotationsOverlay`
+
+Badges on the x-axis of a date chart, one for each date that has annotations.
+A badge shows how many annotations its date has, or their emoji when they carry exactly one distinct emoji.
+Badges that would overlap merge into one, and a date between two data points sits between them.
+
+Pass `annotations` as `{ id, date, emoji? }` objects, with any fields of your own, and the chart's `timezone` and `interval`.
+Annotations group by the interval, and by day on a week or coarser interval.
+`dates` defaults to the chart's labels.
+Pass it when the labels are not the dates to match, such as the second period of a comparison, and pass `seriesKey` to anchor the badges on that series' bars.
+`variant="lines"` draws a dashed line above every badge, and `variant="hover"` only above the badge whose popover is open.
+`addTargets` adds a badge on each x-axis tick that shows on hover, for a host that lets people add an annotation on a date that has none.
+
+The overlay owns the badges and their hover and click state.
+The host owns the annotations and the popover.
+`popover` receives the active badge's `anchor`, `annotations`, `dateRange` and `locked`, which turns true once the badge is clicked.
+Put `popoverRef`, `onMouseEnter` and `onMouseLeave` on the popover element, so it stays open while the pointer travels from the badge to it.
+Call `onClose` to dismiss it.
+Treat a click inside `overlayRef` as a click inside the popover, or a click on another badge closes a locked popover before that badge can take it over.
+
 ## Custom overlays
 
 Any React child can read layout and hover state through the context hooks:
@@ -114,5 +134,5 @@ Rules:
 - Give it a `data-attr` and, if it lives in the library, an accessor method in `testing/accessor.ts`.
 - Memoize anything derived from `labels` and `scales.x`, keyed on `scales.x` rather than `scales`.
 
-App-specific overlays (annotations, alert thresholds, billing markers) stay in the app next to their consumer.
+App-specific overlays (alert thresholds, billing markers) stay in the app next to their consumer.
 The library ships only overlays that any host could use.

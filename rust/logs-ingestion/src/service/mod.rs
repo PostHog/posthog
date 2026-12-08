@@ -140,6 +140,14 @@ pub fn build_deps(
     let clock = system_clock();
     let posthog_redis =
         redis_deps::ReconnectingRedis::new(redis_deps::connection_info(&config.posthog_redis)?)?;
+    let quota_limiting_copy =
+        config
+            .quota_limiting_copy
+            .as_ref()
+            .map(|copy| redis_deps::QuotaLimitingCopy {
+                mode: copy.mode,
+                redis: redis_deps::QuotaCopyRedis::new(copy.client.clone()),
+            });
     let logs_redis =
         redis_deps::ReconnectingRedis::new(redis_deps::connection_info(&config.logs_redis)?)?;
     let logs = config.kind == ConsumerKind::Logs;
@@ -177,6 +185,7 @@ pub fn build_deps(
         team_manager: Arc::new(postgres::PgTeamManager::new(reader.clone(), writer)),
         quota_limiting: Arc::new(redis_deps::RedisQuotaLimiting::new(
             posthog_redis,
+            quota_limiting_copy,
             clock.clone(),
         )),
         outputs,

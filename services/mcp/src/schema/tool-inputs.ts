@@ -4,6 +4,7 @@ import {
     AiObservabilityOfflineExperimentsUploadCreateBody,
     aiObservabilityOfflineExperimentsUploadCreateBodyItemsMax,
     aiObservabilityOfflineExperimentsUploadCreateBodyResultsMax,
+    LlmPromptsListQueryParams,
 } from '../generated/ai_observability/api'
 import { BillingUsageRetrieveQueryParams } from '../generated/billing/api'
 import { FeatureFlagsPartialUpdateBody, FeatureFlagsPartialUpdateParams } from '../generated/feature_flags/api'
@@ -564,6 +565,10 @@ export const PromptListInputSchema = z.object({
         .describe(
             "Controls how much prompt content is included in list results. 'full' includes the full prompt, 'preview' includes a short prompt_preview, and 'none' omits prompt content entirely."
         ),
+    // Without these, the parsed params drop limit and offset before the request, so an
+    // agent could never read past the first page of prompts.
+    limit: LlmPromptsListQueryParams().shape.limit,
+    offset: LlmPromptsListQueryParams().shape.offset,
 })
 
 export const FeedbackSubmitSchema = z

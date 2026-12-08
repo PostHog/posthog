@@ -356,6 +356,11 @@ class UserGitHubIntegration(GitHubIntegrationBase):
             headers={"Accept": "application/json"},
             timeout=10,
         )
+        if response.status_code >= 500:
+            raise GitHubIntegrationError(
+                f"GitHub failed to refresh the user token: HTTP {response.status_code}",
+                status_code=response.status_code,
+            )
         try:
             payload = response.json()
         except ValueError:

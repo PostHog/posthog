@@ -161,6 +161,7 @@ from products.signals.backend.facade.tasks import (
     sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
+    warm_signal_project_profiles,
 )
 from products.skills.backend.tasks import sync_community_skills
 from products.stamphog.backend.facade.tasks import DAILY_DIGEST_CRONTAB, send_daily_digests
@@ -194,6 +195,7 @@ from products.web_analytics.backend.tasks.heatmap_screenshot import (
 )
 from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
+    autoship_workflow_ab_tests_task,
     capture_workflow_first_real_sends,
     check_ses_sender_health,
     notify_unusable_workflow_email_senders,
@@ -202,6 +204,8 @@ from products.workflows.backend.facade.tasks import (
     recheck_pending_email_senders,
     recompute_workflows_email_sending_tiers,
     reconcile_ses_tenant_states,
+    send_messaging_failure_digests,
+    sweep_failing_workflow_runs,
     sweep_workflow_email_deliverability,
     sync_sandbox_sender_tenant_state,
 )
@@ -491,6 +495,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*/10"),
         sweep_signal_scout_fleet.s(),
         name="sweep signals scout fleet",
+        expires_seconds=10 * 60,
+    )
+
+    # Build signals project profiles for active teams after a profile schema bump - every 10 minutes
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/10"),
+        warm_signal_project_profiles.s(),
+        name="warm signals project profiles",
         expires_seconds=10 * 60,
     )
 
@@ -1214,6 +1227,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
 
     add_periodic_task_with_expiry(
         sender,
+        crontab(minute="37"),
+        autoship_workflow_ab_tests_task.s(),
+        name="workflows a/b test auto-ship",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
         crontab(hour="9", minute="51"),
         notify_unusable_workflow_email_senders.s(),
         name="workflows unusable email sender notices",
@@ -1355,6 +1375,25 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="35"),
         sweep_workflow_email_deliverability.s(),
         name="sweep workflow email deliverability",
+        expires_seconds=30 * 60,
+    )
+
+    # Both return at once until the messaging-failure-sweep flag is on. Each report and each digest then checks the
+    # messaging-failure-notices flag per team.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="45"),
+        sweep_failing_workflow_runs.s(),
+        name="sweep failing workflow runs",
+        expires_seconds=30 * 60,
+    )
+
+    # Hourly, so a digest a report still held at the cutoff goes out on the next run.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="7"),
+        send_messaging_failure_digests.s(),
+        name="send messaging failure digests",
         expires_seconds=30 * 60,
     )
 

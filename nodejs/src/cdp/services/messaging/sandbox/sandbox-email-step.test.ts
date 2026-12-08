@@ -18,10 +18,11 @@ import { RedisPool } from '~/types'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../../../types'
 import { HogInputsService } from '../../hog-inputs.service'
 import { HogFlowExecutorService } from '../../hogflows/hogflow-executor.service'
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { TeamWorkflowsConfigService } from '../../managers/team-workflows-config.service'
 import { RecipientPreferencesService } from '../recipient-preferences.service'
 import { RecipientTokensService } from '../recipient-tokens.service'
-import { createSandboxSesSender } from '../ses-transport'
+import { SesTransport } from '../ses-transport'
 import { capturedAnalytics, capturedFor, sandboxEventsCapturedInMemory } from './_tests/captured-analytics'
 import { SES_REJECTED, SES_THROTTLE, SesReply } from './_tests/fake-ses-endpoint'
 import { SandboxFaults, useSandboxWorld } from './_tests/sandbox-world'
@@ -29,7 +30,7 @@ import { claimSandboxCaps } from './sandbox-caps'
 import { SandboxEmailEvents } from './sandbox-email-events'
 import { MAX_SANDBOX_RETRIES, SandboxEmailSendStep } from './sandbox-email-step'
 import { DeliveredAddressReader, deliveredAddressReader } from './sandbox-render'
-import { SandboxSesBucket, sandboxWorkerSesBucket } from './sandbox-ses-bucket'
+import { sandboxWorkerSesBucket } from './sandbox-ses-bucket'
 import { SandboxSesClient } from './sandbox-ses-client'
 
 describe('SandboxEmailSendStep', () => {
@@ -40,7 +41,7 @@ describe('SandboxEmailSendStep', () => {
     let events: SandboxEmailEvents
     let pubSubPool: RedisPool
     let pubSub: PubSub
-    let sesBucket: SandboxSesBucket
+    let sesBucket: SesBucket
 
     const member = () => `Member-${world.team.id}@Example.com`
     const frequencyCapKeys = () => `@posthog/workflows-frequency-cap/${world.team.id}/`
@@ -320,10 +321,10 @@ describe('SandboxEmailSendStep', () => {
             1,
         ],
         [
-            'SES may have accepted a send before failing transiently, while one daily allowance is left',
+            'SES may have taken a send before the connection dropped',
             replies({ kind: 'drop' }),
-            { status: 'skipped', reason: 'daily_cap_reached' },
-            'email_sandbox_blocked',
+            { status: 'failed', reason: 'ses_outcome_unknown' },
+            'email_sandbox_failed',
             1,
             0,
         ],
@@ -448,7 +449,8 @@ describe('SandboxEmailSendStep', () => {
         const lostReply = await executor.execute(nextDequeue(routed.invocation))
         const redelivered = await executor.execute(nextDequeue(routed.invocation))
 
-        expect(lostReply.invocation.queue).toBe('emailsandbox')
+        expect(lostReply.invocation.queue).toBe('hogflow')
+        expect(metricNames([lostReply])).toEqual([['email_sandbox_failed', 'email']])
         expect(world.ses.attempts).toBe(1)
         expect(world.ses.delivered).toHaveLength(1)
         expect(redelivered.invocation.queue).toBe('hogflow')
@@ -464,7 +466,7 @@ describe('SandboxEmailSendStep', () => {
         const roomy = { team: 100, recipient: 100 }
         const workingSes = world.sesClient
         world.sesClient = new SandboxSesClient(
-            createSandboxSesSender({
+            new SesTransport({
                 region: 'us-east-1',
                 endpoint: 'http://127.0.0.1:1',
                 credentials: () => new Promise<never>(() => {}),
@@ -669,7 +671,7 @@ describe('SandboxEmailSendStep', () => {
     it('backs off on the sandbox queue from 30 seconds up to 15 minutes between retries', async () => {
         const now = DateTime.utc()
         const clock = jest.spyOn(Date, 'now').mockReturnValue(now.toMillis())
-        world.ses.replyAlways({ kind: 'drop' })
+        world.ses.replyAlways(SES_THROTTLE)
 
         const { segments } = await runToNextAction(member(), { dailyCaps: { team: 100, recipient: 100 } }).finally(() =>
             clock.mockRestore()

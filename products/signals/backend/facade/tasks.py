@@ -21,6 +21,7 @@ from products.signals.backend.tasks import (
     sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
+    warm_signal_project_profiles,
 )
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "sweep_signal_scout_fleet",
     "sweep_stuck_research_reports",
     "sync_pending_signals_refund_credits",
+    "warm_signal_project_profiles",
 ]

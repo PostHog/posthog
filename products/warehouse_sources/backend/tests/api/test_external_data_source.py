@@ -104,6 +104,10 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 )
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
 from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    SOURCE_TYPE_PAUSED_MESSAGE,
+    WAREHOUSE_SOURCES_PAUSED_FLAG,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
@@ -4650,6 +4654,39 @@ class TestExternalDataSource(APIBaseTest):
             )
         )
         self.assertCountEqual(names, ["table_a", "table_b"])
+
+    @parameterized.expand(
+        [
+            ("refresh_schemas", None),
+            ("database_schema", "Stripe"),
+            ("database_schema_with_another_spelling", "stripe"),
+        ]
+    )
+    @patch.object(StripeSource, "get_schemas")
+    @patch.object(StripeSource, "validate_credentials")
+    def test_a_paused_source_type_is_refused_before_the_source_is_reached(
+        self, _name, submitted_type, mock_validate_credentials, mock_get_schemas
+    ):
+        source = self._create_external_data_source()
+        if submitted_type is None:
+            url = f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/refresh_schemas/"
+            data: dict[str, Any] = {}
+        else:
+            url = f"/api/environments/{self.team.pk}/external_data_sources/database_schema/"
+            data = {"source_type": submitted_type, "stripe_secret_key": "sk_test_fake"}
+
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda flag, *_, person_properties=None, **__: (
+                flag == WAREHOUSE_SOURCES_PAUSED_FLAG and (person_properties or {}).get("source_type") == "Stripe"
+            ),
+        ):
+            response = self.client.post(url, data=data, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["detail"] == SOURCE_TYPE_PAUSED_MESSAGE
+        mock_validate_credentials.assert_not_called()
+        mock_get_schemas.assert_not_called()
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
     def test_system_managed_source_rejects_schema_refresh(self, mock_get_source):

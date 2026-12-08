@@ -77,7 +77,6 @@ const SERVICE_DEFAULTS: ServiceImpl<typeof PersonHogService> = {
     insertCohortMembers: () => ({ insertedCount: 0n }),
     listCohortMemberIds: () => ({ personIds: [], nextCursor: 0n }),
     updatePersonProperties: () => ({}),
-    deletePersons: () => ({ deletedCount: 0n }),
     deletePersonsBatchForTeam: () => ({ deletedCount: 0n }),
     deleteTombstonedPersons: () => ({
         deletedCount: 0n,
@@ -94,7 +93,6 @@ const SERVICE_DEFAULTS: ServiceImpl<typeof PersonHogService> = {
     ensurePersonVersionFloors: () => ({ results: [] }),
     getDistinctIdRows: () => ({ rows: [] }),
     listPersonsForTeam: () => ({ persons: [] }),
-    raisePersonVersionFloors: () => ({ results: [] }),
     restorePersons: () => ({ results: [] }),
     writeDistinctIds: () => ({ results: [] }),
     fencePerson: () => ({}),

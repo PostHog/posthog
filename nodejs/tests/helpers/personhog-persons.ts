@@ -19,7 +19,7 @@ export interface SeedPersonOptions {
 
 export interface PersonhogTestStores {
     /** A persons store built the way the ingestion server builds it. */
-    openStore: () => PersonhogPersonsStore
+    openStore: (overrides?: Partial<StoreConfig>) => PersonhogPersonsStore
     /** Creates a person through identity directly, so the store under test reads it from PersonHog and not from a cache. */
     seedPerson: (options: SeedPersonOptions) => Promise<InternalPerson>
     close: () => void
@@ -27,8 +27,8 @@ export interface PersonhogTestStores {
 
 export function createPersonhogTestStores(config: StoreConfig): PersonhogTestStores {
     const closers: Array<() => void> = []
-    const openStore = (): PersonhogPersonsStore => {
-        const personhog = createPersonhogPersonsStore(config)
+    const openStore = (overrides: Partial<StoreConfig> = {}): PersonhogPersonsStore => {
+        const personhog = createPersonhogPersonsStore({ ...config, ...overrides })
         closers.push(...personhog.closers)
         return personhog.store
     }

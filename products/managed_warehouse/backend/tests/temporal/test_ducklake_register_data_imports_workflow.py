@@ -36,7 +36,6 @@ from products.managed_warehouse.backend.models import ManagedWarehouseSourceJob,
 from products.managed_warehouse.backend.temporal import (
     ducklake_register_data_imports_trino as trino_module,
     ducklake_register_data_imports_workflow as registration_module,
-    hoglake_register_data_imports as hoglake_module,
 )
 from products.managed_warehouse.backend.temporal.ducklake_declared_columns import (
     DeclaredColumn,
@@ -60,6 +59,7 @@ from products.managed_warehouse.backend.temporal.ducklake_register_data_imports_
     prepare_ducklake_data_imports_registration_activity,
 )
 from products.managed_warehouse.backend.temporal.gigahog_client import GigahogError
+from products.managed_warehouse.backend.temporal.gigahog_register_data_imports import hoglake_import_table_name
 from products.managed_warehouse.backend.trino_compiler import TrinoTargetReadiness
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
@@ -95,7 +95,7 @@ def _cp_no_rows():
 def _trino_engine_off(monkeypatch):
     monkeypatch.setattr(registration_module, "data_imports_through_trino", lambda organization_id: False)
     monkeypatch.setattr(registration_module, "data_imports_trino_flag", lambda organization_id: False)
-    monkeypatch.setattr(registration_module, "data_imports_register_in_hoglake", lambda organization_id: False)
+    monkeypatch.setattr(registration_module, "trino_backend_for", lambda organization_id, use_cache=False: "ducklake")
     monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", lambda organization_id: False)
 
 
@@ -203,12 +203,12 @@ async def test_registration_gate_requires_provisioned_duckgres_server_and_retrie
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("engine", [ENGINE_DUCKGRES, ENGINE_HOGLAKE, ENGINE_GIGAHOG, "gigahog_flag_unanswered"])
+@pytest.mark.parametrize("engine", [ENGINE_DUCKGRES, ENGINE_GIGAHOG, "gigahog_flag_unanswered", "gigahog_flag_off"])
 async def test_prepare_registration_pins_the_import_jobs_prepared_generation(ateam, monkeypatch, settings, engine):
     monkeypatch.setattr(
         registration_module,
-        "_registers_in_hoglake",
-        lambda organization_id: engine in (ENGINE_HOGLAKE, "gigahog_flag_unanswered"),
+        "trino_backend_for",
+        lambda organization_id, use_cache=False: "ducklake" if engine == ENGINE_DUCKGRES else "hoglake",
     )
     if engine == "gigahog_flag_unanswered":
         monkeypatch.setattr(
@@ -266,10 +266,12 @@ async def test_prepare_registration_pins_the_import_jobs_prepared_generation(ate
         )
     )
     if engine == "gigahog_flag_unanswered":
-        # The organization also has the hoglake flag, so reading the failed lookup as off would register there.
         with pytest.raises(ApplicationError, match="gave no answer") as unanswered:
             await prepare
         assert unanswered.value.non_retryable is False
+        return
+    if engine == "gigahog_flag_off":
+        assert await prepare is None
         return
     metadata = await prepare
 
@@ -314,17 +316,6 @@ async def test_prepare_registration_pins_the_import_jobs_prepared_generation(ate
             with pytest.raises(ApplicationError, match="already holds the name") as raised:
                 await prepare_again
             assert raised.value.non_retryable is True
-        return
-    if engine == ENGINE_HOGLAKE:
-        assert (metadata.engine, metadata.ducklake_schema_name, metadata.ducklake_table_name) == (
-            ENGINE_HOGLAKE,
-            f"team_{ateam.id}",
-            "dev_postgres_customers",
-        )
-        assert metadata.landing_uri == (
-            f"s3://mw/org-1/data/team_{ateam.id}/_ph_imports/dev_postgres_customers/"
-            f"{schema.id}/job-123/1234567890_abcdef12"
-        )
         return
     assert metadata.landing_uri == (
         f"s3://ducklake-dev/posthog_data_imports_team_{ateam.id}/postgres_customers/"
@@ -2380,19 +2371,17 @@ def test_trino_cleanup_activity_dispatches_on_the_engine(trino_canary: bool, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("readiness_state", ["ready", "not_ready", "lookup_failed"])
 @pytest.mark.parametrize(
-    "server_provisioned, flag_enabled, override, probe, in_hoglake",
+    "server_provisioned, flag_enabled, override, probe",
     [
-        (True, True, None, DuckgresOrganizationStatus.UNKNOWN, False),
-        (False, True, None, DuckgresOrganizationStatus.UNKNOWN, False),
-        (True, False, True, DuckgresOrganizationStatus.UNKNOWN, False),
-        (False, False, True, DuckgresOrganizationStatus.UNKNOWN, False),
-        (True, False, None, DuckgresOrganizationStatus.REFUSED, False),
-        # A hoglake organization skips the Trino flag and duckgres, even with a duckgres override.
-        (False, False, False, DuckgresOrganizationStatus.UNKNOWN, True),
+        (True, True, None, DuckgresOrganizationStatus.UNKNOWN),
+        (False, True, None, DuckgresOrganizationStatus.UNKNOWN),
+        (True, False, True, DuckgresOrganizationStatus.UNKNOWN),
+        (False, False, True, DuckgresOrganizationStatus.UNKNOWN),
+        (True, False, None, DuckgresOrganizationStatus.REFUSED),
     ],
 )
 async def test_registration_gate_requires_a_ready_trino_target_and_ignores_the_duckgres_server(
-    monkeypatch, server_provisioned, readiness_state, flag_enabled, override, probe, in_hoglake
+    monkeypatch, server_provisioned, readiness_state, flag_enabled, override, probe
 ) -> None:
     team = MagicMock(organization_id=uuid.UUID(int=9))
     monkeypatch.setattr(registration_module.Team.objects, "only", lambda *fields: MagicMock(get=lambda id: team))
@@ -2401,7 +2390,6 @@ async def test_registration_gate_requires_a_ready_trino_target_and_ignores_the_d
         "products.managed_warehouse.backend.logic.access.background_loading_configured", lambda organization_id: False
     )
     monkeypatch.setattr(registration_module, "data_imports_trino_flag", lambda organization_id: flag_enabled)
-    monkeypatch.setattr(registration_module, "_registers_in_hoglake", lambda organization_id: in_hoglake)
     monkeypatch.setattr(registration_module, "is_dev_mode", lambda: False)
     monkeypatch.setattr(
         registration_module,
@@ -2888,208 +2876,6 @@ def test_parse_inputs_reads_the_engine_override_and_keeps_old_json_valid(
     assert inputs.use_trino_canary is expected_canary
 
 
-HOGLAKE_LANDING = "s3://mw/org-1/data/team_7/_ph_imports/stripe_invoices/schema/job/1234567890_abcdef12/attempt/exec"
-HOGLAKE_TABLE = '"lake"."team_7"."stripe_invoices"'
-HOGLAKE_STAGING = '"lake"."team_7"."__ph_register_abc"'
-HOGLAKE_PREVIOUS = '"lake"."team_7"."__ph_previous_abc"'
-
-
-def _register_in_hoglake(
-    monkeypatch: pytest.MonkeyPatch,
-    fake: _FakeTrino,
-    directory: Path,
-    tables: dict[str, pa.Table],
-    *,
-    landing_uri: str = HOGLAKE_LANDING,
-    hive_partition_columns: tuple[str, ...] = (),
-    should_publish: bool = True,
-) -> trino_module.TrinoRegistrationResult:
-    monkeypatch.setattr(
-        trino_module, "connect_managed_warehouse_trino", MagicMock(return_value=contextlib.nullcontext(fake))
-    )
-    return hoglake_module.register_prepared_files_in_hoglake(
-        organization_id="org",
-        team_id=7,
-        schema_id=uuid.UUID(int=5),
-        table_name="stripe_invoices",
-        staging_name="__ph_register_abc",
-        previous_name="__ph_previous_abc",
-        attempt_token=ATTEMPT_TOKEN,
-        landing_uri=landing_uri,
-        landing_paths=_write_parquet_files(directory, tables),
-        hive_partition_columns=hive_partition_columns,
-        filesystem=_LocalFilesystem(),
-        should_publish=lambda: should_publish,
-    )
-
-
-def _hoglake_add_files(table: str, *, replace: bool) -> str:
-    return (
-        f"ALTER TABLE {table} EXECUTE add_files("
-        f"location => '{HOGLAKE_LANDING}/', import_id => '{ATTEMPT_TOKEN}', allow_missing => true, "
-        "delete_on_failure => true, expected_rows => 4" + (", replace => true)" if replace else ")")
-    )
-
-
-@pytest.mark.parametrize(
-    "_name, existing_columns, expected_statements",
-    [
-        (
-            "new_table",
-            [],
-            [
-                f'CREATE TABLE IF NOT EXISTS {HOGLAKE_TABLE} ("id" BIGINT, "amount" DECIMAL(10, 2))',
-                _hoglake_add_files(HOGLAKE_TABLE, replace=True),
-            ],
-        ),
-        (
-            "same_columns",
-            [["id", "bigint"], ["amount", "decimal(10,2)"]],
-            [_hoglake_add_files(HOGLAKE_TABLE, replace=True)],
-        ),
-        (
-            # The live table keeps its rows until the staging table, already loaded, is renamed into its place.
-            "changed_columns",
-            [["id", "varchar"]],
-            [
-                f'CREATE TABLE IF NOT EXISTS {HOGLAKE_STAGING} ("id" BIGINT, "amount" DECIMAL(10, 2))',
-                _hoglake_add_files(HOGLAKE_STAGING, replace=False),
-                f"ALTER TABLE {HOGLAKE_TABLE} RENAME TO {HOGLAKE_PREVIOUS}",
-                f"ALTER TABLE {HOGLAKE_STAGING} RENAME TO {HOGLAKE_TABLE}",
-                f"DROP TABLE IF EXISTS {HOGLAKE_PREVIOUS}",
-            ],
-        ),
-    ],
-)
-def test_hoglake_registration_replaces_the_team_table_without_emptying_it(
-    _name: str, existing_columns: list[list[str]], expected_statements: list[str], monkeypatch, tmp_path
-) -> None:
-    table = pa.table(
-        {
-            "id": pa.array([1, 2], pa.int64()),
-            "amount": pa.array([decimal.Decimal("1.50")] * 2, pa.decimal128(10, 2)),
-        }
-    )
-    fake = _FakeTrino(existing_columns=existing_columns)
-
-    result = _register_in_hoglake(
-        monkeypatch,
-        fake,
-        tmp_path,
-        {"_ph_partition_key=2026-07/a.parquet": table, "_ph_partition_key=2026-08/b.parquet": table},
-        hive_partition_columns=("_ph_partition_key",),
-    )
-
-    assert result == trino_module.TrinoRegistrationResult(published=True, row_count=4)
-    # The Delta bucket column exists only in the paths, and add_files takes no Hive partitions.
-    assert [
-        statement for statement in fake.statements if statement.startswith(("CREATE", "ALTER", "DROP"))
-    ] == expected_statements
-
-
-@pytest.mark.parametrize(
-    "_name, present, expected_statements",
-    [
-        (
-            "failed_before_the_swap",
-            ["stripe_invoices"],
-            [f"DROP TABLE IF EXISTS {HOGLAKE_STAGING}", f"DROP TABLE IF EXISTS {HOGLAKE_PREVIOUS}"],
-        ),
-        (
-            "stopped_between_the_renames",
-            ["__ph_previous_abc"],
-            [
-                f"ALTER TABLE {HOGLAKE_PREVIOUS} RENAME TO {HOGLAKE_TABLE}",
-                f"DROP TABLE IF EXISTS {HOGLAKE_STAGING}",
-                f"DROP TABLE IF EXISTS {HOGLAKE_PREVIOUS}",
-            ],
-        ),
-        (
-            "stopped_before_dropping_the_previous_table",
-            ["stripe_invoices", "__ph_previous_abc"],
-            [f"DROP TABLE IF EXISTS {HOGLAKE_STAGING}", f"DROP TABLE IF EXISTS {HOGLAKE_PREVIOUS}"],
-        ),
-    ],
-)
-def test_hoglake_cleanup_restores_the_live_table_and_drops_the_rest(
-    _name: str, present: list[str], expected_statements: list[str], monkeypatch
-) -> None:
-    fake = _FakeTrino(tables_after_failed_publish=present)
-    monkeypatch.setattr(
-        trino_module, "connect_managed_warehouse_trino", MagicMock(return_value=contextlib.nullcontext(fake))
-    )
-    monkeypatch.setattr(registration_module, "_get_org_id_for_team", lambda team_id: "org")
-    monkeypatch.setattr(registration_module, "_connect_to_duckgres_for_team", MagicMock(side_effect=AssertionError))
-
-    registration_module.cleanup_ducklake_registration_tables_activity(
-        registration_module.DuckLakeRegisterCleanupInputs(
-            team_id=7,
-            schema_name="team_7",
-            table_names=["__ph_register_abc", "__ph_previous_abc"],
-            engine=ENGINE_HOGLAKE,
-            table_name="stripe_invoices",
-        )
-    )
-
-    assert [
-        statement for statement in fake.statements if statement.startswith(("ALTER", "DROP"))
-    ] == expected_statements
-
-
-@pytest.mark.parametrize(
-    "_name, landing_uri, hive_partition_columns, namespace_present, should_publish, max_files, error, retryable",
-    [
-        ("stale_generation", HOGLAKE_LANDING, (), True, False, 10, None, None),
-        (
-            "landing_outside_the_team_folder",
-            HOGLAKE_LANDING.replace("team_7", "team_8"),
-            (),
-            True,
-            True,
-            10,
-            "not under",
-            False,
-        ),
-        ("data_only_in_partition_paths", HOGLAKE_LANDING, ("region",), True, True, 10, "Hive partition", False),
-        ("namespace_missing", HOGLAKE_LANDING, (), False, True, 10, "does not exist", True),
-        ("more_files_than_one_add_files_takes", HOGLAKE_LANDING, (), True, True, 1, "at most 1", False),
-    ],
-)
-def test_hoglake_registration_leaves_the_table_alone_when_it_cannot_replace_it(
-    _name: str,
-    landing_uri: str,
-    hive_partition_columns: tuple[str, ...],
-    namespace_present: bool,
-    should_publish: bool,
-    max_files: int,
-    error: str | None,
-    retryable: bool | None,
-    monkeypatch,
-    tmp_path,
-) -> None:
-    monkeypatch.setattr(hoglake_module, "ADD_FILES_MAX_FILES", max_files)
-    # Columns that differ from the generation's would make the registration recreate the live table.
-    fake = _FakeTrino(namespace_present=namespace_present, existing_columns=[["id", "varchar"]])
-    register = partial(
-        _register_in_hoglake,
-        monkeypatch,
-        fake,
-        tmp_path,
-        {"a.parquet": _rows(2), "b.parquet": _rows(2)},
-        landing_uri=landing_uri,
-        hive_partition_columns=hive_partition_columns,
-        should_publish=should_publish,
-    )
-
-    if error is None:
-        assert register().published is False
-    else:
-        with pytest.raises(ApplicationError, match=error) as raised:
-            register()
-        assert raised.value.non_retryable is not retryable
-    assert [statement for statement in fake.statements if statement.startswith(("CREATE", "ALTER", "DROP"))] == []
-
-
 @pytest.mark.parametrize(
     "name, expected",
     [
@@ -3103,133 +2889,100 @@ def test_hoglake_registration_leaves_the_table_alone_when_it_cannot_replace_it(
 def test_hoglake_import_table_name_keeps_hogql_names_out_of_posthog_tables(name: str, expected: str | None) -> None:
     if expected is None:
         with pytest.raises(ApplicationError):
-            hoglake_module.hoglake_import_table_name(name)
+            hoglake_import_table_name(name)
     else:
-        assert hoglake_module.hoglake_import_table_name(name) == expected
+        assert hoglake_import_table_name(name) == expected
 
 
 @pytest.mark.parametrize(
-    "flag_on, backend, expected",
+    "backend, flag, url, complete, expected",
     [
-        (False, AssertionError("the control plane must not be asked"), False),
-        (True, "hoglake", True),
-        (True, "ducklake", False),
-        (True, registration_module.CPUnavailableError("control plane down"), "retry"),
-    ],
-)
-def test_registers_in_hoglake_asks_for_the_backend_only_with_the_flag(
-    flag_on: bool, backend: Any, expected: bool | str, monkeypatch
-) -> None:
-    monkeypatch.setattr(
-        registration_module, "data_imports_register_in_hoglake", backfill_trino_module.data_imports_register_in_hoglake
-    )
-    monkeypatch.setattr(backfill_trino_module, "data_imports_through_hoglake", lambda organization_id: flag_on)
-    lookup = MagicMock(side_effect=backend) if isinstance(backend, Exception) else MagicMock(return_value=backend)
-    monkeypatch.setattr(backfill_trino_module, "trino_backend_for", lookup)
-
-    if expected == "retry":
-        with pytest.raises(ApplicationError) as raised:
-            registration_module._registers_in_hoglake("org")
-        assert raised.value.non_retryable is False
-    else:
-        assert registration_module._registers_in_hoglake("org") is expected
-    if not flag_on:
-        lookup.assert_not_called()
-
-
-@pytest.mark.parametrize("published", [True, False])
-def test_hoglake_copy_activity_lands_under_the_attempt_and_deletes_unpublished_files(monkeypatch, published) -> None:
-    base = _activity_inputs()
-    source_prefix = base.metadata.prepared_source_uri.removeprefix("s3://").rstrip("/")
-    source_keys = {f"{source_prefix}/a.parquet"}
-    fake_s3 = _FakeS3(source_keys)
-    register = MagicMock(return_value=trino_module.TrinoRegistrationResult(published=published, row_count=3))
-    monkeypatch.setattr(registration_module, "get_s3_client", lambda: fake_s3)
-    monkeypatch.setattr(registration_module, "register_prepared_files_in_hoglake", register)
-    monkeypatch.setattr(
-        registration_module, "register_prepared_files_through_trino", MagicMock(side_effect=AssertionError)
-    )
-    monkeypatch.setattr(registration_module, "_duckgres_cancel_delay", lambda started: 99.0)
-    monkeypatch.setattr(registration_module, "_get_org_id_for_team", lambda team_id: "org")
-    monkeypatch.setattr(registration_module, "HeartbeaterSync", lambda **kwargs: contextlib.nullcontext())
-    _mock_activity_workload_metrics(monkeypatch)
-    names = registration_module.registration_table_names_from_token("0123456789abcdef0123456789abcdef")
-    inputs = dataclasses.replace(
-        base,
-        metadata=dataclasses.replace(
-            base.metadata,
-            engine=ENGINE_HOGLAKE,
-            source_schema_id=str(uuid.UUID(int=5)),
-            landing_uri="s3://mw/org-1/data/team_1/_ph_imports/stripe_invoices/schema/job",
-            ducklake_schema_name="team_1",
-            ducklake_table_name="stripe_invoices",
-        ),
-        registration_table_names=names,
-    )
-
-    assert copy_and_register_ducklake_data_imports_activity(inputs) is published
-
-    kwargs = register.call_args.kwargs
-    assert kwargs["attempt_token"] == "0123456789abcdef0123456789abcdef"
-    assert re.fullmatch(
-        r"s3://mw/org-1/data/team_1/_ph_imports/stripe_invoices/schema/job/1234567890_abcdef12/"
-        r"0123456789abcdef0123456789abcdef/[0-9a-f]{16}",
-        kwargs["landing_uri"],
-    )
-    assert (kwargs["table_name"], kwargs["staging_name"], kwargs["previous_name"]) == (
-        "stripe_invoices",
-        names.shadow_name,
-        names.previous_name,
-    )
-    # An unpublished generation's files are referenced by no table, so they are deleted.
-    assert (fake_s3.keys == source_keys) is not published
-
-
-@pytest.mark.parametrize(
-    "flag_on, url, complete, expected",
-    [
-        (False, None, True, False),
-        (True, "http://gigahog.test", True, True),
+        ("ducklake", AssertionError("the flag must not be read"), "http://gigahog.test", True, "other"),
+        ("ducklake", AssertionError("the flag must not be read"), None, True, "other"),
+        ("hoglake", True, "http://gigahog.test", True, "gigahog"),
         # A flagged organization on a worker without Gigahog fails instead of landing in another catalog.
-        (True, None, True, "refused"),
-        (None, "http://gigahog.test", True, "retried"),
-        # Where Gigahog is not deployed, a flag that is not defined must not stop data imports.
-        (None, None, True, False),
+        ("hoglake", True, None, True, "refused"),
         # A half-configured worker refuses only the organizations that write to Gigahog.
-        (True, "http://gigahog.test", False, "refused"),
-        (False, "http://gigahog.test", False, False),
+        ("hoglake", True, "http://gigahog.test", False, "refused"),
+        ("hoglake", False, "http://gigahog.test", False, "skip"),
+        ("hoglake", False, "http://gigahog.test", True, "skip"),
+        ("hoglake", False, None, True, "skip"),
+        ("hoglake", None, "http://gigahog.test", True, "retried"),
+        # Where Gigahog is not deployed, a flag that is not defined must not stop data imports.
+        ("hoglake", None, None, True, "skip"),
+        (registration_module.CPUnavailableError("control plane down"), None, "http://gigahog.test", True, "retried"),
     ],
 )
-def test_registers_in_gigahog_needs_the_flag_and_a_configured_worker(
-    flag_on: bool | None, url: str | None, complete: bool, expected: bool | str, monkeypatch, settings
+def test_registration_destination_follows_the_backend_and_gates_hoglake_on_the_flag(
+    backend: Any, flag: Any, url: str | None, complete: bool, expected: str, monkeypatch, settings
 ) -> None:
-    monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", lambda organization_id: flag_on)
+    lookup = MagicMock(side_effect=backend) if isinstance(backend, Exception) else MagicMock(return_value=backend)
+    flag_lookup = MagicMock(side_effect=flag) if isinstance(flag, Exception) else MagicMock(return_value=flag)
+    monkeypatch.setattr(registration_module, "trino_backend_for", lookup)
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", flag_lookup)
     _configure_gigahog(settings, url=url)
     if not complete:
         settings.GIGAHOG_IMPORTS_CLIENT_SECRET = None
 
     if expected in ("refused", "retried"):
         with pytest.raises(ApplicationError) as raised:
-            registration_module._registers_in_gigahog("org")
+            registration_module._registration_destination("org")
         assert raised.value.non_retryable is (expected == "refused")
     else:
-        assert registration_module._registers_in_gigahog("org") is expected
+        assert registration_module._registration_destination("org").value == expected
 
 
 @pytest.mark.asyncio
-async def test_registration_gate_sends_a_gigahog_organization_past_trino_and_duckgres(monkeypatch) -> None:
+@pytest.mark.parametrize("destination", ["gigahog", "skip"])
+async def test_registration_gate_keeps_a_hoglake_organization_off_duckgres_and_trino(
+    monkeypatch, settings, destination
+) -> None:
+    _configure_gigahog(settings, url="http://gigahog.test")
     team = MagicMock(organization_id=uuid.UUID(int=9))
     monkeypatch.setattr(registration_module.Team.objects, "only", lambda *fields: MagicMock(get=lambda id: team))
     monkeypatch.setattr(access_logic_module.posthoganalytics, "feature_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(
         "products.managed_warehouse.backend.logic.access.background_loading_configured", lambda organization_id: False
     )
-    monkeypatch.setattr(registration_module, "_registers_in_gigahog", lambda organization_id: True)
-    monkeypatch.setattr(registration_module, "_registers_in_hoglake", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "trino_backend_for", lambda organization_id, use_cache=False: "hoglake")
+    monkeypatch.setattr(
+        registration_module, "data_imports_gigahog_flag", lambda organization_id: destination == "gigahog"
+    )
+    monkeypatch.setattr(registration_module, "data_imports_trino_flag", MagicMock(side_effect=AssertionError))
     monkeypatch.setattr(registration_module, "get_trino_target_readiness", MagicMock(side_effect=AssertionError))
     monkeypatch.setattr(registration_module, "get_duckgres_server_by_team_org", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "probe_duckgres_organization", MagicMock(side_effect=AssertionError))
+    skipped_counter = MagicMock()
+    skipped_metric = MagicMock(return_value=skipped_counter)
+    monkeypatch.setattr(registration_module, "get_ducklake_register_data_imports_skipped_metric", skipped_metric)
 
-    assert await ducklake_register_data_imports_gate_activity(DuckLakeRegisterDataImportsGateInputs(team_id=1)) is True
+    gate = await ducklake_register_data_imports_gate_activity(DuckLakeRegisterDataImportsGateInputs(team_id=1))
+
+    assert gate is (destination == "gigahog")
+    if destination == "skip":
+        skipped_metric.assert_called_once_with(team_id=1, reason="gigahog_not_enabled")
+        skipped_counter.add.assert_called_once_with(1)
+    else:
+        skipped_metric.assert_not_called()
+
+
+def test_copy_activity_refuses_the_removed_hoglake_engine_and_its_cleanup_does_nothing(monkeypatch) -> None:
+    monkeypatch.setattr(registration_module, "HeartbeaterSync", lambda **kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(registration_module, "get_s3_client", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "_connect_to_duckgres_for_team", MagicMock(side_effect=AssertionError))
+    _mock_activity_workload_metrics(monkeypatch)
+    base = _activity_inputs()
+    inputs = dataclasses.replace(base, metadata=dataclasses.replace(base.metadata, engine=ENGINE_HOGLAKE))
+
+    with pytest.raises(ApplicationError, match="was removed") as raised:
+        copy_and_register_ducklake_data_imports_activity(inputs)
+    assert raised.value.non_retryable is True
+
+    registration_module.cleanup_ducklake_registration_tables_activity(
+        registration_module.DuckLakeRegisterCleanupInputs(
+            team_id=1, schema_name="team_1", table_names=["a", "b"], engine=ENGINE_HOGLAKE, table_name="t"
+        )
+    )
 
 
 @pytest.mark.parametrize(
@@ -3239,6 +2992,7 @@ async def test_registration_gate_sends_a_gigahog_organization_past_trino_and_duc
         # One replacement could not carry the generation, so copying it would only make files to delete.
         ("too_many_files", False),
         ("published", True),
+        ("replaced", False),
         ("stale", False),
         ("refused", False),
         # The server may have committed before it failed, so the table may reference the files.
@@ -3258,8 +3012,8 @@ def test_gigahog_copy_activity_lands_under_the_attempt_and_deletes_files_no_tabl
         if outcome == "stale":
             return MagicMock(published=False, row_count=0)
         before_commit()
-        if outcome == "published":
-            return MagicMock(published=True, row_count=3)
+        if outcome in ("published", "replaced"):
+            return MagicMock(published=True, row_count=3, replaced_through_write_path=outcome == "replaced")
         refusal = (
             GigahogError(409, "commit_conflict", None)
             if outcome == "refused"
@@ -3282,9 +3036,6 @@ def test_gigahog_copy_activity_lands_under_the_attempt_and_deletes_files_no_tabl
 
     monkeypatch.setattr(registration_module, "gigahog_team_filesystem", team_filesystem)
     monkeypatch.setattr(registration_module, "register_prepared_files_in_gigahog", register)
-    monkeypatch.setattr(
-        registration_module, "register_prepared_files_in_hoglake", MagicMock(side_effect=AssertionError)
-    )
     monkeypatch.setattr(registration_module, "_get_org_id_for_team", lambda team_id: "org")
     monkeypatch.setattr(registration_module, "HeartbeaterSync", lambda **kwargs: contextlib.nullcontext())
     _mock_activity_workload_metrics(monkeypatch)
@@ -3309,7 +3060,7 @@ def test_gigahog_copy_activity_lands_under_the_attempt_and_deletes_files_no_tabl
         with pytest.raises(ApplicationError):
             copy_and_register_ducklake_data_imports_activity(inputs)
     else:
-        assert copy_and_register_ducklake_data_imports_activity(inputs) is (outcome == "published")
+        assert copy_and_register_ducklake_data_imports_activity(inputs) is (outcome in ("published", "replaced"))
     if outcome in ("namespace_missing", "too_many_files"):
         assert fake_s3.copy_destinations == []
         return

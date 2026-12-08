@@ -10,7 +10,7 @@ from products.warehouse_sources.sources.fintoc.settings import (
     AUTH_ERROR,
     BASE_URL,
     ENDPOINTS,
-    LINK_TOKEN_ERROR,
+    LINK_TOKEN_ERRORS,
     PERMISSION_ERROR,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -24,6 +24,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     WebhookCreationResult,
     WebhookDeletionResult,
+    format_datetime,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -87,9 +88,10 @@ class FintocAPI:
         name = schema_name or "links"
         if name not in ENDPOINTS:
             return False, "Unknown Fintoc table. Select a supported table."
-        if ENDPOINTS[name].requires_link_token and not link_tokens:
-            return False, LINK_TOKEN_ERROR
-        tokens: list[str | None] = list(link_tokens) if ENDPOINTS[name].requires_link_token else [None]
+        kind = ENDPOINTS[name].link_token
+        if kind and not link_tokens:
+            return False, LINK_TOKEN_ERRORS[kind]
+        tokens: list[str | None] = list(link_tokens) if kind else [None]
         try:
             for token in tokens:
                 # Movements need an account ID, so probe the account before probing its child scope.
@@ -110,9 +112,13 @@ class FintocAPI:
         return True, None
 
     @staticmethod
-    def resource(name: str, page_size: int = 300, account_id: str | None = None) -> EndpointResource:
+    def resource(
+        name: str, page_size: int = 300, account_id: str | None = None, since: str | None = None
+    ) -> EndpointResource:
         endpoint = ENDPOINTS[name]
         params: dict[str, Any] = {endpoint.page_size_param: page_size} if endpoint.page_size_param else {}
+        if since is not None:
+            params["since"] = since
         path = endpoint.path
         if name == "movements":
             params["confirmed_only"] = "false"
@@ -137,9 +143,16 @@ class FintocAPI:
         manager: ResumableSourceManager[FintocResumeState],
     ) -> Iterator[list[dict[str, Any]]]:
         endpoint = ENDPOINTS[name]
-        if endpoint.requires_link_token and not link_tokens:
-            raise ValueError(LINK_TOKEN_ERROR)
-        tokens: list[str | None] = list(link_tokens) if endpoint.requires_link_token else [None]
+        if endpoint.link_token and not link_tokens:
+            raise ValueError(LINK_TOKEN_ERRORS[endpoint.link_token])
+        tokens: list[str | None] = list(link_tokens) if endpoint.link_token else [None]
+        since = None
+        if (
+            endpoint.incremental_field
+            and inputs.should_use_incremental_field
+            and inputs.db_incremental_field_last_value is not None
+        ):
+            since = format_datetime(inputs.db_incremental_field_last_value, "iso_z_millis")
         for token in tokens:
             token_manager = manager.with_namespace(hashlib.sha256(token.encode()).hexdigest()) if token else manager
             resume = token_manager.load_state() if token_manager.can_resume() else None
@@ -158,7 +171,7 @@ class FintocAPI:
                     )
                 )
 
-            resource = self.resource(name)
+            resource = self.resource(name, since=since)
             resources: list[str | EndpointResource] = [resource]
             if endpoint.parent:
                 resources = [self.resource(endpoint.parent), resource]

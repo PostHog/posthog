@@ -103,7 +103,10 @@ class TestFetchSessionEventsActivity:
         assert stored.events.rows[0][1:] == ["$pageview", "2026-05-12T10:00:00Z", "sess-1"]
 
     @pytest.mark.asyncio
-    async def test_resolved_identity_reaches_both_the_payload_and_the_observation_row(self) -> None:
+    @pytest.mark.parametrize("stale_attempt", [False, True])
+    async def test_resolved_identity_reaches_both_the_payload_and_the_observation_row(
+        self, stale_attempt: bool
+    ) -> None:
         # The row's `recording_subject_email` and the prompt's identity block are fed by one resolution step.
         # If it stops populating, the email silently goes NULL — breaking the pinned properties, the
         # `recording_subject` filter, and the `order_by` — while every scan still succeeds.
@@ -133,12 +136,25 @@ class TestFetchSessionEventsActivity:
                 },
             ),
         ):
+            # A fetch from an attempt a retry has since replaced must leave the retry's row alone.
+            attempt = observation.created_at - dt.timedelta(minutes=1) if stale_attempt else observation.created_at
             await fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation.id, team_id=scanner.team_id, session_id="sess-1")
+                FetchSessionEventsInputs(
+                    observation_id=observation.id,
+                    team_id=scanner.team_id,
+                    session_id="sess-1",
+                    attempt_created_at=attempt,
+                )
             )
 
         redis_client = get_async_client(settings.REPLAY_VISION_REDIS_URL)
         key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation.id))
+        await sync_to_async(observation.refresh_from_db)()
+        if stale_attempt:
+            # The Redis key is shared by every attempt, so the stale payload must not reach the retry's model call.
+            assert not await redis_client.exists(key)
+            assert observation.recording_subject_email is None
+            return
         stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
         assert stored is not None
         assert stored.identity.person_email == "rene@customer.example"
@@ -146,7 +162,6 @@ class TestFetchSessionEventsActivity:
         assert stored.identity.person_organization == "Customer Co"
         assert stored.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
-        await sync_to_async(observation.refresh_from_db)()
         assert observation.recording_subject_email == "rene@customer.example"
         assert observation.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 

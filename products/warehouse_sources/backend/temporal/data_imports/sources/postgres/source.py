@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 from products.data_warehouse.backend.facade.api import reconcile_postgres_schemas
 from products.warehouse_sources.backend.facade.source_config import (
@@ -71,6 +71,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import (
     _CONNECTION_DROPPED_ERROR_SUBSTRINGS,
     _CONNECTION_LIMIT_ERROR_SUBSTRINGS,
+    _FULL_TABLE_TIMEOUT_ERROR,
     _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS,
     _SERVER_STARTING_UP_ERROR_SUBSTRINGS,
     _SERVICE_UNAVAILABLE_ERROR_SUBSTRING,
@@ -467,6 +468,14 @@ _FOREIGN_SERVER_UNREACHABLE_ERROR = (
 _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE = (
     f"{_FOREIGN_SERVER_UNREACHABLE_ERROR} This kept happening on every retry. This sync is still "
     "enabled and will run again on its next schedule."
+)
+
+# Terminal twin of `_FULL_TABLE_TIMEOUT_ERROR` once every retry of a full-table read hit the
+# customer's statement timeout. The schema stays enabled, so it must not read like the sync needs
+# re-enabling.
+_FULL_TABLE_TIMEOUT_EXHAUSTED_MESSAGE = (
+    f"{_FULL_TABLE_TIMEOUT_ERROR} This kept happening on every retry. This sync is still enabled and "
+    "will run again on its next schedule."
 )
 
 # sshtunnel raises BaseSSHTunnelForwarderError("Could not establish session to SSH gateway") when it
@@ -930,6 +939,8 @@ class PostgresSource(
             # parent) — deterministic, so don't retry. `XminUnsupportedError` matches once Temporal
             # wraps the failure; the message fragment matches the raw activity-level `str(e)`.
             "XminUnsupportedError": None,
+            # A server that breaks the wire protocol does so on every run, so a retry only connects to it again.
+            BINARY_RESULT_ERROR: None,
             "is already the name of another table of this source": (
                 "The history table for this table would have the same name as another table of this source. "
                 "Choose the consolidated table only for this table, or rename the other table on your database."
@@ -1941,6 +1952,11 @@ class PostgresSource(
         # transient foreign-server blip would still be logged at `exception` and flood error
         # tracking, the exact failure mode this set exists to avoid.
         #
+        # `_FULL_TABLE_TIMEOUT_ERROR` is a full-table read cut off by the customer's own
+        # statement_timeout. It stays retryable on purpose, because a full-table read restarts
+        # from scratch and can finish on a later attempt. Without it here, `_handle_import_error`
+        # reports every attempt as a PostHog exception.
+        #
         # "canceling statement due to statement timeout" reaching here is a genuine server-side
         # statement_timeout cancellation that nothing converted first — unlike the data-read path
         # (`get_rows`'s offset chunking and server-cursor FETCH), which always converts this into a
@@ -1985,6 +2001,7 @@ class PostgresSource(
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR,
             _DATABASE_UUID_NOT_FOUND_ERROR,
             _FOREIGN_SERVER_UNREACHABLE_ERROR,
+            _FULL_TABLE_TIMEOUT_ERROR,
         }
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
@@ -2016,6 +2033,7 @@ class PostgresSource(
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR: _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE,
             _DATABASE_UUID_NOT_FOUND_ERROR: _DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE,
             _FOREIGN_SERVER_UNREACHABLE_ERROR: _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE,
+            _FULL_TABLE_TIMEOUT_ERROR: _FULL_TABLE_TIMEOUT_EXHAUSTED_MESSAGE,
         }
 
     def reconcile_schema_metadata(

@@ -58,10 +58,12 @@ export function ensureUniqueNodeIds(nodes: NotebookBlockNode[]): NotebookBlockNo
 }
 
 export function cloneNotebookDocument(document: NotebookDocument): NotebookDocument {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     return JSON.parse(JSON.stringify(document)) as NotebookDocument
 }
 
 export function cloneNotebookNode<T extends NotebookBlockNode>(node: T): T {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     return JSON.parse(JSON.stringify(node)) as T
 }
 

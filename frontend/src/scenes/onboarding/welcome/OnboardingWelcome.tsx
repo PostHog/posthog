@@ -4,7 +4,7 @@ import { SceneExport } from 'scenes/sceneTypes'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 
-import { ProjectTokenSnippet } from '../shared/ProjectTokenSnippet'
+import { ProjectTokenSnippet } from '../flows/control/ProjectTokenSnippet'
 import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 import { WelcomeProductView } from './WelcomeProductView'
 import { WelcomeSetupView } from './WelcomeSetupView'

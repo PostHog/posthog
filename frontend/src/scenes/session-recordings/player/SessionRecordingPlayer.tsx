@@ -10,7 +10,6 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { isFeedReplayLayout, playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
-import { replayLayoutFeedbackLogic } from 'scenes/session-recordings/playlist/replayLayoutFeedbackLogic'
 import { MatchingEventsMatchType } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -175,14 +174,8 @@ function SessionRecordingPlayerInternal({
     const { isVerticallyStacked, sidebarOpen, debugMode, replayLayout, watchDebugDock, watchPanelLayout } =
         useValues(playerSettingsLogic)
     const { setWatchDebugDock, setWatchPanelLayout } = useActions(playerSettingsLogic)
-    const { logicProps, isFullScreen, endReached } = useValues(sessionRecordingPlayerLogic)
-    const { recordingEnded } = useActions(replayLayoutFeedbackLogic)
+    const { logicProps, isFullScreen } = useValues(sessionRecordingPlayerLogic)
     const watchLayout = playerUsesWatchLayout(replayLayout, logicProps)
-    useEffect(() => {
-        if (endReached && watchLayout) {
-            recordingEnded()
-        }
-    }, [endReached, watchLayout, recordingEnded])
     const visionSurfaceShown = useVisionSurfaceShown()
     const { featureFlags } = useValues(featureFlagLogic)
     const { user } = useValues(userLogic)

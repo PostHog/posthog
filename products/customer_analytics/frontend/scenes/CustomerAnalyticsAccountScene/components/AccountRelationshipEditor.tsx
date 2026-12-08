@@ -25,6 +25,7 @@ export function AccountRelationshipEditor({
     onSave,
     onCancel,
 }: AccountRelationshipEditorProps): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [draftMemberIds, setDraftMemberIds] = useState<number[]>(members.map((member) => member.id))
 
     const confirmClear = (): void => {

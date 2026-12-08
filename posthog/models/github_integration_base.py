@@ -245,6 +245,9 @@ def _is_safe_github_repo_path(repo_path: str) -> bool:
     return ".." not in repo_path and bool(_GITHUB_REPO_PATH_RE.fullmatch(repo_path))
 
 
+TOKEN_REFRESH_SERVER_ERROR = "GitHub server error"
+
+
 class GitHubIntegrationError(Exception):
     """A GitHub API call failed for a non-rate-limit reason (bad response, auth failure, network
     error after retry). Rate limits raise ``GitHubRateLimitError`` from ``posthog.egress.github``
@@ -634,8 +637,13 @@ class GitHubIntegrationBase:
 
         if response.status_code != 201 or not data.get("token"):
             self._on_token_refresh_failed(response)
+            # A 5xx names its status in fixed wording, so callers can classify it as transient without
+            # matching GitHub's body, which can arrive pretty-printed.
+            server_error = (
+                f"{TOKEN_REFRESH_SERVER_ERROR} (HTTP {response.status_code}): " if response.status_code >= 500 else ""
+            )
             raise GitHubIntegrationError(
-                f"Failed to refresh installation token: {response.text}",
+                f"Failed to refresh installation token: {server_error}{response.text}",
                 status_code=response.status_code,
             )
 

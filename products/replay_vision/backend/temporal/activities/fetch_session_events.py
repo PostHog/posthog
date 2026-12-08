@@ -98,19 +98,26 @@ async def fetch_session_events(inputs: FetchSessionEventsInputs) -> None:
         )
 
     # Persist the session identity so downstream steps read it off the row instead of re-querying ClickHouse.
-    await sync_to_async(_persist_session_identity)(inputs.observation_id, payload)
+    if not await sync_to_async(_persist_session_identity)(inputs.observation_id, inputs.attempt_created_at, payload):
+        # A retry owns the row now, and the Redis key is shared by every attempt, so stash nothing.
+        return
 
     await store_data_in_redis(redis_client, redis_key, payload.model_dump_json())
 
 
-def _persist_session_identity(observation_id: Any, payload: ScannerLlmInputs) -> None:
-    ReplayObservation.objects.filter(pk=observation_id).update(
+def _persist_session_identity(
+    observation_id: Any, attempt_created_at: dt.datetime | None, payload: ScannerLlmInputs
+) -> bool:
+    # Fenced to the attempt, so a fetch that outlived its workflow cannot overwrite a retry's identity.
+    attempt = {} if attempt_created_at is None else {"created_at": attempt_created_at}
+    updated = ReplayObservation.objects.filter(pk=observation_id, **attempt).update(
         distinct_id=payload.distinct_id,
         recording_subject_email=payload.identity.person_email,
         session_started_at=payload.metadata.start_time,
         session_group_keys=payload.group_keys or None,
         session_geoip=payload.session_geoip or None,
     )
+    return attempt_created_at is None or updated > 0
 
 
 def _resolve_group_keys(team: Team, session_id: str, metadata: RecordingMetadata) -> dict[int, str]:

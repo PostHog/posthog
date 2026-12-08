@@ -8,6 +8,7 @@ import {
     ErrorCode,
     ExperimentNotStartedError,
     formatSafeRequestTarget,
+    getApiRefusalCode,
     hasTimeoutCause,
     isTimeoutError,
     MCPToolResultError,
@@ -15,6 +16,7 @@ import {
     PostHogApiError,
     PostHogPermissionError,
     PostHogRateLimitError,
+    PostHogRefusalError,
     PostHogTransportError,
     PostHogValidationError,
     ToolInputValidationError,
@@ -502,7 +504,8 @@ export class ApiClient {
 
         const result = await this.fetchJson<T>(url, fetchOptions, {
             idempotent: opts.idempotent,
-            timeoutMs: opts.timeoutMs })
+            timeoutMs: opts.timeoutMs,
+        })
 
         if (!result.success) {
             // Re-throw the original error instance so callers can instanceof-check
@@ -689,12 +692,12 @@ export class ApiClient {
         }
 
         if (response.status === 429) {
-            return new PostHogRateLimitError({
-                body: errorText,
-                url,
-                method,
-                retryAfterSeconds: parseRetryAfterSeconds(response.headers.get('Retry-After')),
-            })
+            const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+            const refusalCode = getApiRefusalCode(response.status, errorText, retryAfterSeconds)
+            if (refusalCode) {
+                return new PostHogRefusalError({ code: refusalCode, body: errorText, url, method })
+            }
+            return new PostHogRateLimitError({ body: errorText, url, method, retryAfterSeconds })
         }
 
         let errorData: any
@@ -833,6 +836,16 @@ export class ApiClient {
 
             if (response.status === 429) {
                 const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+                const refusalCode = getApiRefusalCode(response.status, bodyText, retryAfterSeconds)
+                if (refusalCode) {
+                    console.warn(
+                        `[API] Refused (429, ${refusalCode}) on ${method} ${formatSafeRequestTarget(url)}; not retrying.`
+                    )
+                    return {
+                        success: false,
+                        error: new PostHogRefusalError({ code: refusalCode, body: bodyText, url, method }),
+                    }
+                }
                 const rateLimitFailure = (): Result<T> => ({
                     success: false,
                     error: new PostHogRateLimitError({

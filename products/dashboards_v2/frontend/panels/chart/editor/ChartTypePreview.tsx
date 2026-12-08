@@ -1,14 +1,15 @@
 import './ChartTypePreview.css'
 
-import { type ReactNode, Suspense } from 'react'
+import { type ReactNode, Suspense, useMemo } from 'react'
 
 import { Badge } from '@posthog/quill'
 
 import type { DataFrame } from '../../../query/queryTypes'
 import { ErrorBoundary } from '../../core/ErrorBoundary'
+import { keptOptions } from '../chartOptionFields'
 import { ChartPreviewContext } from '../chartPreviewContext'
 import { SAMPLE_FRAMES } from '../data/sampleFrames'
-import type { VizDefinition } from '../vizTypes'
+import type { VizDefinition, VizOptions } from '../vizTypes'
 import { drawableFrames } from './drawableFrames'
 
 // pinned: error tracking tag. A preview that fails falls back to sample data, so it is told apart from a crashed tile.
@@ -51,13 +52,23 @@ export function ChartTypePreview({
     viz,
     frames,
     options: chartOptions,
+    current,
 }: {
     viz: VizDefinition
     /** The preview draws sample data, tagged as a sample, when there are none or this kind cannot draw them. */
     frames: DataFrame[] | undefined
     options: unknown
+    /** Whether the chart being edited is this kind. Another kind is drawn with the options it would keep. */
+    current: boolean
 }): JSX.Element {
-    const parsed = viz.optionsSchema.safeParse(chartOptions ?? {})
+    // Parsed once per change, so the chart keeps its config between renders.
+    const parsed = useMemo(
+        () =>
+            viz.optionsSchema.safeParse(
+                current ? (chartOptions ?? {}) : keptOptions((chartOptions ?? {}) as VizOptions, viz)
+            ),
+        [viz, chartOptions, current]
+    )
     if (!parsed.success) {
         return (
             <span className="ChartTypePreview">

@@ -54,7 +54,7 @@ class PeecAISource(ResumableSource[PeecAISourceConfig, PeecAIResumeConfig]):
                 "Create a key in [Peec AI API keys](https://app.peec.ai/api-keys). "
                 "Use a project key, or enter a project ID with a company key. "
                 "Your Peec AI plan must include API access. "
-                "The start date applies to chats, reports, products, and search queries."
+                "The start date applies to chats, reports, products, search queries, and agent logs."
             ),
             fields=cast(
                 list[FieldType],

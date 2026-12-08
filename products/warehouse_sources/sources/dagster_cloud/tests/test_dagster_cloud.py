@@ -739,6 +739,50 @@ class TestBatchedFanOut:
             ('["sales/orders"]', ISO_2024),
         ]
 
+    @parameterized.expand(
+        [
+            ("double_quotes_on_400", 400, 'Cannot query field "slasForAssets" on type "CloudQuery".'),
+            ("single_quotes_on_200", 200, "Cannot query field 'slasForAssets' on type 'CloudQuery'."),
+        ]
+    )
+    def test_deployment_without_slas_field_syncs_no_rows(self, _name: str, status: int, message: str) -> None:
+        result = _driver().run(
+            "asset_slas",
+            _route(
+                {
+                    "PaginatedAssets": _assets_page(["first"], cursor=None),
+                    "AssetSlas": ScriptedResponse(status=status, json={"errors": [{"message": message}]}),
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+        assert result.saved_states == []
+
+    @parameterized.expand(
+        [
+            # Another missing field means our query is wrong, not that the deployment lacks SLAs.
+            ("asset_slas", "AssetSlas", 'Cannot query field "since" on type "AssetSla".'),
+            # Only endpoints marked root_field_optional may treat a missing root field as empty.
+            ("asset_nodes", "AssetNodes", 'Cannot query field "assetNodes" on type "CloudQuery".'),
+        ]
+    )
+    def test_other_missing_fields_still_fail(self, endpoint: str, operation: str, message: str) -> None:
+        result = _driver().run(
+            endpoint,
+            _route(
+                {
+                    "PaginatedAssets": _assets_page(["first"], cursor=None),
+                    operation: ScriptedResponse(status=400, json={"errors": [{"message": message}]}),
+                }
+            ),
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert message in str(result.raised)
+        assert result.rows == []
+
 
 class TestFanOutRouting:
     def test_unknown_fanout_endpoint_raises(self) -> None:

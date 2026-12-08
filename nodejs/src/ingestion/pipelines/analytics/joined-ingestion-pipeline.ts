@@ -42,7 +42,7 @@ import { IngestionOverflowMode } from '~/ingestion/config'
 import { TopHogRegistry, createTopHogWrapper } from '~/ingestion/framework/extensions/tophog'
 
 import { EventSubpipelineConfig, EventSubpipelineInput, createEventSubpipeline } from './event-subpipeline'
-import { AsyncOutput, EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
+import { EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
 import {
     PostTeamPreprocessingSubpipelineConfig,
     createPostTeamPreprocessingSubpipeline,
@@ -64,7 +64,6 @@ export interface JoinedIngestionPipelineConfig {
         | IngestionWarningsOutput
         | DlqOutput
         | OverflowOutput
-        | AsyncOutput
         | GroupsOutput
         | AppMetricsOutput
     >
@@ -180,7 +179,7 @@ export function createJoinedIngestionPipeline<
     const mergeFoldPlanningStep = createMergeFoldPlanningStep<EventSubpipelineInput>(perDistinctIdOptions)
 
     return (
-        newCommonIngestionPipeline<TInput, TContext, OverflowOutput | AsyncOutput>({
+        newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
             teamManager,
             outputs,
             promiseScheduler,

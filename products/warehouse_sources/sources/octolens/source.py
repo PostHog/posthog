@@ -46,7 +46,7 @@ class OctolensSource(ResumableSource[OctolensSourceConfig, OctolensResumeConfig]
             releaseStatus=ReleaseStatus.BETA,
             caption="""Enter your Octolens API key to pull your brand and keyword mentions into the PostHog Data warehouse.
 
-Create a key under **Settings → API** in Octolens. A key with the `read` scope is enough for every table this source syncs.""",
+Create a key under **Settings → API** in Octolens. A key with the `read` scope is enough for every table this source syncs. The agency tables also need an agency master API key.""",
             iconPath="/static/services/octolens.png",
             docsUrl="https://posthog.com/docs/cdp/sources/octolens",
             keywords=["social listening", "mentions", "brand monitoring"],

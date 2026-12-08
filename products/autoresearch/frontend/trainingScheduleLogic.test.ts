@@ -13,6 +13,7 @@ const LIMITS: ProjectLimitsApi = {
     max_live_pipelines: 3,
     live_pipelines: 1,
     max_training_spend_usd_per_month: 100,
+    training_spend_ceiling_usd_per_month: 100,
     training_spend_usd: 12.5,
     training_spend_resets_at: '2026-04-01T00:00:00Z',
     max_training_runs_per_day_source: 'code',

@@ -46,6 +46,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.tls
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mysql import MySQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql import (
+    _PROXY_BACKEND_CONNECTION_REFUSED_ERROR,
     _SSH_HANDSHAKE_EOF_ERROR,
     UNAVOIDABLE_FILESORT_LOST_CONNECTION_ERROR,
     MySQLImplementation,
@@ -117,6 +118,14 @@ _UNREACHABLE_HOST_ERROR = (
     "correct and that the database is reachable from the public internet, with PostHog's "
     "egress IP addresses allowed through your firewall. For a database that can't be "
     "exposed publicly, use the SSH tunnel option, then re-enable the sync."
+)
+
+_PROXY_BACKEND_CONNECTION_REFUSED_MESSAGE = (
+    "PostHog reached your MySQL/MariaDB endpoint, but it reported that it couldn't connect to its "
+    "own backend database (connection refused). This usually means a proxy, load balancer, or "
+    "gateway in front of your database is up, but the actual database server behind it is down or "
+    "misconfigured. Check that the backend database is running and that the host and port "
+    "configured in front of it are correct, then retry the sync."
 )
 
 _CANT_CONNECT_EXHAUSTED_MESSAGE = (
@@ -372,6 +381,14 @@ class MySQLSource(
             # `_CANT_CONNECT_ERROR` in `get_retryable_errors`. The create-time
             # `_VALIDATE_CONNECTION_HINTS` above stay more granular.
             **dict.fromkeys(_UNREACHABLE_HOST_CONNECT_DETAILS, _UNREACHABLE_HOST_ERROR),
+            # A proxy/gateway in front of the real database (e.g. ProxySQL) can accept our
+            # connection and then relay its own ECONNREFUSED reaching its backend as a genuine
+            # MySQL error packet, arriving as pymysql error 2013 rather than the 2003 "Can't
+            # connect" shape the other entries above match. Same root cause as "Connection
+            # refused" above — the backend behind the proxy is down or misconfigured — so it is
+            # just as deterministic and non-retryable. Excluded from `_is_transient_connect_drop`
+            # in mysql.py for the same reason.
+            _PROXY_BACKEND_CONNECTION_REFUSED_ERROR: _PROXY_BACKEND_CONNECTION_REFUSED_MESSAGE,
             "No primary key defined for table": (
                 "This table needs a primary key to sync incrementally, but none is set. Choose a primary "
                 "key for the table in its sync settings, or switch it to full table replication, then "

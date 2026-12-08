@@ -21,6 +21,7 @@ import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
 import { TRANSACTIONAL_EMAIL_EVENT, isClickTrackingEnabled, isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
+import type { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { RecipientManagerRecipient, RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
@@ -50,6 +51,7 @@ import {
 } from './email-tracking.service'
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
+import { makeUnlayerColumnsFluid } from './helpers/fluid-columns'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
@@ -384,6 +386,14 @@ const workflowEmailPausedTotal = new Counter({
     help: 'Email sends skipped because the workflow they belong to had its email paused for complaints or hard bounces.',
 })
 
+const sesCopyTokensTotal = new Counter({
+    name: 'cdp_email_ses_copy_tokens_total',
+    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, shadow when charging is off, and error when the charge failed or lost its Valkey reply, so the copies may or may not have been charged.',
+    labelNames: ['outcome'],
+})
+
+const SES_MAX_RECIPIENTS_PER_SEND = 50
+
 function pickTokenBucketRetryDelayMs(refillPerSecond: number): number {
     // Wake around when the next token accrues. The 1x-2x jitter spreads a queued backlog's
     // retries so they don't all re-dequeue (and re-claim against one token) at the same instant.
@@ -565,6 +575,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    fluidColumnsTeams?: string
     sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
 }
@@ -686,6 +697,84 @@ type EmailSendDecision =
     | EmailSendSkip
     | { kind: 'error'; error: unknown; from?: EmailSender }
 
+type EmailSendFailure = { reason: EmailStatusReason; senderNotVerified: boolean }
+
+type EmailSendOutcome = {
+    success: boolean
+    failure: EmailSendFailure
+    trackingEnabled: boolean
+    sendingDomain: string
+    messageId: string | undefined
+    assetRow: MessageAssetRow | null
+}
+
+type MessageTag = NonNullable<SesEmail['EmailTags']>[number]
+
+const sendingCapRecipients = (params: CyclotronInvocationQueueParametersEmailType): number =>
+    1 + extractEmailsFromAddressList(params.cc).length + extractEmailsFromAddressList(params.bcc).length
+
+type SesEmailParts = {
+    params: CyclotronInvocationQueueParametersEmailType
+    from: EmailSender
+    html: string | null
+    text: string
+    configurationSetName: string
+    emailTags: MessageTag[]
+    headers: MessageHeader[]
+    teamId: number
+}
+
+function buildSesEmail({
+    params,
+    from,
+    html,
+    text,
+    configurationSetName,
+    emailTags,
+    headers,
+    teamId,
+}: SesEmailParts): SesEmail {
+    const replyToAddresses = parseAddressList(params.replyTo)
+    const ccAddresses = parseAddressList(params.cc)
+    const bccAddresses = parseAddressList(params.bcc)
+    return {
+        FromEmailAddress: formatMailbox(from.name, from.email),
+        Destination: {
+            ToAddresses: [formatMailbox(params.to.name, params.to.email)],
+            ...(ccAddresses ? { CcAddresses: ccAddresses } : {}),
+            ...(bccAddresses ? { BccAddresses: bccAddresses } : {}),
+        },
+        Content: {
+            Simple: {
+                Subject: {
+                    Data: sanitizeEmailSubject(params.subject),
+                    Charset: 'UTF-8',
+                },
+                Body: {
+                    ...(text ? { Text: { Data: text, Charset: 'UTF-8' } } : {}),
+                    ...(html ? { Html: { Data: html, Charset: 'UTF-8' } } : {}),
+                },
+                Headers: withCallerHeaders(headers, params.headers),
+            },
+        },
+        ConfigurationSetName: configurationSetName,
+        EmailTags: emailTags,
+        FeedbackForwardingEmailAddress: from.email,
+        // Attributes the send to the team's SES tenant so AWS tracks reputation per team and
+        // its reputation policy can pause one tenant instead of the shared account. `team-<id>`
+        // is the provisioning convention (products/workflows/backend/providers/ses.py and
+        // posthog/management/commands/migrate_ses_tenants.py). Deliberately NOT gated on
+        // isTest: test-panel sends are real over-the-wire SES sends, so leaving them
+        // unattributed would (a) push their bounces onto the shared account's reputation and
+        // (b) let a paused tenant keep sending via "Run test". The isTest skips elsewhere in
+        // this class only shield our internal metrics, a separate concern from SES-side
+        // attribution; test volume is far below the representative volume AWS needs for a
+        // reputation finding.
+        TenantName: `team-${teamId}`,
+        ...(replyToAddresses ? { ReplyToAddresses: replyToAddresses } : {}),
+    }
+}
+
 export class EmailService {
     sesTransport: SesTransport | null
 
@@ -693,6 +782,7 @@ export class EmailService {
     private workflowRunLinkTagTeams: ValueMatcher<number>
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private fluidColumnsTeams: ValueMatcher<number>
     private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
@@ -711,7 +801,8 @@ export class EmailService {
         private messageAssetsService?: MessageAssetsService,
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
-        private attachmentStore: AttachmentStore | null = null
+        private attachmentStore: AttachmentStore | null = null,
+        private sesCopyBucket: SesBucket | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -723,6 +814,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.fluidColumnsTeams = buildIntegerMatcher(this.sesConfig.fluidColumnsTeams, true)
         this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
@@ -818,15 +910,13 @@ export class EmailService {
         const integrationId = selectEmailSenderIntegrationId(invocation.id, params.from)
         const storedIntegration = await this.integrationManager.get(integrationId)
 
-        let success: boolean = false
-        let rescheduled: boolean = false
-        let assetRow: MessageAssetRow | null = null
         let trackingEnabled = true
         let sendingDomain = ''
-        let failureReason: EmailStatusReason = 'provider_error'
-        let senderNotVerified = false
-        let messageId: string | undefined
         let teamBudgetCharged = false
+        let messageId: string | undefined
+        let assetRow: MessageAssetRow | null = null
+        let success: boolean = false
+        let failure: EmailSendFailure = { reason: 'provider_error', senderNotVerified: false }
 
         try {
             const decision = await this.decideSend(invocation, params, storedIntegration, addLog)
@@ -844,51 +934,8 @@ export class EmailService {
 
             const provider = sendingProviderOf(integration)
 
-            // User-configured per-workflow pacing. Claimed last, after every skip gate, so a
-            // suspended or suppressed send never spends a token. Test sends bypass it. When the
-            // limiter's Valkey is down claimUpTo returns 0, so sends wait (never drop) until it
-            // recovers — same fail-closed stance as the global SES gate.
-            const workflowRateLimit = parseWorkflowEmailRateLimit(invocation.hogFunction.metadata)
-            const sendStep = sendStepOf(invocation)
-            const workflowRateClaimed = invocation.queueMetadata?.workflowRateClaimed === sendStep
-            if (workflowRateLimit && this.workflowEmailRateLimiter && !isTest && !workflowRateClaimed) {
-                const periodSeconds = workflowRateLimit.period === 'minute' ? 60 : 3600
-                const refillPerSecond = workflowRateLimit.count / periodSeconds
-                // Burst capacity is about one second of budget, not the full count: a bucket that
-                // could hold `count` starts full and refills within the same period, so a fresh (or
-                // idle-expired) bucket would send ~2x the configured limit in its first period.
-                // A near-empty bucket keeps every window at ~count and spreads sends evenly, which
-                // is what the pacing is for.
-                const capacity = Math.max(1, Math.ceil(refillPerSecond))
-                const claim = await this.workflowEmailRateLimiter.claimOrReserve(
-                    {
-                        key: `@posthog/workflow-email-rate/${invocation.teamId}/${invocation.functionId}`,
-                        requested: 1,
-                        capacity,
-                        refillPerSecond,
-                    },
-                    CAP_RETRY_MAX_MS
-                )
-                if (claim.granted === 0) {
-                    workflowEmailRateLimitedTotal.inc()
-                    result.finished = false
-                    result.parked = true
-                    // Re-attach the email payload before rescheduling. createInvocationResult cleared
-                    // queueParameters, so without this the rescheduled dequeue has no 'email' params to
-                    // re-enter the send path — the retry would resume the Hog VM instead and drop the
-                    // send. Mirrors the fetch-retry (`result.invocation.queueParameters = params`) and
-                    // queue-routing paths, which re-attach the same way.
-                    result.invocation.queueParameters = params
-                    result.invocation.queueMetadata = invocation.queueMetadata
-                    const retryDelayMs = pickReservedRetryDelayMs(claim.retryAfterMs, refillPerSecond, claim.reserved)
-                    emailReservedParkMs.labels('workflow-email').observe(retryDelayMs)
-                    result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
-                    addLog(
-                        'info',
-                        `Sending rate limit reached (${workflowRateLimit.count} emails per ${workflowRateLimit.period}); retrying this email in ${Math.round(retryDelayMs / 1000)}s`
-                    )
-                    return result
-                }
+            if (await this.parkOnWorkflowRateLimit(result, invocation, params, isTest, addLog)) {
+                return result
             }
 
             // Project-wide pacing from the team's trust tier. Sits next to the per-workflow limit
@@ -896,82 +943,27 @@ export class EmailService {
             // Transactional sends bypass the delay too, and are counted instead.
             // Charged per recipient, not per send: SES counts every to/cc/bcc address against its
             // own quota, so a send with many copies must spend that many tokens.
-            const capRecipients =
-                1 +
-                extractEmailsFromAddressList(deliverableParams.cc).length +
-                extractEmailsFromAddressList(deliverableParams.bcc).length
-            const teamBudget = await this.claimTeamSendingBudget(invocation, isTest, capRecipients)
+            const teamBudget = await this.claimTeamSendingBudget(
+                invocation,
+                isTest,
+                sendingCapRecipients(deliverableParams)
+            )
             teamBudgetCharged = teamBudget.charged
-            const capDelay = teamBudget.delay
-            const limitHeldSinceMs = sendingLimitHoldStartMs(invocation)
-            if (capDelay) {
-                result.finished = false
-                result.parked = true
-                // Re-attach the email payload before rescheduling, for the same reason as the
-                // per-workflow limit above: createInvocationResult cleared queueParameters, and
-                // without them the rescheduled dequeue resumes the Hog VM and drops the send.
-                result.invocation.queueParameters = params
-                result.invocation.queueMetadata = { ...invocation.queueMetadata, teamCapped: true }
-                if (capDelay.label && limitHeldSinceMs === null) {
-                    result.invocation.queueMetadata.teamCappedAt = `${sendStep}@${DateTime.utc().toISO()}`
-                    result.metrics.push(emailMetric(invocation, 'email_sending_limit_delayed'))
-                }
-                result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: capDelay.retryDelayMs })
-                const capRetrySeconds = Math.round(capDelay.retryDelayMs / 1000)
-                addLog(
-                    'info',
-                    capDelay.label
-                        ? `This project reached its email sending limit of ${capDelay.label}. Retrying this email in ${capRetrySeconds}s. The limit rises as the project builds a clean sending history.`
-                        : `Could not check this project's email sending limit, so this email is waiting. Retrying in ${capRetrySeconds}s. No action is needed on your side.`
-                )
-                return result
+            if (teamBudget.delay) {
+                return this.parkOnTeamSendingLimit(result, invocation, params, teamBudget.delay, addLog)
             }
 
-            // A reply-to set on the email step wins over the sender's default.
-            const paramsWithReplyTo =
-                parseAddressList(deliverableParams.replyTo) || !integration.config.reply_to
-                    ? deliverableParams
-                    : { ...deliverableParams, replyTo: integration.config.reply_to }
-
-            // Tagged before click tracking wraps the links, so the tags land on the destination URL.
-            const sendParams = paramsWithReplyTo.html
-                ? {
-                      ...paramsWithReplyTo,
-                      html: tagEmailLinks(
-                          paramsWithReplyTo.html,
-                          this.utmTaggingFor(invocation, addLog),
-                          await this.workflowRunTagFor(invocation, trackingEnabled, isTest, from.email)
-                      ),
-                  }
-                : paramsWithReplyTo
-
-            const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
-            const deadline = params.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
-            const files = deadline ? await this.loadAttachments(invocation.teamId, params.attachments!, deadline) : []
-            if (provider === 'maildev') {
-                await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
-            } else {
-                messageId = await this.sendEmailWithSES(
-                    result,
-                    sendParams,
-                    from,
-                    trackingEnabled,
-                    isTest,
-                    queueWait,
-                    files,
-                    deadline
-                )
-            }
-
-            // Emit the `[Email:…]` token in the success log only when an asset row
-            // will actually be captured; `renderWorkflowLogMessage` renders it as the
-            // "View email" chip, so suppressing it for skipped captures keeps the chip
-            // from 404-ing on click.
-            if (!isTest && this.messageAssetsService) {
-                assetRow = this.messageAssetsService.buildRowForEmail(invocation, sendParams)
-            }
-            const viewEmailToken = assetRow ? ` [Email:${invocation.id}:${invocation.state.actionId ?? ''}]` : ''
-            addLog('info', `Email sent to ${sendParams.to.email} from ${from.name} <${from.email}>${viewEmailToken}`)
+            const sendParams = await this.sendParamsFor(
+                invocation,
+                deliverableParams,
+                integration,
+                from,
+                trackingEnabled,
+                isTest,
+                addLog
+            )
+            messageId = await this.deliver(result, provider, sendParams, from, trackingEnabled, isTest, queueWait)
+            assetRow = this.logAcceptedSend(invocation, sendParams, from, isTest, addLog)
             success = true
             result.emailSendResult = { status: 'accepted' }
             if (isRealWorkflowSend(invocation, isTest)) {
@@ -982,82 +974,14 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError && !isTest) {
-                // Treat as a transient delivery delay — reschedule rather than fail
-                // the job. Our local bucket is the primary throttle; this path
-                // catches the cases where SES disagrees with our estimate.
-                rescheduled = true
-                result.finished = false
-                result.parked = true
-                result.invocation.queueParameters = params
-                result.invocation.queueMetadata = invocation.queueMetadata
-                result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: error.retryAfterMs })
-                addLog('warn', `SES rate-limited (${error.errorCode}); rescheduling email in ${error.retryAfterMs}ms`)
-            } else if (
-                isRetryableBeforeSes(error) &&
-                !isTest &&
-                attachmentLoadRetries(invocation) < MAX_ATTACHMENT_LOAD_RETRIES
-            ) {
-                const retries = attachmentLoadRetries(invocation) + 1
-                const retryDelayMs = pickAttachmentLoadRetryDelayMs(retries)
-                rescheduled = true
-                result.finished = false
-                result.invocation.queueParameters = params
-                result.invocation.queueMetadata = isAttachmentLoadFailure(error)
-                    ? {
-                          ...invocation.queueMetadata,
-                          attachmentLoadRetries: retries,
-                          ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
-                      }
-                    : { ...withoutSendClaims(invocation.queueMetadata), attachmentLoadRetries: retries }
-                result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
-                addLog(
-                    'warn',
-                    `${error.message}; retry ${retries} of ${MAX_ATTACHMENT_LOAD_RETRIES} in ${Math.round(retryDelayMs / 1000)}s`
-                )
-            } else if (error instanceof SuppressionLookupError && !isTest) {
-                // A test send runs in process and cannot wait for a retry, so it fails in the branch below.
-                const attempt = (invocation.queueMetadata?.suppressionLookupAttempts ?? 0) + 1
-                const retryAfterMs = suppressionRetryDelayMs(attempt)
-                rescheduled = true
-                result.finished = false
-                result.invocation.queueParameters = params
-                result.invocation.queueMetadata = { ...invocation.queueMetadata, suppressionLookupAttempts: attempt }
-                result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryAfterMs })
-                addLog(
-                    'warn',
-                    `Could not check the suppression list, so this email is waiting. Retrying in ${Math.round(retryAfterMs / 1000)}s. No action is needed on your side.`
-                )
-            } else {
-                const attachmentFailure = describeAttachmentFailure(error, attachmentLoadRetries(invocation) + 1)
-                if (attachmentFailure) {
-                    failureReason = attachmentFailure.reason
-                }
-                const message = attachmentFailure?.message ?? error.message
-                addLog('error', message)
-                result.error = message
-                result.emailSendResult = { status: 'failed', reason: message }
-                result.finished = true
-                senderNotVerified =
-                    error instanceof UnverifiedEmailDomainError ||
-                    error instanceof SesSenderNotVerifiedError ||
-                    error instanceof EmailSenderNotFoundError
-                if (error instanceof UnverifiedEmailDomainError && isRealWorkflowSend(invocation, isTest)) {
-                    void this.workflowsActivationReporter.report(invocation.teamId, 'workflows send failed', {
-                        reason: 'unverified_domain',
-                        channel: 'email',
-                        workflow_id: invocation.functionId,
-                    })
-                }
+            if (this.rescheduleAfterSendError(error, result, invocation, params, isTest, teamBudgetCharged, addLog)) {
+                // On throttle, skip both the VM-state push and the business-metric
+                // emit. The eventual successful retry will produce `email_sent` and
+                // push the success bit to the VM stack — pushing them now would
+                // double-count and lie about the send outcome.
+                return result
             }
-        }
-
-        if (rescheduled) {
-            // On throttle, skip both the VM-state push and the business-metric
-            // emit. The eventual successful retry will produce `email_sent` and
-            // push the success bit to the VM stack — pushing them now would
-            // double-count and lie about the send outcome.
-            return result
+            failure = this.recordSendFailure(error, result, invocation, isTest, addLog)
         }
 
         // Push the response to the VM stack if running inline (not from the email queue)
@@ -1067,84 +991,358 @@ export class EmailService {
 
         // Test sends (from the editor's "Run test") must not record metrics — keep them out of the
         // workflow's Metrics tab, mirroring the isTest skip the SES webhook applies to delivery/open/click.
+        const outcome: EmailSendOutcome = { success, failure, trackingEnabled, sendingDomain, messageId, assetRow }
         if (!isTest) {
-            result.metrics.push({
-                ...emailMetric(invocation, success ? 'email_sent' : 'email_failed'),
-                prometheus_metric_name: senderNotVerified ? 'email_sender_unverified' : undefined,
-            })
-
-            // Untracked sends can never produce opens/clicks, so record them separately: open/click
-            // rates are computed against (delivered - untracked) to avoid deflation.
-            if (success && !trackingEnabled) {
-                result.metrics.push(emailMetric(invocation, 'email_untracked'))
-            }
-
-            if (success && sentOverAnHourAfterFirstLimitHold(invocation)) {
-                result.metrics.push(emailMetric(invocation, 'email_sending_limit_delayed_over_1h'))
-            }
-
-            if (success && assetRow) {
-                result.messageAssets.push(assetRow)
-            }
-
-            // A failure here is final: SES throttling returned above to reschedule, and nothing
-            // retries a failed send.
-            if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
-                this.emailStatusService.queue({
-                    teamId: invocation.teamId,
-                    messageId: messageIdOf(invocation),
-                    status: success ? 'sent' : 'failed',
-                    reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
-                    sendingDomain,
-                    providerMessageId: messageId,
-                    messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
-                })
-            }
+            this.recordSendOutcome(result, invocation, outcome)
         }
 
-        const distinctId = resolveEmailTrackingDistinctId(invocation)
-        const workflowVersion = invocation.state.renderedWorkflowVersion
-        if (distinctId && !isTest && (await this.readEngagementCaptureOrWarn(invocation, addLog))) {
-            result.capturedPostHogEvents.push({
-                team_id: invocation.teamId,
-                timestamp: new Date().toISOString(),
-                distinct_id: distinctId,
-                event: success ? '$workflows_email_sent' : '$workflows_email_failed',
-                properties: {
-                    $workflow_id: invocation.functionId,
-                    $workflow_action_id: invocation.state.actionId,
-                    $workflow_invocation_id: invocation.id,
-                    ...(workflowVersion !== undefined ? { $workflow_version: workflowVersion } : {}),
-                    ...(messageId ? { $email_message_id: messageId } : {}),
-                    ...(isTransactionalEmailSend(invocation)
-                        ? {
-                              $email_transactional: true,
-                              ...transactionalEmailIdentity(params.template ?? invocation.hogFunction?.metadata),
-                              ...(params.tags && { $email_tags: params.tags }),
-                          }
-                        : {}),
-                    $email_to: params.to.email,
-                    // A sensitive template's subject can carry a login code, so its events leave it out.
-                    ...(isSensitiveMessage(invocation) ? {} : { $email_subject: params.subject }),
-                    // Always set, never conditional: an untracked send can never produce a
-                    // `$workflows_email_opened` or `$workflows_email_link_clicked`, so without this
-                    // dimension on the send there is no way to build an open rate in an insight that
-                    // isn't deflated by however much of the audience declined tracking.
-                    $email_tracking_enabled: trackingEnabled,
-                    ...(params.attachments?.length
-                        ? {
-                              $email_attachment_count: params.attachments.length,
-                              $email_attachment_bytes: params.attachments.reduce(
-                                  (sum, file) => sum + file.sizeBytes,
-                                  0
-                              ),
-                          }
-                        : {}),
-                },
-            })
-        }
+        await this.captureSendEvent(result, invocation, params, isTest, outcome, addLog)
 
         return result
+    }
+
+    // User-configured per-workflow pacing. Claimed last, after every skip gate, so a
+    // suspended or suppressed send never spends a token. Test sends bypass it. When the
+    // limiter's Valkey is down claimUpTo returns 0, so sends wait (never drop) until it
+    // recovers — same fail-closed stance as the global SES gate.
+    private async parkOnWorkflowRateLimit(
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        isTest: boolean,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): Promise<boolean> {
+        const workflowRateLimit = parseWorkflowEmailRateLimit(invocation.hogFunction.metadata)
+        const workflowRateClaimed = invocation.queueMetadata?.workflowRateClaimed === sendStepOf(invocation)
+        if (!workflowRateLimit || !this.workflowEmailRateLimiter || isTest || workflowRateClaimed) {
+            return false
+        }
+        const periodSeconds = workflowRateLimit.period === 'minute' ? 60 : 3600
+        const refillPerSecond = workflowRateLimit.count / periodSeconds
+        // Burst capacity is about one second of budget, not the full count: a bucket that
+        // could hold `count` starts full and refills within the same period, so a fresh (or
+        // idle-expired) bucket would send ~2x the configured limit in its first period.
+        // A near-empty bucket keeps every window at ~count and spreads sends evenly, which
+        // is what the pacing is for.
+        const capacity = Math.max(1, Math.ceil(refillPerSecond))
+        const claim = await this.workflowEmailRateLimiter.claimOrReserve(
+            {
+                key: `@posthog/workflow-email-rate/${invocation.teamId}/${invocation.functionId}`,
+                requested: 1,
+                capacity,
+                refillPerSecond,
+            },
+            CAP_RETRY_MAX_MS
+        )
+        if (claim.granted !== 0) {
+            return false
+        }
+        workflowEmailRateLimitedTotal.inc()
+        result.finished = false
+        result.parked = true
+        // Re-attach the email payload before rescheduling. createInvocationResult cleared
+        // queueParameters, so without this the rescheduled dequeue has no 'email' params to
+        // re-enter the send path — the retry would resume the Hog VM instead and drop the
+        // send. Mirrors the fetch-retry (`result.invocation.queueParameters = params`) and
+        // queue-routing paths, which re-attach the same way.
+        result.invocation.queueParameters = params
+        result.invocation.queueMetadata = invocation.queueMetadata
+        const retryDelayMs = pickReservedRetryDelayMs(claim.retryAfterMs, refillPerSecond, claim.reserved)
+        emailReservedParkMs.labels('workflow-email').observe(retryDelayMs)
+        result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
+        addLog(
+            'info',
+            `Sending rate limit reached (${workflowRateLimit.count} emails per ${workflowRateLimit.period}); retrying this email in ${Math.round(retryDelayMs / 1000)}s`
+        )
+        return true
+    }
+
+    private async chargeSesCopies(copies: number): Promise<void> {
+        if (copies <= 0 || copies >= SES_MAX_RECIPIENTS_PER_SEND) {
+            return
+        }
+        if (!this.sesCopyBucket) {
+            sesCopyTokensTotal.inc({ outcome: 'shadow' }, copies)
+            return
+        }
+        const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
+        const charged = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond })
+        sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, copies)
+    }
+
+    private parkOnTeamSendingLimit(
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        capDelay: NonNullable<TeamSendingBudget['delay']>,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> {
+        const limitHeldSinceMs = sendingLimitHoldStartMs(invocation)
+        result.finished = false
+        result.parked = true
+        // Re-attach the email payload before rescheduling, for the same reason as the
+        // per-workflow limit above: createInvocationResult cleared queueParameters, and
+        // without them the rescheduled dequeue resumes the Hog VM and drops the send.
+        result.invocation.queueParameters = params
+        result.invocation.queueMetadata = { ...invocation.queueMetadata, teamCapped: true }
+        if (capDelay.label && limitHeldSinceMs === null) {
+            result.invocation.queueMetadata.teamCappedAt = `${sendStepOf(invocation)}@${DateTime.utc().toISO()}`
+            result.metrics.push(emailMetric(invocation, 'email_sending_limit_delayed'))
+        }
+        result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: capDelay.retryDelayMs })
+        const capRetrySeconds = Math.round(capDelay.retryDelayMs / 1000)
+        addLog(
+            'info',
+            capDelay.label
+                ? `This project reached its email sending limit of ${capDelay.label}. Retrying this email in ${capRetrySeconds}s. The limit rises as the project builds a clean sending history.`
+                : `Could not check this project's email sending limit, so this email is waiting. Retrying in ${capRetrySeconds}s. No action is needed on your side.`
+        )
+        return result
+    }
+
+    private async sendParamsFor(
+        invocation: CyclotronJobInvocationHogFunction,
+        deliverableParams: CyclotronInvocationQueueParametersEmailType,
+        integration: IntegrationType,
+        from: EmailSender,
+        trackingEnabled: boolean,
+        isTest: boolean,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): Promise<CyclotronInvocationQueueParametersEmailType> {
+        // A reply-to set on the email step wins over the sender's default.
+        const paramsWithReplyTo =
+            parseAddressList(deliverableParams.replyTo) || !integration.config.reply_to
+                ? deliverableParams
+                : { ...deliverableParams, replyTo: integration.config.reply_to }
+
+        // Tagged before click tracking wraps the links, so the tags land on the destination URL.
+        return paramsWithReplyTo.html
+            ? {
+                  ...paramsWithReplyTo,
+                  html: tagEmailLinks(
+                      this.fluidColumnsTeams(invocation.teamId)
+                          ? makeUnlayerColumnsFluid(paramsWithReplyTo.html)
+                          : paramsWithReplyTo.html,
+                      this.utmTaggingFor(invocation, addLog),
+                      await this.workflowRunTagFor(invocation, trackingEnabled, isTest, from.email)
+                  ),
+              }
+            : paramsWithReplyTo
+    }
+
+    private async deliver(
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        provider: 'ses' | 'maildev',
+        sendParams: CyclotronInvocationQueueParametersEmailType,
+        from: EmailSender,
+        trackingEnabled: boolean,
+        isTest: boolean,
+        queueWait: EmailQueueWait | undefined
+    ): Promise<string | undefined> {
+        const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
+        const deadline = sendParams.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
+        const files = deadline
+            ? await this.loadAttachments(result.invocation.teamId, sendParams.attachments!, deadline)
+            : []
+        if (provider === 'maildev') {
+            await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
+            return undefined
+        }
+        return this.sendEmailWithSES(result, sendParams, from, trackingEnabled, isTest, queueWait, files, deadline)
+    }
+
+    private logAcceptedSend(
+        invocation: CyclotronJobInvocationHogFunction,
+        sendParams: CyclotronInvocationQueueParametersEmailType,
+        from: EmailSender,
+        isTest: boolean,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): MessageAssetRow | null {
+        // Emit the `[Email:…]` token in the success log only when an asset row
+        // will actually be captured; `renderWorkflowLogMessage` renders it as the
+        // "View email" chip, so suppressing it for skipped captures keeps the chip
+        // from 404-ing on click.
+        const assetRow =
+            !isTest && this.messageAssetsService
+                ? this.messageAssetsService.buildRowForEmail(invocation, sendParams)
+                : null
+        const viewEmailToken = assetRow ? ` [Email:${invocation.id}:${invocation.state.actionId ?? ''}]` : ''
+        addLog('info', `Email sent to ${sendParams.to.email} from ${from.name} <${from.email}>${viewEmailToken}`)
+        return assetRow
+    }
+
+    private rescheduleAfterSendError(
+        error: any,
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        isTest: boolean,
+        teamBudgetCharged: boolean,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): boolean {
+        if (isTest) {
+            return false
+        }
+        if (error instanceof SESThrottleError) {
+            // Treat as a transient delivery delay — reschedule rather than fail
+            // the job. Our local bucket is the primary throttle; this path
+            // catches the cases where SES disagrees with our estimate.
+            result.finished = false
+            result.parked = true
+            result.invocation.queueParameters = params
+            result.invocation.queueMetadata = invocation.queueMetadata
+            result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: error.retryAfterMs })
+            addLog('warn', `SES rate-limited (${error.errorCode}); rescheduling email in ${error.retryAfterMs}ms`)
+            return true
+        }
+        if (isRetryableBeforeSes(error) && attachmentLoadRetries(invocation) < MAX_ATTACHMENT_LOAD_RETRIES) {
+            const retries = attachmentLoadRetries(invocation) + 1
+            const retryDelayMs = pickAttachmentLoadRetryDelayMs(retries)
+            result.finished = false
+            result.invocation.queueParameters = params
+            result.invocation.queueMetadata = isAttachmentLoadFailure(error)
+                ? {
+                      ...invocation.queueMetadata,
+                      attachmentLoadRetries: retries,
+                      ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
+                  }
+                : { ...withoutSendClaims(invocation.queueMetadata), attachmentLoadRetries: retries }
+            result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
+            addLog(
+                'warn',
+                `${error.message}; retry ${retries} of ${MAX_ATTACHMENT_LOAD_RETRIES} in ${Math.round(retryDelayMs / 1000)}s`
+            )
+            return true
+        }
+        if (error instanceof SuppressionLookupError) {
+            const attempt = (invocation.queueMetadata?.suppressionLookupAttempts ?? 0) + 1
+            const retryAfterMs = suppressionRetryDelayMs(attempt)
+            result.finished = false
+            result.invocation.queueParameters = params
+            result.invocation.queueMetadata = { ...invocation.queueMetadata, suppressionLookupAttempts: attempt }
+            result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryAfterMs })
+            addLog(
+                'warn',
+                `Could not check the suppression list, so this email is waiting. Retrying in ${Math.round(retryAfterMs / 1000)}s. No action is needed on your side.`
+            )
+            return true
+        }
+        return false
+    }
+
+    private recordSendFailure(
+        error: any,
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        invocation: CyclotronJobInvocationHogFunction,
+        isTest: boolean,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): EmailSendFailure {
+        const attachmentFailure = describeAttachmentFailure(error, attachmentLoadRetries(invocation) + 1)
+        const message = attachmentFailure?.message ?? error.message
+        addLog('error', message)
+        result.error = message
+        result.emailSendResult = { status: 'failed', reason: message }
+        result.finished = true
+        if (error instanceof UnverifiedEmailDomainError && isRealWorkflowSend(invocation, isTest)) {
+            void this.workflowsActivationReporter.report(invocation.teamId, 'workflows send failed', {
+                reason: 'unverified_domain',
+                channel: 'email',
+                workflow_id: invocation.functionId,
+            })
+        }
+        return {
+            reason: attachmentFailure?.reason ?? 'provider_error',
+            senderNotVerified:
+                error instanceof UnverifiedEmailDomainError ||
+                error instanceof SesSenderNotVerifiedError ||
+                error instanceof EmailSenderNotFoundError,
+        }
+    }
+
+    private recordSendOutcome(
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        invocation: CyclotronJobInvocationHogFunction,
+        { success, failure, trackingEnabled, sendingDomain, messageId, assetRow }: EmailSendOutcome
+    ): void {
+        result.metrics.push({
+            ...emailMetric(invocation, success ? 'email_sent' : 'email_failed'),
+            prometheus_metric_name: failure.senderNotVerified ? 'email_sender_unverified' : undefined,
+        })
+
+        // Untracked sends can never produce opens/clicks, so record them separately: open/click
+        // rates are computed against (delivered - untracked) to avoid deflation.
+        if (success && !trackingEnabled) {
+            result.metrics.push(emailMetric(invocation, 'email_untracked'))
+        }
+
+        if (success && sentOverAnHourAfterFirstLimitHold(invocation)) {
+            result.metrics.push(emailMetric(invocation, 'email_sending_limit_delayed_over_1h'))
+        }
+
+        if (success && assetRow) {
+            result.messageAssets.push(assetRow)
+        }
+
+        if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
+            this.emailStatusService.queue({
+                teamId: invocation.teamId,
+                messageId: messageIdOf(invocation),
+                status: success ? 'sent' : 'failed',
+                reason: success ? sentStatusReason(invocation, trackingEnabled) : failure.reason,
+                sendingDomain,
+                providerMessageId: messageId,
+                messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
+            })
+        }
+    }
+
+    private async captureSendEvent(
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        isTest: boolean,
+        { success, messageId, trackingEnabled }: Pick<EmailSendOutcome, 'success' | 'messageId' | 'trackingEnabled'>,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): Promise<void> {
+        const distinctId = resolveEmailTrackingDistinctId(invocation)
+        const workflowVersion = invocation.state.renderedWorkflowVersion
+        if (!distinctId || isTest || !(await this.readEngagementCaptureOrWarn(invocation, addLog))) {
+            return
+        }
+        result.capturedPostHogEvents.push({
+            team_id: invocation.teamId,
+            timestamp: new Date().toISOString(),
+            distinct_id: distinctId,
+            event: success ? '$workflows_email_sent' : '$workflows_email_failed',
+            properties: {
+                $workflow_id: invocation.functionId,
+                $workflow_action_id: invocation.state.actionId,
+                $workflow_invocation_id: invocation.id,
+                ...(workflowVersion !== undefined ? { $workflow_version: workflowVersion } : {}),
+                ...(messageId ? { $email_message_id: messageId } : {}),
+                ...(isTransactionalEmailSend(invocation)
+                    ? {
+                          $email_transactional: true,
+                          ...transactionalEmailIdentity(params.template ?? invocation.hogFunction?.metadata),
+                          ...(params.tags && { $email_tags: params.tags }),
+                      }
+                    : {}),
+                $email_to: params.to.email,
+                // A sensitive template's subject can carry a login code, so its events leave it out.
+                ...(isSensitiveMessage(invocation) ? {} : { $email_subject: params.subject }),
+                // Always set, never conditional: an untracked send can never produce a
+                // `$workflows_email_opened` or `$workflows_email_link_clicked`, so without this
+                // dimension on the send there is no way to build an open rate in an insight that
+                // isn't deflated by however much of the audience declined tracking.
+                $email_tracking_enabled: trackingEnabled,
+                ...(params.attachments?.length
+                    ? {
+                          $email_attachment_count: params.attachments.length,
+                          $email_attachment_bytes: params.attachments.reduce((sum, file) => sum + file.sizeBytes, 0),
+                      }
+                    : {}),
+            },
+        })
     }
 
     private async decideSend(
@@ -1682,20 +1880,7 @@ export class EmailService {
                 'Email not sent: tracking is off, but SES_UNTRACKED_CONFIGURATION_SET is empty. Set it to the SES configuration set without open and click tracking.'
             )
         }
-        const distinctId = resolveEmailTrackingDistinctId(result.invocation)
-        // Full signed code (with distinct_id + isTest) rides in the header; the short unsigned
-        // carrier (no distinct_id/isTest) goes in the SES EmailTag, guaranteed under the 256-char
-        // tag-value limit. The webhook reads the header first and only falls back to the tag.
-        const workflowVersion = result.invocation.state.renderedWorkflowVersion
-        const trackingCode = this.trackingCodeSigner.generate(
-            { ...result.invocation, distinctId, workflowVersion },
-            isTest
-        )
-        const messageCreatedAt = isKeyedMessageId(result.invocation.id)
-            ? messageCreatedAtOf(result.invocation.state.globals.event)
-            : undefined
-        const shortTrackingCode = this.trackingCodeSigner.generateShort(result.invocation)
-
+        const trackingHeaders = this.sesTrackingHeaders(result.invocation, isTest)
         const html = params.html
             ? htmlForSes(
                   params.html,
@@ -1703,123 +1888,32 @@ export class EmailService {
                   params.preheader
               )
             : null
-        const fitsInMessage = (text: string): boolean =>
-            estimateMessageBytes(
-                files.map(({ bytes }) => bytes.byteLength),
-                [html ?? '', text],
-                sanitizeEmailSubject(params.subject)
-            ) <= MESSAGE_MAX_BYTES
-        if (files.length > 0 && !fitsInMessage(params.text ?? '')) {
-            throw new MessageTooLargeError()
-        }
-        const candidateText = this.textPart(params, result.invocation.teamId)
-        // The text part made from the html adds to the message, so it goes out only when the message still fits.
-        const text = candidateText === (params.text ?? '') || fitsInMessage(candidateText) ? candidateText : ''
-        const htmlBody = html ? { Html: { Data: html, Charset: 'UTF-8' } } : {}
-
-        const sendEmailParams: SesEmail = {
-            FromEmailAddress: formatMailbox(from.name, from.email),
-            Destination: {
-                ToAddresses: [formatMailbox(params.to.name, params.to.email)],
-            },
-            Content: {
-                Simple: {
-                    Subject: {
-                        Data: sanitizeEmailSubject(params.subject),
-                        Charset: 'UTF-8',
-                    },
-                    Body: {
-                        ...(text ? { Text: { Data: text, Charset: 'UTF-8' } } : {}),
-                        ...htmlBody,
-                    },
-                },
-            },
-            ConfigurationSetName: trackingEnabled
+        const text = this.sesTextPart(params, result.invocation.teamId, html, files)
+        const emailTags = this.sesEmailTags(result.invocation, params, isTest)
+        const isTransactionalEmail = result.invocation.hogFunction?.metadata?.message_category_type === 'transactional'
+        const unsubscribeHeaders = !isTransactionalEmail
+            ? this.generateUnsubscribeHeaders(
+                  { team_id: result.invocation.teamId, identifier: unquoteMailbox(params.to.email) },
+                  preferencesTokenSourceForInvocation(result.invocation)
+              )
+            : []
+        const sendEmailParams = buildSesEmail({
+            params,
+            from,
+            html,
+            text,
+            configurationSetName: trackingEnabled
                 ? this.sesConfig.sesTrackedConfigurationSet
                 : this.sesConfig.sesUntrackedConfigurationSet,
-            // Short unsigned tag kept as a backwards-compat carrier for in-flight messages and
-            // environments where the configuration set isn't yet emitting original headers.
-            EmailTags: [
-                { Name: 'ph_id', Value: shortTrackingCode },
-                { Name: SES_MESSAGE_ID_TAG, Value: messageIdOf(result.invocation) },
-                ...(isSensitiveMessage(result.invocation) ? [{ Name: SES_SENSITIVE_TAG, Value: 'true' }] : []),
-                ...(!isTest && isTransactionalEmailSend(result.invocation)
-                    ? [
-                          { Name: SES_EMAIL_STATUS_TAG, Value: 'true' },
-                          ...callerEmailTags(params.tags),
-                          ...(this.templateTagsTeams(result.invocation.teamId)
-                              ? transactionalEmailIdentityTags(
-                                    params.template ?? result.invocation.hogFunction?.metadata
-                                )
-                              : []),
-                      ]
-                    : []),
+            emailTags,
+            headers: [
+                ...unsubscribeHeaders,
+                ...trackingHeaders,
+                AUTO_SUBMITTED_HEADER,
+                ...threadHeaders(params.thread),
             ],
-            FeedbackForwardingEmailAddress: from.email,
-        }
-
-        // Attributes the send to the team's SES tenant so AWS tracks reputation per team and
-        // its reputation policy can pause one tenant instead of the shared account. `team-<id>`
-        // is the provisioning convention (products/workflows/backend/providers/ses.py and
-        // posthog/management/commands/migrate_ses_tenants.py). Deliberately NOT gated on
-        // isTest: test-panel sends are real over-the-wire SES sends, so leaving them
-        // unattributed would (a) push their bounces onto the shared account's reputation and
-        // (b) let a paused tenant keep sending via "Run test". The isTest skips elsewhere in
-        // this class only shield our internal metrics, a separate concern from SES-side
-        // attribution; test volume is far below the representative volume AWS needs for a
-        // reputation finding.
-        sendEmailParams.TenantName = `team-${result.invocation.teamId}`
-
-        // Authoritative tracking-code carrier: a custom MIME header. Header values aren't
-        // 256-char-bounded the way SES tag values are, so they safely carry the signed code
-        // (with distinct_id). The configuration set's event destination needs
-        // `IncludeOriginalHeaders: true` for the webhook to surface this header.
-        const trackingHeader: MessageHeader = { Name: TRACKING_CODE_HEADER_NAME, Value: trackingCode }
-        const messageCreatedHeaders: MessageHeader[] = messageCreatedAt
-            ? [
-                  {
-                      Name: MESSAGE_CREATED_HEADER_NAME,
-                      Value: this.trackingCodeSigner.messageCreatedHeaderValue(
-                          result.invocation.id,
-                          messageCreatedAt.getTime()
-                      ),
-                  },
-              ]
-            : []
-
-        const isTransactionalEmail = result.invocation.hogFunction?.metadata?.message_category_type === 'transactional'
-        if (sendEmailParams.Content?.Simple) {
-            const unsubscribeHeaders = !isTransactionalEmail
-                ? this.generateUnsubscribeHeaders(
-                      { team_id: result.invocation.teamId, identifier: unquoteMailbox(params.to.email) },
-                      preferencesTokenSourceForInvocation(result.invocation)
-                  )
-                : []
-            sendEmailParams.Content.Simple.Headers = withCallerHeaders(
-                [
-                    ...unsubscribeHeaders,
-                    trackingHeader,
-                    ...messageCreatedHeaders,
-                    AUTO_SUBMITTED_HEADER,
-                    ...threadHeaders(params.thread),
-                ],
-                params.headers
-            )
-        }
-
-        const replyToAddresses = parseAddressList(params.replyTo)
-        const ccAddresses = parseAddressList(params.cc)
-        const bccAddresses = parseAddressList(params.bcc)
-
-        if (replyToAddresses) {
-            sendEmailParams.ReplyToAddresses = replyToAddresses
-        }
-        if (ccAddresses) {
-            sendEmailParams.Destination!.CcAddresses = ccAddresses
-        }
-        if (bccAddresses) {
-            sendEmailParams.Destination!.BccAddresses = bccAddresses
-        }
+            teamId: result.invocation.teamId,
+        })
 
         const withFiles = files.length > 0 ? 'true' : 'false'
         const priorityClass = getEmailQueuePriorityClass(result.invocation.hogFunction.metadata)
@@ -1841,6 +1935,10 @@ export class EmailService {
                   mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
               }
         const outcome = await this.sesTransport.send(send)
+        if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
+            const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
+            void this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
+        }
         const messageId = messageIdOrSendError(outcome, from.email)
         if (queueWait) {
             emailAcceptToSesMs
@@ -1853,6 +1951,79 @@ export class EmailService {
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
         return messageId
+    }
+
+    private sesTrackingHeaders(invocation: CyclotronJobInvocationHogFunction, isTest: boolean): MessageHeader[] {
+        const distinctId = resolveEmailTrackingDistinctId(invocation)
+        // Full signed code (with distinct_id + isTest) rides in the header; the short unsigned
+        // carrier (no distinct_id/isTest) goes in the SES EmailTag, guaranteed under the 256-char
+        // tag-value limit. The webhook reads the header first and only falls back to the tag.
+        const workflowVersion = invocation.state.renderedWorkflowVersion
+        const trackingCode = this.trackingCodeSigner.generate({ ...invocation, distinctId, workflowVersion }, isTest)
+        const messageCreatedAt = isKeyedMessageId(invocation.id)
+            ? messageCreatedAtOf(invocation.state.globals.event)
+            : undefined
+
+        // Authoritative tracking-code carrier: a custom MIME header. Header values aren't
+        // 256-char-bounded the way SES tag values are, so they safely carry the signed code
+        // (with distinct_id). The configuration set's event destination needs
+        // `IncludeOriginalHeaders: true` for the webhook to surface this header.
+        const trackingHeader: MessageHeader = { Name: TRACKING_CODE_HEADER_NAME, Value: trackingCode }
+        const messageCreatedHeaders: MessageHeader[] = messageCreatedAt
+            ? [
+                  {
+                      Name: MESSAGE_CREATED_HEADER_NAME,
+                      Value: this.trackingCodeSigner.messageCreatedHeaderValue(
+                          invocation.id,
+                          messageCreatedAt.getTime()
+                      ),
+                  },
+              ]
+            : []
+        return [trackingHeader, ...messageCreatedHeaders]
+    }
+
+    private sesTextPart(
+        params: CyclotronInvocationQueueParametersEmailType,
+        teamId: number,
+        html: string | null,
+        files: LoadedAttachment[]
+    ): string {
+        const fitsInMessage = (text: string): boolean =>
+            estimateMessageBytes(
+                files.map(({ bytes }) => bytes.byteLength),
+                [html ?? '', text],
+                sanitizeEmailSubject(params.subject)
+            ) <= MESSAGE_MAX_BYTES
+        if (files.length > 0 && !fitsInMessage(params.text ?? '')) {
+            throw new MessageTooLargeError()
+        }
+        const candidateText = this.textPart(params, teamId)
+        // The text part made from the html adds to the message, so it goes out only when the message still fits.
+        return candidateText === (params.text ?? '') || fitsInMessage(candidateText) ? candidateText : ''
+    }
+
+    private sesEmailTags(
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        isTest: boolean
+    ): MessageTag[] {
+        // Short unsigned tag kept as a backwards-compat carrier for in-flight messages and
+        // environments where the configuration set isn't yet emitting original headers.
+        return [
+            { Name: 'ph_id', Value: this.trackingCodeSigner.generateShort(invocation) },
+            { Name: SES_MESSAGE_ID_TAG, Value: messageIdOf(invocation) },
+            ...(isSensitiveMessage(invocation) ? [{ Name: SES_SENSITIVE_TAG, Value: 'true' }] : []),
+            ...(!isTest && isTransactionalEmailSend(invocation)
+                ? [
+                      { Name: SES_EMAIL_STATUS_TAG, Value: 'true' },
+                      ...callerEmailTags(params.tags),
+                      ...(this.templateTagsTeams(invocation.teamId)
+                          ? transactionalEmailIdentityTags(params.template ?? invocation.hogFunction?.metadata)
+                          : []),
+                  ]
+                : []),
+        ]
     }
 
     private generateUnsubscribeHeaders(

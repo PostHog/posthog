@@ -17,6 +17,7 @@ from products.replay_vision.backend.quota import compute_quota_snapshot, daily_s
 @extend_schema_serializer(many=False)
 class VisionQuotaSerializer(serializers.Serializer):
     credit_limit = serializers.IntegerField(
+        source="state.credit_limit",
         read_only=True,
         allow_null=True,
         help_text=(
@@ -25,6 +26,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     credits_used = serializers.IntegerField(
+        source="state.credits_used",
         read_only=True,
         help_text=(
             "`credits_settled` plus `credits_reserved`: the organization's total draw on `credit_limit` this period, "
@@ -32,6 +34,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     credits_settled = serializers.IntegerField(
+        source="state.credits_settled",
         read_only=True,
         help_text=(
             "Credits posted to the receipt ledger by succeeded observations and finished prompt-test sessions this period, "
@@ -39,6 +42,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     credits_reserved = serializers.IntegerField(
+        source="state.credits_reserved",
         read_only=True,
         help_text=(
             "Credits held by in-flight observations across every project in the organization. "
@@ -46,23 +50,28 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     remaining = serializers.IntegerField(
+        source="state.remaining",
         read_only=True,
         allow_null=True,
         help_text="`credit_limit - credits_used`, floored at 0. Null when uncapped.",
     )
     exhausted = serializers.BooleanField(
+        source="state.exhausted",
         read_only=True,
         help_text="True when `credits_used >= credit_limit`; further observations are skipped until next period. Always false when uncapped.",
     )
     period_start = serializers.DateTimeField(
+        source="state.period_start",
         read_only=True,
         help_text="First moment of the current quota period (UTC).",
     )
     period_end = serializers.DateTimeField(
+        source="state.period_end",
         read_only=True,
         help_text="First moment of the next quota period (UTC); the current period's exclusive upper bound.",
     )
     projected_monthly_credits = serializers.IntegerField(
+        source="projection.total",
         read_only=True,
         help_text=(
             "`scanners_monthly_credits` plus `backfills_committed_credits`. Kept as the single headline number; "
@@ -70,6 +79,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     scanners_monthly_credits = serializers.IntegerField(
+        source="projection.scanners_monthly_credits",
         read_only=True,
         help_text=(
             "Credit-weighted sum of enabled scanners' projected observations/month across the organization. "
@@ -79,6 +89,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     scanners_period_credits = serializers.IntegerField(
+        source="projection.scanners_period_credits",
         read_only=True,
         help_text=(
             "The part of `scanners_monthly_credits` that lands between now and `period_end`. "
@@ -86,6 +97,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     backfills_committed_credits = serializers.IntegerField(
+        source="projection.backfills_committed_credits",
         read_only=True,
         help_text=(
             "Committed-but-unspent credits of the organization's active backfills. A one-off charge rather than "
@@ -93,6 +105,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     free_monthly_credits = serializers.IntegerField(
+        source="state.free_monthly_credits",
         read_only=True,
         allow_null=True,
         help_text=(
@@ -101,6 +114,7 @@ class VisionQuotaSerializer(serializers.Serializer):
         ),
     )
     awaiting_billing_sync = serializers.BooleanField(
+        source="state.awaiting_billing_sync",
         read_only=True,
         help_text=(
             "True while billing has not yet synced this organization's limit and free credits. Nothing can run "

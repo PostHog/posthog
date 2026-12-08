@@ -12,7 +12,7 @@ from opentelemetry import trace
 from rest_framework import filters, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -219,6 +219,18 @@ class ExternalDataSourceViewSet(
         # Keyed: the rows hold unredacted errors, so a plain hash would let a caller test guesses of a redacted secret.
         fingerprint = salted_hmac("warehouse_sources.sync_state", repr((source_rows, schema_rows))).hexdigest()
         return Response(ExternalDataSourceSyncStateSerializer({"fingerprint": fingerprint}).data)
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        # Every change to a source of a paused type is refused, so no action can reach its source.
+        if request.method in SAFE_METHODS:
+            return
+        if "pk" in kwargs:
+            # The normal lookup, so a missing or restricted source still answers 404 or 403.
+            source_type: object = self.get_object().source_type
+        else:
+            source_type = request.data.get("source_type") if isinstance(request.data, dict) else None
+        helpers.refuse_if_source_type_paused(self.team_id, source_type)
 
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)

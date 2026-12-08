@@ -478,10 +478,17 @@ class TestRunTraining(TeamScopedTestMixin, BaseTest):
             # A stub's score is a placeholder that any candidate replaces, so a refit of it sets no bar.
             ("stub_champion", {"anchor_alignment": "utc_day", "stub": True}, False),
             ("no_champion", None, False),
+            ("refresh_run", {"anchor_alignment": "utc_day"}, True, "refresh"),
+            ("refresh_run_with_no_champion_to_refit", None, False, "refresh"),
         ]
     )
     def test_dispatch_asks_for_a_baseline_only_when_the_champion_sets_a_bar(
-        self, facade: MagicMock, _name: str, champion_metrics: dict[str, Any] | None, expected: bool
+        self,
+        facade: MagicMock,
+        _name: str,
+        champion_metrics: dict[str, Any] | None,
+        expected: bool,
+        kickoff_reason: str = AutoresearchTrainingRun.KickoffReason.MANUAL,
     ) -> None:
         self._dispatched(facade)
         champion_id = "none"
@@ -496,10 +503,12 @@ class TestRunTraining(TeamScopedTestMixin, BaseTest):
             )
             champion_id = str(champion.pk)
 
-        run_training(self.pipeline, iteration_budget=5, user_id=self.user.id)
+        run_training(self.pipeline, iteration_budget=5, user_id=self.user.id, kickoff_reason=kickoff_reason)
 
         description = facade.create_and_run_task.call_args.kwargs["description"]
         assert (f'`baseline_of_model = "{champion_id}"`' in description) is expected
+        # A refresh run only refits the champion, so it needs the baseline to refit.
+        assert ("**This is a refresh run.**" in description) is (expected and kickoff_reason == "refresh")
 
     def test_a_task_run_that_ended_at_dispatch_fails_the_training_run(self, facade: MagicMock) -> None:
         self._dispatched(facade)

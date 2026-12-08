@@ -10,6 +10,7 @@ import type { ProviderImportRunApi } from 'products/messaging/frontend/generated
 import { suppressionListLogic } from '../Suppression/suppressionListLogic'
 import { messageTemplatesLogic } from '../TemplateLibrary/messageTemplatesLogic'
 import { customerIOImportLogic } from './customerIOImportLogic'
+import { providerImportBannerLogic } from './providerImportBannerLogic'
 import { providerImportLogic } from './providerImportLogic'
 
 const STEP_OPTIONS = [
@@ -126,6 +127,7 @@ describe('providerImportLogic', () => {
         customerIOLogic.unmount()
         logic.unmount()
         jest.useRealTimers()
+        jest.restoreAllMocks()
     })
 
     it('holds the start until a setting with no default is chosen, then sends it with the defaults', async () => {
@@ -160,6 +162,7 @@ describe('providerImportLogic', () => {
         let retrieveCalls = 0
         useMocks({
             get: {
+                '/api/projects/:team_id/messaging_provider_imports/providers/': () => [200, [PROVIDER_OPTION]],
                 '/api/projects/:team_id/messaging_provider_imports/:id/': () => {
                     retrieveCalls += 1
                     if (retrieveCalls === 1) {
@@ -172,7 +175,7 @@ describe('providerImportLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         jest.useFakeTimers()
 
-        await expectLogic(logic, () => logic.actions.loadImportRuns()).toDispatchActions(['loadImportRunsSuccess'])
+        await expectLogic(logic, () => logic.actions.openImportModal()).toDispatchActions(['loadImportRunsSuccess'])
         expect(logic.values.importRuns?.[0].steps[0].items).toEqual([])
 
         await jest.advanceTimersByTimeAsync(2000)
@@ -192,6 +195,7 @@ describe('providerImportLogic', () => {
         let retrieveCalls = 0
         useMocks({
             get: {
+                '/api/projects/:team_id/messaging_provider_imports/providers/': () => [200, [PROVIDER_OPTION]],
                 '/api/projects/:team_id/messaging_provider_imports/:id/': () => {
                     retrieveCalls += 1
                     return [500, { detail: 'boom' }]
@@ -201,14 +205,22 @@ describe('providerImportLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         jest.useFakeTimers()
 
-        logic.actions.loadImportRuns()
+        logic.actions.openImportModal()
         await jest.advanceTimersByTimeAsync(30000)
 
         expect(retrieveCalls).toBe(6)
         expect(toastError).toHaveBeenCalledTimes(1)
 
-        await expectLogic(logic, () => logic.actions.openImportModal()).toDispatchActions(['loadImportRunsSuccess'])
-        expect(retrieveCalls).toBe(7)
+        logic.actions.closeImportModal()
+        const listCallsBeforeClosedLoad = listCalls
+        logic.actions.loadImportRuns()
+        await jest.advanceTimersByTimeAsync(100)
+        expect(listCalls).toBe(listCallsBeforeClosedLoad + 1)
+        expect(retrieveCalls).toBe(6)
+
+        logic.actions.openImportModal()
+        await jest.advanceTimersByTimeAsync(100)
+        expect(retrieveCalls).toBeGreaterThan(6)
         toastError.mockRestore()
     })
 
@@ -327,6 +339,81 @@ describe('providerImportLogic', () => {
         await jest.advanceTimersByTimeAsync(10000)
 
         expect(listCalls).toBe(callsWhenFinished)
+    })
+
+    it('shows a background run on the banner until it ends, then how it ended until dismissed', async () => {
+        runResponses = [
+            [200, [importRun('running')]],
+            [200, [importRun('completed')]],
+        ]
+        retrieved = importRun('running')
+        const toastSuccess = jest.spyOn(lemonToast, 'success')
+        const banner = providerImportBannerLogic()
+
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsSuccess'])
+        jest.useFakeTimers()
+        expect(banner.values.activeImportRuns.map((run) => run.id)).toEqual(['run-1'])
+        expect(banner.values.finishedImportRuns).toEqual([])
+
+        retrieved = importRun('completed')
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess', 'importRunFinished'])
+        expect(banner.values.activeImportRuns).toEqual([])
+        expect(banner.values.finishedImportRuns.map((run) => run.status)).toEqual(['completed'])
+        expect(toastSuccess).not.toHaveBeenCalled()
+
+        logic.actions.selectProvider('customerio')
+        expect(banner.values.finishedImportRuns).toEqual([])
+        banner.unmount()
+    })
+
+    it("keeps trying to find runs when the banner's first load fails", async () => {
+        runResponses = [
+            [500, { detail: 'boom' }],
+            [200, [importRun('running')]],
+        ]
+        const banner = providerImportBannerLogic()
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsFailure'])
+        jest.useFakeTimers()
+        expect(banner.values.activeImportRuns).toEqual([])
+
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess'])
+
+        expect(banner.values.activeImportRuns.map((run) => run.id)).toEqual(['run-1'])
+        banner.unmount()
+    })
+
+    it('reports a run that ends in the open window with a toast, not the banner', async () => {
+        runResponses = [
+            [200, [importRun('running')]],
+            [200, [importRun('running')]],
+            [200, [importRun('completed')]],
+        ]
+        retrieved = importRun('running')
+        const toastSuccess = jest.spyOn(lemonToast, 'success')
+        const banner = providerImportBannerLogic()
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsSuccess'])
+        await expectLogic(logic, () => logic.actions.openImportModal('customerio')).toDispatchActions([
+            'loadImportRunsSuccess',
+        ])
+        jest.useFakeTimers()
+
+        retrieved = importRun('completed')
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess'])
+
+        expect(logic.values.latestImportRun?.status).toBe('completed')
+        expect(toastSuccess).toHaveBeenCalledWith('Customer.io import finished.')
+        logic.actions.closeImportModal()
+        expect(banner.values.finishedImportRuns).toEqual([])
+        banner.unmount()
     })
 
     it('follows a running import that dropped out of the recent list until it ends', async () => {

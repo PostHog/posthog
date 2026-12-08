@@ -22,29 +22,47 @@ metadata:
   owner_team: signals
   scope: scout_memory
 scout-precheck-query: |
-  SELECT * FROM (
-      SELECT 'feedback' AS mode, count() AS n
-      FROM system.inbox_reports
-      WHERE status IN ('resolved', 'suppressed') AND updated_at > {since}
-      HAVING n > 0
-      UNION ALL
-      SELECT 'open_feedback' AS mode, count() AS n
-      FROM system.inbox_report_actions
-      WHERE type IN ('feedback', 'slack_discussion') AND last_at > {since}
-      HAVING n > 0
-      UNION ALL
-      SELECT 'reviewer_corrections' AS mode, count() AS n
-      FROM system.inbox_report_artefacts
-      WHERE type = 'reviewer_corrections' AND actor_kind = 'user' AND created_at > {since}
-      HAVING n > 0
-      UNION ALL
-      SELECT 'memory' AS mode, count() AS n
-      FROM system.scout_scratchpad
-      WHERE (expires_at IS NULL OR expires_at > {now})
-        AND created_by_run_id IS NOT NULL
-        AND key NOT LIKE 'learned:%' AND key NOT LIKE 'dream:%'
-      HAVING n >= 100 AND {since} < {now} - INTERVAL 7 DAY
+  SELECT mode, n FROM (
+      SELECT mode, n, countIf(mode = 'first_run') OVER () AS first_run_rows
+      FROM (
+          SELECT 'feedback' AS mode, count() AS n
+          FROM system.inbox_reports
+          WHERE status IN ('resolved', 'suppressed') AND updated_at > {since}
+          HAVING n > 0
+          UNION ALL
+          SELECT 'open_feedback' AS mode, count() AS n
+          FROM system.inbox_report_actions
+          WHERE type IN ('feedback', 'slack_discussion') AND last_at > {since}
+          HAVING n > 0
+          UNION ALL
+          SELECT 'reviewer_corrections' AS mode, count() AS n
+          FROM system.inbox_report_artefacts
+          WHERE type = 'reviewer_corrections' AND actor_kind = 'user' AND created_at > {since}
+          HAVING n > 0
+          UNION ALL
+          SELECT 'memory' AS mode, count() AS n
+          FROM system.scout_scratchpad
+          WHERE (expires_at IS NULL OR expires_at > {now})
+            AND created_by_run_id IS NOT NULL
+            AND key NOT LIKE 'learned:%' AND key NOT LIKE 'dream:%'
+          HAVING n >= 100 AND {since} < {now} - INTERVAL 7 DAY
+          UNION ALL
+          SELECT 'first_run' AS mode, count() AS n
+          FROM system.scout_scratchpad
+          WHERE (expires_at IS NULL OR expires_at > {now})
+            AND created_by_run_id IS NOT NULL
+            AND key NOT LIKE 'learned:%' AND key NOT LIKE 'dream:%'
+          HAVING n >= 100
+            AND (SELECT count() FROM system.scout_runs WHERE skill_name = 'signals-scout-dreaming') = 0
+          UNION ALL
+          SELECT 'first_run' AS mode, count() AS n
+          FROM system.inbox_reports
+          WHERE status IN ('resolved', 'suppressed') AND updated_at > {now} - INTERVAL 90 DAY
+          HAVING n >= 3
+            AND (SELECT count() FROM system.scout_runs WHERE skill_name = 'signals-scout-dreaming') = 0
+      )
   )
+  WHERE first_run_rows = 0 OR mode = 'first_run'
 ---
 
 # Signals scout: dreaming
@@ -107,6 +125,8 @@ A scheduled run can start with a `<precheck_result>` block.
 A `feedback` row counts the reports resolved or dismissed since the last run that ran, so there is feedback to distill.
 An `open_feedback` row counts the ratings and discussions people left on reports in that time, and a `reviewer_corrections` row counts the reviewer changes they made, because that feedback leaves the report open.
 A `memory` row counts the other scouts' live entries when this scout has not run for seven days, so there is memory to tidy even with no new feedback.
+A `first_run` row means this scout has never run on the project, and the project already holds 100 or more live entries from other scouts or 3 or more reports closed in the last 90 days.
+On that run, treat the whole 90-day window as unread, and do distillation before hygiene as usual.
 The rows only say why the run started: they do not replace the reads below, and the counts are not a bar your work must meet.
 A manual run has no block.
 

@@ -1732,7 +1732,17 @@ class ActivityLoggingMiddleware:
             # django-structlog's RequestMiddleware wraps this one, so it logs request_finished after clear_all()
             # below. request_failed fires inside the view, so it calls the live resolver set above instead.
             credential = request_credential()
-            setattr(request, REQUEST_CREDENTIAL_RESOLVER_ATTR, lambda: credential)
+            if credential is not None and credential.type == "session" and credential.id is None:
+                # A login over another user's session flushes it, so the new session has no key yet.
+                # SessionMiddleware saves it with a key before django-structlog writes request_finished.
+                impersonated_by_id = credential.impersonated_by_id
+                setattr(
+                    request,
+                    REQUEST_CREDENTIAL_RESOLVER_ATTR,
+                    lambda: session_activity_credential(request, impersonated_by_id),
+                )
+            else:
+                setattr(request, REQUEST_CREDENTIAL_RESOLVER_ATTR, lambda: credential)
             # Clean up activity storage after request
             activity_storage.clear_all()
 
@@ -2149,6 +2159,8 @@ class ImpersonationReadOnlyMiddleware:
             return False
 
 
+_FORMAT_SUFFIX = re.compile(r"\.[a-z0-9]+/?$")
+
 IMPERSONATION_BLOCKED_PATHS: list[str] = [
     "/api/users/",
     "/api/personal_api_keys/",
@@ -2190,10 +2202,9 @@ class ImpersonationBlockedPathsMiddleware:
         )
 
     def _is_path_blocked(self, path: str) -> bool:
-        # DefaultRouterPlusPlus accepts an optional trailing slash, so /api/personal_api_keys
-        # and /api/personal_api_keys/ both reach the same viewset. Normalize before matching
-        # so the slashless form cannot bypass the block list.
-        normalized_path = path if path.endswith("/") else f"{path}/"
+        # The router also routes paths with no trailing slash or with a format suffix (.json) to the same viewset.
+        normalized_path = _FORMAT_SUFFIX.sub("", path)
+        normalized_path = normalized_path if normalized_path.endswith("/") else f"{normalized_path}/"
         return any(normalized_path.startswith(blocked_path) for blocked_path in IMPERSONATION_BLOCKED_PATHS)
 
     def _is_allowed_users_request(self, request: HttpRequest) -> bool:

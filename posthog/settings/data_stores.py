@@ -403,10 +403,18 @@ CLICKHOUSE_LOGS_CLUSTER: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER", "posthog_sin
 # table and the Distributed front that writes into it. Cloud names it the same from both sides, so it
 # defaults to CLICKHOUSE_LOGS_CLUSTER; the local multinode stack does not, and sets this explicitly.
 CLICKHOUSE_LOGS_WRITE_CLUSTER: str = os.getenv("CLICKHOUSE_LOGS_WRITE_CLUSTER", CLICKHOUSE_LOGS_CLUSTER)
+
+
+def password_file_from_env(name: str, inherited: str) -> str:
+    # A token file wins over a password, so a connection that sets its own password inherits no file.
+    return os.getenv(name, "" if name.removesuffix("_FILE") in os.environ else inherited)
+
+
 CLICKHOUSE_LOGS_CLUSTER_HOST: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_HOST", "localhost")
 CLICKHOUSE_LOGS_CLUSTER_PORT: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PORT", "9000")
 CLICKHOUSE_LOGS_CLUSTER_USER: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_USER", "default")
 CLICKHOUSE_LOGS_CLUSTER_PASSWORD: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PASSWORD", "")
+CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE", "")
 CLICKHOUSE_LOGS_CLUSTER_DATABASE: str = (
     CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_LOGS_DATABASE", CLICKHOUSE_DATABASE)
 )
@@ -420,6 +428,9 @@ CLICKHOUSE_METRICS_CLUSTER_PORT: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_POR
 CLICKHOUSE_METRICS_CLUSTER_USER: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_USER", CLICKHOUSE_LOGS_CLUSTER_USER)
 CLICKHOUSE_METRICS_CLUSTER_PASSWORD: str = os.getenv(
     "CLICKHOUSE_METRICS_CLUSTER_PASSWORD", CLICKHOUSE_LOGS_CLUSTER_PASSWORD
+)
+CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE: str = password_file_from_env(
+    "CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE", CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE
 )
 CLICKHOUSE_METRICS_CLUSTER_DATABASE: str = (
     CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_METRICS_DATABASE", CLICKHOUSE_LOGS_CLUSTER_DATABASE)
@@ -437,12 +448,19 @@ CLICKHOUSE_LOGS_ENABLE_STORAGE_POLICY: bool = get_from_env(
 SNUFFLE_APM_URL: str = os.getenv("SNUFFLE_APM_URL", "")
 SNUFFLE_APM_USER: str = os.getenv("SNUFFLE_APM_USER", CLICKHOUSE_LOGS_CLUSTER_USER)
 SNUFFLE_APM_PASSWORD: str = os.getenv("SNUFFLE_APM_PASSWORD", CLICKHOUSE_LOGS_CLUSTER_PASSWORD)
+SNUFFLE_APM_PASSWORD_FILE: str = password_file_from_env(
+    "SNUFFLE_APM_PASSWORD_FILE", CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE
+)
 SNUFFLE_APM_TIMEOUT_SECONDS: int = get_from_env("SNUFFLE_APM_TIMEOUT_SECONDS", 60, type_cast=int)
 # PromQL goes to the Snuffle next to the metrics cluster. Each setting falls back to the logs Snuffle's, which
 # reads the same metrics4 tables, so PromQL stays there until a deployment sets SNUFFLE_METRICS_URL.
 SNUFFLE_METRICS_URL: str = os.getenv("SNUFFLE_METRICS_URL", SNUFFLE_APM_URL)
 SNUFFLE_METRICS_USER: str = os.getenv("SNUFFLE_METRICS_USER", SNUFFLE_APM_USER)
 SNUFFLE_METRICS_PASSWORD: str = os.getenv("SNUFFLE_METRICS_PASSWORD", SNUFFLE_APM_PASSWORD)
+SNUFFLE_METRICS_PASSWORD_FILE: str = password_file_from_env("SNUFFLE_METRICS_PASSWORD_FILE", SNUFFLE_APM_PASSWORD_FILE)
+# The Prometheus API's upstream timeout. It stays below Grafana's default 30s data source timeout, so a slow query
+# returns the proxy's 504 instead of being aborted by the client.
+SNUFFLE_METRICS_TIMEOUT_SECONDS: int = get_from_env("SNUFFLE_METRICS_TIMEOUT_SECONDS", 25, type_cast=int)
 
 CLICKHOUSE_KAFKA_NAMED_COLLECTION: str = os.getenv("CLICKHOUSE_KAFKA_NAMED_COLLECTION", "msk_cluster")
 CLICKHOUSE_KAFKA_WARPSTREAM_INGESTION_NAMED_COLLECTION: str = os.getenv(

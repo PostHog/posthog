@@ -26,8 +26,9 @@ We also have a growing collection of Rust services that handle performance-criti
 - property-defs-rs – extracts and infers property definitions from events
 - hook services – manages webhooks with high performance
 - hogvm – evaluates HogQL bytecode via a stack machine implementation
-- personhog-replica – serves person data over gRPC, backed by PostgreSQL
-- personhog-router – routes person data requests to replica instances via gRPC
+- personhog-replica – serves person reads over gRPC, backed by PostgreSQL
+- personhog-router and personhog-router-leader – route person requests to the replica, leader and identity services
+- personhog-leader, personhog-identity, personhog-writer, personhog-publisher and personhog-changelog-relay – own person writes, merges and deletes, and publish person changes. Every local stack runs them, because Django deletes persons through the leader
 
 These components rely on a few external services:
 
@@ -37,6 +38,7 @@ These components rely on a few external services:
 - PostgreSQL – for storing ordinary data (users, projects, saved insights)
 - Redis – for caching and inter-service communication
 - Zookeeper – for coordinating Kafka and ClickHouse clusters
+- etcd – coordination for PersonHog services
 
 When spinning up an instance of PostHog for development, we recommend the following hybrid configuration:
 
@@ -168,7 +170,7 @@ To get PostHog running in a dev environment:
    > Note on connection errors: If you see connection errors on `hogli start`, ensure the following entry exists in `/etc/hosts`:
    >
    > ```text
-   > 127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage seaweedfs temporal
+   > 127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage temporal
    > ```
 
 This is it – you should be seeing the PostHog app at <a href="http://localhost:8010" target="_blank">http://localhost:8010</a>.
@@ -179,7 +181,11 @@ You can now change PostHog in any way you want. See [Project structure](./projec
 
 By default, `hogli start` runs a minimal set of services (enough for product analytics). To customize which services start, run `hogli dev:setup` which lets you select intents based on the products you're working on. Your choices are saved and used automatically by `hogli start`.
 
-The session replay video export worker builds a Docker image on its first start, then reuses the cached image. It runs in development mode to accept Django's default development key. The launcher translates HTTP loopback storage URLs to `host.docker.internal`, preserving optional ports and paths. It maps that hostname to Docker's host gateway so the container can reach host object storage on native Linux too. A worker startup failure returns a nonzero exit code.
+The session replay video export worker builds a Docker image on its first start, then reuses the cached image. It runs in development mode to accept Django's default development key. The launcher translates HTTP loopback storage URLs to the `objectstorage` compose service, preserving optional ports and paths, because object storage listens on host loopback only. A worker startup failure returns a nonzero exit code.
+
+Development uses one SeaweedFS service, `objectstorage`, for general object storage and session replay. For local development, open the app at the host in `SITE_URL` so presigned images use the same site. The default app URL is `http://localhost:8010` and presigned links use `http://localhost:19000`. If you set `SITE_URL=http://127.0.0.1:8010`, `hogli start` defaults the signing endpoint to `http://127.0.0.1:19000`. Set `CADDY_HOST=http://127.0.0.1:8000` in the same environment so the dev proxy serves that host.
+
+For a custom app origin or reverse proxy, set `SITE_URL` to the browser-facing app URL and `OBJECT_STORAGE_PUBLIC_ENDPOINT` to the browser-facing storage URL on the same site. Set `OBJECT_STORAGE_ALLOWED_ORIGINS` to the exact app origins as a comma-separated list before starting the stack. An explicit `OBJECT_STORAGE_PUBLIC_ENDPOINT` in your shell or `.env.local` overrides the signing default.
 
 ### Setting environment variables
 

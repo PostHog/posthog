@@ -153,24 +153,34 @@ def _cohort_post_delete(context: DeletionContext, cohort: Any) -> None:
     )
 
 
-def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
-    _log_restore_activity(
-        context,
-        scope="Cohort",
-        item_id=cohort.id,
-        name=_first_non_blank(getattr(cohort, "name", None)) or "Untitled cohort",
-        object_type="cohort",
-    )
-
-
 def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
-    from posthog.api.cohort import (
-        validate_cohort_restorable,  # noqa: PLC0415 — keeps the cohort API off the import path
+    from rest_framework.exceptions import ValidationError  # noqa: PLC0415
+
+    from posthog.api.cohort import (  # noqa: PLC0415 — keeps the cohort API off the import path
+        QUERY_COHORT_REFUSAL,
+        restricts_any_property,
+        unreadable_criteria_refusal,
+        validate_cohort_restorable,
     )
-    from posthog.permissions import request_subject  # noqa: PLC0415
+    from posthog.permissions import request_subject, scopes_caller_lacks  # noqa: PLC0415
     from posthog.utils import safe_int  # noqa: PLC0415
 
     request = context.request
+    if cohort.query and restricts_any_property(context.user, cohort.team):
+        raise ValidationError(detail=QUERY_COHORT_REFUSAL, code="restricted_property")
+    # A static cohort's members are a stored list, so restoring it runs no criteria unless its population is
+    # still running or waiting to retry.
+    if (not cohort.is_static or cohort.is_calculating) and restricts_any_property(context.user, cohort.team):
+        criteria = cohort.filters if cohort.filters else {"properties": cohort.properties.to_dict()}
+        refusal = unreadable_criteria_refusal(
+            criteria,
+            stored_filters=criteria,
+            team=cohort.team,
+            user=context.user,
+            can_read_resource=lambda resource: not scopes_caller_lacks(request, [f"{resource}:read"]),
+        )
+        if refusal:
+            raise ValidationError(detail=refusal, code="restricted_property")
     if request is None:
         validate_cohort_restorable(cohort, None, restored_with_it=frozenset())
         return
@@ -182,6 +192,16 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
     )
     restored_with_it = frozenset(ref for ref in refs if ref is not None)
     validate_cohort_restorable(cohort, request_subject(request), restored_with_it=restored_with_it)
+
+
+def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
+    _log_restore_activity(
+        context,
+        scope="Cohort",
+        item_id=cohort.id,
+        name=_first_non_blank(getattr(cohort, "name", None)) or "Untitled cohort",
+        object_type="cohort",
+    )
 
 
 def _action_post_delete(context: DeletionContext, action: Any) -> None:
@@ -254,7 +274,7 @@ def _feature_flag_pre_restore(context: RestoreContext, feature_flag: Any) -> Non
     )
 
     # The endpoint shows a ValidationError's message. It replaces a ValueError with its generic refusal.
-    validate_flag_restorable(feature_flag.id, team_id=feature_flag.team_id)
+    validate_flag_restorable(feature_flag.id, team_id=feature_flag.team_id, user=context.user)
 
 
 def _feature_flag_post_restore(context: RestoreContext, feature_flag: Any) -> None:

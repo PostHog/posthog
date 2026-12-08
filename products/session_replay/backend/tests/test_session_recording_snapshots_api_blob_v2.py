@@ -19,11 +19,12 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.session_replay.backend.api.session_recording_api import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
 from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.logic.recording_snapshots import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.recordings.errors import BlockFetchError
 from products.session_replay.backend.session_recording_v2_service import RecordingBlock, listing_cache_key
 
 
@@ -69,16 +70,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_snapshots_source_parameter_validation(
         self,
         source,
         expected_status,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         if source is not None:
             url = f"/api/projects/{self.team.pk}/session_recordings/{session_id}/snapshots/?source={source}"
@@ -94,19 +92,15 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
     def test_blob_v2_with_blob_keys_works(
         self,
         mock_recording_api_client,
         mock_list_blocks,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -159,18 +153,15 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
     def test_blob_v2_bounds_concurrent_block_fetches(
         self,
         mock_recording_api_client,
         mock_list_blocks,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
         block_count = SNAPSHOT_BLOCK_FETCH_CONCURRENCY * 3
         mock_list_blocks.return_value = [
             RecordingBlock(
@@ -226,8 +217,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks")
+    @patch("products.session_replay.backend.logic.recording_snapshots.list_blocks")
     @patch("products.session_replay.backend.recordings.replay_blocks_jwt.posthoganalytics.feature_enabled")
     def test_sources_listing_gives_player_tokens_only_to_the_player(
         self,
@@ -238,11 +228,9 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         expects_block_urls: bool,
         mock_feature_enabled,
         mock_list_blocks,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
         mock_feature_enabled.return_value = flag_on
         mock_list_blocks.return_value = [
             RecordingBlock(
@@ -274,7 +262,6 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         if auth == "share_link":
             recording = SessionRecording.objects.create(session_id=session_id, team=self.team)
             sharing = SharingConfiguration.objects.create(team=self.team, recording=recording, enabled=True)
-            mock_get_session_recording.return_value = recording
             query = f"?sharing_access_token={sharing.access_token}"
             self.client.logout()
         if auth == "personal_api_key":
@@ -332,20 +319,17 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     def test_blob_v2_must_send_end_key_if_sending_start_key(
         self,
         start_key,
         end_key,
         expected_error_message,
         mock_list_blocks,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
 
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
         mock_list_blocks.return_value = [
             RecordingBlock(
                 key="block0",
@@ -369,17 +353,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_with_non_integer_blob_keys_returns_400(
         self,
         start_key,
         end_key,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         url = f"/api/projects/{self.team.pk}/session_recordings/{session_id}/snapshots/?source=blob_v2&start_blob_key={start_key}&end_blob_key={end_key}"
         response = self.client.get(url)
@@ -390,15 +370,11 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_with_too_many_blob_keys_returns_400(
         self,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         url = f"/api/projects/{self.team.pk}/session_recordings/{session_id}/snapshots/?source=blob_v2&start_blob_key=12&end_blob_key=113"
 
@@ -417,17 +393,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_blob_key_limit_by_auth(
         self,
         auth: str,
         expected_limit: int,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         if auth == "personal_api_key":
             token = generate_random_token_personal()
@@ -469,15 +441,11 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_cannot_provide_both_blob_key_and_blob_keys(
         self,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         url = f"/api/projects/{self.team.pk}/session_recordings/{session_id}/snapshots/?source=blob_v2&blob_key=0&start_blob_key=1"
 
@@ -490,17 +458,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     def test_blob_v2_block_index_out_of_range_returns_404(
         self,
         mock_list_blocks,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         # Mock only 2 blocks available (indices 0 and 1)
         mock_blocks = [
@@ -533,18 +497,16 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
             (False, "application/octet-stream"),
         ]
     )
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_parameter(
         self,
         decompress,
         expected_content_type,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
@@ -552,8 +514,6 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         import snappy
 
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -595,23 +555,19 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         for call in mock_storage.fetch_block.await_args_list:
             assert call.kwargs["decompress"] == decompress
 
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_defaults_to_true(
         self,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -636,22 +592,19 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         assert mock_storage.fetch_block.call_count == 1
         assert mock_storage.fetch_block.await_args.kwargs["decompress"] is True
 
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompressed_blocks_with_trailing_newlines_concatenate_cleanly(
         self,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
     ) -> None:
         session_id = str(uuid7())
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -686,16 +639,14 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         assert response.status_code == status.HTTP_200_OK
         assert response.content == b'{"timestamp": 1000}\n{"timestamp": 2000}\n{"timestamp": 3000}\n{"timestamp": 4000}'
 
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_false_returns_length_prefixed_format(
         self,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
@@ -705,8 +656,6 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         import snappy
 
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -788,19 +737,15 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
     def test_blob_v2_with_blob_keys_works_via_recording_api(
         self,
         mock_recording_api_client,
         mock_list_blocks,
-        mock_get_session_recording,
         _mock_exists,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -855,18 +800,16 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
             (False, "application/octet-stream"),
         ]
     )
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_parameter_via_recording_api(
         self,
         decompress,
         expected_content_type,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
@@ -874,8 +817,6 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         import snappy
 
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -917,23 +858,19 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         for call in mock_storage.fetch_block.await_args_list:
             assert call.kwargs["decompress"] == decompress
 
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_defaults_to_true_via_recording_api(
         self,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
     ) -> None:
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -958,16 +895,14 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         assert mock_storage.fetch_block.call_count == 1
         assert mock_storage.fetch_block.await_args.kwargs["decompress"] is True
 
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_false_returns_length_prefixed_format_via_recording_api(
         self,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
@@ -977,8 +912,6 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         import snappy
 
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_blocks = [
             RecordingBlock(
@@ -1054,25 +987,39 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
 
         assert offset == len(response_bytes)
 
-    # Tests for 410 Gone response when recording is deleted
-
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @parameterized.expand(
+        [
+            (
+                "recording_deleted",
+                RecordingDeletedError("recording deleted", deleted_at=1700000000),
+                status.HTTP_410_GONE,
+                {"error": "recording_deleted", "deleted_at": 1700000000},
+            ),
+            (
+                "block_fetch_failed",
+                BlockFetchError("recording-api returned 503"),
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                {"error": "An unexpected error has occurred. Please try again later."},
+            ),
+        ]
+    )
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
-    def test_blob_v2_returns_410_when_recording_deleted(
+    def test_blob_v2_maps_block_fetch_errors_to_responses(
         self,
-        mock_get_session_recording,
+        _name,
+        fetch_error,
+        expected_status,
+        expected_body,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
     ):
         session_id = str(uuid7())
-
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
 
         mock_list_blocks.return_value = [
             RecordingBlock(
@@ -1085,35 +1032,30 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         ]
 
         mock_storage = MagicMock()
-        mock_storage.fetch_block = AsyncMock(
-            side_effect=RecordingDeletedError("recording deleted", deleted_at=1700000000)
-        )
+        mock_storage.fetch_block = AsyncMock(side_effect=fetch_error)
         mock_recording_api_client.return_value.__aenter__.return_value = mock_storage
 
         url = f"/api/projects/{self.team.pk}/session_recordings/{session_id}/snapshots/?source=blob_v2&start_blob_key=0&end_blob_key=0"
         response = self.client.get(url)
 
-        assert response.status_code == status.HTTP_410_GONE
-        assert response.json()["error"] == "recording_deleted"
-        assert response.json()["deleted_at"] == 1700000000
+        assert response.status_code == expected_status
+        assert response.json().items() >= expected_body.items()
 
     @parameterized.expand(
         [("enforced", True, status.HTTP_429_TOO_MANY_REQUESTS), ("log_only", False, status.HTTP_200_OK)]
     )
-    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=True)
-    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
-    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.presentation.rate_limits.is_rate_limit_enabled", return_value=True)
+    @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
+    @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_user_quota(
         self,
         _name,
         enforced,
         expected_status_over_quota,
-        mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
         mock_recording_api_client,
@@ -1121,7 +1063,6 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
     ):
         cache.clear()
         session_id = str(uuid7())
-        mock_get_session_recording.return_value = SessionRecording(session_id=session_id, team=self.team, deleted=False)
         mock_list_blocks.return_value = [
             RecordingBlock(
                 key="key0",
@@ -1150,16 +1091,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_sources_listing_reports_a_deletion_despite_a_cached_listing(
         self,
-        mock_get_session_recording,
         _mock_exists,
         mock_fetch_blocks,
     ):
         session_id = str(uuid7())
         recording = SessionRecording(session_id=session_id, team=self.team, deleted=False)
-        mock_get_session_recording.return_value = recording
         cache.set(
             listing_cache_key(recording),
             [

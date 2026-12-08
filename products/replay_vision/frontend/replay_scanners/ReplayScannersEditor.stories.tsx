@@ -122,6 +122,7 @@ const goalDraft: DraftScannerResponseApi = {
     model: 'gemini-3-flash-preview',
     credit_limit: 5000,
     free_only: false,
+    scope: null,
     estimated_monthly_observations: 1000,
 }
 

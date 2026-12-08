@@ -166,11 +166,6 @@
 // Modals sit near the top of the window; the story reads better centered on it.
 .LemonModal__overlay.MCPWrapped__overlay {
     align-items: center;
-
-    // The story and its download button are taller than a short window, so the modal scrolls to reach them.
-    .LemonModal__layout {
-        overflow-y: auto;
-    }
 }
 
 .MCPWrapped__header-button {

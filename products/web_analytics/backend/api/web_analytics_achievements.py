@@ -10,20 +10,21 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import SessionAuthentication
 from posthog.exceptions_capture import capture_exception
+from posthog.models.activity_logging.model_activity import is_impersonated_session
 from posthog.models.user import User
 
 from products.web_analytics.backend.achievements.definitions import TRACKS, TrackKey, serialize_definitions
 from products.web_analytics.backend.achievements.tasks import (
     recompute_web_analytics_achievements,
+    record_web_analytics_visit,
     streak_arm_for_user,
-    team_local_today,
 )
 from products.web_analytics.backend.models import (
     WebAnalyticsAchievementProgress,
     WebAnalyticsInteraction,
     WebAnalyticsUserConfig,
-    WebAnalyticsVisit,
 )
 
 
@@ -73,6 +74,13 @@ class AchievementsListResponseSerializer(serializers.Serializer):
     user_progress = AchievementProgressSerializer(many=True, help_text="The requesting user's progress on each track.")
     pending_celebrations = PendingCelebrationSerializer(
         many=True, help_text="Newly unlocked stages awaiting an in-session celebration; acknowledge each to clear it."
+    )
+
+
+class RecordVisitRequestSerializer(serializers.Serializer):
+    recompute_achievements = serializers.BooleanField(
+        default=True,
+        help_text="Whether to refresh the user's achievement tracks after recording the visit. Defaults to true.",
     )
 
 
@@ -175,27 +183,27 @@ class WebAnalyticsAchievementsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericVi
         operation_id="web_analytics_achievements_record_visit",
         summary="Record a Web analytics visit",
         description=(
-            "Idempotently records that the requesting user opened Web analytics today (team-local date) and "
-            "refreshes the user's per-user achievement tracks. Intended to be called once per session."
+            "Idempotently records that the requesting user opened Web analytics today (team-local date) and, "
+            "unless recompute_achievements is false, refreshes the user's per-user achievement tracks. "
+            "Intended to be called once per session."
         ),
-        request=None,
+        request=RecordVisitRequestSerializer,
         responses={200: RecordVisitResponseSerializer},
     )
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], required_scopes=["web_analytics:read"])
     def record_visit(self, request: Request, **kwargs: object) -> Response:
         user = cast(User, request.user)
-        canonical_team_id = self.team.parent_team_id or self.team.id
-        today = team_local_today(self.team)
-        WebAnalyticsVisit.objects.get_or_create(
-            team_id=canonical_team_id,
-            user_id=user.id,
-            visit_date=today,
-        )
-        try:
-            recompute_web_analytics_achievements(self.team.parent_team or self.team, user)
-        except Exception as e:
-            capture_exception(e)
-        return Response({"recorded": True})
+        request_serializer = RecordVisitRequestSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        if not isinstance(request.successful_authenticator, SessionAuthentication) or is_impersonated_session(request):
+            return Response(RecordVisitResponseSerializer({"recorded": False}).data)
+        record_web_analytics_visit(self.team, user)
+        if request_serializer.validated_data["recompute_achievements"]:
+            try:
+                recompute_web_analytics_achievements(self.team.parent_team or self.team, user)
+            except Exception as e:
+                capture_exception(e)
+        return Response(RecordVisitResponseSerializer({"recorded": True}).data)
 
     @extend_schema(
         operation_id="web_analytics_achievements_acknowledge_celebration",

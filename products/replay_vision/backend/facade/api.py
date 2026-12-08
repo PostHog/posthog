@@ -292,8 +292,7 @@ def observation_note_write_rejection(
 ) -> NoteWriteRejection | None:
     """Why the caller may not write a note on the observation, or None.
 
-    Notes need read access, and a succeeded scan: a retry deletes a failed or ineligible row and the new
-    scan gets a new id, which would strand the notes on the old one.
+    Notes need read access, and a succeeded scan.
     """
     observation = _observation_for_access_check(team_id, observation_id)
     if observation is None or not _can_view_loaded_observation(access, team_id, observation):

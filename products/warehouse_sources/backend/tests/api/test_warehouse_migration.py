@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.migration.fivetran.client import FIVETRA
 from products.warehouse_sources.backend.migration.types import ItemProposal, ProposedSchema, TablePair
 from products.warehouse_sources.backend.models import ExternalDataSchema, ExternalDataSource, PendingSourceCredential
 from products.warehouse_sources.backend.models.warehouse_migration import WarehouseMigration, WarehouseMigrationItem
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import SOURCE_TYPE_PAUSED_MESSAGE
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookCreationResult
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.constants import (
@@ -575,6 +576,25 @@ class TestApplyMigrationItem(APIBaseTest):
         self.item.refresh_from_db()
         assert self.item.status == WarehouseMigrationItem.Status.FAILED
         assert "not found or expired" in self.item.error
+
+    def test_a_paused_source_type_creates_no_source_and_fails_the_item(self) -> None:
+        with (
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *_, person_properties=None, **__: (
+                    flag == "warehouse-sources-paused" and (person_properties or {}).get("source_type") == "Stripe"
+                ),
+            ),
+            patch(f"{_STRIPE_SOURCE}.get_schemas") as get_schemas,
+        ):
+            response = self._apply(self._credential())
+
+        assert response.status_code == 400
+        get_schemas.assert_not_called()
+        assert not ExternalDataSource.objects.filter(team_id=self.team.pk).exists()
+        self.item.refresh_from_db()
+        assert self.item.status == WarehouseMigrationItem.Status.FAILED
+        assert self.item.error == SOURCE_TYPE_PAUSED_MESSAGE
 
     def test_flag_off_hides_the_action(self) -> None:
         with patch(_APPLY_FLAG, return_value=False):

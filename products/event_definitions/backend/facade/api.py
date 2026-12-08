@@ -7,6 +7,7 @@ instances or querysets.
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from uuid import UUID
 
 from ..logic import (
@@ -81,6 +82,19 @@ def get_event_descriptions(*, project_id: int, names: Sequence[str]) -> dict[str
     An event without a description is left out.
     """
     return event_definitions.get_event_descriptions(project_id=project_id, names=names)
+
+
+def get_event_names_not_seen_since(
+    *, team_id: int, cutoff: datetime, exclude_names: Sequence[str], limit: int
+) -> list[str]:
+    """The names of the team's events that ingestion last saw before `cutoff`, or never saw.
+
+    Ingestion sets the last seen time when it receives an event, so such an event has no data after `cutoff`.
+    The names come in name order and leave out `exclude_names`.
+    """
+    return event_definitions.get_event_names_not_seen_since(
+        team_id=team_id, cutoff=cutoff, exclude_names=exclude_names, limit=limit
+    )
 
 
 def get_event_metadata_summaries(

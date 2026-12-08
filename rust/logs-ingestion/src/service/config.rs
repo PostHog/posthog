@@ -11,6 +11,7 @@ use super::node_env::{
     determine_node_env, get_bool, get_number, get_string, kafka_topic, override_with_env,
     rdkafka_from_env, Env, NodeEnv,
 };
+use super::redis_deps::connection_info;
 
 pub const WARPSTREAM_LOGS_PRODUCER: &str = "WARPSTREAM_LOGS_PRODUCER";
 pub const WARPSTREAM_INGESTION_PRODUCER: &str = "WARPSTREAM_INGESTION_PRODUCER";
@@ -88,6 +89,27 @@ pub struct RedisTarget {
     pub tls: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaCopyReadMode {
+    Shadow,
+    Live,
+}
+
+impl QuotaCopyReadMode {
+    fn name(self) -> &'static str {
+        match self {
+            QuotaCopyReadMode::Shadow => "shadow",
+            QuotaCopyReadMode::Live => "live",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuotaLimitingCopyConfig {
+    pub mode: QuotaCopyReadMode,
+    pub client: redis::Client,
+}
+
 #[derive(Debug, Clone)]
 pub struct UsageConfig {
     pub addr: String,
@@ -132,6 +154,8 @@ pub struct ServiceConfig {
     pub database_writer_url: Option<String>,
     pub pool_size: u32,
     pub posthog_redis: RedisTarget,
+    /// `None` reads quota limits from the PostHog Redis only.
+    pub quota_limiting_copy: Option<QuotaLimitingCopyConfig>,
     pub logs_redis: RedisTarget,
     pub usage: UsageConfig,
     pub http_port: u16,
@@ -307,6 +331,8 @@ fn node_defaults(env: &Env) -> Vec<(String, JsValue)> {
         ("POSTHOG_REDIS_HOST", s("")),
         ("POSTHOG_REDIS_PORT", n(6379.0)),
         ("POSTHOG_REDIS_PASSWORD", s("")),
+        ("QUOTA_LIMITING_REDIS_URL", s("")),
+        ("QUOTA_LIMITING_REDIS_READ_MODE", s("disabled")),
         (
             "USAGE_INGESTION_ADDR",
             s(if node_env == NodeEnv::Development {
@@ -356,6 +382,50 @@ pub fn run_mode(env: &Env) -> Result<RunMode, ConfigError> {
         "n" | "no" | "f" | "false" | "off" | "0" => Ok(RunMode::Primary),
         _ => Err(ConfigError::ShadowMode(raw.to_string())),
     }
+}
+
+/// As in Node's `createQuotaLimiting`, a bad value logs an error and reads shared Redis only, so it never stops startup.
+fn quota_limiting_copy(mode: &str, url: &str) -> Option<QuotaLimitingCopyConfig> {
+    let copy = parse_quota_limiting_copy(mode, url);
+    let read_mode = copy.as_ref().map_or("disabled", |copy| copy.mode.name());
+    tracing::info!(mode = read_mode, "[QuotaLimiting] Quota limits read mode");
+    copy
+}
+
+fn parse_quota_limiting_copy(mode: &str, url: &str) -> Option<QuotaLimitingCopyConfig> {
+    let read_mode = match mode {
+        "disabled" => return None,
+        "shadow" => QuotaCopyReadMode::Shadow,
+        "live" => QuotaCopyReadMode::Live,
+        _ => {
+            tracing::error!(
+                mode,
+                "[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE must be disabled, shadow or live; reading quota limits from shared Redis only"
+            );
+            return None;
+        }
+    };
+    if url.is_empty() {
+        tracing::error!("[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE is {mode} but QUOTA_LIMITING_REDIS_URL is empty; reading quota limits from shared Redis only");
+        return None;
+    }
+    let target = RedisTarget {
+        url_or_host: url.to_string(),
+        port: None,
+        password: None,
+        tls: false,
+    };
+    let client = connection_info(&target)
+        .ok()
+        .and_then(|info| redis::Client::open(info).ok());
+    let Some(client) = client else {
+        tracing::error!("[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE is {mode} but QUOTA_LIMITING_REDIS_URL is not a valid Redis URL; reading quota limits from shared Redis only");
+        return None;
+    };
+    Some(QuotaLimitingCopyConfig {
+        mode: read_mode,
+        client,
+    })
 }
 
 fn shadow_route(route: OutputRoute) -> OutputRoute {
@@ -483,6 +553,10 @@ impl ServiceConfig {
             None,
             Some("POSTHOG_REDIS_PASSWORD"),
         );
+        let quota_limiting_copy = quota_limiting_copy(
+            &get_string(&node, "QUOTA_LIMITING_REDIS_READ_MODE"),
+            &get_string(&node, "QUOTA_LIMITING_REDIS_URL"),
+        );
         let database_url = get_string(&node, "DATABASE_URL").trim().to_string();
         let readonly_url = get_string(&node, "DATABASE_READONLY_URL")
             .trim()
@@ -564,6 +638,7 @@ impl ServiceConfig {
             producers,
             logs_redis,
             posthog_redis,
+            quota_limiting_copy,
             consumer,
             node,
         })
@@ -705,6 +780,101 @@ mod tests {
         assert_eq!(
             no_writer,
             ConfigError::Invalid("DATABASE_URL is required".into())
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn config_and_logs(extra: &[(&str, &str)]) -> (ServiceConfig, String) {
+        // With one live dispatcher, tracing caches `never` for a callsite that first fires on another test's thread, which
+        // hides the read mode line below. A second live dispatcher makes tracing ask every live subscriber instead.
+        let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = CapturedLogs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let config = tracing::subscriber::with_default(subscriber, || {
+            ServiceConfig::from_env(&node_env(extra)).unwrap()
+        });
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        (config, text)
+    }
+
+    fn error_lines(logs: &str) -> usize {
+        logs.lines()
+            .filter(|line| line.contains(r#""level":"ERROR""#))
+            .count()
+    }
+
+    fn read_mode_lines(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains("Quota limits read mode"))
+            .collect()
+    }
+
+    #[test]
+    fn a_bad_quota_copy_setting_logs_an_error_and_reads_shared_redis_only() {
+        const COPY_URL: &str = "rediss://copy.example.com:6379";
+        let cases = [
+            ("disabled", COPY_URL, None, 0),
+            ("shadow", COPY_URL, Some(QuotaCopyReadMode::Shadow), 0),
+            ("live", COPY_URL, Some(QuotaCopyReadMode::Live), 0),
+            ("Live", COPY_URL, None, 1),
+            ("live ", COPY_URL, None, 1),
+            ("enabled", COPY_URL, None, 1),
+            ("", COPY_URL, None, 1),
+            ("shadow", "", None, 1),
+            ("live", "", None, 1),
+            ("shadow", "rediss://[broken", None, 1),
+            ("live", "rediss://copy:notaport", None, 1),
+        ];
+        for (mode, url, read_mode, errors) in cases {
+            let (config, logs) = config_and_logs(&[
+                ("QUOTA_LIMITING_REDIS_READ_MODE", mode),
+                ("QUOTA_LIMITING_REDIS_URL", url),
+            ]);
+            assert_eq!(
+                (
+                    config.quota_limiting_copy.map(|copy| copy.mode),
+                    error_lines(&logs),
+                    !url.is_empty() && logs.contains(url),
+                    read_mode_lines(&logs)
+                        .iter()
+                        .map(|line| line.contains(&format!(
+                            r#""mode":"{}""#,
+                            read_mode.map_or("disabled", QuotaCopyReadMode::name)
+                        )))
+                        .collect::<Vec<_>>(),
+                ),
+                (read_mode, errors, false, vec![true]),
+                "mode {mode:?} with url {url:?}"
+            );
+        }
+        let (unset, logs) = config_and_logs(&[]);
+        assert_eq!(
+            (
+                unset.quota_limiting_copy.is_none(),
+                error_lines(&logs),
+                read_mode_lines(&logs)
+                    .iter()
+                    .map(|line| line.contains(r#""mode":"disabled""#))
+                    .collect::<Vec<_>>(),
+            ),
+            (true, 0, vec![true])
         );
     }
 }

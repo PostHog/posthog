@@ -62,13 +62,6 @@ pub struct PersonTombstoneQueueEntry {
     pub tombstoned_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeletePersonsOutcome {
-    pub deleted: i64,
-    /// Set only when the rows were tombstoned.
-    pub tombstones: Option<Vec<TombstonedPerson>>,
-}
-
 /// A person DeleteTombstonedPersons may delete, and the highest version it may delete it at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TombstoneTarget {

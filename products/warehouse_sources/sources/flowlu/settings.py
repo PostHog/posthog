@@ -27,6 +27,8 @@ FLOWLU_ENDPOINTS: dict[str, FlowluEndpointConfig] = {
     "lead_sources": FlowluEndpointConfig(name="lead_sources", path="/crm/source/list"),
     # Resolves `account_category_id` on accounts.
     "account_categories": FlowluEndpointConfig(name="account_categories", path="/crm/account_category/list"),
+    # Resolves `industry_id` on accounts.
+    "industries": FlowluEndpointConfig(name="industries", path="/crm/industry/list"),
     # Resolves `closing_status_id` on closed-lost opportunities.
     "loss_reasons": FlowluEndpointConfig(name="loss_reasons", path="/crm/loss_reason/list"),
     "tasks": FlowluEndpointConfig(name="tasks", path="/task/tasks/list"),
@@ -37,6 +39,7 @@ FLOWLU_ENDPOINTS: dict[str, FlowluEndpointConfig] = {
     "project_stages": FlowluEndpointConfig(name="project_stages", path="/st/stages/list"),
     "invoices": FlowluEndpointConfig(name="invoices", path="/fin/invoice/list"),
     "invoice_items": FlowluEndpointConfig(name="invoice_items", path="/fin/invoice_item/list"),
+    "recurring_invoices": FlowluEndpointConfig(name="recurring_invoices", path="/fin/recurring_invoice/list"),
     "estimates": FlowluEndpointConfig(name="estimates", path="/fin/estimate/list"),
     "estimate_items": FlowluEndpointConfig(name="estimate_items", path="/fin/estimate_item/list"),
     "customer_payments": FlowluEndpointConfig(name="customer_payments", path="/fin/customer_payment/list"),
@@ -58,6 +61,9 @@ FLOWLU_ENDPOINTS: dict[str, FlowluEndpointConfig] = {
     "timesheets": FlowluEndpointConfig(name="timesheets", path="/timetracker/timesheets/list"),
     "timelogs": FlowluEndpointConfig(name="timelogs", path="/timetracker/timelogs/list"),
     "products": FlowluEndpointConfig(name="products", path="/products/product/list"),
+    # Resolves `section_id` (the item category) on products.
+    "product_categories": FlowluEndpointConfig(name="product_categories", path="/products/category/list"),
+    "telephony_calls": FlowluEndpointConfig(name="telephony_calls", path="/telephony/calls/list"),
 }
 
 ENDPOINTS = tuple(FLOWLU_ENDPOINTS.keys())

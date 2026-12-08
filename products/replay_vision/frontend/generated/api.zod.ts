@@ -1349,6 +1349,12 @@ export const VisionScannersScoutsCreateBody = /* @__PURE__ */ zod
                     .describe(
                         'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
                     ),
+                combine_messages: zod
+                    .boolean()
+                    .nullish()
+                    .describe(
+                        "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+                    ),
                 lifecycle_locked: zod
                     .boolean()
                     .optional()

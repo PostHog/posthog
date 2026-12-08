@@ -18,7 +18,7 @@ import { IntegrationKind } from '~/types'
 
 import { Integration } from './Integration'
 
-export { GithubIntegration, GitHubInstallationLink } from './GithubIntegration'
+export { GithubIntegration } from './GithubIntegration'
 
 export function GitLabIntegration({
     centered,

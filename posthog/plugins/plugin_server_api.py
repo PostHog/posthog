@@ -7,15 +7,41 @@ from typing import Any, Optional, Union
 
 import requests
 import structlog
+from requests.adapters import HTTPAdapter
 
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
 from posthog.redis import get_client
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
-from posthog.security.outbound_proxy import internal_requests
+from posthog.security.outbound_proxy import internal_requests_session
 from posthog.settings import CDP_API_URL, INTERNAL_API_SECRET, PLUGINS_RELOAD_REDIS_URL
 
 logger = structlog.get_logger(__name__)
+
+
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class _PooledReadsFreshWrites(HTTPAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self._connection_per_call = HTTPAdapter(pool_connections=0)
+
+    def send(self, request: requests.PreparedRequest, *args: Any, **kwargs: Any) -> requests.Response:
+        if request.method in _READS:
+            return super().send(request, *args, **kwargs)
+        return self._connection_per_call.send(request, *args, **kwargs)
+
+
+def _session_that_pools_reads_and_opens_a_connection_per_write() -> requests.Session:
+    session = internal_requests_session()
+    adapter = _PooledReadsFreshWrites()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
+internal_requests = _session_that_pools_reads_and_opens_a_connection_per_write()
 
 # NOTE: Any message publishing to the workers should be done here so that it is easy to find and update if needed
 
