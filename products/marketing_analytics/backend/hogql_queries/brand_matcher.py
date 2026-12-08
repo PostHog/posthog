@@ -1,6 +1,6 @@
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
 from enum import StrEnum
 
@@ -35,11 +35,13 @@ class Brand:
         return "".join(self.words)
 
 
+def strip_accents(text: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+
+
 def _normalize(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.lower())
-    stripped = "".join(char for char in decomposed if not unicodedata.combining(char))
     # "Coca-Cola" and "McDonald's" are searched as separate or joined words, never with the punctuation.
-    return " ".join(PUNCTUATION.sub(" ", stripped).split())
+    return " ".join(PUNCTUATION.sub(" ", strip_accents(text.lower())).split())
 
 
 def _site_brand(site_url: str) -> Brand | None:
@@ -57,8 +59,27 @@ def _named_brand(name: str) -> Brand | None:
     return Brand(name=" ".join(name.split()), origin=BrandOrigin.NAMED, words=words) if words else None
 
 
+def _span(brand: Brand, words: Sequence[str]) -> str | None:
+    # A named brand matches whole words, so "hub" does not match "github", however the search spaces them:
+    # "post hog" and "posthog" both name either saved spelling.
+    return next(
+        (
+            " ".join(words[start:end])
+            for start in range(len(words))
+            for end in range(start + 1, len(words) + 1)
+            if "".join(words[start:end]) == brand.compact
+        ),
+        None,
+    )
+
+
 def _similarity(brand: str, compact_term: str) -> float:
     return SequenceMatcher(None, brand, compact_term).ratio()
+
+
+EDGE_PUNCTUATION = re.compile(r"^\W+|\W+$")
+# Google Ads rejects keywords holding these, so such a search falls back to its normalized spelling.
+INVALID_KEYWORD_CHARACTER = re.compile(r"[^\w\s'&.+-]")
 
 
 class BrandMatcher:
@@ -73,28 +94,46 @@ class BrandMatcher:
             return cls(brand for name in brand_names if (brand := _named_brand(name)))
         return cls(brand for url in site_urls if (brand := _site_brand(url)))
 
-    @staticmethod
-    def _compact(brand: Brand, term: str) -> str:
-        return (term if brand.origin == BrandOrigin.SITE else _normalize(term)).replace(" ", "")
-
     def spells(self, brand: Brand, term: str) -> bool:
+        return self._spells(brand, term, _normalize(term).split())
+
+    def _spells(self, brand: Brand, term: str, words: Sequence[str]) -> bool:
         if brand.origin == BrandOrigin.SITE:
-            return brand.compact in self._compact(brand, term)
-        words = _normalize(term).split()
-        # A named brand matches whole words, so "hub" does not match "github", and its joined form counts too.
-        size = len(brand.words)
-        return brand.compact in words or any(
-            tuple(words[start : start + size]) == brand.words for start in range(len(words) - size + 1)
+            return brand.compact in term.replace(" ", "")
+        return _span(brand, words) is not None
+
+    def span_of(self, brand: Brand, term: str) -> str | None:
+        if brand.origin == BrandOrigin.SITE:
+            return None
+        # The span is pasted as a negative keyword, which must keep the search's own apostrophes and accents.
+        tokens = [token for raw in term.casefold().split() if (token := EDGE_PUNCTUATION.sub("", raw))]
+        compacts = ["".join(_normalize(token).split()) for token in tokens]
+        searched = next(
+            (
+                " ".join(tokens[start:end])
+                for start in range(len(tokens))
+                for end in range(start + 1, len(tokens) + 1)
+                if "".join(compacts[start:end]) == brand.compact
+            ),
+            None,
         )
+        if searched and not INVALID_KEYWORD_CHARACTER.search(searched):
+            return searched
+        return _span(brand, _normalize(term).split())
 
     def named_in(self, term: str) -> Brand | None:
-        return next((brand for brand in self.brands if self.spells(brand, term)), None)
+        return self._named_in(term, _normalize(term).split())
+
+    def _named_in(self, term: str, words: Sequence[str]) -> Brand | None:
+        return next((brand for brand in self.brands if self._spells(brand, term, words)), None)
 
     def spelled_by(self, term: str) -> Brand | None:
-        if named := self.named_in(term):
+        words = _normalize(term).split()
+        if named := self._named_in(term, words):
             return named
+        compact_term, compact_words = term.replace(" ", ""), "".join(words)
         scores = {
-            brand: _similarity(brand.compact, self._compact(brand, term))
+            brand: _similarity(brand.compact, compact_term if brand.origin == BrandOrigin.SITE else compact_words)
             for brand in self.brands
             if brand.origin == BrandOrigin.SITE or len(brand.compact) >= MIN_MISSPELLING_NAME_LENGTH
         }
