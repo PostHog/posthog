@@ -82,6 +82,21 @@ class TestSpanCountErrorHandling(APIBaseTest):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertIn("narrow", response.json()["detail"].lower())
 
+    def test_count_rejects_a_relative_word_as_a_timestamp_bound(self):
+        # ClickHouse can't parse 'now' as a DateTime64, so the filter used to surface as a 500.
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/tracing/spans/count/",
+            {
+                "query": {
+                    "dateRange": {"date_from": "-1h"},
+                    "filterGroup": [{"type": "span", "key": "timestamp", "operator": "gt", "value": "now"}],
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("dateRange", response.json()["detail"])
+
     def test_count_rejects_a_non_object_query(self):
         # The body reaches the field reads unvalidated, so a non-object query used to raise an
         # AttributeError and surface as a 500.
