@@ -98,6 +98,7 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
             },
             personId: 'person-1',
             messageOptOuts: [{ identifier: 'opted-out@example.com', categoryId: '$all' }],
+            transactionalApi: true,
             send: {
                 content: { subject: 'Welcome', html: '<p>Hi</p>', text: 'Hi' },
                 from: { integrationId: 12, email: 'security@example.com', name: 'Example' },
@@ -143,6 +144,7 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(invocation.state?.customerTaskIdempotencyVersion).toBe(version)
         expect(invocation.state?.variables).toEqual({ ticket_id: '123' })
         expect(invocation.state?.send).toEqual(persistedState.send)
+        expect(invocation.state?.transactionalApi).toBe(true)
         // Sticky rerun counter still increments so max_attempts guards apply.
         expect(invocation.state?.rerunAttempts).toBe(1)
     })
