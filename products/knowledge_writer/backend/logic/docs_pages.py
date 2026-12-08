@@ -39,7 +39,14 @@ SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 SOURCE_FILE_HEADER = "==> {path} <=="
 SOURCE_FILE_HEADER_PATTERN = re.compile(r"^==> [^\n]+ <==$", re.MULTILINE)
 PRERELEASE_SUFFIX = r"[._~-]?(?i:alpha|beta|rc|dev|pre|preview|next|canary|nightly|snapshot|[abc])(?![A-Za-z])"
-OPTIONAL_PRERELEASE_TAIL = rf"(?:{PRERELEASE_SUFFIX}(?:[.+_~-]?[0-9A-Za-z]+)*+)?"
+PRERELEASE_TAIL_PART = r"[.+_~-]?[0-9A-Za-z]+"
+OPTIONAL_PRERELEASE_TAIL = rf"(?:{PRERELEASE_SUFFIX}(?:{PRERELEASE_TAIL_PART})*+)?"
+MAGNITUDE_LETTER = r"[A-Za-z](?![A-Za-z]|[._~-]?\d)"
+MAX_TAIL_PARTS_FOR_A_LINEAR_SCAN = 8
+BOUNDED_PRERELEASE_TAIL = (
+    rf"(?:(?!{MAGNITUDE_LETTER}){PRERELEASE_SUFFIX}"
+    rf"(?:{PRERELEASE_TAIL_PART}){{0,{MAX_TAIL_PARTS_FOR_A_LINEAR_SCAN}}}+)?"
+)
 STATED_VERSION_PATTERN = re.compile(rf"\bv?(\d+\.\d+\.\d+(?:\.\d+)*+{OPTIONAL_PRERELEASE_TAIL})")
 BARE_TWO_PART_NUMBER = r"(?<![\d.])\d+\.\d+(?!\.?\d)"
 TWO_PART_NUMBER = rf"{BARE_TWO_PART_NUMBER}{OPTIONAL_PRERELEASE_TAIL}"
@@ -48,7 +55,8 @@ LISTED_TWO_PART_NUMBERS = rf"{TWO_PART_NUMBER}(?:\s*(?:,\s*)?(?:(?:and|or)\s+)?{
 MARKED_TWO_PART_VERSION_PATTERN = re.compile(
     r"(?:(?<![A-Za-z0-9])[vV]|\b(?i:versions?|releases?)\s+|(?:[<>=~!]=|~>|\^)\s*"
     r"|(?<![A-Za-z0-9+#.])(?=[a-z0-9+#.]*[A-Z])[A-Za-z0-9+#.]++\s+|`\s+)"
-    rf"({LISTED_TWO_PART_NUMBERS})|({BARE_TWO_PART_NUMBER})(?=\+(?!\d)|\s+(?:or|and)\s+(?:later|newer)\b)"
+    rf"({LISTED_TWO_PART_NUMBERS})"
+    rf"|({BARE_TWO_PART_NUMBER}{BOUNDED_PRERELEASE_TAIL})(?=\+(?!\d)|\s+(?:or|and)\s+(?:later|newer)\b)"
 )
 STATED_TWO_PART_NUMBER_PATTERN = re.compile(
     rf"({TWO_PART_NUMBER}|(?<![\d.])\d++\.\d++(?=(?:\.\d+)++(?!{PRERELEASE_SUFFIX})))"
