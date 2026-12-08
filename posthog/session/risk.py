@@ -18,7 +18,7 @@ from loginas.utils import is_impersonated_session
 from posthog.dataclasses import frozen
 from posthog.geoip import get_geoip_location
 from posthog.models import User
-from posthog.session.activity import session_public_id
+from posthog.session.activity import session_public_id, session_stored_key
 from posthog.session.models import Session
 from posthog.utils import get_trusted_client_ip
 
@@ -327,7 +327,8 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
         enforced = True
 
     # `effective` is computed above and returned regardless, so session-end is never suppressed.
-    should_emit = _should_emit_risk(session_key, tier, signals)
+    stored_key = session_stored_key(request.session) or session_key
+    should_emit = _should_emit_risk(stored_key, tier, signals)
 
     # Enforcement is independent of the telemetry dedup: apply step-up whenever it is needed and not
     # already set, even when the identical anomaly's telemetry is being deduped. Otherwise enabling
@@ -345,7 +346,7 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
             "tier": tier.name,
             "enforced": enforced,
             # The id the login sessions API lists and revokes by. The session key itself is a credential.
-            "session_public_id": str(session_public_id(session_key)),
+            "session_public_id": str(session_public_id(stored_key)),
         }
         if ctx.ip:
             # Server-side capture otherwise records this server's egress address as `$ip`. Ingestion

@@ -51,7 +51,7 @@ class Session(AbstractBaseSession):
     # only on low-risk requests, so the geo and its timestamp stay a matched pair for velocity scoring.
     baseline_at = models.DateTimeField(null=True)
 
-    objects = SessionManager()
+    objects = SessionManager()  # type: ignore[misc]
 
     class Meta:
         db_table = "django_session"

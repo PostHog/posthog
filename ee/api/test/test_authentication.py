@@ -65,6 +65,7 @@ from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.user import UserType
 from posthog.redis import get_client
 from posthog.session.activity import session_public_id
+from posthog.session.keys import hashed_session_key
 from posthog.tasks.email import login_from_new_device_notification
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -2280,7 +2281,8 @@ class TestEEAuthenticationAPI(APILicensedTest):
         # The row has to name the session the rotation created, not the one it retired.
         self.assertEqual(login_activity.credential_type, "session")
         self.assertEqual(
-            login_activity.credential_id, str(session_public_id(cast(str, self.client.session.session_key)))
+            login_activity.credential_id,
+            str(session_public_id(hashed_session_key(cast(str, self.client.session.session_key)))),
         )
 
         # Opening the sensitive-action window has to retire the session id that existed before it,

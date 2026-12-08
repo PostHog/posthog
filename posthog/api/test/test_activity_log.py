@@ -26,6 +26,7 @@ from posthog.models.activity_logging.utils import activity_storage
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.session.activity import session_public_id
+from posthog.session.keys import hashed_session_key
 from posthog.test.authentication_checks import covers_authentication
 from posthog.test.insight_queries import default_pageview_query
 
@@ -831,7 +832,10 @@ class TestActivityLogBearerAuthAttribution(APIBaseTest):
         session_key = self.client.session.session_key
         assert session_key is not None
         assert log.user == self.user
-        assert (log.credential_type, log.credential_id) == ("session", str(session_public_id(session_key)))
+        assert (log.credential_type, log.credential_id) == (
+            "session",
+            str(session_public_id(hashed_session_key(session_key))),
+        )
         assert activity_storage.get_credential() is None
 
     @parameterized.expand([("personal_api_key",), ("oauth",)])
@@ -863,7 +867,10 @@ class TestActivityLogBearerAuthAttribution(APIBaseTest):
         log = ActivityLog.objects.get(scope="User", activity="logged_in", item_id=str(self.user.id))
         session_key = self.client.session.session_key
         assert session_key is not None
-        assert (log.credential_type, log.credential_id) == ("session", str(session_public_id(session_key)))
+        assert (log.credential_type, log.credential_id) == (
+            "session",
+            str(session_public_id(hashed_session_key(session_key))),
+        )
 
     @covers_authentication(JwtAuthentication)
     def test_internal_jwt_write_is_attributed_to_the_token_user(self) -> None:

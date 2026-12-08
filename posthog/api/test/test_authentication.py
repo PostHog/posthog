@@ -85,6 +85,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.session.activity import session_public_id
+from posthog.session.keys import hashed_session_key
 from posthog.test.api_keys import create_project_secret_api_key
 from posthog.test.authentication_checks import covers_authentication
 from posthog.workos_radar import RadarAttempt, RadarVerdict
@@ -449,7 +450,7 @@ class TestLoginAPI(APIBaseTest):
             properties={
                 "social_provider": "",
                 "$ip": "127.0.0.1",
-                "session_public_id": str(session_public_id(session_key)),
+                "session_public_id": str(session_public_id(hashed_session_key(session_key))),
             },
             groups={
                 "instance": ANY,
@@ -2445,7 +2446,7 @@ class TestPasswordResetAPI(APIBaseTest):
             properties={
                 "social_provider": "",
                 "$ip": "127.0.0.1",
-                "session_public_id": str(session_public_id(session_key)),
+                "session_public_id": str(session_public_id(hashed_session_key(session_key))),
             },
             groups={
                 "instance": ANY,

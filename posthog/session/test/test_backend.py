@@ -13,9 +13,10 @@ from django.utils import timezone
 
 from asgiref.sync import async_to_sync
 from loginas import settings as la_settings
+from parameterized import parameterized
 
 from posthog.models import User
-from posthog.session.activity import session_public_id
+from posthog.session.activity import SESSION_PUBLIC_ID_NAMESPACE, session_public_id, session_stored_key
 from posthog.session.keys import hashed_session_key
 from posthog.session.models import Session
 
@@ -180,16 +181,28 @@ class TestSessionStore(BaseTest):
             list(Session.objects.values_list("session_key", flat=True)), [hashed_session_key(store.session_key)]
         )
 
-    def test_hash_session_keys_command_keeps_the_session_and_its_public_id(self):
+    @parameterized.expand([("one_batch", 1000), ("many_batches", 1)])
+    def test_hash_session_keys_command_keeps_the_sessions(self, _name, batch_size):
+        cookie_keys = [self._legacy_row("a" * 32), self._legacy_row("b" * 32)]
+
+        call_command("hash_session_keys", batch_size=batch_size)
+
+        self.assertEqual(
+            set(Session.objects.values_list("session_key", flat=True)), {hashed_session_key(k) for k in cookie_keys}
+        )
+        self.assertEqual(self.engine.SessionStore(session_key=cookie_keys[0])["marker"], "legacy")
+
+    def test_public_id_of_a_row_from_before_the_digest_is_unchanged(self):
         cookie_key = self._legacy_row()
-        public_id = session_public_id(Session.objects.get(session_key=cookie_key).session_key)
+        store = self.engine.SessionStore(session_key=cookie_key)
+        store.load()
+        new = self._store()
+        new.create()
 
-        call_command("hash_session_keys")
-
-        row = Session.objects.get()
-        self.assertEqual(row.session_key, hashed_session_key(cookie_key))
-        self.assertEqual(session_public_id(row.session_key), public_id)
-        self.assertEqual(self.engine.SessionStore(session_key=cookie_key)["marker"], "legacy")
+        self.assertEqual(
+            session_public_id(session_stored_key(store)), uuid.uuid5(SESSION_PUBLIC_ID_NAMESPACE, cookie_key)
+        )
+        self.assertEqual(session_stored_key(new), hashed_session_key(new.session_key))
 
 
 @override_settings(SESSION_STORE_HASHED_KEYS=True)

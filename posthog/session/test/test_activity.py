@@ -26,6 +26,7 @@ from posthog.session.activity import (
     session_public_id,
     sync_current_session_metadata,
 )
+from posthog.session.keys import hashed_session_key
 from posthog.session.models import Session
 
 
@@ -97,7 +98,7 @@ class TestSessionActivity(BaseTest):
         with patch("posthog.session.activity.self_hosted_capture_reaches_posthog", return_value=self_hosted):
             properties = client_attribution_properties(request, user)
 
-        expected = {"$ip": "127.0.0.1", "session_public_id": str(session_public_id(key))}
+        expected = {"$ip": "127.0.0.1", "session_public_id": str(session_public_id(hashed_session_key(key)))}
         self.assertEqual(properties, {k: v for k, v in expected.items() if k in expected_keys})
 
     def test_client_attribution_prefers_the_verified_mcp_client_ip(self):
@@ -118,7 +119,7 @@ class TestSessionActivity(BaseTest):
         key = request.session.session_key
         assert key
         self.assertTrue(Session.objects.for_cookie_key(key).exists())
-        self.assertEqual(properties["session_public_id"], str(session_public_id(key)))
+        self.assertEqual(properties["session_public_id"], str(session_public_id(hashed_session_key(key))))
 
     def test_list_returns_only_the_users_live_sessions(self):
         user = self._make_user()
@@ -178,7 +179,7 @@ class TestSessionActivity(BaseTest):
         user = self._make_user()
         key = self._login_session(user)
 
-        self.assertTrue(revoke_user_auth_session(user, str(session_public_id(key))))
+        self.assertTrue(revoke_user_auth_session(user, str(session_public_id(hashed_session_key(key)))))
         self.assertFalse(Session.objects.for_cookie_key(key).exists())
 
     def test_revoke_user_auth_session_will_not_revoke_another_users_session(self):
@@ -186,7 +187,7 @@ class TestSessionActivity(BaseTest):
         other_user = self._make_user()
         victim_key = self._login_session(other_user)
 
-        self.assertFalse(revoke_user_auth_session(user, str(session_public_id(victim_key))))
+        self.assertFalse(revoke_user_auth_session(user, str(session_public_id(hashed_session_key(victim_key)))))
         self.assertTrue(Session.objects.for_cookie_key(victim_key).exists())
 
     def test_revoke_user_auth_session_returns_false_for_invalid_id(self):

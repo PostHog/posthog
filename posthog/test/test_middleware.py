@@ -73,6 +73,7 @@ from posthog.models.user import User, UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.run_mode import derive_run_mode
 from posthog.session.activity import session_public_id
+from posthog.session.keys import hashed_session_key
 from posthog.settings import SITE_URL, base_variables
 from posthog.utils import get_ip_address, get_trusted_client_ip
 
@@ -2381,7 +2382,7 @@ class TestUpgradeImpersonation(APIBaseTest):
         for event in ("impersonation_started", "impersonation_upgraded"):
             assert str(events[event]["target_user_id"]) == str(self.other_user.id)
             assert events[event]["$ip"] == "127.0.0.1"
-            assert events[event]["session_public_id"] == str(session_public_id(session_key))
+            assert events[event]["session_public_id"] == str(session_public_id(hashed_session_key(session_key)))
 
     def test_start_exposes_reason_on_user_api(self):
         self.login_as_read_only()
@@ -2847,7 +2848,7 @@ class TestActivityLoggingMiddleware(APIBaseTest):
         if logged_session is not None:
             session_key = entry_session_key if logged_session == "entry" else self.client.session.session_key
             assert session_key is not None
-            expected_id = str(session_public_id(session_key))
+            expected_id = str(session_public_id(hashed_session_key(session_key)))
         [entry] = [log for log in logs if log["event"] == event]
         expected_type = "personal_api_key" if client_state == "personal_api_key" else "session"
         assert (entry["credential_type"], entry["credential_id"]) == (expected_type, expected_id)

@@ -1,6 +1,6 @@
 import uuid
 import hashlib
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, cast
 
 from django.contrib.auth import BACKEND_SESSION_KEY, SESSION_KEY
 from django.core.cache import cache
@@ -17,7 +17,7 @@ from posthog.ip_restrictions import get_restriction_client_ip
 from posthog.models import User
 from posthog.models.activity_logging.utils import ActivityCredential
 from posthog.ph_client import self_hosted_capture_reaches_posthog
-from posthog.session.keys import hashed_session_key, is_hashed_stored_key, stored_key_candidates
+from posthog.session.keys import row_key_forms, stored_key_candidates
 from posthog.session.models import Session
 from posthog.utils import _is_valid_ip_address, get_ip_address, get_short_user_agent
 
@@ -35,10 +35,18 @@ METADATA_SYNC_INTERVAL_SECONDS = 5 * 60
 _METADATA_SYNC_CACHE_PREFIX = "auth_session_synced:"
 
 
-def session_public_id(session_key: str) -> uuid.UUID:
-    """Takes the cookie key or the stored key of a session and gives the same id for both."""
-    stored_key = session_key if is_hashed_stored_key(session_key) else hashed_session_key(session_key)
+def session_public_id(stored_key: str) -> uuid.UUID:
+    """The public id of the session whose row has `stored_key` in its `session_key` column."""
     return uuid.uuid5(SESSION_PUBLIC_ID_NAMESPACE, stored_key)
+
+
+def session_stored_key(session: object) -> str | None:
+    """The `session_key` column value of a request's session. Another session engine has no such
+    value, so its key stands in."""
+    stored_key = getattr(session, "stored_key", None)
+    if isinstance(stored_key, str):
+        return stored_key
+    return getattr(session, "session_key", None)
 
 
 def session_activity_credential(request: HttpRequest, impersonated_by_id: int | None) -> ActivityCredential:
@@ -46,10 +54,10 @@ def session_activity_credential(request: HttpRequest, impersonated_by_id: int | 
     API lists and revokes by, so an investigator can go from a row to the live session."""
     # A login that switches users flushes the session, and the new key exists only once the
     # response saves it. The row then names the session without an id, rather than the old one.
-    session_key = getattr(getattr(request, "session", None), "session_key", None)
+    stored_key = session_stored_key(getattr(request, "session", None))
     return ActivityCredential(
         type="session",
-        id=str(session_public_id(session_key)) if session_key else None,
+        id=str(session_public_id(stored_key)) if stored_key else None,
         impersonated_by_id=impersonated_by_id,
     )
 
@@ -79,7 +87,7 @@ def client_attribution_properties(request: "HttpRequest | Request", user: User) 
     if session.session_key is None:
         # login() over another account's session flushes it, and the new session has a key only once saved.
         session.save()
-    properties["session_public_id"] = str(session_public_id(session.session_key))
+    properties["session_public_id"] = str(session_public_id(cast(str, session_stored_key(session))))
     return properties
 
 
@@ -185,6 +193,6 @@ def revoke_user_auth_session(user: User, public_id: str) -> bool:
     # (small) set of sessions rather than querying it directly.
     for session_key in Session.objects.filter(user_id=user.pk).values_list("session_key", flat=True):
         if session_public_id(session_key) == target:
-            Session.objects.filter(user_id=user.pk, session_key=session_key).delete()
-            return True
+            deleted, _ = Session.objects.filter(user_id=user.pk, session_key__in=row_key_forms(session_key)).delete()
+            return deleted > 0
     return False

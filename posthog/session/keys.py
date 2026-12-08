@@ -31,3 +31,11 @@ def stored_key_candidates(cookie_key: str) -> list[str]:
 
 def is_hashed_stored_key(stored_key: str) -> bool:
     return len(stored_key) == STORED_KEY_LENGTH
+
+
+def row_key_forms(stored_key: str) -> list[str]:
+    """The column values one session row can have: the given value, and for a value from before the
+    digest also its digest, because `hash_session_keys` can convert the row at any moment."""
+    if is_hashed_stored_key(stored_key):
+        return [stored_key]
+    return [stored_key, hashed_session_key(stored_key)]

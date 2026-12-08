@@ -54,6 +54,7 @@ from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.session.activity import session_public_id
+from posthog.session.keys import hashed_session_key
 from posthog.temporal.tests.delete_teams.inline import execute_deletion_workflows_inline
 from posthog.test.authentication_checks import covers_authentication
 
@@ -1502,7 +1503,7 @@ class TestUserAPI(APIBaseTest):
             "reason": "stale_reauth",
             "$set": ANY,
             "$ip": "127.0.0.1",
-            "session_public_id": str(session_public_id(session_key)),
+            "session_public_id": str(session_public_id(hashed_session_key(session_key))),
         }
 
     @parameterized.expand(
@@ -3924,7 +3925,7 @@ class TestEmailVerificationAPI(APIBaseTest):
             properties={
                 "social_provider": "",
                 "$ip": "127.0.0.1",
-                "session_public_id": str(session_public_id(session_key)),
+                "session_public_id": str(session_public_id(hashed_session_key(session_key))),
             },
             groups={
                 "instance": ANY,

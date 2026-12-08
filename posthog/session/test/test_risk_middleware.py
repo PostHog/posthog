@@ -16,6 +16,7 @@ from parameterized import parameterized
 
 from posthog.models import User
 from posthog.session.activity import session_public_id
+from posthog.session.keys import hashed_session_key
 from posthog.session.middleware import SessionRiskMiddleware
 from posthog.session.models import Session
 from posthog.session.risk import Context, RiskFlags, RiskTier, _baseline_for_session, evaluate_session_risk
@@ -109,7 +110,7 @@ class TestEvaluateSessionRisk(BaseTest):
         self.assertIn("signals", props)
         self.assertIn("tier", props)
         self.assertEqual(props["$ip"], "203.0.113.7")
-        self.assertEqual(props["session_public_id"], str(session_public_id(session_key)))
+        self.assertEqual(props["session_public_id"], str(session_public_id(hashed_session_key(session_key))))
         self.assertNotIn(session_key, map(str, props.values()))
         for forbidden in ("session_key", "latitude", "longitude"):
             self.assertNotIn(forbidden, props)
