@@ -201,7 +201,6 @@ class TestAgenticAuthorize(AuthorizeTestBase):
             # Fail closed: a partner-identified pending state missing the flag (e.g. cached by an
             # older pod mid-deploy) must not auto-approve either.
             ("flag_missing_fails_closed", {}),
-            # The consent page's confirm call enforces the organization's 2FA and verified-domain policies.
             ("two_factor_unmet", {"consent_required": False}),
             ("verified_domain_unmet", {"consent_required": False}),
         ]

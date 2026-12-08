@@ -227,8 +227,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
             "consent_required", True
         )
 
-    # This plain Django view skips the 2FA and verified-domain checks of session auth, so an unmet
-    # policy sends the user to the consent page, whose confirm call enforces it.
+    # A plain Django view skips session auth's 2FA and domain checks, so the consent page enforces them.
     if (
         is_trusted_partner
         and len(memberships) == 1
@@ -381,9 +380,7 @@ class AuthorizeConfirmView(APIView):
                     )
                     success_properties["partner_organization"] = "created" if created else "reused"
 
-                # Session auth checks the 2FA and verified-domain policies of the current organization
-                # only, and the code never meets either check later, so the policies of the project's
-                # organization are checked here.
+                # Session auth checks only the current organization's policies, and the code meets no check later.
                 enforce_two_factor(request, user, team.organization)
                 if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization):
                     raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
