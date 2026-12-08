@@ -473,13 +473,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
+                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
 
             # A broken selector must degrade to the full suite, never to a
@@ -869,13 +869,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
+                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
 
             - name: Run Dagster tests

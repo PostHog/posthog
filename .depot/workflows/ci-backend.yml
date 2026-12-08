@@ -86,8 +86,7 @@
 #   prefix. .github/workflows/ci-backend-update-test-timing.yml writes the cache from Depot
 #   runners and uploads a `test-durations` artifact that shards use when the cache misses.
 #   Depot Cache is repository-scoped and the timing job runs only in PostHog/posthog, so
-#   the fallback always reads that repository's artifact. Elsewhere the cache never fills,
-#   and without durations shards split by count and overrun TEST_RUN_TIMEOUT.
+#   other repositories read its `test-durations` artifact in turbo-discover.
 
 name: Backend CI on Depot
 on:
@@ -1062,6 +1061,17 @@ jobs:
                   key: posthog-test-durations-${{ github.run_id }}
                   restore-keys: |
                       posthog-test-durations-
+            - name: Mint a token that reads PostHog/posthog timing artifacts
+              id: durations-token
+              if: ${{ hashFiles('.test_durations') == '' }}
+              continue-on-error: true
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
+                  owner: PostHog
+                  repositories: posthog
+                  permission-actions: read
             - name: Fall back to the last published durations
               # .test_durations is not in the repo. The timing workflow refreshes the
               # cache several times a day and publishes the same files as an artifact
@@ -1072,7 +1082,7 @@ jobs:
               if: ${{ hashFiles('.test_durations') == '' }}
               continue-on-error: true
               env:
-                  GH_TOKEN: ${{ github.token }}
+                  GH_TOKEN: ${{ steps.durations-token.outputs.token || github.token }}
               run: |
                   run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
@@ -1552,13 +1562,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
+                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
             - name: Download the run's sharding plan snapshot
               # Same pinning as the Django job; falls back to the floating cache.
@@ -4177,13 +4187,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
+                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
             - name: Restore per-segment test durations from cache
               timeout-minutes: 2
