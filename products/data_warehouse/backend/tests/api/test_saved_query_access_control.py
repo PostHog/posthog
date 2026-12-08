@@ -738,7 +738,12 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 {"deleted": True},
                 status.HTTP_200_OK,
             ),
-            ("rename_onto_an_existing_field", {}, {"field_name": "properties"}, status.HTTP_400_BAD_REQUEST),
+            (
+                "rename_onto_an_existing_field",
+                {"source_table_key": "person_id"},
+                {"field_name": "properties"},
+                status.HTTP_400_BAD_REQUEST,
+            ),
             (
                 "move_onto_an_existing_field",
                 {"source_table_name": "persons", "source_table_key": "id", "field_name": "uuid"},
