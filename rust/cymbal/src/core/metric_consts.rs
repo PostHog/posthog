@@ -119,13 +119,10 @@ pub const ANCILLARY_CACHE: &str = "cymbal_ancillary_cache";
 pub const ASSIGNMENT_RULES_FOUND: &str = "cymbal_assignment_rules_found";
 pub const ASSIGNMENT_RULES_TRIED: &str = "cymbal_assignment_rules_tried";
 pub const AUTO_ASSIGNMENTS: &str = "cymbal_auto_assignments";
-pub const ASSIGNMENT_RULES_DISABLED: &str = "cymbal_assignment_rules_disabled";
 pub const SEVERITY_RULES_PROCESSING_TIME: &str = "cymbal_severity_rules_processing_time";
 pub const SEVERITY_RULES_FOUND: &str = "cymbal_severity_rules_found";
 pub const SEVERITY_RULES_TRIED: &str = "cymbal_severity_rules_tried";
 pub const SEVERITY_RULES_MATCHED: &str = "cymbal_severity_rules_matched";
-pub const SEVERITY_RULES_DISABLED: &str = "cymbal_severity_rules_disabled";
-pub const GROUPING_RULES_DISABLED: &str = "cymbal_grouping_rules_disabled";
 pub const GROUPING_RULES_PROCESSING_TIME: &str = "cymbal_grouping_rules_processing_time";
 pub const GROUPING_RULES_FOUND: &str = "cymbal_grouping_rules_found";
 pub const GROUPING_RULES_TRIED: &str = "cymbal_grouping_rules_tried";
@@ -199,10 +196,9 @@ pub const RULE_SUPPRESSION_OPERATOR: &str = "cymbal_exception_rule_suppression_o
 pub const FINGERPRINT_GENERATOR_OPERATOR: &str = "cymbal_exception_fingerprint_generator_operator";
 pub const RULE_SUPPRESSED_EVENTS: &str = "cymbal_rule_suppressed_events";
 pub const SUPPRESSION_RULES_TRIED: &str = "cymbal_suppression_rules_tried";
-pub const SUPPRESSION_RULES_DISABLED: &str = "cymbal_suppression_rules_disabled";
 pub const BYPASS_RULES_TRIED: &str = "cymbal_bypass_rules_tried";
-pub const BYPASS_RULES_DISABLED: &str = "cymbal_bypass_rules_disabled";
 pub const RULE_PANICS: &str = "cymbal_rule_panics";
+pub const RULE_FAILURES: &str = "cymbal_rule_failures";
 
 // Remote resolution observability. Keep labels bounded: endpoint labels are
 // limited to the discovered pod set, and protocol failures are classified by

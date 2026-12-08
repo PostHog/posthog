@@ -7,8 +7,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::metric_consts::{
-    ASSIGNMENT_RULES_DISABLED, ASSIGNMENT_RULES_FOUND, ASSIGNMENT_RULES_PROCESSING_TIME,
-    ASSIGNMENT_RULES_TRIED, AUTO_ASSIGNMENTS,
+    ASSIGNMENT_RULES_FOUND, ASSIGNMENT_RULES_PROCESSING_TIME, ASSIGNMENT_RULES_TRIED,
+    AUTO_ASSIGNMENTS,
 };
 
 use crate::teams::TeamManager;
@@ -123,51 +123,12 @@ impl AssignmentRule {
         .await
     }
 
-    pub async fn disable<'c, E>(
-        &self,
-        conn: E,
-        message: String,
-        issue: Value,
-        props: Value,
-    ) -> Result<(), sqlx::Error>
-    where
-        E: sqlx::Executor<'c, Database = sqlx::Postgres>,
-    {
-        #[derive(Serialize)]
-        struct DisabledData {
-            message: String,
-            issue: Value,
-            props: Value,
-        }
-
-        let data = DisabledData {
-            message,
-            issue,
-            props,
-        };
-
-        sqlx::query!(
-            r#"
-                UPDATE posthog_errortrackingassignmentrule
-                SET disabled_data = $1, updated_at = NOW()
-                WHERE id = $2
-            "#,
-            serde_json::to_value(data).expect("Can serialize"),
-            self.id
-        )
-        .execute(conn)
-        .await?;
-
-        metrics::counter!(ASSIGNMENT_RULES_DISABLED).increment(1);
-        Ok(())
-    }
-
     pub fn try_match(
         &self,
         issue: &Value,
         props: &Value,
     ) -> Result<Option<NewAssignment>, VmError> {
-        super::contain_panics("assignment", self.id, self.team_id, || {
+        super::contain_failures("assignment", self.id, self.team_id, || {
             self.evaluate(issue, props)
         })
     }
@@ -266,32 +227,7 @@ pub async fn try_assignment_rules(
                 metrics::counter!(AUTO_ASSIGNMENTS).increment(1);
                 return Ok(Some(new_assignment));
             }
-            // The HogVM ran out of its per-event step budget on this event. The rule
-            // itself isn't necessarily broken — a single oversized event can blow the
-            // budget for an otherwise-fine rule (e.g. a long `$exception_sources` array
-            // pushing an `arrayExists` chain past max_steps). Skip the rule for this
-            // event rather than disabling it permanently for every future event.
-            // Other `OutOfResource` variants (heap memory, (de)serialization depth)
-            // fall through to the catch-all and still disable the rule.
-            Err(VmError::OutOfResource(resource)) if resource == "steps" => {
-                tracing::warn!(
-                    rule_id = %rule.id,
-                    team_id = %rule.team_id,
-                    "assignment rule exceeded HogVM step budget for this event, skipping"
-                );
-                continue;
-            }
-            Err(VmError::Panicked(_)) => continue,
-            Err(err) => {
-                rule.disable(
-                    &mut *con,
-                    err.to_string(),
-                    issue_json.clone(),
-                    props_json.clone(),
-                )
-                .await?;
-                team_manager.assignment_rules.invalidate(&issue.team_id);
-            }
+            Err(_) => continue,
         }
     }
 

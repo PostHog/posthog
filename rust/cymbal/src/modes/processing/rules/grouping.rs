@@ -1,7 +1,6 @@
 use chrono::{DateTime, Utc};
 use common_types::TeamId;
 use hogvm::{ExecutionContext, Program, StepOutcome, VmError};
-use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -9,8 +8,8 @@ use uuid::Uuid;
 use crate::{
     error::UnhandledError,
     metric_consts::{
-        CUSTOM_GROUPED_EVENTS, GROUPING_RULES_DISABLED, GROUPING_RULES_FOUND,
-        GROUPING_RULES_PROCESSING_TIME, GROUPING_RULES_TRIED,
+        CUSTOM_GROUPED_EVENTS, GROUPING_RULES_FOUND, GROUPING_RULES_PROCESSING_TIME,
+        GROUPING_RULES_TRIED,
     },
     teams::TeamManager,
 };
@@ -49,41 +48,8 @@ impl GroupingRule {
         .await
     }
 
-    pub async fn disable<'c, E>(
-        &self,
-        conn: E,
-        message: String,
-        props: Value,
-    ) -> Result<(), sqlx::Error>
-    where
-        E: sqlx::Executor<'c, Database = sqlx::Postgres>,
-    {
-        #[derive(Serialize)]
-        struct DisabledData {
-            message: String,
-            props: Value,
-        }
-
-        let data = DisabledData { message, props };
-
-        sqlx::query!(
-            r#"
-                UPDATE posthog_errortrackinggroupingrule
-                SET disabled_data = $1, updated_at = NOW()
-                WHERE id = $2
-            "#,
-            serde_json::to_value(data).expect("Can serialize"),
-            self.id
-        )
-        .execute(conn)
-        .await?;
-
-        metrics::counter!(GROUPING_RULES_DISABLED).increment(1);
-        Ok(())
-    }
-
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_panics("grouping", self.id, self.team_id, || self.evaluate(props))
+        super::contain_failures("grouping", self.id, self.team_id, || self.evaluate(props))
     }
 
     fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
@@ -166,23 +132,7 @@ where
                 metrics::counter!(CUSTOM_GROUPED_EVENTS).increment(1);
                 return Ok(Some(rule));
             }
-            // See `try_assignment_rules` for the rationale: step-budget exhaustion
-            // is a per-event cost issue, not a logic bug in the rule. Skip this rule
-            // for this event rather than disabling it permanently. Other
-            // `OutOfResource` variants still fall through to the disable path.
-            Err(VmError::OutOfResource(resource)) if resource == "steps" => {
-                tracing::warn!(
-                    rule_id = %rule.id,
-                    team_id = %rule.team_id,
-                    "grouping rule exceeded HogVM step budget for this event, skipping"
-                );
-                continue;
-            }
-            Err(VmError::Panicked(_)) => continue,
-            Err(err) => {
-                rule.disable(pool, err.to_string(), props.clone()).await?;
-                team_manager.grouping_rules.invalidate(&team_id);
-            }
+            Err(_) => continue,
         }
     }
 
@@ -258,7 +208,7 @@ mod test {
                 .unwrap();
         assert_eq!(matched.expect("rule should match").id, expected_rule_id);
 
-        // Insert a different value - simply removing the value would cause the rule to be disabled, since it
+        // Insert a different value - simply removing the value would make the rule fail, since it
         // tries to access an undefined global
         let props = test_props(JsonValue::from("no_match"));
 
@@ -270,23 +220,27 @@ mod test {
     }
 
     #[sqlx::test(migrations = "./tests/test_migrations")]
-    async fn a_rule_that_fails_is_evicted_from_the_cache(db: PgPool) {
+    async fn a_rule_that_fails_stays_enabled_and_a_later_rule_still_matches(db: PgPool) {
         let team_manager = TeamManager::new(&ProcessingConfig::init_with_defaults().unwrap());
         let test_team_id = 1;
         let returns_a_string = GroupingRule {
+            order_key: 0,
             bytecode: json!(["_H", 1, 32, "not a boolean", 38]),
             ..get_test_rule()
         };
+        let matching = get_test_rule();
+        let matching_id = matching.id;
         team_manager
             .grouping_rules
-            .insert(test_team_id, vec![returns_a_string]);
+            .insert(test_team_id, vec![returns_a_string, matching]);
 
         let props = test_props(JsonValue::from("test_value"));
         let matched = evaluate_grouping_rules(&db, test_team_id, &team_manager, || Ok(props))
             .await
             .unwrap();
 
-        assert!(matched.is_none());
-        assert!(team_manager.grouping_rules.get(&test_team_id).is_none());
+        assert_eq!(matched.expect("later rule should match").id, matching_id);
+        let cached = team_manager.grouping_rules.get(&test_team_id).unwrap();
+        assert_eq!(cached.len(), 2);
     }
 }

@@ -217,7 +217,7 @@ async fn aggregate_step_budget_stops_evaluating_later_rules(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
-async fn invalid_rule_is_disabled_and_later_rule_still_matches(db: PgPool) {
+async fn failing_rule_stays_enabled_and_later_rule_still_matches(db: PgPool) {
     let config = ProcessingConfig::init_with_defaults().unwrap();
     let manager = TeamManager::new(&config);
     let team_id = 1;
@@ -244,8 +244,8 @@ async fn invalid_rule_is_disabled_and_later_rule_still_matches(db: PgPool) {
             .await
             .unwrap()
             .get("disabled_data");
-    assert!(disabled_data.is_some());
-    assert!(manager.severity_rules.get(&team_id).is_none());
+    assert!(disabled_data.is_none());
+    assert_eq!(manager.severity_rules.get(&team_id).unwrap().len(), 2);
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]

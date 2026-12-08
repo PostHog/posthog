@@ -3,7 +3,7 @@ use cymbal::{
     teams::TeamManager,
 };
 use serde_json::{json, Value as JsonValue};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 fn rule_bytecode() -> JsonValue {
@@ -66,52 +66,6 @@ async fn test_suppression_rule_load_and_match(db: PgPool) {
     // Missing property should return false
     let missing_props = json!({"other_key": "test_value"});
     assert!(!rules[0].try_match(&missing_props).unwrap());
-}
-
-#[sqlx::test(migrations = "./tests/test_migrations")]
-async fn test_suppression_rule_disable(db: PgPool) {
-    let team_id = 1;
-
-    // Insert a rule with invalid bytecode that will cause evaluation to fail
-    let invalid_bytecode = json!(["_H", 1, 99]);
-    let inserted_id = insert_suppression_rule(&db, team_id, invalid_bytecode).await;
-
-    // Load the rule
-    let rules = SuppressionRule::load_for_team(&db, team_id).await.unwrap();
-    assert_eq!(rules.len(), 1);
-
-    let rule = &rules[0];
-
-    // try_match should fail on invalid bytecode
-    let props = json!({"test_value": "test_value"});
-    assert!(rule.try_match(&props).is_err());
-
-    // Disable the rule
-    let error_message = "bytecode evaluation failed".to_string();
-    rule.disable(&db, error_message.clone(), props.clone())
-        .await
-        .unwrap();
-
-    // Verify the rule is no longer returned by load_for_team (disabled_data IS NOT NULL)
-    let rules_after = SuppressionRule::load_for_team(&db, team_id).await.unwrap();
-    assert!(rules_after.is_empty());
-
-    // Verify the disabled_data was actually set in the DB
-    let row = sqlx::query(
-        r#"
-            SELECT disabled_data
-            FROM posthog_errortrackingsuppressionrule
-            WHERE id = $1
-        "#,
-    )
-    .bind(inserted_id)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    let disabled_data: JsonValue = row.get("disabled_data");
-    assert_eq!(disabled_data["message"], error_message);
-    assert_eq!(disabled_data["props"], props);
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]

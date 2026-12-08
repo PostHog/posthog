@@ -12,8 +12,8 @@ use crate::{
     error::UnhandledError,
     issue_resolution::Issue,
     metric_consts::{
-        SEVERITY_RULES_DISABLED, SEVERITY_RULES_FOUND, SEVERITY_RULES_MATCHED,
-        SEVERITY_RULES_PROCESSING_TIME, SEVERITY_RULES_TRIED,
+        SEVERITY_RULES_FOUND, SEVERITY_RULES_MATCHED, SEVERITY_RULES_PROCESSING_TIME,
+        SEVERITY_RULES_TRIED,
     },
     teams::TeamManager,
     types::ProcessedExceptionProperties,
@@ -79,44 +79,6 @@ impl SeverityRule {
         .await
     }
 
-    pub async fn disable<'c, E>(
-        &self,
-        executor: E,
-        message: String,
-        issue: Value,
-        properties: Value,
-    ) -> Result<(), sqlx::Error>
-    where
-        E: sqlx::Executor<'c, Database = sqlx::Postgres>,
-    {
-        #[derive(Serialize)]
-        struct DisabledData {
-            message: String,
-            issue: Value,
-            properties: Value,
-        }
-
-        let disabled_data = DisabledData {
-            message,
-            issue,
-            properties,
-        };
-        sqlx::query(
-            r#"
-                UPDATE posthog_errortrackingseverityrule
-                SET disabled_data = $1, updated_at = NOW()
-                WHERE id = $2
-            "#,
-        )
-        .bind(serde_json::to_value(disabled_data).expect("Can serialize"))
-        .bind(self.id)
-        .execute(executor)
-        .await?;
-
-        metrics::counter!(SEVERITY_RULES_DISABLED).increment(1);
-        Ok(())
-    }
-
     fn parsed_severity(&self) -> Result<RuleSeverity, VmError> {
         match self.severity.as_str() {
             "low" => Ok(RuleSeverity::Low),
@@ -144,7 +106,7 @@ impl SeverityRule {
         properties: &Value,
         remaining_steps: &mut usize,
     ) -> Result<Option<RuleSeverity>, VmError> {
-        super::contain_panics("severity", self.id, self.team_id, || {
+        super::contain_failures("severity", self.id, self.team_id, || {
             self.evaluate(issue, properties, remaining_steps)
         })
     }
@@ -274,24 +236,7 @@ pub async fn try_severity_rules(
                 timing.label("outcome", "budget_exhausted").fin();
                 return Ok(None);
             }
-            Err(VmError::OutOfResource(resource)) if resource == "steps" => {
-                tracing::warn!(
-                    rule_id = %rule.id,
-                    team_id = %rule.team_id,
-                    "severity rule exceeded HogVM step budget for this event, skipping"
-                );
-            }
-            Err(VmError::Panicked(_)) => {}
-            Err(error) => {
-                rule.disable(
-                    &mut *connection,
-                    error.to_string(),
-                    issue_json.clone(),
-                    properties_json.clone(),
-                )
-                .await?;
-                team_manager.severity_rules.invalidate(&issue.team_id);
-            }
+            Err(_) => continue,
         }
     }
 

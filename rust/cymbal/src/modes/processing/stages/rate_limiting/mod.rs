@@ -323,28 +323,9 @@ impl RateLimitingStage {
             return (HashSet::new(), HashMap::new());
         }
 
-        let (bypassed, outcomes, to_disable) =
-            evaluate_bypass_rules(items, &rules_by_team, settings, |rule, props_json| {
-                rule.try_match(props_json)
-            });
-
-        // Persist the disables the evaluation flagged. They're already deduped to one entry per
-        // broken rule, so this is at most one DB write + cache drop per rule for the whole batch.
-        for entry in to_disable {
-            if let Err(e) = entry
-                .rule
-                .disable(&self.ctx.posthog_pool, entry.error, entry.props_json)
-                .await
-            {
-                warn!("failed to disable bypass rule {}: {e}", entry.rule.id);
-            }
-            self.ctx
-                .team_manager
-                .bypass_rules
-                .invalidate(&entry.team_id);
-        }
-
-        (bypassed, outcomes)
+        evaluate_bypass_rules(items, &rules_by_team, settings, |rule, props_json| {
+            rule.try_match(props_json)
+        })
     }
 
     async fn emit_metrics(&self, outcomes: &HashMap<OutcomeKey, u32>) {
@@ -513,35 +494,18 @@ fn add_outcome(
     }
 }
 
-/// A broken bypass rule to disable after evaluation, captured once (on first failure) with the
-/// error and the props of the event that broke it.
-struct RuleToDisable<'a> {
-    rule: &'a BypassRule,
-    team_id: i32,
-    error: String,
-    props_json: serde_json::Value,
-}
-
-/// Pure per-batch evaluation of already-loaded bypass rules, split out from I/O (rule loading and
-/// disabling) so it can be unit-tested without a database or the HogVM. Returns the bypassed event
-/// indices, the "bypassed" tallies, and the broken rules to disable — deduped to one entry per
-/// rule: a rule that errors is tried once per batch and skipped for every later event, so it isn't
-/// re-disabled (and its cache re-invalidated) on each match. `match_fn` is [`BypassRule::try_match`]
-/// in production and a fake in tests.
-fn evaluate_bypass_rules<'a>(
+/// Pure per-batch evaluation of already-loaded bypass rules, split out from rule loading so it can
+/// be unit-tested without a database or the HogVM. Returns the bypassed event indices and the
+/// "bypassed" tallies. A rule that fails is skipped for that event and tried again on the next one.
+/// `match_fn` is [`BypassRule::try_match`] in production and a fake in tests.
+fn evaluate_bypass_rules(
     items: &[LinkedPipelineItem],
-    rules_by_team: &'a HashMap<i32, Vec<BypassRule>>,
+    rules_by_team: &HashMap<i32, Vec<BypassRule>>,
     settings: &HashMap<i32, RateLimitSettings>,
     match_fn: impl Fn(&BypassRule, &serde_json::Value) -> Result<bool, VmError>,
-) -> (
-    HashSet<usize>,
-    HashMap<OutcomeKey, u32>,
-    Vec<RuleToDisable<'a>>,
-) {
+) -> (HashSet<usize>, HashMap<OutcomeKey, u32>) {
     let mut bypassed: HashSet<usize> = HashSet::new();
     let mut outcomes: HashMap<OutcomeKey, u32> = HashMap::new();
-    let mut to_disable: Vec<RuleToDisable<'a>> = Vec::new();
-    let mut disabled_rules: HashSet<Uuid> = HashSet::new();
 
     for (idx, item) in items.iter().enumerate() {
         let Ok(props) = item else { continue };
@@ -550,9 +514,6 @@ fn evaluate_bypass_rules<'a>(
         };
         let props_json = props.rate_limit_rule_properties();
         for rule in rules {
-            if disabled_rules.contains(&rule.id) {
-                continue;
-            }
             match match_fn(rule, &props_json) {
                 Ok(false) => continue,
                 Ok(true) => {
@@ -560,34 +521,12 @@ fn evaluate_bypass_rules<'a>(
                     tally_bypassed(&mut outcomes, props, settings);
                     break;
                 }
-                // Step-budget exhaustion: skip this rule for this event, but keep trying it on
-                // later events — it isn't broken, just too expensive for this one.
-                Err(VmError::OutOfResource(resource)) if resource == "steps" => {
-                    warn!(
-                        rule_id = %rule.id,
-                        team_id = %rule.team_id,
-                        "bypass rule exceeded HogVM step budget for this event, skipping"
-                    );
-                    continue;
-                }
-                Err(VmError::Panicked(_)) => continue,
-                // Any other error means the rule is broken: flag it for disabling and skip it for
-                // the rest of the batch so it stops erroring on every later event.
-                Err(err) => {
-                    disabled_rules.insert(rule.id);
-                    to_disable.push(RuleToDisable {
-                        rule,
-                        team_id: props.team_id(),
-                        error: err.to_string(),
-                        props_json: props_json.clone(),
-                    });
-                    continue;
-                }
+                Err(_) => continue,
             }
         }
     }
 
-    (bypassed, outcomes, to_disable)
+    (bypassed, outcomes)
 }
 
 #[cfg(test)]
@@ -950,11 +889,10 @@ mod tests {
         let rules_by_team = HashMap::from([(7, vec![bypass_rule(Uuid::now_v7(), 7, 0)])]);
         let cfg = HashMap::from([(7, settings(Some(100), Some(100)))]);
 
-        let (bypassed, outcomes, to_disable) =
+        let (bypassed, outcomes) =
             evaluate_bypass_rules(&items, &rules_by_team, &cfg, |_rule, _props| Ok(true));
 
         assert!(bypassed.contains(&0));
-        assert!(to_disable.is_empty());
         // A bypassed event is tallied under each configured limit so it lines up in the charts.
         assert_eq!(
             outcomes.get(&(7, LimitKind::PerIssue, Some(issue), Outcome::Bypassed)),
@@ -967,49 +905,25 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_bypass_disables_broken_rule_once_per_batch() {
-        let rule_id = Uuid::now_v7();
-        let items: Vec<_> = (0..3).map(|_| event(7, Some(Uuid::now_v7()))).collect();
-        let rules_by_team = HashMap::from([(7, vec![bypass_rule(rule_id, 7, 0)])]);
-        let cfg = HashMap::from([(7, settings(Some(100), Some(100)))]);
-        let calls = AtomicUsize::new(0);
-
-        let (bypassed, _outcomes, to_disable) =
-            evaluate_bypass_rules(&items, &rules_by_team, &cfg, |_rule, _props| {
-                calls.fetch_add(1, Ordering::Relaxed);
-                Err(VmError::Other("boom".to_string()))
-            });
-
-        // The broken rule is flagged for disabling exactly once even though three events hit its
-        // team, and it is never re-run after the first failure — this is the per-batch dedup.
-        assert_eq!(to_disable.len(), 1);
-        assert_eq!(to_disable[0].rule.id, rule_id);
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        // A broken rule bypasses nothing; its events fall through to normal rate limiting.
-        assert!(bypassed.is_empty());
-    }
-
-    #[test]
-    fn evaluate_bypass_per_event_failures_skip_without_disabling() {
-        let per_event_failures: [fn() -> VmError; 2] = [
+    fn evaluate_bypass_skips_a_failing_rule_for_that_event_only() {
+        let failures: [fn() -> VmError; 3] = [
+            || VmError::Other("boom".to_string()),
             || VmError::OutOfResource("steps".to_string()),
             || VmError::Panicked("boom".to_string()),
         ];
-        for failure in per_event_failures {
+        for failure in failures {
             let items: Vec<_> = (0..3).map(|_| event(7, Some(Uuid::now_v7()))).collect();
             let rules_by_team = HashMap::from([(7, vec![bypass_rule(Uuid::now_v7(), 7, 0)])]);
             let cfg = HashMap::from([(7, settings(Some(100), Some(100)))]);
             let calls = AtomicUsize::new(0);
 
-            let (bypassed, outcomes, to_disable) =
+            let (bypassed, outcomes) =
                 evaluate_bypass_rules(&items, &rules_by_team, &cfg, |_rule, _props| {
                     calls.fetch_add(1, Ordering::Relaxed);
                     Err(failure())
                 });
 
-            // A per-event failure does not show that the rule is broken, so the rule stays enabled.
-            assert!(to_disable.is_empty(), "{:?}", failure());
-            assert_eq!(calls.load(Ordering::Relaxed), 3);
+            assert_eq!(calls.load(Ordering::Relaxed), 3, "{:?}", failure());
             assert!(bypassed.is_empty());
             assert!(outcomes.is_empty());
         }

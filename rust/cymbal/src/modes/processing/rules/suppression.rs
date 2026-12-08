@@ -1,11 +1,10 @@
 use chrono::{DateTime, Utc};
 use common_types::TeamId;
 use hogvm::{ExecutionContext, Program, StepOutcome, VmError};
-use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::metric_consts::{SUPPRESSION_RULES_DISABLED, SUPPRESSION_RULES_TRIED};
+use crate::metric_consts::SUPPRESSION_RULES_TRIED;
 
 const SAMPLING_MODULO: u128 = 10_000;
 
@@ -38,39 +37,6 @@ impl SuppressionRule {
         .await
     }
 
-    pub async fn disable<'c, E>(
-        &self,
-        conn: E,
-        message: String,
-        props: Value,
-    ) -> Result<(), sqlx::Error>
-    where
-        E: sqlx::Executor<'c, Database = sqlx::Postgres>,
-    {
-        #[derive(Serialize)]
-        struct DisabledData {
-            message: String,
-            props: Value,
-        }
-
-        let data = DisabledData { message, props };
-
-        sqlx::query!(
-            r#"
-                UPDATE posthog_errortrackingsuppressionrule
-                SET disabled_data = $1, updated_at = NOW()
-                WHERE id = $2
-            "#,
-            serde_json::to_value(data).expect("Can serialize"),
-            self.id
-        )
-        .execute(conn)
-        .await?;
-
-        metrics::counter!(SUPPRESSION_RULES_DISABLED).increment(1);
-        Ok(())
-    }
-
     /// Check whether this rule should suppress an event. Uses the event UUID
     /// for deterministic sampling — the same event always produces the same
     /// suppress/keep decision regardless of which replica processes it.
@@ -91,7 +57,7 @@ impl SuppressionRule {
     }
 
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_panics("suppression", self.id, self.team_id, || {
+        super::contain_failures("suppression", self.id, self.team_id, || {
             self.evaluate(props)
         })
     }

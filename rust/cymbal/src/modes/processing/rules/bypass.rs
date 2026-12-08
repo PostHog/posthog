@@ -1,11 +1,10 @@
 use chrono::{DateTime, Utc};
 use common_types::TeamId;
 use hogvm::{ExecutionContext, Program, StepOutcome, VmError};
-use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::metric_consts::{BYPASS_RULES_DISABLED, BYPASS_RULES_TRIED};
+use crate::metric_consts::BYPASS_RULES_TRIED;
 
 /// A rate-limit bypass rule. When an incoming exception event matches an enabled
 /// rule, the rate-limiting stage keeps it and charges no tokens (neither the
@@ -40,43 +39,10 @@ impl BypassRule {
         .await
     }
 
-    pub async fn disable<'c, E>(
-        &self,
-        conn: E,
-        message: String,
-        props: Value,
-    ) -> Result<(), sqlx::Error>
-    where
-        E: sqlx::Executor<'c, Database = sqlx::Postgres>,
-    {
-        #[derive(Serialize)]
-        struct DisabledData {
-            message: String,
-            props: Value,
-        }
-
-        let data = DisabledData { message, props };
-
-        sqlx::query!(
-            r#"
-                UPDATE posthog_errortrackingbypassrule
-                SET disabled_data = $1, updated_at = NOW()
-                WHERE id = $2
-            "#,
-            serde_json::to_value(data).expect("Can serialize"),
-            self.id
-        )
-        .execute(conn)
-        .await?;
-
-        metrics::counter!(BYPASS_RULES_DISABLED).increment(1);
-        Ok(())
-    }
-
     /// Whether this rule matches the event's properties, meaning the event should
     /// bypass rate limiting entirely.
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_panics("bypass", self.id, self.team_id, || self.evaluate(props))
+        super::contain_failures("bypass", self.id, self.team_id, || self.evaluate(props))
     }
 
     fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
