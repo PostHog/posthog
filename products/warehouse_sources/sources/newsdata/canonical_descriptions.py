@@ -40,6 +40,12 @@ _LATEST_DOCS = "https://newsdata.io/documentation/#latest-news"
 _ARCHIVE_DOCS = "https://newsdata.io/documentation/#news-archive"
 _CRYPTO_DOCS = "https://newsdata.io/documentation/#crypto-news"
 _MARKET_DOCS = "https://newsdata.io/documentation"
+_COUNT_DOCS = "https://newsdata.io/documentation/news-count-api"
+
+_COUNT_COLUMNS = {
+    "dateTime": "Start of the day bucket, in UTC.",
+    "count": "Number of articles published in the day bucket.",
+}
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "latest": {
@@ -64,6 +70,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "description": "Stock-market and financial news articles filterable by publish date and stock ticker.",
         "docs_url": _MARKET_DOCS,
         "columns": _ARTICLE_COLUMNS,
+    },
+    "crypto_count": {
+        "description": "Number of crypto news articles published per day (UTC), from the crypto count histogram.",
+        "docs_url": _COUNT_DOCS,
+        "columns": _COUNT_COLUMNS,
+    },
+    "market_count": {
+        "description": "Number of stock-market and financial news articles published per day (UTC), from the market count histogram.",
+        "docs_url": _COUNT_DOCS,
+        "columns": _COUNT_COLUMNS,
     },
     "sources": {
         "description": "Catalog of news sources available through NewsData.io.",

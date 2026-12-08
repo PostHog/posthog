@@ -3965,7 +3965,7 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         self.team.save()
         SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=secret)
         ticket = self._widget_ticket()
-        Ticket.objects.filter(id=ticket.id).update(identity_verified=True)
+        Ticket.objects.filter(id=ticket.id).update(identity_verified=viewer_verified)
         other_ticket = self._widget_ticket("user_456")
         tickets_url = f"/api/projects/{self.team.id}/conversations/tickets"
 
