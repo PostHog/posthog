@@ -99,7 +99,7 @@ export function ChatHeader({
                         accessibilityLabel="New chat"
                         accessibilityState={{ disabled: !!newChatDisabledReason }}
                         accessibilityHint={newChatDisabledReason}
-                        pressedBackground={glass ? colors.pressOverlay : colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
                         style={styles.button}
                         testID="chat-new"
                     >
@@ -109,7 +109,7 @@ export function ChatHeader({
                         onPress={() => setMenuOpen(true)}
                         accessibilityLabel="Chat options"
                         accessibilityState={{ expanded: menuOpen }}
-                        pressedBackground={glass ? colors.pressOverlay : colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
                         style={styles.button}
                         testID="chat-more"
                     >

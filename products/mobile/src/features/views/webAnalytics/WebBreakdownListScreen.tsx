@@ -203,15 +203,15 @@ function ListBody({
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     tabsScroll: {
-        marginHorizontal: -layout.inboxGutter,
+        marginHorizontal: -layout.detailGutter,
         marginBottom: 14,
     },
     tabs: {
         gap: 8,
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     tab: {
         height: 36,

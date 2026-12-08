@@ -2,8 +2,9 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import type { EvidenceBlock } from '@/model/types'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { radii, type } from '@/ui/tokens'
+import { type } from '@/ui/tokens'
 
 type TraceBlock = Extract<EvidenceBlock, { kind: 'trace' }>
 
@@ -26,15 +27,11 @@ export function EvidenceTrace({ block }: { block: TraceBlock }): ReactElement {
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
+        ...pageCardStyle(colors),
         backgroundColor: colors.terminal,
-        borderRadius: radii.card,
-        // The 1pt outline comes out of the padding, so the card keeps its size in both schemes.
-        borderWidth: 1,
-        borderColor: colors.terminalBorder,
-        paddingVertical: 13,
-        paddingHorizontal: 15,
+        paddingVertical: 14,
+        paddingHorizontal: 16,
         gap: 8,
-        overflow: 'hidden',
     },
     mono: {
         ...type.mono,

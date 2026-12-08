@@ -8,6 +8,7 @@ import { funnelPercent } from '@/ui/chart/FunnelSteps'
 import { ExpandIcon } from '@/ui/icons/ExpandIcon'
 import { RefreshIcon } from '@/ui/icons/RefreshIcon'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -256,11 +257,8 @@ function NumberBody({ snapshot, onOpen }: { snapshot: InsightSnapshot; onOpen: (
 
 const useStyles = createStyles(({ colors }) => ({
     tile: {
+        ...pageCardStyle(colors),
         padding: 14,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
         overflow: 'hidden',
     },
     head: {

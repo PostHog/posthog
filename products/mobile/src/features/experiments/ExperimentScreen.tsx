@@ -22,11 +22,12 @@ import { ChevronUpIcon } from '@/ui/icons/ChevronUpIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { ScreenBlur } from '@/ui/ScreenBlur'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, layout, radii, type } from '@/ui/tokens'
+import { iconSizes, layout, radii, space, type } from '@/ui/tokens'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 import { useScrollTitle } from '@/ui/useScrollTitle'
 
@@ -664,11 +665,8 @@ const useStyles = createStyles(({ colors }) => ({
         paddingBottom: 28,
     },
     note: {
+        ...pageCardStyle(colors),
         padding: 14,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
     },
     noteText: {
         ...type.metaSmall,
@@ -698,7 +696,7 @@ const useStyles = createStyles(({ colors }) => ({
     },
     secondaryCards: {
         marginTop: 10,
-        gap: 10,
+        gap: space[16],
     },
     webRow: {
         marginTop: 10,

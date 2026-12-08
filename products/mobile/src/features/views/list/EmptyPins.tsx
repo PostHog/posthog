@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import { PinIcon } from '@/ui/icons/PinIcon'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -24,15 +25,11 @@ export function EmptyPins(): ReactElement {
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
+        ...pageCardStyle(colors),
         gap: 6,
         alignItems: 'flex-start',
         paddingVertical: 18,
         paddingHorizontal: 16,
-        borderWidth: 1,
-        borderStyle: 'dashed',
-        borderColor: colors.border,
-        borderRadius: radii.option,
-        backgroundColor: colors.surface,
     },
     icon: {
         width: 36,

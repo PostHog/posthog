@@ -2,8 +2,9 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import { WarningIcon } from '@/ui/icons/WarningIcon'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { radii, type } from '@/ui/tokens'
+import { type } from '@/ui/tokens'
 
 import type { StatusLine } from '../freshness'
 
@@ -30,15 +31,12 @@ export function RefreshFailedBanner({ status }: { status: StatusLine }): ReactEl
 
 const useStyles = createStyles(({ colors }) => ({
     banner: {
+        ...pageCardStyle(colors),
         flexDirection: 'row',
         alignItems: 'flex-start',
         gap: 10,
         padding: 12,
         marginBottom: 12,
-        borderRadius: radii.option,
-        borderWidth: 1,
-        borderColor: colors.border,
-        backgroundColor: colors.surface,
     },
     text: {
         ...type.metaSmall,

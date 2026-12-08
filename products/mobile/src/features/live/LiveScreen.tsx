@@ -31,7 +31,7 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, layout, radii, type } from '@/ui/tokens'
+import { iconSizes, layout, radii, space, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { useOverlayBack } from '@/ui/useOverlayBack'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
@@ -426,7 +426,7 @@ function LiveBody({
                     <View
                         style={[
                             styles.cards,
-                            paneGap > 0 ? { width: inboxExtent - layout.inboxGutter } : styles.primary,
+                            paneGap > 0 ? { width: inboxExtent - layout.detailGutter } : styles.primary,
                         ]}
                     >
                         {stats}
@@ -530,11 +530,11 @@ function LiveBody({
                     accessibilityViewIsModal
                     style={[
                         styles.inspector,
-                        { paddingTop: contentTop, paddingBottom: contentBottom, gap: paneGap || 12 },
+                        { paddingTop: contentTop, paddingBottom: contentBottom, gap: paneGap || space[16] },
                     ]}
                     testID="live-event-inspector"
                 >
-                    <ScrollView style={{ flexGrow: 0, width: inboxExtent - layout.inboxGutter }}>
+                    <ScrollView style={{ flexGrow: 0, width: inboxExtent - layout.detailGutter }}>
                         <LiveEventsCard
                             events={inspection?.events ?? null}
                             onOpen={openEvent}
@@ -650,13 +650,13 @@ const useStyles = createStyles(({ colors }) => ({
         bottom: 0,
         flexDirection: 'row',
         backgroundColor: colors.background,
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     fill: {
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     filterBanner: {
         flexDirection: 'row',
@@ -681,7 +681,7 @@ const useStyles = createStyles(({ colors }) => ({
         opacity: 0,
     },
     cards: {
-        gap: 12,
+        gap: space[16],
     },
     titleBlock: {
         paddingHorizontal: 6,

@@ -105,7 +105,7 @@ export function MenuItem({
             disabled={disabled}
             accessibilityRole="menuitem"
             accessibilityLabel={meta ? `${label}, ${meta}` : label}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={styles.item}
             testID={testID}
         >

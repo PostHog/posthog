@@ -129,7 +129,7 @@ function HeaderCapsule({
     // The open menu covers the capsule's lower half, so the capsule stays behind it as a dimmed ghost.
     const ghost = glass && menuOpen
     // A translucent press fill keeps the glass material visible under the pressed button.
-    const pressedBackground = glass ? colors.pressOverlay : colors.background
+    const pressedBackground = glass ? colors.pressOverlay : colors.subtleFill
     return (
         <PillControl height={HEADER_ROW_HEIGHT} glass={glass}>
             {filter ? (

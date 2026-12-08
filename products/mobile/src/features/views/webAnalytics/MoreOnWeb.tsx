@@ -5,8 +5,9 @@ import { safeHttpsUrl } from '@/lib/urls'
 import { Eyebrow } from '@/ui/Eyebrow'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { radii, type } from '@/ui/tokens'
+import { type } from '@/ui/tokens'
 
 import { trackWebTileOpened, type WebTileLink } from './analytics'
 
@@ -62,10 +63,7 @@ const useStyles = createStyles(({ colors }) => ({
         gap: 8,
     },
     group: {
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
+        ...pageCardStyle(colors),
         overflow: 'hidden',
     },
     row: {

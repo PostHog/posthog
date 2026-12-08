@@ -25,7 +25,7 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { SearchField } from '@/ui/SearchField'
 import { StateView } from '@/ui/StateView'
 import { createStyles, useColors } from '@/ui/theme'
-import { layout, type } from '@/ui/tokens'
+import { layout, space, type } from '@/ui/tokens'
 import { useSceneDimensions } from '@/ui/useSceneDimensions'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
 import { NavPinMenu } from '../../tabs/NavPinMenu'
@@ -715,7 +715,7 @@ function ViewsBody(): ReactElement {
                                             column === 0 && {
                                                 flexGrow: 0,
                                                 flexShrink: 0,
-                                                flexBasis: fold.x - layout.inboxGutter - 16,
+                                                flexBasis: fold.x - layout.detailGutter - 16,
                                             },
                                         !pin.last && styles.pinGap,
                                     ]}
@@ -1132,7 +1132,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     // The same top margin as the Chats search field, so the field sits at one spot across the two tabs.
     search: {
@@ -1163,7 +1163,7 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.blue,
     },
     pinGap: {
-        marginBottom: 8,
+        marginBottom: space[16],
     },
     note: {
         ...type.meta,

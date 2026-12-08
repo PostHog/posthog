@@ -6,7 +6,7 @@ import { ChartCanvasBudget, useCanvasBudgetViewport } from '@/ui/chart/budget/Ch
 import { useChartListMotion } from '@/ui/chart/selection/ChartSelectionProvider'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import { layout, type } from '@/ui/tokens'
+import { layout, space, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 import { dashboardStatusText } from '../freshness'
@@ -257,13 +257,13 @@ function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: Das
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     grow: {
         flexGrow: 1,
     },
     gap: {
-        height: 10,
+        height: space[16],
     },
     empty: {
         ...type.bodySmall,

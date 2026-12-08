@@ -179,7 +179,7 @@ function MapCaption({ world, users }: { world: LiveWorld; users: boolean }): Rea
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     titleBlock: {
         paddingHorizontal: 6,

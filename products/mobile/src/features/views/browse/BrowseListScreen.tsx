@@ -303,7 +303,7 @@ const useStyles = createStyles(({ colors }) => ({
     },
     content: {
         flexGrow: 1,
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     listHeader: {
         gap: 14,

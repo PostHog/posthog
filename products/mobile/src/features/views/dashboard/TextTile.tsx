@@ -3,8 +3,9 @@ import { Linking, Text, View } from 'react-native'
 import Markdown, { MarkdownIt, type RenderRules } from 'react-native-markdown-display'
 
 import { safeHttpsUrl } from '@/lib/urls'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { fonts, radii, type } from '@/ui/tokens'
+import { fonts, type } from '@/ui/tokens'
 
 /** `html: false` renders raw HTML in a text card as text, so a card cannot inject markup. */
 const markdownIt = MarkdownIt({ html: false, linkify: true, typographer: false })
@@ -61,13 +62,10 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 2,
     },
     card: {
+        ...pageCardStyle(colors),
         paddingHorizontal: 14,
         paddingTop: 12,
         paddingBottom: 2,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
     },
 }))
 

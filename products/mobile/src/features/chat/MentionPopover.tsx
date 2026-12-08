@@ -32,7 +32,7 @@ export function MentionPopover({ items, now, onPick }: MentionPopoverProps): Rea
                     <Pressable44
                         key={item.id}
                         onPress={() => onPick(item)}
-                        pressedBackground={glass ? colors.pressOverlay : colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
                         style={styles.row}
                         testID={`mention-${item.reportId}`}
                     >

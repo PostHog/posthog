@@ -5,6 +5,7 @@ import type { ProjectScope } from '@/api/reports'
 import type { LiveEventRow } from '@/model/live'
 import { MonoText } from '@/ui/MonoText'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -80,11 +81,8 @@ const useStyles = createStyles(({ colors }) => ({
     section: { marginTop: 20 },
     title: { ...type.label, color: colors.ink, marginBottom: 8, paddingHorizontal: 4 },
     card: {
+        ...pageCardStyle(colors),
         paddingHorizontal: 14,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
     },
     property: { paddingVertical: 12, gap: 6 },
     placeholder: { borderRadius: radii.markSmall, backgroundColor: colors.sunken },

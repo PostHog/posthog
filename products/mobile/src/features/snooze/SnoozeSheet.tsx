@@ -43,7 +43,7 @@ function SnoozeRow({ label, sub, when, onPress, disabled, testID }: RowProps): R
         <Pressable44
             onPress={onPress}
             disabled={disabled}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={styles.row}
             testID={testID}
         >

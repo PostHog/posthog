@@ -5,6 +5,7 @@ import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
 import type { ViewRef } from '@/model/views'
 import { PinIcon } from '@/ui/icons/PinIcon'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -24,16 +25,16 @@ export function groupPosition(index: number, count: number): GroupPosition {
 }
 
 const CORNERS: Record<GroupPosition, ViewStyle> = {
-    only: { borderRadius: radii.option, borderTopWidth: 1, borderBottomWidth: 1 },
-    first: { borderTopLeftRadius: radii.option, borderTopRightRadius: radii.option, borderTopWidth: 1 },
-    middle: {},
-    last: { borderBottomLeftRadius: radii.option, borderBottomRightRadius: radii.option, borderBottomWidth: 1 },
+    only: { borderRadius: radii.pageCard },
+    first: { borderRadius: 0, borderTopLeftRadius: radii.pageCard, borderTopRightRadius: radii.pageCard },
+    middle: { borderRadius: 0 },
+    last: { borderRadius: 0, borderBottomLeftRadius: radii.pageCard, borderBottomRightRadius: radii.pageCard },
 }
 
-/** The white, bordered frame of one row in a group, with the divider above every row but the first. */
+/** Each row draws a slice of the card so the list can keep virtualizing one row at a time. */
 export function GroupFrame({ position, children }: { position: GroupPosition; children: ReactNode }): ReactElement {
     const styles = useStyles()
-    return <View style={[styles.frame, CORNERS[position]]}>{children}</View>
+    return <View style={[styles.frame, CORNERS[position], position !== 'only' && styles[position]]}>{children}</View>
 }
 
 interface ViewRowProps<T extends ViewRef> {
@@ -93,7 +94,7 @@ function ViewRowInner<T extends ViewRef>({
                         onPress={() => onTogglePin(view)}
                         accessibilityLabel={pinned ? `Unpin ${view.name}` : `Pin ${view.name}`}
                         accessibilityState={{ checked: pinned }}
-                        pressedBackground={colors.background}
+                        pressedBackground={colors.subtleFill}
                         hitSlop={0}
                         style={styles.pinButton}
                         testID={`${testID}-pin`}
@@ -109,13 +110,10 @@ function ViewRowInner<T extends ViewRef>({
 export const ViewRow = memo(ViewRowInner) as typeof ViewRowInner
 
 const useStyles = createStyles(({ colors }) => ({
-    frame: {
-        overflow: 'hidden',
-        backgroundColor: colors.surface,
-        borderColor: colors.hairline,
-        borderLeftWidth: 1,
-        borderRightWidth: 1,
-    },
+    frame: { ...pageCardStyle(colors), overflow: 'hidden' },
+    first: { boxShadow: `0px 0px 24px -5px ${colors.pageCardShadow}` },
+    middle: { boxShadow: `0px 0px 24px -9px ${colors.pageCardShadow}` },
+    last: { boxShadow: `0px 6px 24px -5px ${colors.pageCardShadow}` },
     row: {
         height: VIEW_ROW_HEIGHT - 1,
         flexDirection: 'row',

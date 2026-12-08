@@ -109,7 +109,7 @@ const useStyles = createStyles(({ colors }) => ({
         gap: 8,
         padding: 12,
         borderRadius: radii.option,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     requestText: {
         ...type.mono,
@@ -126,7 +126,7 @@ const useStyles = createStyles(({ colors }) => ({
         paddingVertical: 10,
         paddingHorizontal: 16,
         borderRadius: radii.option,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     optionBody: {
         flex: 1,
@@ -148,7 +148,7 @@ const useStyles = createStyles(({ colors }) => ({
         gap: 8,
         height: 48,
         borderRadius: radii.pill,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
         borderWidth: 1,
         borderColor: colors.hairline,
         paddingTop: 4,

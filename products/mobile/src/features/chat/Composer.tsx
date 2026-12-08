@@ -64,7 +64,7 @@ function OptionChip({
             disabled={disabled}
             accessibilityLabel={accessibilityLabel}
             accessibilityState={{ expanded: open, disabled }}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={[
                 styles.chip,
                 !shrinks && styles.chipFixed,
@@ -120,7 +120,7 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
             accessibilityLabel="Attach a file"
             accessibilityHint={attachFull ? `Up to ${MAX_ATTACHMENTS_PER_MESSAGE} files fit in one message` : undefined}
             accessibilityState={{ expanded: attachOpen, disabled: attachDisabled || attachFull }}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={[
                 styles.tool,
                 styles.attach,
@@ -219,7 +219,7 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                     onPress={onToggleMention}
                     accessibilityLabel="Add a report"
                     accessibilityState={{ expanded: mentionOpen }}
-                    pressedBackground={colors.background}
+                    pressedBackground={colors.subtleFill}
                     style={[styles.tool, mentionOpen && styles.toolActive]}
                     testID="chat-mention"
                 >
@@ -341,7 +341,7 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.ink,
     },
     toolActive: {
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     toolDisabled: {
         opacity: 0.4,
@@ -371,7 +371,7 @@ const useStyles = createStyles(({ colors }) => ({
     stopSecondary: {
         borderWidth: 1,
         borderColor: colors.border,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     stopSquare: {
         width: 12,

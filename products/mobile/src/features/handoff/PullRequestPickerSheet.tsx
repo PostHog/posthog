@@ -49,7 +49,7 @@ export function PullRequestPickerSheet({
                             accessibilityRole="radio"
                             accessibilityLabel={pullRequestTitle(pr)}
                             accessibilityState={{ checked: pr.url === selectedUrl }}
-                            pressedBackground={colors.background}
+                            pressedBackground={colors.subtleFill}
                             style={styles.row}
                             testID={`pull-request-option-${pr.number ?? pullRequests.indexOf(pr)}`}
                         >

@@ -47,7 +47,7 @@ function ProjectRow({ compact, project, selected, onPress }: ProjectRowProps): R
             accessibilityRole="radio"
             accessibilityState={{ checked: selected }}
             accessibilityLabel={[project.name, project.organizationName].filter(Boolean).join(', ')}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={[styles.row, compact && { minHeight: 44 }]}
             testID={`project-sheet-${project.id}`}
         >
@@ -195,7 +195,7 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
                               key={item.id}
                               accessibilityLabel={item.name}
                               style={styles.row}
-                              pressedBackground={colors.background}
+                              pressedBackground={colors.subtleFill}
                               onPress={() => {
                                   setOrganizationId(item.id)
                                   navigate('projects')
@@ -293,7 +293,7 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
             {showingRecent && !demo && organizations.length > 0 ? (
                 <Pressable44
                     style={[styles.row, styles.browse]}
-                    pressedBackground={colors.background}
+                    pressedBackground={colors.subtleFill}
                     onPress={() => navigate('organizations')}
                 >
                     <Text style={[styles.rowLabel, styles.labels]}>Browse organizations</Text>

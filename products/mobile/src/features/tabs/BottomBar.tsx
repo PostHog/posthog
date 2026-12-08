@@ -99,7 +99,7 @@ function NavSlot({ label, Icon, onPress, selected, rail, glass, unread = false, 
             accessibilityLabel={label}
             accessibilityValue={unread ? { text: 'Unread reports' } : undefined}
             accessibilityState={{ selected }}
-            pressedBackground={glass ? undefined : colors.background}
+            pressedBackground={glass ? undefined : colors.subtleFill}
             pressedStyle={glass ? styles.glassPressed : undefined}
             style={[
                 styles.slot,

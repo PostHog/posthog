@@ -22,8 +22,9 @@ import { RetentionGrid } from '@/ui/chart/RetentionGrid'
 import { SqlTable } from '@/ui/chart/SqlTable'
 import type { ChartCanvasSlot } from '@/ui/chart/types'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useTheme } from '@/ui/theme'
-import { radii, type } from '@/ui/tokens'
+import { type } from '@/ui/tokens'
 import { queuedChartRead, releaseChartRead, useChatChartResource } from './ChatChartResources'
 import { readChatVisualization } from './chatVisualizationRead'
 import { visualizationQuery, visualizationSnapshot, visualizationUrl } from './visualizationModel'
@@ -252,10 +253,7 @@ export function ChatVisualization({
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        backgroundColor: colors.surface,
-        borderColor: colors.hairline,
-        borderWidth: 1,
-        borderRadius: radii.card,
+        ...pageCardStyle(colors),
         padding: 12,
         gap: 10,
         marginBottom: 10,

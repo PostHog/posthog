@@ -4,8 +4,9 @@ import { Text, View } from 'react-native'
 import type { ReportAiAction } from '@/features/aiActions/model'
 import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { ActionBarState, ReportActions, ReportView } from '@/model/types'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { layout, radii, type } from '@/ui/tokens'
+import { layout, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
@@ -184,12 +185,6 @@ const useStyles = createStyles(({ colors }) => ({
         borderTopColor: colors.footerHairline,
     },
     glassBar: { borderTopColor: 'transparent' },
-    panel: {
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        borderRadius: radii.card,
-        overflow: 'hidden',
-        backgroundColor: colors.surface,
-    },
+    panel: { ...pageCardStyle(colors), overflow: 'hidden' },
     notice: { ...type.metaSmall, color: colors.orange, paddingHorizontal: 4 },
 }))

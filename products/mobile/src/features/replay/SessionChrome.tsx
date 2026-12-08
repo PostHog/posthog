@@ -72,7 +72,7 @@ export function SessionChrome({
                                 disabled={!onOpenFull}
                                 accessibilityRole={watchInApp ? 'button' : 'link'}
                                 accessibilityLabel={openLabel}
-                                pressedBackground={glass ? colors.pressOverlay : colors.background}
+                                pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
                                 style={styles.full}
                                 testID="session-open-full"
                             >
@@ -85,7 +85,7 @@ export function SessionChrome({
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={glass ? colors.pressOverlay : colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
                         style={styles.more}
                         testID="replay-more"
                     >

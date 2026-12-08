@@ -32,7 +32,7 @@ export function AttachMenuSheet({ visible, onPick, onClose }: AttachMenuSheetPro
                 <Pressable44
                     onPress={() => onPick('photos')}
                     style={styles.row}
-                    pressedBackground={colors.background}
+                    pressedBackground={colors.subtleFill}
                     testID="chat-attach-photos"
                 >
                     <ImageIcon size={iconSizes.control} color={colors.ink} />
@@ -41,7 +41,7 @@ export function AttachMenuSheet({ visible, onPick, onClose }: AttachMenuSheetPro
                 <Pressable44
                     onPress={() => onPick('files')}
                     style={styles.row}
-                    pressedBackground={colors.background}
+                    pressedBackground={colors.subtleFill}
                     testID="chat-attach-files"
                 >
                     <DocumentIcon size={iconSizes.control} color={colors.ink} />

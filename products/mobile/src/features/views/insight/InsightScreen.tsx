@@ -253,7 +253,7 @@ function Hero({ snapshot, rangeLabel }: { snapshot: InsightSnapshot; rangeLabel:
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     grow: {
         flexGrow: 1,

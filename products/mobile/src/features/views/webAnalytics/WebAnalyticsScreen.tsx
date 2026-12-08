@@ -301,7 +301,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     tabTitle: {
         paddingHorizontal: 6,

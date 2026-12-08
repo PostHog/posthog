@@ -150,7 +150,7 @@ function replyMarkdownStyles({ colors }: Theme) {
         code_block: {
             ...code,
             ...type.mono,
-            backgroundColor: colors.background,
+            backgroundColor: colors.subtleFill,
             borderColor: colors.hairline,
             borderWidth: 1,
             borderRadius: radii.card,
@@ -160,7 +160,7 @@ function replyMarkdownStyles({ colors }: Theme) {
         fence: {
             ...code,
             ...type.mono,
-            backgroundColor: colors.background,
+            backgroundColor: colors.subtleFill,
             borderColor: colors.hairline,
             borderWidth: 1,
             borderRadius: radii.card,

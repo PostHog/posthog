@@ -16,6 +16,7 @@ import { Eyebrow } from '@/ui/Eyebrow'
 import { GripIcon } from '@/ui/icons/GripIcon'
 import { MinusIcon } from '@/ui/icons/MinusIcon'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useTheme } from '@/ui/theme'
 import { layout, motion, radii, type } from '@/ui/tokens'
 
@@ -250,7 +251,7 @@ function EditRow({
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     sectionHeader: {
         minHeight: 28,
@@ -271,16 +272,13 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.surface,
     },
     row: {
+        ...pageCardStyle(colors),
         height: ROW_HEIGHT,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 10,
         paddingLeft: 10,
         paddingRight: 4,
-        borderRadius: radii.option,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
     },
     remove: {
         width: 26,

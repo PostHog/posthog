@@ -56,7 +56,7 @@ function PersonRow({ compact = false, person, selected, onPress }: PersonRowProp
             onPress={onPress}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: selected }}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={[styles.row, compact && { minHeight: 44 }]}
             testID={`assignee-${person.uuid}`}
         >
@@ -210,7 +210,7 @@ export function AssigneeSheet({
                         onPress={clear}
                         accessibilityRole="checkbox"
                         accessibilityState={{ checked: selected.size === 0 }}
-                        pressedBackground={colors.background}
+                        pressedBackground={colors.subtleFill}
                         style={[styles.row, compact && { minHeight: 44 }]}
                         testID="assignee-none"
                     >

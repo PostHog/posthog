@@ -5,6 +5,7 @@ import { ChatErrorNotice } from '@/features/chat/ChatErrorNotice'
 import { DecisionRequest } from '@/features/handoff/DecisionRequest'
 import type { DecisionAnswerInput } from '@/model/types'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
 import { type } from '@/ui/tokens'
 
@@ -75,7 +76,7 @@ export function SessionDecisionPanel({
                 />
             ) : null}
             {decision ? (
-                <View testID="session-decision">
+                <View style={styles.decision} testID="session-decision">
                     <DecisionRequest
                         question={decision.question}
                         onAnswer={onAnswer}
@@ -94,6 +95,7 @@ const useStyles = createStyles(({ colors }) => ({
         marginBottom: 8,
         gap: 8,
     },
+    decision: { ...pageCardStyle(colors), overflow: 'hidden' },
     action: {
         minHeight: 44,
         paddingHorizontal: 8,

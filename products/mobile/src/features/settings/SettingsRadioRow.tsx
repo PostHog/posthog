@@ -32,7 +32,7 @@ export function SettingsRadioRow({
             accessibilityRole="radio"
             accessibilityState={{ checked: selected }}
             accessibilityLabel={accessibilityLabel ?? label}
-            pressedBackground={colors.background}
+            pressedBackground={colors.subtleFill}
             style={styles.row}
             testID={testID}
         >

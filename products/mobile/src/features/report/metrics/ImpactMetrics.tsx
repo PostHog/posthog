@@ -6,8 +6,9 @@ import { useMetricValue } from '@/features/metrics/useMetricValue'
 import type { MetricView } from '@/model/types'
 import { Eyebrow } from '@/ui/Eyebrow'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { fonts, lineHeight, radii, type } from '@/ui/tokens'
+import { fonts, lineHeight, type } from '@/ui/tokens'
 
 import { insightUrl, openInsight } from './openInsight'
 
@@ -97,7 +98,7 @@ function MetricTile({ metric, reportId }: { metric: MetricView; reportId: string
             accessibilityRole="link"
             accessibilityHint="Opens the insight"
             style={styles.tile}
-            pressedStyle={styles.pressed}
+            pressedBackground={colors.pressed}
             testID={testID}
         >
             {body}
@@ -124,16 +125,9 @@ const useStyles = createStyles(({ colors }) => ({
         minWidth: 0,
     },
     tile: {
+        ...pageCardStyle(colors),
         flex: 1,
-        paddingVertical: 12,
-        paddingHorizontal: 12,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: radii.card,
-        backgroundColor: colors.surface,
-    },
-    pressed: {
-        borderColor: colors.disabled,
+        padding: 12,
     },
     valueBox: {
         height: lineHeight(VALUE_SIZE, 1.2),

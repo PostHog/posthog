@@ -8,8 +8,9 @@ import { track } from '@/lib/analytics'
 import { formatActivityTime } from '@/lib/dates'
 import { sourceInfo } from '@/model/sources'
 import type { ReportSignalView } from '@/model/types'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, radii, type } from '@/ui/tokens'
+import { iconSizes, type } from '@/ui/tokens'
 
 import { TextLinkRow } from '../TextLinkRow'
 import { openDetailsLink } from './openDetailsLink'
@@ -73,10 +74,7 @@ export function SignalCard({ signal, reportId, now }: SignalCardProps): ReactEle
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: radii.card,
-        backgroundColor: colors.surface,
+        ...pageCardStyle(colors),
         paddingTop: 12,
         paddingHorizontal: 14,
         // Every markdown block ends with a 10pt margin, so the card's bottom padding makes up the rest of 14pt.

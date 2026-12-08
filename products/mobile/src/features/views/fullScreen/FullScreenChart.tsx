@@ -16,6 +16,7 @@ import { Eyebrow } from '@/ui/Eyebrow'
 import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { BarChartIcon } from '@/ui/icons/BarChartIcon'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { ScreenChrome } from '@/ui/ScreenChrome'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
@@ -322,7 +323,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     gutter: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     header: {
         gap: 4,
@@ -341,11 +342,8 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.secondary,
     },
     card: {
+        ...pageCardStyle(colors),
         padding: 14,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
     },
     number: {
         fontSize: 40,

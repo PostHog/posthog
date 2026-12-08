@@ -1,8 +1,8 @@
 import type { ReactElement } from 'react'
 import { View } from 'react-native'
-
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { radii } from '@/ui/tokens'
+import { radii, space } from '@/ui/tokens'
 
 import { PIN_CHART_HEIGHT, PIN_NUMBER_HEIGHT, PIN_ROW_HEIGHT } from './PinCard'
 
@@ -69,13 +69,10 @@ const useStyles = createStyles(({ colors }) => ({
         marginHorizontal: 4,
     },
     cards: {
-        gap: 8,
+        gap: space[16],
     },
     card: {
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        borderRadius: radii.option,
-        backgroundColor: colors.surface,
+        ...pageCardStyle(colors),
         paddingHorizontal: 12,
     },
     head: {

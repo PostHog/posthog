@@ -415,7 +415,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     header: {
         gap: 14,
@@ -492,7 +492,7 @@ const useStyles = createStyles(({ colors }) => ({
         height: CARD_GAP,
     },
     skeleton: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
         gap: CARD_GAP,
     },
 }))

@@ -512,7 +512,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.option,
         borderWidth: 1,
         borderColor: colors.border,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     cardSelected: {
         borderWidth: 2,
@@ -601,7 +601,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.option,
         borderWidth: 1,
         borderColor: colors.border,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     checkSelected: {
         borderWidth: 2,
@@ -688,7 +688,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.card,
         borderWidth: 1,
         borderColor: colors.border,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     footer: {
         marginTop: 18,

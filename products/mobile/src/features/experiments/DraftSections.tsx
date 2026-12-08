@@ -5,8 +5,9 @@ import { IconTile } from '@/ui/IconTile'
 import { ArrowDownIcon } from '@/ui/icons/ArrowDownIcon'
 import { ArrowUpIcon } from '@/ui/icons/ArrowUpIcon'
 import { TeamsIcon } from '@/ui/icons/TeamsIcon'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { fonts, radii, type } from '@/ui/tokens'
+import { fonts, type } from '@/ui/tokens'
 
 import { DetailSection, VariantSwatch } from './DetailSection'
 import type { DraftVariant, MetricDef } from './detailModel'
@@ -141,10 +142,7 @@ export function DraftSections({
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
+        ...pageCardStyle(colors),
         overflow: 'hidden',
     },
     divider: {

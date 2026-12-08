@@ -116,7 +116,7 @@ export function VerdictSheet<Reason extends string>({
                                             accessibilityRole="radio"
                                             accessibilityLabel={option.label}
                                             accessibilityState={{ checked: selected, disabled: pending }}
-                                            pressedBackground={colors.background}
+                                            pressedBackground={colors.subtleFill}
                                             style={styles.row}
                                             testID={`${testID}-reason-${option.value}`}
                                         >
@@ -245,7 +245,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.card,
         borderWidth: 1,
         borderColor: colors.hairline,
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     noteCompact: {
         height: 44,

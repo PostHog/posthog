@@ -98,6 +98,7 @@ export const radii = {
     sheet: 22,
     floating: 28,
     card: 12,
+    pageCard: 20,
     softCard: 22,
     menuRow: 18,
     option: 14,

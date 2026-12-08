@@ -19,6 +19,7 @@ import { conversationWebUrl } from '@/model/adapters/chats'
 import { READING_WIDTH } from '@/ui/adaptiveLayout'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 import { useScreenInsets } from '@/ui/useScreenInsets'
@@ -345,11 +346,9 @@ const useStyles = createStyles(({ colors }) => ({
     content: { flex: 1, width: '100%', maxWidth: READING_WIDTH, alignSelf: 'center' },
     recovery: { margin: 10 },
     approval: {
+        ...pageCardStyle(colors),
         margin: 10,
         padding: 12,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        borderRadius: radii.card,
         gap: 8,
     },
     label: { ...type.bodyStrong, color: colors.ink },

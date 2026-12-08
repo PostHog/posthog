@@ -4,8 +4,9 @@ import { Text, type TextLayoutEvent, View } from 'react-native'
 import { ChevronDownIcon } from '@/ui/icons/ChevronDownIcon'
 import { ChevronUpIcon } from '@/ui/icons/ChevronUpIcon'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, radii, type } from '@/ui/tokens'
+import { iconSizes, type } from '@/ui/tokens'
 
 const CLAMP_LINES = 2
 
@@ -87,14 +88,11 @@ export function HypothesisCard({ text, expanded, onToggle }: HypothesisCardProps
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
+        ...pageCardStyle(colors),
         marginTop: 16,
         paddingHorizontal: 14,
         paddingTop: 12,
         paddingBottom: 14,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
         gap: 6,
     },
     top: {

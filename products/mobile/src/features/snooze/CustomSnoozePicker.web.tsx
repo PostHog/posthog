@@ -92,7 +92,7 @@ const useStyles = createStyles(({ colors }) => ({
         justifyContent: 'center',
     },
     secondary: {
-        backgroundColor: colors.background,
+        backgroundColor: colors.subtleFill,
     },
     secondaryText: {
         ...type.buttonSmall,

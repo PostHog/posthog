@@ -50,7 +50,7 @@ export function ViewChrome({ onBack, onMore, title, accessory, nativeAccessory }
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={glass ? colors.pressOverlay : colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
                         style={styles.button}
                         testID="view-more"
                     >

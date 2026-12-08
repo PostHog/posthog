@@ -471,7 +471,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     header: {
         gap: 14,
@@ -497,7 +497,7 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.ink,
     },
     skeleton: {
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     skeletonRow: {
         gap: 7,

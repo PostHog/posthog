@@ -56,6 +56,6 @@ const useStyles = createStyles(({ colors }) => ({
     },
     list: {
         marginTop: 14,
-        gap: 10,
+        gap: 16,
     },
 }))

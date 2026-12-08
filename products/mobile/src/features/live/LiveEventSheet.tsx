@@ -18,6 +18,7 @@ import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { PlayIcon } from '@/ui/icons/PlayIcon'
 import { MonoText } from '@/ui/MonoText'
 import { Pressable44 } from '@/ui/Pressable44'
+import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 import { useSceneDimensions } from '@/ui/useSceneDimensions'
@@ -241,12 +242,9 @@ const useStyles = createStyles(({ colors }) => ({
     scroll: { flex: 1 },
     content: { paddingBottom: 8 },
     card: {
+        ...pageCardStyle(colors),
         marginTop: 8,
         paddingHorizontal: 14,
-        borderRadius: radii.card,
-        borderWidth: 1,
-        borderColor: colors.hairline,
-        backgroundColor: colors.surface,
     },
     row: {
         flexDirection: 'row',
