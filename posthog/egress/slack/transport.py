@@ -125,6 +125,10 @@ def _prepared_slack_file_url(url: str) -> str | None:
     except ValueError:
         return None
     hostname = parsed.hostname or ""
+    # Only a plain DNS name, because an IPv6 zone ID or a %-escape can make an address outside Slack
+    # end in a Slack suffix.
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", hostname):
+        return None
     if not any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in _FILE_HOST_SUFFIXES):
         return None
     is_slack_com = hostname == "slack.com" or hostname.endswith(".slack.com")
