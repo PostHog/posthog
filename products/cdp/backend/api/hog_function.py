@@ -557,8 +557,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             return
         if attrs.get("enabled", self.instance.enabled) is not True:
             return
-        template = HogFunctionTemplate.get_template(self.instance.template_id) if self.instance.template_id else None
-        if template is not None and template.status == "hidden":
+        if HogFunctionTemplate.is_hidden(self.instance.template_id):
             raise serializers.ValidationError(
                 {
                     "enabled": "This function was created from an internal template and can only be disabled or deleted, not kept enabled."

@@ -113,7 +113,7 @@ def _refresh_store(
                 team_id=hog_function.team_id,
                 mapping_index=mapping_index,
                 input_key=key,
-                error=str(e),
+                error_type=type(e).__name__,
             )
             continue
         # The compiler returns opcode enums; the stored form is plain JSON, like a save writes it.
@@ -167,7 +167,7 @@ def refresh_code(hog_function: HogFunction) -> Refresh:
                     "hog_function_code_no_longer_compiles",
                     hog_function_id=str(hog_function.id),
                     team_id=hog_function.team_id,
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
     masking = hog_function.masking
     if isinstance(masking, dict) and isinstance(masking.get("hash"), str):
@@ -180,7 +180,7 @@ def refresh_code(hog_function: HogFunction) -> Refresh:
                 "hog_function_masking_no_longer_compiles",
                 hog_function_id=str(hog_function.id),
                 team_id=hog_function.team_id,
-                error=str(e),
+                error_type=type(e).__name__,
             )
     return Refresh(stamped=stamped, skipped=skipped, unstamped=0)
 
@@ -306,6 +306,7 @@ def refresh_hog_functions(
     code_stamped = 0
     code_skipped = 0
     unsigned = 0
+    hidden_template_skipped = 0
 
     if not dry_run and not signing_is_configured():
         # Without a key the refresh stores recompiled bytecode with no signature, and the CDP services refuse it.
@@ -352,6 +353,14 @@ def refresh_hog_functions(
                     if hog_function is None:
                         continue
                     total_processed += 1
+                    if hog_function.enabled and HogFunctionTemplate.is_hidden(hog_function.template_id):
+                        # The API refuses to save these while enabled, so the refresh must not sign them either.
+                        hidden_template_skipped += 1
+                        out.warning(
+                            f"Enabled on an internal template, left unsigned: team {hog_function.team_id}, "
+                            f"function {hog_function.id} ({hog_function.name!r})"
+                        )
+                        continue
                     # A dry run saves nothing, so it counts what is unsigned before the refresh.
                     if dry_run and unsigned_programs(hog_function):
                         unsigned += 1
@@ -415,6 +424,7 @@ def refresh_hog_functions(
         f"Updated: {total_updated}, "
         f"Code stamped: {code_stamped}, "
         f"Code skipped: {code_skipped}, "
+        f"Enabled on an internal template, skipped: {hidden_template_skipped}, "
         f"Functions with unsigned bytecode{' before the refresh' if dry_run else ''}: {unsigned}, "
         f"Filters stamped: {filters_stamped}, "
         f"Filters skipped: {filters_skipped}, "

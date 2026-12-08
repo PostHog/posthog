@@ -448,23 +448,34 @@ class TestRefreshHogFunctions(BaseTest):
 
     @parameterized.expand(
         [
-            ("user code", "", False),
-            ("a template that calls it", "let res := sendEmail(inputs.email)", True),
+            ("user code", "", "stable", True, False),
+            ("a template that calls it", "let res := sendEmail(inputs.email)", "stable", True, True),
+            ("an enabled function on a hidden template", "let res := sendEmail(inputs.email)", "hidden", True, False),
+            ("a disabled function on a hidden template", "let res := sendEmail(inputs.email)", "hidden", False, True),
         ]
     )
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
     def test_signs_code_with_reserved_functions_only_when_its_template_calls_them(
-        self, _name, template_code, signed, mock_reload
+        self, _name, template_code, status, enabled, signed, mock_reload
     ):
         template_id = None
         if template_code:
             template_id = "template-reserved-test"
             HogFunctionTemplate.objects.create(
-                template_id=template_id, name="Test", code=template_code, inputs_schema=[], type="destination"
+                template_id=template_id,
+                name="Test",
+                code=template_code,
+                inputs_schema=[],
+                type="destination",
+                status=status,
             )
         fn = self._unstamped(inputs={}, inputs_schema=[])
         HogFunction.objects.filter(pk=fn.pk).update(
-            hog="sendEmail(inputs.email)", bytecode=["_H", 1], bytecode_sig=None, template_id=template_id
+            hog="sendEmail(inputs.email)",
+            bytecode=["_H", 1],
+            bytecode_sig=None,
+            template_id=template_id,
+            enabled=enabled,
         )
 
         out = StringIO()
@@ -472,7 +483,8 @@ class TestRefreshHogFunctions(BaseTest):
 
         fn.refresh_from_db()
         assert verify_bytecode(self.team.id, fn.bytecode, fn.bytecode_sig) is signed
-        assert ("Unsigned bytecode left" in out.getvalue()) is not signed
+        warned = "Unsigned bytecode left" in out.getvalue() or "internal template, left unsigned" in out.getvalue()
+        assert warned is not signed
 
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
     def test_keeps_a_deletion_made_while_the_refresh_runs(self, mock_reload):
