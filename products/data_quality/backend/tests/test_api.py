@@ -944,9 +944,15 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.definition_author == requester
 
-    @parameterized.expand([("author_cannot_run_it", True), ("author_can_still_run_it", False)])
-    def test_a_re_create_whose_check_is_re_pointed_before_the_lock_writes_nothing(
-        self, _name: str, author_removed: bool
+    @parameterized.expand(
+        [
+            ("re_pointed_when_its_author_cannot_run_it", True, "re_point"),
+            ("re_pointed_when_its_author_can_still_run_it", False, "re_point"),
+            ("hard_deleted", False, "hard_delete"),
+        ]
+    )
+    def test_a_re_create_whose_check_changes_before_the_lock_writes_nothing(
+        self, _name: str, author_removed: bool, change: str
     ) -> None:
         check = self._create_check(severity=CheckSeverity.ERROR)
         if author_removed:
@@ -962,9 +968,11 @@ class TestDataQualityCheckAPI(APIBaseTest):
             nonlocal re_pointed
             found = find(team_id, subject_type, subject_uuid, fingerprint)
             if not re_pointed:
-                DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(
-                    column_name="total", fingerprint=uuid4().hex, definition_author=editor
-                )
+                row = DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id)
+                if change == "hard_delete":
+                    row.delete()
+                else:
+                    row.update(column_name="total", fingerprint=uuid4().hex, definition_author=editor)
                 re_pointed = True
             return found
 
@@ -976,6 +984,9 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["code"] == "concurrent_edit"
+        if change == "hard_delete":
+            assert not DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).exists()
+            return
         check.refresh_from_db()
         assert (check.column_name, check.definition_author, check.description, check.severity, check.enabled) == (
             "total",

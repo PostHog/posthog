@@ -220,8 +220,8 @@ def _refine_existing(
 ) -> DataQualityCheck:
     try:
         with transaction.atomic():
-            locked = DataQualityCheck.objects.for_team(team.id).select_for_update().get(id=check_id)
-            if locked.deleted or locked.fingerprint != fingerprint:
+            locked = DataQualityCheck.objects.for_team(team.id).select_for_update().filter(id=check_id).first()
+            if locked is None or locked.deleted or locked.fingerprint != fingerprint:
                 raise ConcurrentEditError()
             if locked.definition_author_id != user.id and _author_cannot_run(locked, team):
                 locked.definition_author = user
