@@ -48,6 +48,7 @@ from products.session_replay.backend.logic.playlist_counts import (
     count_collection_recordings,
     precompute_recordings_counts,
 )
+from products.session_replay.backend.logic.synthetic_playlists import ExpiringPlaylistSource
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (
@@ -55,7 +56,6 @@ from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylistViewed,
 )
 from products.session_replay.backend.presentation.views.playlists import PLAYLIST_LIST_MAX_LIMIT
-from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource
 
 TEST_BUCKET = "test_storage_bucket-ee.TestSessionRecordingPlaylist"
 
