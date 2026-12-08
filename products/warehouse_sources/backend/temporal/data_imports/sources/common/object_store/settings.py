@@ -38,6 +38,10 @@ DELTA_BATCH_ROWS = 16_384
 # so one batch decodes to about this many bytes. With only a row cap, a table of long text rows gives
 # batches of hundreds of MB, and a few of them in flight can OOM-kill the worker.
 DELTA_BATCH_BYTES = 64 * 1024 * 1024
+# Arrow slices a row group into all of its batches before it yields the first one, so a footer that
+# reports huge rows could make one tiny batch per row. A real row group reaches this cap only above
+# DELTA_MAX_BATCHES_PER_ROW_GROUP * DELTA_BATCH_BYTES, which is 64 GiB.
+DELTA_MAX_BATCHES_PER_ROW_GROUP = 1024
 # Rows decoded from the first data file of a read to measure the decoded row width.
 DELTA_SAMPLE_ROWS = 100
 DELTA_MISSING_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0)

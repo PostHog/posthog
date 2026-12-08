@@ -25,6 +25,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.settings import (
     DELTA_BATCH_BYTES,
     DELTA_BATCH_ROWS,
+    DELTA_MAX_BATCHES_PER_ROW_GROUP,
     DELTA_MISSING_RETRY_DELAYS_SECONDS,
     DELTA_SAMPLE_ROWS,
 )
@@ -78,33 +79,43 @@ def _delta_errors(table_name: str) -> Iterator[None]:
         raise
 
 
-def _footer_row_bytes(fragment: ds.FileFragment) -> float:
-    """The widest row group's bytes per row, from the Parquet footer that the scan reads and caches anyway."""
+@frozen
+class _FooterSizes:
+    # Bytes per row of the widest row group, counting only the columns the read projects.
+    row_bytes: float
+    largest_row_group_rows: int
+
+
+def _footer_sizes(fragment: ds.FileFragment, columns: frozenset[str]) -> _FooterSizes:
+    """Sizes from the Parquet footer, which the scan reads and caches anyway."""
     if not isinstance(fragment, ds.ParquetFileFragment):
-        return 0.0
+        return _FooterSizes(row_bytes=0.0, largest_row_group_rows=0)
     fragment.ensure_complete_metadata()
     metadata = fragment.metadata
-    widest_row_bytes = 0.0
+    row_bytes = 0.0
+    largest_row_group_rows = 0
     for index in range(metadata.num_row_groups):
         row_group = metadata.row_group(index)
-        if row_group.num_rows:
-            widest_row_bytes = max(widest_row_bytes, row_group.total_byte_size / row_group.num_rows)
-    return widest_row_bytes
+        if not row_group.num_rows:
+            continue
+        largest_row_group_rows = max(largest_row_group_rows, row_group.num_rows)
+        projected_bytes = sum(
+            row_group.column(column).total_uncompressed_size
+            for column in range(row_group.num_columns)
+            if row_group.column(column).path_in_schema.split(".")[0] in columns
+        )
+        row_bytes = max(row_bytes, projected_bytes / row_group.num_rows)
+    return _FooterSizes(row_bytes=row_bytes, largest_row_group_rows=largest_row_group_rows)
 
 
-def _sampled_row_bytes(fragment: ds.FileFragment, footer_row_bytes: float) -> float:
-    # The footer bounds the sample too, so a file of wide rows decodes no more than one batch budget.
-    rows = _batch_rows(footer_row_bytes, DELTA_SAMPLE_ROWS)
-    # head() uses the scanner defaults (131,072-row batches, 16 batches of read-ahead, threads), which
-    # can decode several row groups to return a few rows.
-    sample = fragment.head(rows, batch_size=rows, batch_readahead=0, use_threads=False)
-    return sample.nbytes / sample.num_rows if sample.num_rows else 0.0
+def _min_batch_rows(sizes: _FooterSizes) -> int:
+    return max(1, -(-sizes.largest_row_group_rows // DELTA_MAX_BATCHES_PER_ROW_GROUP))
 
 
-def _batch_rows(row_bytes: float, max_rows: int) -> int:
+def _batch_rows(row_bytes: float, max_rows: int, min_rows: int = 1) -> int:
     if row_bytes <= 0:
         return max_rows
-    return max(1, min(max_rows, int(DELTA_BATCH_BYTES // row_bytes)))
+    return min(max_rows, max(min_rows, int(DELTA_BATCH_BYTES // row_bytes)))
 
 
 @frozen
@@ -143,16 +154,18 @@ class DeltaRead:
         # whole value. So the widest decoded row seen so far also sizes the batches, and the first
         # file is sampled before its scan starts.
         decoded_row_bytes = 0.0
+        columns = frozenset(self.dataset.schema.names)
         try:
             # One scan per file, so each file gets a batch size for its own row width, and a batch
             # can name the file it came from.
             for fragment in fragments if fragments is not None else self.dataset.get_fragments():
                 file_name = fragment.path if with_file_names else None
                 with self._opened(fragment) as opened:
-                    footer_row_bytes = _footer_row_bytes(opened)
+                    sizes = _footer_sizes(opened, columns)
+                    min_rows = _min_batch_rows(sizes)
                     if not decoded_row_bytes:
-                        decoded_row_bytes = _sampled_row_bytes(opened, footer_row_bytes)
-                    rows = _batch_rows(max(decoded_row_bytes, footer_row_bytes), batch_rows)
+                        decoded_row_bytes = self._sampled_row_bytes(opened, sizes, min_rows)
+                    rows = _batch_rows(max(decoded_row_bytes, sizes.row_bytes), batch_rows, min_rows)
                     for batch in self._scanner([opened], rows).to_batches():
                         if batch.num_rows:
                             decoded_row_bytes = max(decoded_row_bytes, batch.nbytes / batch.num_rows)
@@ -170,6 +183,13 @@ class DeltaRead:
             # An empty snapshot still has to reach the pipeline as a schema, or the table is dropped and
             # never recreated.
             yield self._tagged(self.dataset.schema.empty_table(), with_version, with_file_names, None)
+
+    def _sampled_row_bytes(self, fragment: ds.FileFragment, sizes: _FooterSizes, min_rows: int) -> float:
+        # The footer bounds the sample too, so a file of wide rows decodes no more than one batch budget.
+        # The sample goes through the read's own scanner, so it decodes only the columns the read keeps.
+        rows = _batch_rows(sizes.row_bytes, DELTA_SAMPLE_ROWS, min_rows)
+        sample = self._scanner([fragment], rows).head(rows)
+        return sample.nbytes / sample.num_rows if sample.num_rows else 0.0
 
     @contextmanager
     def _opened(self, fragment: ds.FileFragment) -> Iterator[ds.FileFragment]:

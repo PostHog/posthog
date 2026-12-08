@@ -998,6 +998,44 @@ class TestReadTable:
         assert sum(wide) == 400
         assert 50 <= max(wide) <= 100
 
+    def test_a_column_outside_the_delta_schema_does_not_shrink_batches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 2_000_000)
+        table_path = tmp_path / "notes"
+        write_deltalake(str(table_path), pa.table({"id": list(range(400))}))
+        [data_file] = list(table_path.glob("*.parquet"))
+        pq.write_table(
+            pa.table({"id": list(range(400)), "extra": [f"{i:05d}" + "x" * 20_000 for i in range(400)]}), data_file
+        )
+        # The log records each data file's size, and the reader finds the footer by it.
+        log_file = table_path / "_delta_log" / "00000000000000000000.json"
+        actions = [json.loads(line) for line in log_file.read_text().splitlines()]
+        for action in actions:
+            if "add" in action:
+                action["add"]["size"] = data_file.stat().st_size
+        log_file.write_text("\n".join(json.dumps(action) for action in actions) + "\n")
+        store = local_store(tmp_path)
+
+        tables = list(iter_delta_tables(store.delta_uri("notes"), {}, "notes", batch_rows=150))
+
+        assert {tuple(table.column_names) for table in tables} == {("id",)}
+        assert max(table.num_rows for table in tables) == 150
+
+    def test_a_row_group_is_read_in_a_bounded_number_of_batches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A footer that reports huge rows would otherwise give one-row batches over the whole row group.
+        monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 1)
+        monkeypatch.setattr(delta, "DELTA_MAX_BATCHES_PER_ROW_GROUP", 4)
+        write_deltalake(str(tmp_path / "notes"), pa.table({"id": list(range(400))}))
+        store = local_store(tmp_path)
+
+        tables = list(iter_delta_tables(store.delta_uri("notes"), {}, "notes"))
+
+        assert len(tables) <= 4
+        assert sum(table.num_rows for table in tables) == 400
+
 
 def _append(path: str) -> None:
     write_deltalake(path, pa.table({"id": [3], "day": ["b"]}), mode="append")
