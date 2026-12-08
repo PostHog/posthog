@@ -78,6 +78,12 @@ class TestEmailDocumentRenderer(SimpleTestCase):
             with self.assertRaises(InvalidEmailDocument):
                 render_email_document(doc)
 
+    def test_a_long_page_style_is_refused_without_rendering(self) -> None:
+        doc = {"type": "doc", "attrs": {"page": {"fontFamily": "a" * 600}}, "content": [{"type": "paragraph"}]}
+        with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing("sys.exit(1)")):
+            with self.assertRaises(InvalidEmailDocument):
+                render_email_document(doc)
+
     def test_a_document_with_too_many_parts_is_refused(self) -> None:
         doc = {"type": "doc", "content": [{} for _ in range(25_000)]}
 
