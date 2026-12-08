@@ -56,6 +56,7 @@ from posthog.hogql.errors import (
 from posthog.hogql.escape_sql import quote_hogql_identifier, safe_identifier
 from posthog.hogql.functions import find_hogql_posthog_function
 from posthog.hogql.functions.action import matches_action
+from posthog.hogql.functions.clickhouse.datetime import DATE_UNIT_KEYWORDS
 from posthog.hogql.functions.cohort import cohort_query_node
 from posthog.hogql.functions.core import validate_function_args
 from posthog.hogql.functions.explain_csp_report import explain_csp_report
@@ -217,6 +218,20 @@ POSTGRES_KEYWORD_TYPES: dict[str, PostgresKeywordType] = {
     "localtime": ast.DateTimeType,
     "localtimestamp": ast.DateTimeType,
 }
+
+# ClickHouse reads a bare unit keyword in these functions' first argument, as in `dateSub(DAY, 7, d)`, and never
+# looks it up as a column. HogQL parses the keyword as a field, so it is turned into the string unit the function
+# signatures and the dialect printers expect.
+_DATE_UNIT_FUNCTIONS = frozenset({"dateAdd", "dateSub", "dateDiff", "date_diff"})
+
+
+def _date_unit_keyword(expr: ast.Expr) -> str | None:
+    if isinstance(expr, ast.Field) and len(expr.chain) == 1 and isinstance(expr.chain[0], str):
+        unit = expr.chain[0].lower()
+        if unit in DATE_UNIT_KEYWORDS:
+            return unit
+    return None
+
 
 _HIGHER_ORDER_ARRAY_FUNCTIONS = frozenset(
     {
@@ -2310,6 +2325,10 @@ class Resolver(CloningVisitor):
         if node.name in FUNCTION_ALIASES:
             node = self._copy(node)
             node.name = FUNCTION_ALIASES[node.name]
+
+        if node.name in _DATE_UNIT_FUNCTIONS and len(node.args) == 3 and (unit := _date_unit_keyword(node.args[0])):
+            node = self._copy(node)
+            node.args[0] = ast.Constant(value=unit, start=node.args[0].start, end=node.args[0].end)
 
         # Expand *COLUMNS(...) in function arguments
         expanded_args: list[ast.Expr] = []

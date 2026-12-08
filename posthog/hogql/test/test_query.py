@@ -2209,6 +2209,17 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(response.results, [(expected,)])
 
+    @parameterized.expand(
+        [
+            ("bare_unit", "dateSub(DAY, 7, toDate('2018-01-01'))", datetime.date(2017, 12, 25)),
+            ("quoted_unit", "dateAdd('week', 1, toDate('2018-01-01'))", datetime.date(2018, 1, 8)),
+            ("date_diff_bare_unit", "dateDiff(DAY, toDate('2018-01-01'), toDate('2018-01-08'))", 7),
+        ]
+    )
+    def test_date_arithmetic_with_unit_argument_runs_in_clickhouse(self, _name: str, expr: str, expected: Any):
+        response = execute_hogql_query(f"SELECT {expr}", team=self.team)
+        self.assertEqual(response.results, [(expected,)])
+
     @time_machine.travel("2026-08-06 12:00:00", tick=False)
     def test_relative_date_variable_is_resolved_when_the_query_runs(self):
         insight_variable = InsightVariable.objects.create(
