@@ -55,7 +55,7 @@ from products.cohorts.backend.backfill.runs import BackfillRefusalReason
 from products.cohorts.backend.backfill.sizing import PersonSeedEstimate
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillRun
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
-from products.cohorts.backend.models.cohort import Cohort, CohortKind, CohortType
+from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import (
     CohortErrorCode,
     StaticCohortReadBackIncomplete,
@@ -1086,17 +1086,17 @@ class TestCohortCalculationTasks(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("no_data", CohortKind.INTERNAL_TEST_USERS, False, False, True, False),
-            ("no_data_never_calculated", CohortKind.INTERNAL_TEST_USERS, False, False, False, True),
-            ("has_data", CohortKind.INTERNAL_TEST_USERS, True, False, True, True),
-            ("demo_project", CohortKind.INTERNAL_TEST_USERS, False, True, True, True),
+            ("no_data", "internal_test_users", False, False, True, False),
+            ("no_data_never_calculated", "internal_test_users", False, False, False, True),
+            ("has_data", "internal_test_users", True, False, True, True),
+            ("demo_project", "internal_test_users", False, True, True, True),
             ("user_created_cohort", None, False, False, True, True),
         ]
     )
     def test_skips_calculated_internal_test_users_cohort_until_project_has_data(
         self,
         _name: str,
-        kind: CohortKind | None,
+        kind: str | None,
         ingested_event: bool,
         is_demo: bool,
         calculated: bool,
