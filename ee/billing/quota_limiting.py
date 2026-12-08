@@ -53,7 +53,6 @@ from posthog.tasks.usage_report import (
     get_teams_with_mcp_event_count_in_period,
     get_teams_with_workflow_transactional_emails_sent_in_period,
     iter_billable_teams,
-    transactional_email_billing_start,
     transactional_email_billing_started,
 )
 from posthog.usage_counters import UsageCounter, UsageCounterMode, UsageCounterPlan, UsageCounterService
@@ -1607,14 +1606,14 @@ class _QuotaUsageCounts:
 
 
 def _transactional_emails_from_billing_start(period: DayRange) -> dict[int, int]:
-    start = transactional_email_billing_start()
-    if start is None or start >= period.end:
+    # A quota period is one whole UTC day, so the launch date never splits it.
+    if not transactional_email_billing_started(period.start.date()):
         return {}
     return convert_team_usage_rows_to_dict(
         _timed_query(
             "workflow_transactional_emails",
             get_teams_with_workflow_transactional_emails_sent_in_period,
-            max(period.start, start),
+            period.start,
             period.end,
         )
     )

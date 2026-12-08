@@ -335,6 +335,7 @@ class UsageCounterService:
         self._sandbox_compute_query = usage_report.get_teams_with_billable_sandbox_compute_usage_in_period
         self._records_query = usage_report.get_usage_records_in_period
         self._team_counts = usage_report.convert_team_usage_rows_to_dict
+        self._transactional_email_billing_started = usage_report.transactional_email_billing_started
 
     def resolve_plan(
         self,
@@ -345,6 +346,13 @@ class UsageCounterService:
     ) -> UsageCounterPlan:
         # Only usage reports v2 reads the flags. The daily report and quota limiting always use legacy queries.
         modes = resolve_modes()
+        # The realtime email counter cannot tell transactional sends apart, so from the billing launch it would count
+        # them as marketing too. It keeps running as a shadow until it can.
+        emails = UsageCounter.WORKFLOW_EMAILS
+        if modes[emails] == UsageCounterMode.REALTIME and self._transactional_email_billing_started(
+            period.start.date()
+        ):
+            modes[emails] = UsageCounterMode.BOTH
         return UsageCounterPlan(
             period=period,
             caller="usage_reports_v2",

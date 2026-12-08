@@ -105,6 +105,7 @@ from products.warehouse_sources.backend.facade.billing import (
 )
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import ExternalDataSchemaStatus
+from products.workflows.backend.facade.contracts import TRANSACTIONAL_EMAIL_ACTION_ID
 
 logger = structlog.get_logger(__name__)
 logging.getLogger(__name__).setLevel(logging.INFO)
@@ -2841,15 +2842,27 @@ def get_teams_with_workflow_transactional_emails_sent_in_period(
     begin: datetime,
     end: datetime,
 ) -> TeamUsageRows:
+    # Workers before the API intake mark billed these sends as `email` under the transactional step id. Those rows
+    # stay in this report-only count, but never count as transactional once billing starts.
+    legacy_rows_until = transactional_email_billing_start() or end
     with tags_context(product=Product.WORKFLOWS, feature=Feature.USAGE_REPORT):
         return sync_execute(
             """
             SELECT team_id, SUM(count) as count
             FROM app_metrics2
-            WHERE app_source='hog_flow' AND metric_name IN ('billable_invocation') AND metric_kind = %(transactional_kind)s AND timestamp >= %(begin)s AND timestamp < %(end)s
+            WHERE app_source='hog_flow' AND metric_name IN ('billable_invocation')
+              AND (metric_kind = %(transactional_kind)s
+                OR (metric_kind = 'email' AND instance_id = %(email_action_id)s AND timestamp < %(legacy_rows_until)s))
+              AND timestamp >= %(begin)s AND timestamp < %(end)s
             GROUP BY team_id
         """,
-            {"begin": begin, "end": end, "transactional_kind": TRANSACTIONAL_EMAIL_METRIC_KIND},
+            {
+                "begin": begin,
+                "end": end,
+                "transactional_kind": TRANSACTIONAL_EMAIL_METRIC_KIND,
+                "email_action_id": TRANSACTIONAL_EMAIL_ACTION_ID,
+                "legacy_rows_until": legacy_rows_until,
+            },
             workload=Workload.OFFLINE,
             settings=CH_BILLING_SETTINGS,
             ch_user=ClickHouseUser.BILLING,

@@ -324,6 +324,36 @@ class TestUsageCounterReport(SimpleTestCase):
             assert records_query.call_count == int(flag_value in ("both", "realtime"))
             assert flag.call_count == len(COUNTER_FLAG_NAMES)
 
+    @parameterized.expand(
+        [
+            ("before the transactional email launch", 1, UsageCounterMode.REALTIME, 9),
+            ("from the transactional email launch", 0, UsageCounterMode.BOTH, 12),
+        ]
+    )
+    @override_settings(USAGE_COUNTER_REALTIME_MODES="workflow-emails:realtime")
+    def test_realtime_email_counter_turns_shadow_from_the_transactional_email_launch(
+        self, _name: str, launch_in_days: int, mode: UsageCounterMode, emails: int
+    ) -> None:
+        period = DayRange(start=datetime(2026, 5, 4, tzinfo=UTC), end=datetime(2026, 5, 5, tzinfo=UTC))
+        self.records.return_value = UsageRecordTotals(
+            totals=[UsageRecordTotal(team_id=1, organization_id="org-a", usage_key="workflow_emails_sent", quantity=9)]
+        )
+        self.legacy[UsageCounter.WORKFLOW_EMAILS].return_value = [(1, 12)]
+        service = UsageCounterService()
+        with (
+            patch.object(
+                usage_report,
+                "TRANSACTIONAL_EMAIL_BILLING_START_DATE",
+                period.start.date() + timedelta(days=launch_in_days),
+            ),
+            patch("posthoganalytics.get_feature_flag", return_value="legacy"),
+        ):
+            plan = service.resolve_plan(period, complete=True)
+            report = service.fetch_report(period, plan=plan)
+
+        assert plan.modes[UsageCounter.WORKFLOW_EMAILS] == mode
+        assert report.counts[UsageCounter.WORKFLOW_EMAILS.value] == [(1, emails)]
+
     @parameterized.expand([("both", True), ("realtime", True), ("legacy", False), ("unknown", False)])
     def test_local_override_does_not_consult_flag_service(self, mode: str, enabled: bool) -> None:
         period = DayRange(start=datetime(2026, 5, 4, tzinfo=UTC), end=datetime(2026, 5, 5, tzinfo=UTC))

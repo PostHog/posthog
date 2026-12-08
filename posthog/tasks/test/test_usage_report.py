@@ -121,6 +121,7 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
 )
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
+from products.workflows.backend.facade.contracts import TRANSACTIONAL_EMAIL_ACTION_ID
 
 from ee.api.test.base import LicensedTestMixin
 from ee.clickhouse.materialized_columns.columns import materialize
@@ -3798,21 +3799,26 @@ class TestHogFunctionUsageReports(ClickhouseDestroyTablesMixin, TestCase, Clickh
 
     @parameterized.expand(
         [
-            ("without a launch date", None, 15),
-            ("in a late report for the day before the launch", 1, 15),
-            ("from the launch date", 0, 6),
+            ("without a launch date", None, 19, 13),
+            ("in a late report for the day before the launch", 1, 19, 13),
+            ("from the launch date", 0, 10, 9),
         ]
     )
     def test_transactional_emails_bill_as_marketing_emails_until_the_launch_date(
-        self, _name: str, launch_in_days: int | None, team_2_marketing_emails: int
+        self,
+        _name: str,
+        launch_in_days: int | None,
+        team_2_marketing_emails: int,
+        team_2_transactional_emails: int,
     ) -> None:
         self._setup_teams()
         period = get_previous_day(at=now() + relativedelta(days=1))
         sent_at = period.start + timedelta(hours=1)
-        for team, metric_kind, count in (
-            (self.org_1_team_1, "email", 10),
-            (self.org_1_team_2, "email", 6),
-            (self.org_1_team_2, "transactional_email", 9),
+        for team, metric_kind, instance_id, count in (
+            (self.org_1_team_1, "email", "send_email", 10),
+            (self.org_1_team_2, "email", "send_email", 6),
+            (self.org_1_team_2, "transactional_email", TRANSACTIONAL_EMAIL_ACTION_ID, 9),
+            (self.org_1_team_2, "email", TRANSACTIONAL_EMAIL_ACTION_ID, 4),
         ):
             create_app_metric2(
                 team_id=team.id,
@@ -3821,15 +3827,19 @@ class TestHogFunctionUsageReports(ClickhouseDestroyTablesMixin, TestCase, Clickh
                 metric_kind=metric_kind,
                 count=count,
                 timestamp=sent_at,
+                instance_id=instance_id,
             )
         launch = None if launch_in_days is None else period.start.date() + timedelta(days=launch_in_days)
 
-        with patch("posthog.tasks.usage_report.TRANSACTIONAL_EMAIL_BILLING_START_DATE", launch):
+        with (
+            patch("posthog.tasks.usage_report.TRANSACTIONAL_EMAIL_BILLING_START_DATE", launch),
+            time_machine.travel(period.end + timedelta(days=2), tick=False),
+        ):
             marketing = dict(get_teams_with_workflow_emails_sent_in_period(period.start, period.end))
             transactional = dict(get_teams_with_workflow_transactional_emails_sent_in_period(period.start, period.end))
 
         assert marketing == {self.org_1_team_1.id: 10, self.org_1_team_2.id: team_2_marketing_emails}
-        assert transactional == {self.org_1_team_2.id: 9}
+        assert transactional == {self.org_1_team_2.id: team_2_transactional_emails}
 
     @parameterized.expand(
         [
