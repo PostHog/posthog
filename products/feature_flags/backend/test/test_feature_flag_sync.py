@@ -7,6 +7,7 @@ from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, Mock, patch
 
 from django.core.cache import cache
+from django.db import OperationalError
 from django.test import override_settings
 from django.utils import timezone as tz
 
@@ -275,6 +276,30 @@ class TestSyncFeatureFlagLastCalled(PushGatewayTaskTestMixin, BaseTest):
     @time_machine.travel("2024-06-15 12:00:00", tick=False)
     @patch("posthog.clickhouse.client.sync_execute")
     @patch("posthog.tasks.tasks.get_client")
+    def test_bulk_update_failure_raises_and_leaves_checkpoint(
+        self, mock_get_client: MagicMock, mock_sync_execute: MagicMock
+    ) -> None:
+        redis_mock = mock_redis_client()
+        checkpoint_key = "posthog:feature_flag_last_called_sync:last_timestamp"
+        checkpoint_time = tz.make_aware(datetime(2024, 6, 15, 11, 0, 0))
+        redis_mock.storage[checkpoint_key] = checkpoint_time.isoformat().encode()
+        mock_get_client.return_value = redis_mock
+        mock_sync_execute.return_value = [
+            (self.team.pk, self.flag1.key, tz.make_aware(datetime(2024, 6, 15, 11, 30, 0)), 10),
+        ]
+
+        with (
+            patch.object(FeatureFlag.objects, "bulk_update", side_effect=OperationalError("connection lost")),
+            self.assertRaises(OperationalError),
+        ):
+            sync_feature_flag_last_called()
+
+        # The calls were read but never written, so the next run has to read the same window again
+        assert redis_mock.storage[checkpoint_key] == checkpoint_time.isoformat().encode()
+
+    @time_machine.travel("2024-06-15 12:00:00", tick=False)
+    @patch("posthog.clickhouse.client.sync_execute")
+    @patch("posthog.tasks.tasks.get_client")
     def test_unparseable_checkpoint_falls_back_to_lookback_days(
         self, mock_get_client: MagicMock, mock_sync_execute: MagicMock
     ) -> None:
@@ -428,22 +453,37 @@ class TestSyncFeatureFlagLastCalled(PushGatewayTaskTestMixin, BaseTest):
         assert b"2024-06-15T11:59:00" in stored_timestamp
         assert_checkpoint_gauge_matches_stored_checkpoint(self.registry, stored_timestamp)
 
+    @parameterized.expand(
+        [
+            ("below_limit", 1, 0),
+            ("at_limit", 2, 1),
+        ]
+    )
     @time_machine.travel("2024-06-15 12:00:00", tick=False)
     @patch("posthog.clickhouse.client.sync_execute")
     @patch("posthog.tasks.tasks.get_client")
     @override_settings(FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT=2)
-    def test_respects_clickhouse_limit(self, mock_get_client: MagicMock, mock_sync_execute: MagicMock) -> None:
-        """Query should respect FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT setting"""
-        redis_mock = mock_redis_client()
-        mock_get_client.return_value = redis_mock
-        mock_sync_execute.return_value = []
+    def test_respects_clickhouse_limit(
+        self,
+        _name: str,
+        row_count: int,
+        expected_limit_hits: int,
+        mock_get_client: MagicMock,
+        mock_sync_execute: MagicMock,
+    ) -> None:
+        mock_get_client.return_value = mock_redis_client()
+        called_at = tz.make_aware(datetime(2024, 6, 15, 11, 0, 0))
+        flags = [self.flag1, self.flag2, self.flag3]
+        mock_sync_execute.return_value = [(self.team.pk, flag.key, called_at, 1) for flag in flags[:row_count]]
+        limit_metric = "posthog_feature_flag_last_called_at_sync_limit_reached_total"
+        limit_hits_before = REGISTRY.get_sample_value(limit_metric) or 0.0
 
         sync_feature_flag_last_called()
 
-        # Verify query includes LIMIT clause with configured value
-        call_args = mock_sync_execute.call_args_list[0]
-        params = call_args[0][1]
+        params = mock_sync_execute.call_args_list[0][0][1]
         assert params["limit"] == 2
+        # A chunk that fills the LIMIT may have dropped older rows, and this counter is the only signal of that
+        assert (REGISTRY.get_sample_value(limit_metric) or 0.0) == limit_hits_before + expected_limit_hits
 
     @time_machine.travel("2024-06-15 12:00:00", tick=False)
     @patch("posthog.clickhouse.client.sync_execute")
@@ -682,6 +722,10 @@ class TestSyncFeatureFlagLastCalledChunking(PushGatewayTaskTestMixin, BaseTest):
         self.flag1.refresh_from_db()
         assert self.flag1.last_called_at == later_ts
 
+        assert self.registry.get_sample_value("posthog_feature_flag_last_called_at_sync_updated_count") == 1
+        assert self.registry.get_sample_value("posthog_feature_flag_last_called_at_sync_events_processed") == 80
+        assert self.registry.get_sample_value("posthog_feature_flag_last_called_at_sync_clickhouse_results") == 2
+
     @time_machine.travel("2024-06-15 12:00:00", tick=False)
     @patch("posthog.clickhouse.client.sync_execute")
     @patch("posthog.tasks.tasks.get_client")
@@ -712,6 +756,11 @@ class TestSyncFeatureFlagLastCalledChunking(PushGatewayTaskTestMixin, BaseTest):
         # Flag should remain unchanged
         self.flag1.refresh_from_db()
         assert self.flag1.last_called_at is None
+
+        # ClickHouse still returned rows, unlike a run that found no calls at all
+        assert self.registry.get_sample_value("posthog_feature_flag_last_called_at_sync_clickhouse_results") == 2
+        assert self.registry.get_sample_value("posthog_feature_flag_last_called_at_sync_updated_count") == 0
+        assert self.registry.get_sample_value("posthog_feature_flag_last_called_at_sync_events_processed") == 0
 
     def test_autoretry_for_membership(self) -> None:
         autoretry_for = sync_feature_flag_last_called.autoretry_for
