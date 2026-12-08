@@ -46,7 +46,17 @@ export function EditableText({
     // Enter and Escape close the field from the keyboard, so focus goes back to the text instead of the page body.
     const refocusRef = React.useRef(false)
     const buttonRef = React.useRef<HTMLButtonElement>(null)
-    const fieldOpen = !!onSave && !disabledReason && (editing || forceEdit)
+    const hintId = React.useId()
+    const canEdit = !!onSave && !disabledReason
+    const fieldOpen = canEdit && (editing || forceEdit)
+
+    // A field closed by a new disabled reason drops its draft, so it does not reopen and take focus when the reason
+    // clears.
+    React.useLayoutEffect(() => {
+        if (!canEdit) {
+            setEditing(false)
+        }
+    }, [canEdit])
 
     React.useLayoutEffect(() => {
         if (!fieldOpen && refocusRef.current) {
@@ -90,6 +100,10 @@ export function EditableText({
                     }
                 }}
                 onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                    // This Enter or Escape belongs to an input method that is composing text, such as Japanese.
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                        return
+                    }
                     if (event.key === 'Enter') {
                         event.preventDefault()
                         refocusRef.current = !forceEdit
@@ -99,6 +113,8 @@ export function EditableText({
                         }
                     } else if (event.key === 'Escape') {
                         event.preventDefault()
+                        // Escape closes only the field, not a dialog or popover around it.
+                        event.stopPropagation()
                         refocusRef.current = !forceEdit
                         settle(null)
                     }
@@ -128,7 +144,7 @@ export function EditableText({
         )
     }
 
-    const text = value || placeholder
+    const text = value || placeholder || ariaLabel
     const boxClasses = cn(BOX, SIZE_CLASSES[size], 'block min-w-0 truncate border-transparent text-start')
     let content: React.ReactNode = <span className={boxClasses}>{text}</span>
 
@@ -139,7 +155,7 @@ export function EditableText({
                 size={size}
                 onClick={open}
                 disabledReason={disabledReason}
-                aria-description={`Edit ${ariaLabel}`}
+                aria-describedby={hintId}
                 data-attr={dataAttr}
                 className={cn(
                     boxClasses,
@@ -152,6 +168,17 @@ export function EditableText({
             >
                 {text}
             </Button>
+        )
+        // The hint sits beside the button, not in it, so a heading's text is still only the name. It is hidden, so
+        // only the button's description reads it. `aria-description` would say the same, but fewer screen readers
+        // support it.
+        content = (
+            <>
+                {content}
+                <span id={hintId} hidden>
+                    Edit {ariaLabel}
+                </span>
+            </>
         )
     }
 
