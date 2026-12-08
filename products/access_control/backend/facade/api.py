@@ -31,8 +31,6 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from pydantic import JsonValue
-
 from posthog.hogql.property_access_types import RestrictedProperty
 
 from posthog.constants import AvailableFeature
@@ -64,7 +62,6 @@ from ..property_access_control import (
     get_restricted_property_names as _get_restricted_property_names,
     has_restricted_properties_in_organization as _has_restricted_properties_in_organization,
     is_property_access_control_enabled,
-    strip_restricted_properties as _strip_restricted_properties,
 )
 from . import contracts
 from .contracts import PropertyAccessLevel
@@ -164,11 +161,6 @@ def get_restricted_properties_with_group_type_index_for_team(
 def get_restricted_property_names(*, team_id: int, user: User | None, property_type: int) -> set[str]:
     """Names of the properties of this type the user may not read in this team."""
     return _get_restricted_property_names(team_id=team_id, user=user, property_type=property_type)
-
-
-def strip_restricted_properties(properties: dict[str, JsonValue], restricted_names: set[str]) -> dict[str, JsonValue]:
-    """A copy of the properties without the restricted names."""
-    return _strip_restricted_properties(properties, restricted_names)
 
 
 def has_restricted_properties_in_organization(*, user: User | None, organization_id: UUID) -> bool:

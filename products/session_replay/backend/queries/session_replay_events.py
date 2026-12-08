@@ -172,10 +172,9 @@ def _latest_session_event_properties_between(
             return None
         properties = {key: json.loads(value) for key, value in zip(property_names, rows[0][:-1]) if value is not None}
         properties = {key: value for key, value in properties.items() if value is not None and value != ""}
+        temporary_properties = _filter_to_diagnostic_properties(json.loads(rows[0][-1]))
         properties.update(
-            access_control_api.strip_restricted_properties(
-                _filter_to_diagnostic_properties(json.loads(rows[0][-1])), restricted_properties
-            )
+            {key: value for key, value in temporary_properties.items() if key not in restricted_properties}
         )
         return properties
 
