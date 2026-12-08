@@ -203,7 +203,11 @@ class TestSessionStore(BaseTest):
             id_map = Path(directory) / "ids.csv"
             call_command("hash_session_keys", id_map=id_map)
             rows = id_map.read_text().splitlines()
+            mode = id_map.stat().st_mode & 0o777
+            with self.assertRaises(FileExistsError):
+                call_command("hash_session_keys", id_map=id_map)
 
+        self.assertEqual(mode, 0o600)
         new_id = session_public_id(Session.objects.get().session_key)
         self.assertEqual(rows, ["user_id,old_public_id,new_public_id", f",{old_id},{new_id}"])
 
