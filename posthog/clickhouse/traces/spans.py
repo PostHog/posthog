@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS {database}.trace_attributes_distributed AS {database}
     )
 
 
-def TRACE_ATTRIBUTES2_DISTRIBUTED_TABLE_SQL():
+def TRACE_ATTRIBUTES2_DISTRIBUTED_TABLE_SQL() -> str:
     return """
 CREATE TABLE IF NOT EXISTS {database}.trace_attributes2_distributed AS {database}.{table_name} ENGINE = {engine}
 """.format(
