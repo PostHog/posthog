@@ -24,7 +24,8 @@ from products.feature_flags.backend.api.feature_flag import (
     reject_unreadable_scheduled_change,
 )
 from products.feature_flags.backend.facade.config import detect_config_format
-from products.feature_flags.backend.facade.replication import replication_targets
+from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
+from products.feature_flags.backend.facade.replication import check_can_sync, replication_targets
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -171,16 +172,28 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
                 code="unsupported_config_version",
             )
 
-    def _reject_unreachable_replicas(self, feature_flag: FeatureFlag, payload: object) -> None:
-        # The change runs later without the request, so the scope of the credential that schedules it is checked
-        # now. On/off stays per project, and the other operations change what the replicas receive.
+    def _reject_unwritable_replicas(self, feature_flag: FeatureFlag, payload: object) -> None:
+        # The change runs later as the person who created the schedule, without the request. So whoever schedules
+        # or edits it must be able to write every replica now, with a credential that reaches each target. On/off
+        # stays per project, and a release condition replicates only with the conditions.
         operation = payload.get("operation") if isinstance(payload, dict) else None
         if operation == ScheduledChange.OperationType.UPDATE_STATUS or not feature_flag.is_replication_source:
             return
-        target_ids = [target.project_id for target in replication_targets(feature_flag.pk)]
+        targets = replication_targets(feature_flag.pk)
+        if operation == ScheduledChange.OperationType.ADD_RELEASE_CONDITION and not any(
+            FeatureFlagReplicatedPart.CONDITIONS in target.replicated_parts for target in targets
+        ):
+            return
         team = self.context["get_team"]()
-        if reachable_project_ids(self.context["request"], team.organization_id, target_ids) is not None:
-            raise PermissionDenied("This flag replicates to projects that your API key can't access.")
+        request = self.context["request"]
+        check_can_sync(
+            feature_flag.team_id,
+            feature_flag.pk,
+            user=request.user,
+            reachable_project_ids=reachable_project_ids(
+                request, team.organization_id, [target.project_id for target in targets]
+            ),
+        )
 
     def validate(self, data: dict) -> dict:
         instance = getattr(self, "instance", None)
@@ -342,7 +355,7 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
             validated_data["record_id"] = str(feature_flag.id)
             self._reject_unsupported_target(feature_flag, validated_data.get("payload", {}))
             reject_unreadable_scheduled_change(feature_flag, validated_data.get("payload", {}), request.user)
-            self._reject_unreachable_replicas(feature_flag, validated_data.get("payload", {}))
+            self._reject_unwritable_replicas(feature_flag, validated_data.get("payload", {}))
 
         # Capture the project's timezone at creation time so cron recurrence resolves
         # wall-clock fields in that timezone, independent of later team.timezone changes.
@@ -376,7 +389,7 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         if feature_flag is not None:
             instance.record_id = str(feature_flag.id)
             self._reject_unsupported_target(feature_flag, validated_data.get("payload", instance.payload))
-            self._reject_unreachable_replicas(feature_flag, validated_data.get("payload", instance.payload))
+            self._reject_unwritable_replicas(feature_flag, validated_data.get("payload", instance.payload))
 
         # Re-gate whenever the payload changes: create() only gates the payload the row is born with,
         # so without this an editor could create an ungated schedule and then PATCH its payload to a

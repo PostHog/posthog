@@ -43,8 +43,6 @@ class FeatureFlagReplica(TeamScopedRootMixin, models.Model):
     so a replica has one source and can't have replicas.
     """
 
-    Status = FeatureFlagReplicaStatus
-
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
     # db_constraint=False on both flag relations: adding a constraint locks posthog_featureflag, which every flag write
     # and every flag call count touches.

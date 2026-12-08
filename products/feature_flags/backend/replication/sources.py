@@ -16,7 +16,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from posthog.models import Team, User
 
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
-from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
+from products.feature_flags.backend.facade.enums import FeatureFlagReplicaStatus, FeatureFlagReplicatedPart
 from products.feature_flags.backend.facade.replication_contracts import SourceSave, SourceSavePlan
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
@@ -59,7 +59,7 @@ def _rows(flag: FeatureFlag | None) -> list[FeatureFlagReplica]:
 def check_can_sync(flag: FeatureFlag, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
     """Raise PermissionDenied unless the user can write every attached replica of ``flag``, so a sync as them
     doesn't fail the replicas that are fine now."""
-    attached = [row for row in _rows(flag) if row.status != FeatureFlagReplica.Status.DETACHED]
+    attached = [row for row in _rows(flag) if row.status != FeatureFlagReplicaStatus.DETACHED]
     check_targets_writable(attached, user=user, reachable_project_ids=reachable_project_ids)
 
 
@@ -256,15 +256,14 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
     if save.deleted:
         # The replicas of a deleted source become normal flags.
         return SourceSavePlan(removed=[row.pk for row in existing_rows])
-    attached = [row for row in existing_rows if row.status != FeatureFlagReplica.Status.DETACHED]
+    attached = [row for row in existing_rows if row.status != FeatureFlagReplicaStatus.DETACHED]
     stored_parts = ordered_parts(existing_rows[0].replicated_parts) if existing_rows else None
-    parts = (
-        ordered_parts(save.replicated_parts)
-        if save.replicated_parts is not None
-        else stored_parts
-        if stored_parts is not None
-        else ordered_parts(ALL_REPLICATED_PARTS)
-    )
+    if save.replicated_parts is not None:
+        parts = ordered_parts(save.replicated_parts)
+    elif stored_parts is not None:
+        parts = stored_parts
+    else:
+        parts = ordered_parts(ALL_REPLICATED_PARTS)
 
     added: dict[int, int | None] = {}
     if save.replicate_to:
@@ -314,14 +313,15 @@ def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | N
                         {"replicate_to": "These projects changed meanwhile. Reload the flag and try again."}
                     )
             if plan.removed:
-                detach_rows(plan.removed)
+                # A save that replaces every project still replicates, so the source keeps its condition IDs.
+                detach_rows(plan.removed, release_sources=not plan.added)
             changed: list[int] = []
             if plan.replicated_parts is not None:
                 rows = (
                     FeatureFlagReplica.objects.unscoped().filter(source_flag_id=flag.pk).exclude(replicated_parts=parts)
                 )
                 changed = list(
-                    rows.exclude(status=FeatureFlagReplica.Status.DETACHED).values_list("id", flat=True).order_by("id")
+                    rows.exclude(status=FeatureFlagReplicaStatus.DETACHED).values_list("id", flat=True).order_by("id")
                 )
                 rows.update(replicated_parts=parts)
             new_rows = [

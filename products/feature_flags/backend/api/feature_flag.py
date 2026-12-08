@@ -200,6 +200,7 @@ from products.feature_flags.backend.facade.enums import (
 from products.feature_flags.backend.facade.references import InvalidIds, references
 from products.feature_flags.backend.facade.replication import (
     CONFIG_VERSION_BLOCKER,
+    REPLICATION_UNAVAILABLE_ERROR,
     apply_source_save,
     check_can_sync,
     detach_replicas_of_sources,
@@ -2848,24 +2849,22 @@ class FeatureFlagSerializer(
                 filters = instance.v1_filters()
             except ConfigFormatError:
                 raise serializers.ValidationError({"replicate_to": CONFIG_VERSION_BLOCKER})
+
+        def current(field: str, default: Any) -> Any:
+            return attrs.get(field, getattr(instance, field) if instance is not None else default)
+
         save = SourceSave(
-            key=attrs.get("key", instance.key if instance is not None else ""),
-            name=attrs.get("name", instance.name if instance is not None else ""),
-            bucketing_identifier=attrs.get(
-                "bucketing_identifier", instance.bucketing_identifier if instance is not None else None
-            ),
+            key=current("key", ""),
+            name=current("name", ""),
+            bucketing_identifier=current("bucketing_identifier", None),
             filters=filters if isinstance(filters, dict) else {"groups": []},
             replicate_to=replicate_to,
             take_over_existing_flags=take_over,
             condition_ids=sent_condition_ids,
             deleted=attrs.get("deleted") is True,
             replicated_parts=replicated_parts,
-            is_remote_configuration=attrs.get(
-                "is_remote_configuration", instance.is_remote_configuration if instance is not None else False
-            ),
-            has_encrypted_payloads=attrs.get(
-                "has_encrypted_payloads", instance.has_encrypted_payloads if instance is not None else False
-            ),
+            is_remote_configuration=current("is_remote_configuration", False),
+            has_encrypted_payloads=current("has_encrypted_payloads", False),
             reachable_project_ids=reachable_project_ids(
                 self.context.get("request"),
                 self._write_team.organization_id,
@@ -6472,7 +6471,7 @@ class FeatureFlagViewSet(
         flag = self.get_object()
         user = cast(User, request.user)
         if not replication_enabled(user, str(self.team.organization_id)):
-            raise exceptions.PermissionDenied("Feature flag replication isn't available for this organization yet.")
+            raise exceptions.PermissionDenied(REPLICATION_UNAVAILABLE_ERROR)
         targets = replication_targets(flag.pk)
         # The sync writes every target as this user, so a target they can't write would fail where it works now.
         check_can_sync(
@@ -6499,7 +6498,7 @@ class FeatureFlagViewSet(
         """
         flag = self.get_object()
         if not replication_enabled(cast(User, request.user), str(self.team.organization_id)):
-            raise exceptions.PermissionDenied("Feature flag replication isn't available for this organization yet.")
+            raise exceptions.PermissionDenied(REPLICATION_UNAVAILABLE_ERROR)
         target = Team.objects.filter(
             pk=request.validated_query_data["target_project_id"], organization_id=self.team.organization_id
         ).first()

@@ -129,8 +129,8 @@ def create_link(source: Team, target: Team, *, user: User, was_impersonated: boo
 def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> bool:
     """Remove a link. The replicas in the target project become normal flags."""
     with transaction.atomic():
-        # The link is locked before the rows. A save that adds this project holds its source flag and then locks
-        # the link, so this transaction doesn't lock source flags, and the sources stop replicating after the
+        # The link is locked before the rows. A save that adds this project locks the source flag row and then the
+        # link, so this transaction doesn't lock source flags, and the sources stop replicating after the
         # commit instead.
         locked = FeatureFlagReplicationLink.objects.unscoped().select_for_update().filter(pk=link.pk)
         if not list(locked.values_list("pk", flat=True)):

@@ -3,8 +3,6 @@
 import copy
 from collections.abc import Iterable
 
-from django.db import transaction
-
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from posthog.models import Team, User
@@ -52,20 +50,14 @@ def replication_enabled(user: User, organization_id: str) -> bool:
 
 
 def links_of_project(project_id: int) -> list[ReplicationLink]:
-    """The links where the project sends or receives flags."""
     return [_to_contract(link) for link in _links.links_of_team(project_id)]
 
 
 def create_replication_link(source: Team, target: Team, *, user: User, was_impersonated: bool) -> ReplicationLink:
-    """Let ``source`` send flags to ``target``. Raises ValidationError when the link breaks a rule."""
     return _to_contract(_links.create_link(source, target, user=user, was_impersonated=was_impersonated))
 
 
 def delete_replication_link(project_id: int, link_id: int, *, user: User | None, was_impersonated: bool) -> bool:
-    """Remove a link where the project sends or receives. Its replicas become normal flags.
-
-    Returns False when no such link exists.
-    """
     link = _links.link_of_team(project_id, link_id)
     if link is None:
         return False
@@ -73,22 +65,18 @@ def delete_replication_link(project_id: int, link_id: int, *, user: User | None,
 
 
 def remove_replication_links_of_teams(team_ids: Iterable[int], *, user: User | None, was_impersonated: bool) -> None:
-    """Stop replication to and from these projects. Call it before they move to another organization."""
     _links.remove_links_of_teams(team_ids, user=user, was_impersonated=was_impersonated)
 
 
 def detach_replicas_of_sources(source_flag_ids: Iterable[int]) -> None:
-    """Turn every replica of these source flags into a normal flag. Call it when the sources are deleted."""
     _replicas.detach_replicas_of_sources(list(source_flag_ids))
 
 
 def replication_targets(flag_id: int) -> list[ReplicationTarget]:
-    """The projects a source flag replicates to, with the state of each replica."""
     return replication_targets_by_flag([flag_id]).get(flag_id, [])
 
 
 def replication_targets_by_flag(flag_ids: Iterable[int]) -> dict[int, list[ReplicationTarget]]:
-    """``replication_targets`` of several source flags, in one query. A flag with no targets has no entry."""
     rows = (
         FeatureFlagReplica.objects.unscoped()
         .filter(source_flag_id__in=list(flag_ids))
@@ -121,12 +109,10 @@ def replication_targets_by_flag(flag_ids: Iterable[int]) -> dict[int, list[Repli
 
 
 def replica_source(source_flag_id: int) -> ReplicaSource | None:
-    """The source flag of a replica, or None when it no longer exists."""
     return replica_sources_by_id([source_flag_id]).get(source_flag_id)
 
 
 def replica_sources_by_id(source_flag_ids: Iterable[int]) -> dict[int, ReplicaSource]:
-    """``replica_source`` of several source flags, in one query. A source that no longer exists has no entry."""
     sources = FeatureFlag.objects_including_soft_deleted.filter(pk__in=list(source_flag_ids)).values_list(
         "pk", "key", "team_id", "team__name"
     )
@@ -137,34 +123,20 @@ def replica_sources_by_id(source_flag_ids: Iterable[int]) -> dict[int, ReplicaSo
 
 
 def plan_source_save(flag_id: int | None, save: SourceSave, *, team: Team, user: User | None) -> SourceSavePlan:
-    """Check a flag save against the replication rules, before it writes. Raises ValidationError or PermissionDenied."""
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id).first() if flag_id is not None else None
     return _sources.plan_source_save(flag, save, team=team, user=user)
 
 
 def apply_source_save(flag_id: int, plan: SourceSavePlan, *, user: User | None) -> None:
-    """Store the projects a saved flag replicates to and the parts they keep in sync, and sync the new or changed
-    ones after the commit."""
     flag = FeatureFlag.objects_including_soft_deleted.get(pk=flag_id)
     rows = _sources.apply_source_save(flag, plan, user=user)
     if rows:
-        enqueue_sync(flag_id, acting_user_id=user.pk if user is not None else None, replica_ids=rows)
+        _replicas.enqueue_sync(flag_id, acting_user_id=user.pk if user is not None else None, replica_ids=rows)
 
 
 def check_can_sync(team_id: int, flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
-    """Raise PermissionDenied unless the user can write every attached replica of the flag."""
     flag = FeatureFlag.objects.get(team_id=team_id, pk=flag_id)
     _sources.check_can_sync(flag, user=user, reachable_project_ids=reachable_project_ids)
-
-
-def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
-    """Sync the replicas of a source once the current transaction commits."""
-    # Deferred: the task module loads the flag API, which imports this facade.
-    from products.feature_flags.backend.tasks import sync_feature_flag_replicas  # noqa: PLC0415
-
-    transaction.on_commit(
-        lambda: sync_feature_flag_replicas.delay(flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids)
-    )
 
 
 def _redact_payloads(filters: dict) -> dict:
@@ -175,7 +147,6 @@ def _redact_payloads(filters: dict) -> dict:
 def replication_preview(
     flag_id: int, *, team_id: int, target: Team, user: User, reveal_encrypted_payloads: bool
 ) -> ReplicationPreview:
-    """What replicating the flag to ``target`` writes there, next to the flag with the same key there now, if any."""
     flag = FeatureFlag.objects.get(pk=flag_id, team_id=team_id)
     if (
         not FeatureFlagReplicationLink.objects.unscoped()

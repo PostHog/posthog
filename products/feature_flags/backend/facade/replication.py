@@ -12,13 +12,21 @@ from products.feature_flags.backend.facade.replication_contracts import (
     SourceSave,
     SourceSavePlan,
 )
-from products.feature_flags.backend.replication import service as _service
+from products.feature_flags.backend.replication import (
+    replicas as _replicas,
+    service as _service,
+)
 from products.feature_flags.backend.replication.blockers import CONFIG_VERSION_BLOCKER as _CONFIG_VERSION_BLOCKER
+from products.feature_flags.backend.replication.links import (
+    REPLICATION_UNAVAILABLE_ERROR as _REPLICATION_UNAVAILABLE_ERROR,
+)
 from products.feature_flags.backend.replication.sources import TAKE_OVER_REQUIRED_CODE as _TAKE_OVER_REQUIRED_CODE
 
 # The error code of a save that adds a project where a flag with the same key exists, until the caller confirms.
 TAKE_OVER_REQUIRED_CODE: str = _TAKE_OVER_REQUIRED_CODE
 CONFIG_VERSION_BLOCKER: str = _CONFIG_VERSION_BLOCKER
+# The error of a replication request in an organization that doesn't have replication yet.
+REPLICATION_UNAVAILABLE_ERROR: str = _REPLICATION_UNAVAILABLE_ERROR
 
 
 def replication_enabled(user: User, organization_id: str) -> bool:
@@ -92,7 +100,7 @@ def check_can_sync(team_id: int, flag_id: int, *, user: User, reachable_project_
 
 def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
     """Sync the replicas of a source once the current transaction commits."""
-    _service.enqueue_sync(flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids)
+    _replicas.enqueue_sync(flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids)
 
 
 def replication_preview(

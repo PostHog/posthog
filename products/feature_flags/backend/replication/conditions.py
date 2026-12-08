@@ -175,8 +175,14 @@ def assign_condition_ids(
     conditions that have the same properties and variant, because every per-project rollout of those conditions
     could drop to 0% or move to another of them.
     """
-    if sent_ids is not None and stored_ids and not set(sent_ids) & set(stored_ids):
-        # None of the sent IDs is stored, so the client lost them. Matching by content keeps the rollouts.
+    if (
+        sent_ids is not None
+        and stored_ids
+        and any(condition_id is not None for condition_id in sent_ids)
+        and not set(sent_ids) & set(stored_ids)
+    ):
+        # None of the sent IDs is stored, so the client lost them. Matching by content keeps the rollouts. Only null
+        # IDs mean new conditions, so those don't count as lost.
         sent_ids = None
     if sent_ids is not None:
         if len(sent_ids) != len(groups):
@@ -309,17 +315,17 @@ def replicated_definition(
     """The part of a flag that replicates with these ``parts``. A change to it starts a sync, and a change to
     anything else doesn't.
 
-    It holds the condition IDs because a replica keeps each rollout on the condition with the same ID, so new IDs
-    alone change who gets the flag in a replica."""
+    With the conditions, it holds the condition IDs because a replica keeps each rollout on the condition with the
+    same ID, so new IDs alone change who gets the flag in a replica."""
     definition: dict[str, Any] = {
         "key": key,
         "name": name or "",
         "bucketing_identifier": bucketing_identifier,
         "multivariate": filters.get("multivariate"),
-        "condition_ids": list(condition_ids) if condition_ids is not None else None,
         "is_remote_configuration": bool(is_remote_configuration),
     }
     if FeatureFlagReplicatedPart.CONDITIONS in parts:
+        definition["condition_ids"] = list(condition_ids) if condition_ids is not None else None
         # The serializer writes null keys, such as each condition's aggregation_group_type_index, that a stored
         # document can lack, so a null key counts as a missing one. An empty variant means none.
         definition["groups"] = [

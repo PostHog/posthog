@@ -147,6 +147,13 @@ class TestAssignConditionIds(SimpleTestCase):
 
         assert ids == expected
 
+    def test_a_null_sent_id_is_a_new_condition_and_not_a_lost_one(self) -> None:
+        ids = assign_condition_ids(
+            [_group("email", "b@example.com")], stored_groups=[EMAIL], stored_ids=["a"], sent_ids=[None]
+        )
+
+        assert ids[0] != "a"
+
     def test_sent_ids_win_and_unknown_ones_become_new(self) -> None:
         ids = assign_condition_ids(
             [_group("plan", "x"), _group("email", "y")],
@@ -302,3 +309,22 @@ class TestReplicatedDefinition(SimpleTestCase):
         assert definition(before, ALL_REPLICATED_PARTS) != definition({**before, **change}, ALL_REPLICATED_PARTS)
         parts_left = ALL_REPLICATED_PARTS - {part}
         assert definition(before, parts_left) == definition({**before, **change}, parts_left)
+
+    @parameterized.expand(
+        [
+            ("condition IDs with the conditions", ALL_REPLICATED_PARTS, {"condition_ids": ["b"]}, True),
+            ("condition IDs without the conditions", frozenset({"payloads"}), {"condition_ids": ["b"]}, False),
+            ("remote configuration", frozenset(), {"is_remote_configuration": True}, True),
+        ]
+    )
+    def test_flag_fields_in_the_definition(
+        self, _name: str, parts: frozenset[str], change: dict[str, Any], changes_the_definition: bool
+    ) -> None:
+        fields: dict[str, Any] = {"condition_ids": ["a"], "is_remote_configuration": False}
+
+        def definition(values: dict[str, Any]) -> dict[str, Any]:
+            return replicated_definition(
+                key="k", name="n", bucketing_identifier=None, filters={"groups": [EMAIL]}, parts=parts, **values
+            )
+
+        assert (definition(fields) != definition({**fields, **change})) is changes_the_definition

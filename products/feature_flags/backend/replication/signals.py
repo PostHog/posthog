@@ -8,14 +8,17 @@ a source has condition IDs and no source of its own, so every other flag save sk
 from collections.abc import Collection
 from typing import Any
 
-from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.replication.conditions import replicated_definition
-from products.feature_flags.backend.replication.replicas import detach_replicas_of_sources, replicated_parts_of
+from products.feature_flags.backend.replication.replicas import (
+    detach_replicas_of_sources,
+    enqueue_sync,
+    replicated_parts_of,
+)
 
 _BEFORE_SAVE_ATTR = "_replicated_definition_before_save"
 _DEFINITION_FIELDS = frozenset(
@@ -77,11 +80,4 @@ def sync_replicas_on_source_change(
         parts = replicated_parts_of(instance)
         if _definition(before, parts) == _definition(after, parts):
             return
-
-    from products.feature_flags.backend.tasks import (
-        sync_feature_flag_replicas,  # noqa: PLC0415 — keeps the task module, which loads the flag API, off the signal import path
-    )
-
-    flag_id = instance.pk
-    acting_user_id = instance.last_modified_by_id
-    transaction.on_commit(lambda: sync_feature_flag_replicas.delay(flag_id, acting_user_id=acting_user_id))
+    enqueue_sync(instance.pk, acting_user_id=instance.last_modified_by_id)

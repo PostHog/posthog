@@ -138,8 +138,8 @@ def _write_replica(row: FeatureFlagReplica, user: User | None) -> FeatureFlag:
     return saved
 
 
-def sync_replica(replica_id: int) -> FeatureFlagReplicaStatus | None:
-    """Sync one target. Returns its status, or None when there was nothing to sync."""
+def sync_replica(replica_id: int) -> None:
+    """Sync one target, and store the result on its row."""
     with transaction.atomic():
         # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
         if not list(FeatureFlagReplica.objects.unscoped().select_for_update().filter(pk=replica_id).values("pk")):
@@ -153,19 +153,19 @@ def sync_replica(replica_id: int) -> FeatureFlagReplicaStatus | None:
             .filter(pk=replica_id)
             .first()
         )
-        if row is None or row.status == FeatureFlagReplica.Status.DETACHED or row.source_flag.deleted:
-            return None
+        if row is None or row.status == FeatureFlagReplicaStatus.DETACHED or row.source_flag.deleted:
+            return
         try:
             # A savepoint, so a failed write rolls back alone and the failure can still be stored.
             with transaction.atomic():
                 saved = _write_replica(row, row.acting_user)
         except ReplicationError as error:
-            row.status = FeatureFlagReplica.Status.FAILED
+            row.status = FeatureFlagReplicaStatus.FAILED
             row.last_error = str(error)
             row.save(update_fields=["status", "last_error", "updated_at"])
-            return FeatureFlagReplica.Status.FAILED
+            return
         row.replica_flag = saved
-        row.status = FeatureFlagReplica.Status.SYNCED
+        row.status = FeatureFlagReplicaStatus.SYNCED
         row.last_error = None
         row.last_synced_version = row.source_flag.version
         row.last_synced_at = timezone.now()
@@ -179,14 +179,13 @@ def sync_replica(replica_id: int) -> FeatureFlagReplicaStatus | None:
                 "updated_at",
             ]
         )
-        return FeatureFlagReplica.Status.SYNCED
 
 
 def attached_replica_ids(source_flag_id: int) -> list[int]:
     return list(
         FeatureFlagReplica.objects.unscoped()
         .filter(source_flag_id=source_flag_id)
-        .exclude(status=FeatureFlagReplica.Status.DETACHED)
+        .exclude(status=FeatureFlagReplicaStatus.DETACHED)
         .order_by("id")
         .values_list("id", flat=True)
     )
@@ -203,7 +202,7 @@ def sync_replicas(
     if acting_user_id is not None:
         # The sync acts as the person who last changed the source.
         FeatureFlagReplica.objects.unscoped().filter(source_flag_id=source_flag_id).exclude(
-            status=FeatureFlagReplica.Status.DETACHED
+            status=FeatureFlagReplicaStatus.DETACHED
         ).update(acting_user_id=acting_user_id)
     retry: list[int] = []
     for replica_id in replica_ids if replica_ids is not None else attached_replica_ids(source_flag_id):
@@ -214,8 +213,8 @@ def sync_replicas(
             if final_attempt:
                 # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
                 FeatureFlagReplica.objects.unscoped().filter(pk=replica_id).exclude(
-                    status=FeatureFlagReplica.Status.DETACHED
-                ).update(status=FeatureFlagReplica.Status.FAILED, last_error=RETRIES_EXHAUSTED_ERROR)
+                    status=FeatureFlagReplicaStatus.DETACHED
+                ).update(status=FeatureFlagReplicaStatus.FAILED, last_error=RETRIES_EXHAUSTED_ERROR)
             else:
                 retry.append(replica_id)
     return retry

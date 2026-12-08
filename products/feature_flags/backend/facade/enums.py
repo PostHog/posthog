@@ -61,5 +61,5 @@ class FeatureFlagReplicaStatus(LabeledStrEnum):
     PENDING = "pending", "Pending"
     SYNCED = "synced", "Synced"
     FAILED = "failed", "Failed"
-    # Someone edited the replica, so the source no longer writes it.
+    # Not written yet: removing a project deletes its row instead.
     DETACHED = "detached", "Detached"

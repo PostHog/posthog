@@ -16,6 +16,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action
 from products.feature_flags.backend.facade.replication import (
+    REPLICATION_UNAVAILABLE_ERROR,
     ReplicationLink,
     create_replication_link,
     delete_replication_link,
@@ -102,7 +103,7 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     def create(self, request: Request, *args, **kwargs) -> Response:
         user = cast(User, request.user)
         if not replication_enabled(user, str(self.team.organization_id)):
-            raise PermissionDenied("Feature flag replication isn't available for this organization yet.")
+            raise PermissionDenied(REPLICATION_UNAVAILABLE_ERROR)
         if not self._can_admin(request, self.team.pk):
             raise PermissionDenied(ADMIN_OF_BOTH_PROJECTS_ERROR)
         target = Team.objects.filter(

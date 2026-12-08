@@ -1,4 +1,5 @@
-"""The replicas of a flag: which parts they keep in sync, and ending the replication to a project."""
+"""The replicas of a flag: which parts they keep in sync, queueing their sync, and ending the replication to a
+project."""
 
 from collections.abc import Collection, Sequence
 
@@ -13,6 +14,17 @@ def replicated_parts_of(flag: FeatureFlag) -> list[str]:
     """The parts that the replicas of ``flag`` keep in sync. Every replica of a flag has the same ones."""
     row = FeatureFlagReplica.objects.unscoped().filter(source_flag_id=flag.pk).order_by("id").first()
     return ordered_parts(row.replicated_parts if row is not None else ALL_REPLICATED_PARTS)
+
+
+def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
+    """Sync the replicas of a source once the current transaction commits."""
+    from products.feature_flags.backend.tasks import (
+        sync_feature_flag_replicas,  # noqa: PLC0415 — the task module loads the flag API, which imports this module
+    )
+
+    transaction.on_commit(
+        lambda: sync_feature_flag_replicas.delay(flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids)
+    )
 
 
 def _lock_flags(flag_ids: Collection[int]) -> None:

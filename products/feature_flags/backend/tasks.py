@@ -750,7 +750,11 @@ SYNC_REPLICAS_MAX_RETRIES = 5
 
 
 @shared_task(
-    bind=True, ignore_result=True, queue=CeleryQueue.FEATURE_FLAGS.value, max_retries=SYNC_REPLICAS_MAX_RETRIES
+    bind=True,
+    ignore_result=True,
+    # Up to 50 targets per sync, so it stays off the queue of the flag cache rebuilds that flag evaluation waits for.
+    queue=CeleryQueue.FEATURE_FLAGS_LONG_RUNNING.value,
+    max_retries=SYNC_REPLICAS_MAX_RETRIES,
 )
 @skip_team_scope_audit
 def sync_feature_flag_replicas(
