@@ -2,14 +2,18 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from posthog.test.base import BaseTest
 
 from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
+from posthog.models import Team
+
 from products.cdp.backend.models.secret_origin_binding import SecretOriginBinding
 from products.cdp.backend.services.secret_origin_bindings import (
+    SecretFingerprintKeysUnset,
     authorize_typed_secrets,
     secret_fingerprint,
     typed_secret_values,
@@ -61,23 +65,36 @@ class TestTypedSecretValues(SimpleTestCase):
 
 
 class TestAuthorizeTypedSecrets(BaseTest):
+    @parameterized.expand([("project_team", False), ("child_environment", True)])
     @override_settings(CDP_SECRET_FINGERPRINT_KEYS=["new-key", "old-key"])
-    def test_reset_drops_the_row_under_a_retired_key(self) -> None:
-        SecretOriginBinding.objects.unscoped().create(
-            team=self.team,
-            fingerprint=secret_fingerprint(self.team.id, "token", "old-key"),
-            origins=["https://learned.example.com"],
+    def test_reset_drops_the_row_under_a_retired_key(self, _name: str, child: bool) -> None:
+        team = (
+            Team.objects.create(organization=self.organization, parent_team=self.team, name="child")
+            if child
+            else self.team
+        )
+        # bulk_create, like the plugin server's raw insert, keeps the literal team id that save()
+        # would rewrite to the parent.
+        SecretOriginBinding.objects.unscoped().bulk_create(
+            [
+                SecretOriginBinding(
+                    team_id=team.id,
+                    fingerprint=secret_fingerprint(team.id, "token", "old-key"),
+                    origins=["https://learned.example.com"],
+                )
+            ]
         )
 
-        authorize_typed_secrets(self.team.id, ["token"], "hog_function:abc:2")
+        authorize_typed_secrets(team.id, ["token"], "hog_function:abc:2")
 
-        rows = list(SecretOriginBinding.objects.unscoped().filter(team=self.team).values())
+        rows = list(SecretOriginBinding.objects.unscoped().filter(team_id=team.id).values())
         assert [(r["fingerprint"], r["origins"], r["learn_version"]) for r in rows] == [
-            (secret_fingerprint(self.team.id, "token", "new-key"), [], "hog_function:abc:2")
+            (secret_fingerprint(team.id, "token", "new-key"), [], "hog_function:abc:2")
         ]
 
     @override_settings(CDP_SECRET_FINGERPRINT_KEYS=[])
-    def test_writes_nothing_without_a_key(self) -> None:
-        authorize_typed_secrets(self.team.id, ["token"], "hog_function:abc:2")
+    def test_refuses_to_save_a_typed_secret_without_a_key(self) -> None:
+        with pytest.raises(SecretFingerprintKeysUnset):
+            authorize_typed_secrets(self.team.id, ["token"], "hog_function:abc:2")
 
         assert not SecretOriginBinding.objects.unscoped().filter(team=self.team).exists()

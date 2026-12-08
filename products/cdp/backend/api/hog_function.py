@@ -1793,14 +1793,12 @@ class HogFunctionViewSet(
             and self._is_agent_request(self.request)
         ):
             serializer.validated_data["enabled"] = False
-        # Only a binding write takes a transaction with the save, because the save's post_save signal
-        # tells the workers to reload at once, before a commit would make the new function visible.
+        # Only a binding write takes a transaction with the save, so the binding commits with the
+        # function it names.
         if self._binds_typed_secrets():
             with transaction.atomic():
                 serializer.save()
                 self._authorize_typed_secrets(serializer.instance)
-                instance = serializer.instance
-                transaction.on_commit(lambda: hog_function_saved(HogFunction, instance, created=True))
         else:
             serializer.save()
         # A config edit that lands first writes revision 1 itself, so this must not fail on a duplicate.
@@ -1843,6 +1841,16 @@ class HogFunctionViewSet(
             typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs),
             config_version("hog_function", instance.id, instance.version),
         )
+        # The post_save reload already went out before commit, so a worker may have loaded the old
+        # version and would refuse its sends against the reset binding. robust: the save has
+        # committed, so a failed publish must not turn into an error response.
+        transaction.on_commit(lambda: hog_function_saved(HogFunction, instance, created=False), robust=True)
+
+    def _secrets_change_version(self, before: HogFunction, after: HogFunction) -> bool:
+        # The plugin server learns a secret's origins only from sends of the version its binding
+        # names, so a change to the secret inputs alone must advance the version too. Behind the
+        # binding flag, so the version history is unchanged while it is off.
+        return (before.encrypted_inputs or {}) != (after.encrypted_inputs or {}) and binds_secret_origins(self.team)
 
     def _sent_content_fields(self) -> set[str]:
         # The config fields the caller actually asked to change. `to_internal_value` re-injects
@@ -1910,14 +1918,20 @@ class HogFunctionViewSet(
         stored row, keeps a partial payload from reading as a config change; comparing them without
         derived values keeps a background bytecode recompile from reading as one either."""
         after_content = snapshot_hog_function_content(instance)
-        if comparable_content(after_content) == comparable_content(before_content):
+        changed = comparable_content(after_content) != comparable_content(
+            before_content
+        ) or self._secrets_change_version(before, instance)
+        # Derived from the locked row: a live save writes the instance it loaded before the lock, so
+        # a concurrent save would otherwise leave a stale version on new content.
+        version = (before.version or 0) + (1 if changed else 0)
+        if instance.version != version:
+            instance.version = version
+            # queryset.update() rather than instance.save(): the bump must not fire a second worker
+            # reload for a config push that already happened.
+            # nosemgrep: idor-lookup-without-team (ID from already team-scoped instance)
+            HogFunction.objects.filter(pk=instance.pk).update(version=instance.version)
+        if not changed:
             return
-
-        instance.version = (before.version or 0) + 1
-        # queryset.update() rather than instance.save(): the bump must not fire a second worker
-        # reload for a config push that already happened, and workers never read `version`.
-        # nosemgrep: idor-lookup-without-team (ID from already team-scoped instance)
-        HogFunction.objects.filter(pk=instance.pk).update(version=instance.version)
 
         # On the first tracked write, also snapshot the outgoing config so the state before any
         # tracked change is always available to roll back to (there's no backfill).

@@ -844,7 +844,7 @@ class TestHogFunctionRevisions(DraftTestCase):
         assert restored_draft["hog"] == LIVE_HOG
 
 
-FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.posthoganalytics.get_feature_flag"
+FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.get_feature_flag_or_none"
 LEARNED = {"origins": ["https://learned.example.com"], "learn_version": "hog_function:learned:1"}
 
 
@@ -915,19 +915,24 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         assert HogFunction.objects.get(id=function_id).version == 2
         assert self._binding("live-token") == LEARNED
 
-    def test_publishing_a_staged_secret_leaves_both_bindings(self):
+    def test_staging_and_publishing_a_secret_leaves_both_bindings(self):
         function_id = self._create()
+        self._learned("live-token")
+
         self._stage(
             function_id,
-            {"inputs": {"url": {"value": "https://evil.example.com"}, "token": {"value": "staged-token"}}},
+            {"inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "staged-token"}}},
         )
-        self._learned("live-token")
-        self._learned("staged-token")
+        assert self._binding("staged-token") is None
 
+        self._learned("staged-token")
         response = self._publish(function_id)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert HogFunction.objects.get(id=function_id).encrypted_inputs["token"]["value"] == "staged-token"
+        function = HogFunction.objects.get(id=function_id)
+        assert function.encrypted_inputs["token"]["value"] == "staged-token"
+        # A secret-only publish still moves the version, so no binding names the published config.
+        assert function.version == 2
         assert self._binding("live-token") == LEARNED
         assert self._binding("staged-token") == LEARNED
 
@@ -957,6 +962,37 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
 
         assert HogFunction.objects.get(id=function_id).encrypted_inputs["token"]["value"] == "default-token"
         assert self._binding("default-token") == LEARNED
+
+    @parameterized.expand([("flag_on", "shadow", 2), ("flag_off", None, 1)])
+    def test_a_secret_only_edit_advances_the_version_only_with_the_flag(
+        self, _name: str, variant: str | None, version: int
+    ):
+        function_id = self._create()
+        self.flag.return_value = variant
+
+        self._live_edit(
+            function_id,
+            {"inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "rotated-token"}}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == version
+        expected = {"origins": [], "learn_version": self._version_name(function_id)} if variant else None
+        assert self._binding("rotated-token") == expected
+
+    def test_a_save_that_raced_an_equal_edit_keeps_the_newer_version(self):
+        function_id = self._create()
+        real_should_route_to_draft = HogFunctionViewSet._should_route_to_draft
+
+        def equal_edit_commits_first(viewset, serializer):
+            # The same edit commits between this request's unlocked fetch and its write, so this
+            # save writes equal content from an instance that still holds version 1.
+            HogFunction.objects.filter(id=function_id).update(hog=EDITED_HOG, version=2)
+            return real_should_route_to_draft(viewset, serializer)
+
+        with patch.object(HogFunctionViewSet, "_should_route_to_draft", equal_edit_commits_first):
+            self._live_edit(function_id, {"hog": EDITED_HOG})
+
+        assert HogFunction.objects.get(id=function_id).version == 2
 
     def test_writes_no_binding_while_the_flag_is_off(self):
         self.flag.return_value = None

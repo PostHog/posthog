@@ -432,6 +432,20 @@ def _stage_revision_bump(
     return True
 
 
+def _bump_for_secret_change(instance: HogFlow, before: HogFlow, bumped: bool) -> bool:
+    # A change to secret inputs alone has no secret-free content diff, but the plugin server learns a
+    # secret's origins only from sends of the version its binding names, so the version must still
+    # advance. Behind the binding flag, so the version history is unchanged while it is off. Runs
+    # after the save, inside its transaction, which the worker reload waits for.
+    if bumped or (instance.encrypted_inputs or {}) == (before.encrypted_inputs or {}):
+        return bumped
+    if not cdp_facade.binds_secret_origins(instance.team):
+        return False
+    instance.version = (before.version or 0) + 1
+    HogFlow.objects.filter(pk=instance.pk, team_id=instance.team_id).update(version=instance.version)
+    return True
+
+
 def _refuse_change_to_sent_broadcast(locked: HogFlow, validated_data: dict) -> None:
     # Name, tags and status still change, so a sent broadcast can be renamed, stopped, archived and restored.
     if not broadcast_is_locked(locked):
@@ -709,7 +723,7 @@ def update_workflow(
                 unstage_workflow_proposals(team_id=instance.team_id, hog_flow_id=instance.pk)
             else:
                 _save_live(instance, validated_data, user_id=user_id)
-            if bump:
+            if _bump_for_secret_change(instance, before_update, bump):
                 _append_revisions(team_id, user_id, instance, before_update)
             if typed_inputs_by_action is not None:
                 _authorize_typed_secrets(instance, typed_inputs_by_action)
@@ -778,7 +792,7 @@ def edit_workflow_content(
                 _refresh_action_redirects(locked, before_update, validated_data.get("actions"))
             bump = _stage_revision_bump(locked, before_update, validated_data)
             _save_live(locked, validated_data, user_id=user_id)
-            if bump:
+            if _bump_for_secret_change(locked, before_update, bump):
                 _append_revisions(team_id, user_id, locked, before_update)
             if changes_graph:
                 _delete_schedules_on_unscheduled_trigger(before_update, locked)
@@ -872,7 +886,7 @@ def publish_draft(
         # the save re-splits them into the live encrypted_inputs column. The draft's own secret
         # column is then cleared alongside the draft.
         _save_live(locked, validated_data, user_id=user_id)
-        if bump:
+        if _bump_for_secret_change(locked, before_update, bump):
             _append_revisions(team_id, user_id, locked, before_update)
         locked.draft = None
         locked.draft_updated_at = None

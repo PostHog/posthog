@@ -14,10 +14,8 @@ from typing import TYPE_CHECKING, Any
 from django.conf import settings
 from django.utils import timezone
 
-import structlog
-import posthoganalytics
-
 from posthog.models.scoping import team_scope
+from posthog.ph_client import get_feature_flag_or_none
 
 from products.cdp.backend.models.secret_origin_binding import SecretOriginBinding
 from products.cdp.backend.validation import MASKED_SECRET_VALUE
@@ -25,10 +23,12 @@ from products.cdp.backend.validation import MASKED_SECRET_VALUE
 if TYPE_CHECKING:
     from posthog.models import Team
 
-logger = structlog.get_logger(__name__)
-
 SECRET_ORIGIN_BINDING_FLAG = "cdp-secret-origin-binding"
 SECRET_ORIGIN_BINDING_VARIANTS = frozenset({"shadow", "enforce"})
+
+
+class SecretFingerprintKeysUnset(Exception):
+    """A typed secret must reset its binding, and no fingerprint key is configured to write one."""
 
 
 def secret_fingerprint(team_id: int, value: str, key: str) -> str:
@@ -42,21 +42,19 @@ def config_version(kind: str, object_id: object, version: int) -> str:
 
 
 def binds_secret_origins(team: "Team") -> bool:
-    # A failed flag read writes nothing, and a secret with no binding is refused once enforced.
-    try:
-        variant = posthoganalytics.get_feature_flag(
-            SECRET_ORIGIN_BINDING_FLAG,
-            str(team.uuid),
-            groups={"organization": str(team.organization_id), "project": str(team.id)},
-            group_properties={
-                "organization": {"id": str(team.organization_id)},
-                "project": {"id": str(team.id), "uuid": str(team.uuid)},
-            },
-            send_feature_flag_events=False,
-        )
-    except Exception:
-        logger.warning("cdp.secret_origin_binding_flag_check_failed", team_id=team.id, exc_info=True)
-        return False
+    # Local evaluation only: every save of a function or workflow asks, and a remote /flags call
+    # would put the flags service on that path for teams outside the rollout.
+    variant = get_feature_flag_or_none(
+        SECRET_ORIGIN_BINDING_FLAG,
+        str(team.uuid),
+        groups={"organization": str(team.organization_id), "project": str(team.id)},
+        group_properties={
+            "organization": {"id": str(team.organization_id)},
+            "project": {"id": str(team.id), "uuid": str(team.uuid)},
+        },
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    )
     return variant in SECRET_ORIGIN_BINDING_VARIANTS
 
 
@@ -93,12 +91,15 @@ def authorize_typed_secrets(team_id: int, values: Iterable[str], learn_version: 
         return
     keys = settings.CDP_SECRET_FINGERPRINT_KEYS
     if not keys:
-        # Without a key no binding can be written, and the plugin server refuses an unbound secret.
-        logger.error("cdp.secret_fingerprint_keys_unset", team_id=team_id)
-        return
+        # Raised, so the save rolls back: a typed value may be meant to revoke the origins its row
+        # already holds, and saving without the reset would keep them.
+        raise SecretFingerprintKeysUnset()
     primary, *retired = keys
     now = timezone.now()
-    with team_scope(team_id):
+    # canonical=True keeps the literal team id, which bulk_create writes and the plugin server
+    # fingerprints with. The default resolves a child environment to its parent, and the delete
+    # would then miss the child's rows.
+    with team_scope(team_id, canonical=True):
         if retired:
             # A row under a retired key would still hold origins the reset is meant to drop.
             SecretOriginBinding.objects.filter(

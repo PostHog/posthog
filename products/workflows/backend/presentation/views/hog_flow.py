@@ -6890,7 +6890,7 @@ class HogFlowViewSet(
                 validated_disabled_from_active=serializer.instance.disabled_from_active,
                 requested_exit_condition=serializer.initial_data.get("exit_condition"),
                 before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
-                typed_inputs_by_action=None if route_to_draft else self._typed_inputs_by_action,
+                typed_inputs_by_action=self._typed_inputs_by_action,
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
@@ -6995,8 +6995,9 @@ class HogFlowViewSet(
         actions = request.data.get("actions") if self.action in ("create", "update", "partial_update") else None
         if not isinstance(actions, list) or not cdp_facade.binds_secret_origins(self.team):
             return None
+        # Stripped like the serializer's CharField, which saves the step's secrets under the trimmed id.
         return {
-            str(action["id"]): deepcopy((action.get("config") or {}).get("inputs"))
+            str(action["id"]).strip(): deepcopy((action.get("config") or {}).get("inputs"))
             for action in actions
             if isinstance(action, dict) and "id" in action and isinstance(action.get("config"), dict)
         }

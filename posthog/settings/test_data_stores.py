@@ -6,7 +6,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 from posthog.settings import base_variables, data_stores
-from posthog.settings.data_stores import password_file_from_env
+from posthog.settings.data_stores import password_file_from_env, secret_fingerprint_keys
 
 
 @pytest.mark.parametrize(
@@ -91,3 +91,16 @@ def test_every_pickle_cache_alias_signs_and_every_alias_treats_a_refused_value_a
         set(caches) - JSON_ALIASES - PLAIN_DATA_ALIASES
     )
     assert client_classes == {"posthog.caching.refused_value_client.RefusedValueAsMissClient"}
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("", []),
+        ("   ", []),
+        (",new", ["new"]),
+        ("new, ,old", ["new", "old"]),
+    ],
+)
+def test_blank_fingerprint_key_entries_are_dropped(raw, expected):
+    assert secret_fingerprint_keys(raw) == expected
