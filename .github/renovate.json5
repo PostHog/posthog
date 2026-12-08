@@ -704,7 +704,9 @@
         '@biomejs/biome',
         // A new release can change a mobile release build
         'eas-cli',
-        // Must match the bun that flox ships, which Renovate cannot update
+        // Renovate updates only the `bun-version` literals. A bump would leave `BUN_VERSION` in
+        // `release-hog.yml` and `hog/release/worker-cross.Dockerfile` on the old bun, so CI would
+        // not test the bun that ships
         'bun',
         // Must match `requires-python` in `pyproject.toml`
         'python',

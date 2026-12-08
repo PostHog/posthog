@@ -38,8 +38,9 @@ env:
     NPM_CONFIG_AUDIT: 'false'
     NPM_CONFIG_FUND: 'false'
     SAMPO_VERSION: 0.17.4
-    # The version the flox environment pins for hog, as in ci-hog.yml.
-    BUN_VERSION: 1.4.4
+    # The bun that hog ships with. ci-hog.yml, ci-hog-release-check.yml and
+    # hog/release/worker-cross.Dockerfile pin the same version, so CI tests the bun that ships.
+    BUN_VERSION: 1.4.5
     RELEASE_BRANCH: chore/release-hog
     # Everything that decides what the build job ships: hog, the MCP library and workspace packages it
     # bundles, the product files that library imports or copies in, what picks and installs the
