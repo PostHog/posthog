@@ -159,9 +159,17 @@ export function QuillHeatmapCaptureSettings({
                         className="w-full"
                     />
                     <FieldDescription>
-                        {captureUrlLimit != null ? `Your plan captures up to ${captureUrlLimit} URLs. ` : ''}
-                        Enter full URLs. Use <code>*</code> to match any characters, for example{' '}
-                        <code>https://example.com/docs/*</code>.
+                        {captureUrlLimit != null ? (
+                            <>
+                                Your plan captures up to {captureUrlLimit} URLs. Enter the full URL of each page, for
+                                example <code>https://example.com/pricing</code>.
+                            </>
+                        ) : (
+                            <>
+                                Enter full URLs. Use <code>*</code> to match any characters, for example{' '}
+                                <code>https://example.com/docs/*</code>.
+                            </>
+                        )}
                     </FieldDescription>
                 </Field>
             )}
@@ -210,9 +218,7 @@ export function QuillHeatmapCaptureSettings({
             {saveError && (
                 <Item tone="destructive" size="sm">
                     <ItemContent>
-                        <ItemDescription>
-                            Could not save. Check that each entry is a full http or https URL, then try again.
-                        </ItemDescription>
+                        <ItemDescription>Could not save. {saveError}</ItemDescription>
                     </ItemContent>
                 </Item>
             )}
