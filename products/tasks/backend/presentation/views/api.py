@@ -312,6 +312,10 @@ _SANDBOX_RUN_START_DENIAL_MESSAGES: dict[tasks_contracts.SandboxRunStartDenial, 
     tasks_contracts.SandboxRunStartDenial.NESTED: (
         "This run was started from inside a task, so it cannot start more task runs. A person must start this run."
     ),
+    tasks_contracts.SandboxRunStartDenial.RESTRICTED: (
+        "This run has limited network access or limited MCP scopes, so it cannot start task runs. "
+        "A person must start this run."
+    ),
 }
 
 
@@ -1957,7 +1961,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return _agent_run_enabled(request, self.team)
 
     def _sandbox_run_starter(
-        self, request, *, endpoint: str, target_task_id: str | None = None
+        self, request: Request, *, endpoint: str, target_task_id: str | None = None
     ) -> tasks_contracts.SandboxRunStarter | Response:
         """Resolve the run behind a sandbox credential, or the 403 that explains why it cannot start runs.
 
@@ -1969,6 +1973,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             self.team_id,
             sandbox_task_id=sandbox_task_id,
             token_id=getattr(token, "id", None),
+            token_scopes=(getattr(token, "scope", None) or "").split(),
             user_id=self._user_id(),
             target_task_id=target_task_id,
         )

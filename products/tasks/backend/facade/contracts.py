@@ -1256,6 +1256,7 @@ class SandboxRunStartDenial(StrEnum):
 
     NO_ACTOR = "no_actor"
     NESTED = "nested"
+    RESTRICTED = "restricted"
 
 
 @dataclass(frozen=True)

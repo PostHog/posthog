@@ -131,7 +131,6 @@ from products.tasks.backend.error_telemetry import truncate_error_message
 from products.tasks.backend.facade.gateway import mint_private_gateway_token, revoke_private_gateway_token
 from products.tasks.backend.facade.profiles import (
     GithubAccess,
-    NetworkAccess,
     SourceKind,
     TaskProfile,
     TaskRunOptions,
@@ -5829,22 +5828,6 @@ def presign_task_run_artifact_download(
     return url, None
 
 
-def _run_has_open_network(run: TaskRun) -> bool:
-    environment = None
-    if (run.state or {}).get("sandbox_environment_id"):
-        environment = run.get_sandbox_environment()
-        if environment is None:
-            return False
-    profile = run.task.stored_profile
-    if profile is not None and (environment is None or environment.internal):
-        return profile.network.levels[0] == NetworkAccess.FULL
-    if environment is None:
-        return True
-    return (
-        environment.network_access_level == SandboxNetworkAccessLevel.FULL and environment.updated_at <= run.created_at
-    )
-
-
 def sandbox_token_has_open_network(
     team_id: int, token_id: UUID | int | str, *, task_id: UUID | str | None = None
 ) -> bool:
@@ -5853,7 +5836,7 @@ def sandbox_token_has_open_network(
         runs = runs.filter(task_id=task_id)
     checked = False
     for run in runs.select_related("task"):
-        if not _run_has_open_network(run):
+        if not run.has_open_network():
             return False
         checked = True
     return checked

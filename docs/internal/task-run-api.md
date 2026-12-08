@@ -7,6 +7,7 @@ A sandbox token can start a background agent run through `start_run` or the task
 
 - The token must be bound to a run of a task that the token's user created. Otherwise the response is `403` with code `no_actor`.
 - A run that a sandbox started cannot start more runs, and neither can a resume of that run. A sandbox also cannot start a run of its own task. These cases return `403` with code `nested`.
+- The new run can have open network access and gets every MCP read scope, so the starting run must have both. A run with limited network access, or with a token that lacks an MCP read scope, cannot start runs. The response is `403` with code `restricted`.
 - Every other gate runs as the token's user: the internal project, the `tasks-mcp-agent-run-start` feature flag, Desktop access, usage limits, and task visibility.
 - One parent run can start up to 10 runs. A start that fails gives its slot back. Past the cap, the response is `429` with code `agent_run_fanout_cap`.
 - Each user has hourly and daily limits on runs that sandboxes start. Past them, the response is `429` with code `agent_run_rate_limited`.

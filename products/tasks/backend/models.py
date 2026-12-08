@@ -61,6 +61,7 @@ from products.tasks.backend.error_telemetry import truncate_error_message
 from products.tasks.backend.facade.profiles import (
     GithubAccess,
     GithubResolution,
+    NetworkAccess,
     PrAuthorship,
     SourceKind,
     TaskProfile,
@@ -2999,6 +3000,22 @@ class TaskRun(models.Model):
             environment_id=env_id,
             team_id=self.team_id,
             task_created_by_id=self.task.created_by_id,
+        )
+
+    def has_open_network(self) -> bool:
+        environment = None
+        if (self.state or {}).get("sandbox_environment_id"):
+            environment = self.get_sandbox_environment()
+            if environment is None:
+                return False
+        profile = self.task.stored_profile
+        if profile is not None and (environment is None or environment.internal):
+            return profile.network.levels[0] == NetworkAccess.FULL
+        if environment is None:
+            return True
+        return (
+            environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL
+            and environment.updated_at <= self.created_at
         )
 
     _CLOUD_RESUME_CLEARED_STATE_KEYS = (

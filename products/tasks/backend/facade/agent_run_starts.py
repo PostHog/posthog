@@ -6,7 +6,11 @@ that credential may start a run, and caps how many runs one parent run may start
 records its parent in its state, which ``run_task`` writes before the workflow starts.
 """
 
+from collections.abc import Iterable
 from uuid import UUID
+
+from posthog.scopes.checks import scopes_not_covered
+from posthog.temporal.oauth import MCP_READ_SCOPES
 
 from products.tasks.backend.facade import contracts
 from products.tasks.backend.metrics import observe_sandbox_run_start
@@ -44,6 +48,7 @@ def resolve_sandbox_run_starter(
     *,
     sandbox_task_id: UUID | None,
     token_id: int | None,
+    token_scopes: Iterable[str],
     user_id: int | None,
     target_task_id: str | UUID | None = None,
 ) -> contracts.SandboxRunStarter | contracts.SandboxRunStartDenial:
@@ -51,6 +56,8 @@ def resolve_sandbox_run_starter(
 
     The credential user must be the person who created the run's task, so every gate the caller
     applies next runs as that person. A run that a sandbox started cannot start more runs.
+    The new run can have open network access and gets every MCP read scope, so a run that has
+    less of either cannot start one.
     """
     if sandbox_task_id is None or user_id is None or token_id is None:
         return contracts.SandboxRunStartDenial.NO_ACTOR
@@ -62,7 +69,7 @@ def resolve_sandbox_run_starter(
             team_id=team_id,
             state__sandbox_oauth_token_ids__contains=[str(token_id)],
         )
-        .only("id", "state")
+        .select_related("task")
         .first()
     )
     if bound_run is None:
@@ -71,6 +78,8 @@ def resolve_sandbox_run_starter(
     # once ran as a child. `run_task` carries the parent keys across a resume of a child run.
     if _as_uuid(target_task_id) == sandbox_task_id or AGENT_PARENT_TASK_ID_STATE_KEY in (bound_run.state or {}):
         return contracts.SandboxRunStartDenial.NESTED
+    if not bound_run.has_open_network() or scopes_not_covered(token_scopes, MCP_READ_SCOPES):
+        return contracts.SandboxRunStartDenial.RESTRICTED
     return contracts.SandboxRunStarter(parent_task_id=sandbox_task_id, parent_run_id=bound_run.id)
 
 

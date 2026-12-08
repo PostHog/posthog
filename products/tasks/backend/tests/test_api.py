@@ -59,6 +59,7 @@ from posthog.temporal.oauth import (
     ARRAY_APP_CLIENT_ID_US,
     POSTHOG_AI_APP_CLIENT_ID_DEV,
     POSTHOG_DESKTOP_MOBILE_APP_CLIENT_ID_US,
+    resolve_scopes,
 )
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 from posthog.test.id_jag import id_jag_access_token
@@ -2604,6 +2605,13 @@ class TestTaskAPI(BaseTaskAPITest):
         labels = {"endpoint": endpoint, "outcome": outcome}
         return REGISTRY.get_sample_value("posthog_tasks_sandbox_run_start_total", labels) or 0.0
 
+    def _starter_client(
+        self, task_id: uuid.UUID, *, client_id: str = ARRAY_APP_CLIENT_ID_DEV, bound: bool = True
+    ) -> APIClient:
+        return self._sandbox_oauth_client(
+            task_id, client_id=client_id, bound=bound, scopes=" ".join(resolve_scopes("full"))
+        )
+
     def _sandbox_start(self, client: APIClient, path: str, target: Task | None = None, target_id: str | None = None):
         if path == "create":
             return client.post(
@@ -2624,7 +2632,7 @@ class TestTaskAPI(BaseTaskAPITest):
         parent.create_run(extra_state={"agent_parent_task_id": str(uuid.uuid4())})
         parent.runs.update(status=TaskRun.Status.COMPLETED)
         parent_run = parent.create_run(environment=TaskRun.Environment.CLOUD)
-        client = self._sandbox_oauth_client(parent.id, internal_scope=True)
+        client = self._starter_client(parent.id)
         target = self.create_task(title="Existing task")
         started_before = self._sandbox_start_count(path, "started")
 
@@ -2644,7 +2652,7 @@ class TestTaskAPI(BaseTaskAPITest):
         mock_workflow.assert_called_once()
 
         # The child is agent-started, so its own sandbox cannot start more runs.
-        child_client = self._sandbox_oauth_client(child.id, client_id=ARRAY_APP_CLIENT_ID_US, internal_scope=True)
+        child_client = self._starter_client(child.id, client_id=ARRAY_APP_CLIENT_ID_US)
         response = self._sandbox_start(child_client, path, target)
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["code"], "nested")
@@ -2661,6 +2669,8 @@ class TestTaskAPI(BaseTaskAPITest):
                 "nested",
                 "own_task",
                 "own_task_uppercase",
+                "limited_network",
+                "limited_scopes",
                 "not_internal",
             )
             if not (path == "create" and case.startswith("own_task"))
@@ -2671,13 +2681,26 @@ class TestTaskAPI(BaseTaskAPITest):
     def test_sandbox_oauth_cannot_start_agent_run(self, path, case, mock_workflow, mock_internal_team):
         mock_internal_team.return_value = case != "not_internal"
         parent = self.create_task(created_by=self.create_organization_user("owner") if case == "other_owner" else None)
+        run_state = None
+        if case == "nested":
+            run_state = {"agent_parent_task_id": str(uuid.uuid4())}
+        elif case == "limited_network":
+            environment = SandboxEnvironment.objects.create(
+                team=self.team,
+                created_by=self.user,
+                name="Trusted env",
+                network_access_level=SandboxEnvironment.NetworkAccessLevel.TRUSTED,
+            )
+            run_state = {"sandbox_environment_id": str(environment.id)}
         if case != "no_bound_run":
-            parent.create_run(extra_state={"agent_parent_task_id": str(uuid.uuid4())} if case == "nested" else None)
+            parent.create_run(extra_state=run_state)
         if case == "forwarded":
             client = self._oauth_client(ARRAY_APP_CLIENT_ID_DEV)
             client.defaults["HTTP_X_POSTHOG_SANDBOX_ORIGIN"] = "1"
+        elif case == "limited_scopes":
+            client = self._sandbox_oauth_client(parent.id, internal_scope=True)
         else:
-            client = self._sandbox_oauth_client(parent.id, bound=case != "unbound", internal_scope=True)
+            client = self._starter_client(parent.id, bound=case != "unbound")
         target = parent if case.startswith("own_task") else self.create_task(title="Existing task")
         task_count = Task.objects.count()
         target_run_count = target.runs.count()
@@ -2685,6 +2708,8 @@ class TestTaskAPI(BaseTaskAPITest):
             "nested": "nested",
             "own_task": "nested",
             "own_task_uppercase": "nested",
+            "limited_network": "restricted",
+            "limited_scopes": "restricted",
             "not_internal": None,
         }.get(case, "no_actor")
         refused_before = self._sandbox_start_count(path, expected_code) if expected_code else 0.0
@@ -2711,7 +2736,7 @@ class TestTaskAPI(BaseTaskAPITest):
         parent_run = parent.create_run(
             extra_state={"agent_started_run_count": 10} if limit == "agent_run_fanout_cap" else None
         )
-        client = self._sandbox_oauth_client(parent.id, internal_scope=True)
+        client = self._starter_client(parent.id)
         target = self.create_task(title="Existing task")
         task_count = Task.objects.count()
         limited_before = self._sandbox_start_count(path, limit)
@@ -2739,7 +2764,7 @@ class TestTaskAPI(BaseTaskAPITest):
     def test_sandbox_oauth_unavailable_buckets_fail_open_and_count_once(self, mock_workflow, _mock_internal_team):
         parent = self.create_task()
         parent.create_run(environment=TaskRun.Environment.CLOUD)
-        client = self._sandbox_oauth_client(parent.id, internal_scope=True)
+        client = self._starter_client(parent.id)
         target = self.create_task(title="Existing task")
         unavailable_before = self._sandbox_start_count("run", "bucket_unavailable")
         started_before = self._sandbox_start_count("run", "started")
@@ -2759,7 +2784,7 @@ class TestTaskAPI(BaseTaskAPITest):
     def test_sandbox_oauth_failed_run_start_gives_back_its_fanout_slot(self, _mock_internal_team):
         parent = self.create_task()
         parent_run = parent.create_run(extra_state={"agent_started_run_count": 3})
-        client = self._sandbox_oauth_client(parent.id, internal_scope=True)
+        client = self._starter_client(parent.id)
         target = self.create_task(title="Existing task")
 
         with patch(
