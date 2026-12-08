@@ -117,10 +117,6 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
 
         make_observation(allowed_scanner, session_id="granted-sess")
         observations_url = self.observations_url(str(allowed_scanner.id))
-        observations_resp = self.client.get(observations_url)
-        self.assertEqual(observations_resp.status_code, 200, observations_resp.json())
-        self.assertEqual([o["session_id"] for o in observations_resp.json()["results"]], ["granted-sess"])
-
         stats_resp = self.client.get(f"{observations_url}stats/")
         self.assertEqual(stats_resp.status_code, 200, stats_resp.json())
         self.assertEqual(stats_resp.json()["status_counts"]["total"], 1)
