@@ -1,5 +1,7 @@
 import { FEATURE_FLAGS } from 'lib/constants'
 
+import { ChartDisplayType } from '~/types'
+
 import {
     type DashboardDocument,
     GRID,
@@ -71,6 +73,13 @@ export function getHomeTabDashboardV2(): DashboardDocument {
     const averageDau = allStats.find(({ key }) => key === 'daily_active_users')
     const statTile = (stat: (typeof allStats)[number], place: TilePlace): Tile => {
         const format = STAT_FORMATS[stat.key]
+        // The metric display makes the trends runner send each stat's total over the whole range beside its points, so
+        // a unique count is not the sum of its days. It also turns compare on unless told not to, and the Compare filter
+        // decides that here.
+        const query = {
+            ...(stat.trendQuery ?? stat.query),
+            trendsFilter: { display: ChartDisplayType.Metric, metricShowChange: false },
+        }
         return {
             id: `stat-${stat.key}`,
             place,
@@ -78,8 +87,8 @@ export function getHomeTabDashboardV2(): DashboardDocument {
                 type: 'chart',
                 title: stat.title,
                 config: {
-                    query: { language: 'query', query: stat.query },
-                    viz: { type: 'big-number', ...(format ? { options: { format } } : {}) },
+                    query: { language: 'query', query },
+                    viz: { type: 'metric', options: { summary: 'total', ...(format ? { format } : {}) } },
                 },
             },
         }
