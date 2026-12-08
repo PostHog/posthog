@@ -21,15 +21,15 @@ class TestToolbarOAuthAuthorize(APIBaseTest):
         )
         if response.status_code != 200:
             return response
-        return self.client.get(response.context["confirm_url"])
+        return self.client.post("/toolbar_oauth/authorize/", {"nonce": response.context["nonce"]}, format="multipart")
 
     def _assert_authorize_redirects(self, response):
-        assert response.status_code == 302, (
-            f"Expected 302 redirect from toolbar_oauth/authorize, got {response.status_code}. Body: {response.content[:500]!r}"
+        assert response.status_code == 200 and response.context.get("continue_url"), (
+            f"Expected the continue page from toolbar_oauth/authorize, got {response.status_code}. Body: {response.content[:500]!r}"
         )
 
     def _get_authorization_url(self, response) -> str:
-        return response["Location"]
+        return response.context["continue_url"]
 
     def test_redirects_to_oauth_authorize_url(self):
         response = self._get_authorize()
@@ -90,7 +90,7 @@ class TestToolbarOAuthAuthorize(APIBaseTest):
 
         from urllib.parse import parse_qs, urlparse
 
-        qs = parse_qs(urlparse(response["Location"]).query)
+        qs = parse_qs(urlparse(self._get_authorization_url(response)).query)
         assert "state" in qs
         assert "code_challenge" in qs
 
@@ -104,8 +104,8 @@ class TestToolbarOAuthAuthorize(APIBaseTest):
         r2 = self._get_authorize()
         self._assert_authorize_redirects(r1)
         self._assert_authorize_redirects(r2)
-        qs1 = parse_qs(urlparse(r1["Location"]).query)
-        qs2 = parse_qs(urlparse(r2["Location"]).query)
+        qs1 = parse_qs(urlparse(self._get_authorization_url(r1)).query)
+        qs2 = parse_qs(urlparse(self._get_authorization_url(r2)).query)
         assert qs1["state"][0] != qs2["state"][0]
 
     def test_authorize_redirect_with_query_params_is_preserved_in_state(self):

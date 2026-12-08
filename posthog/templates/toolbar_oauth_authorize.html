@@ -4,6 +4,7 @@
         <title>Authorize the toolbar - PostHog</title>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta charset="utf-8">
+        {% if continue_url %}<meta http-equiv="refresh" content="0;url={{ continue_url }}">{% endif %}
         <style>
             :root { color-scheme: light dark; }
             body {
@@ -17,21 +18,28 @@
             main { max-width: 36rem; margin: 10vh auto; }
             h1 { font-size: 1.5rem; overflow-wrap: anywhere; }
             p { overflow-wrap: anywhere; }
-            nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+            form { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+            button { font: inherit; cursor: pointer; padding: 0.375rem 0.75rem; }
         </style>
     </head>
     <body>
         <main>
-            <h1>Authorize the toolbar on {{ domain }}?</h1>
-            <p>
-                The toolbar will act as {{ email }} on <strong>{{ redirect_url }}</strong>.
-                It can read this project's data and change its actions, experiments, and other toolbar features.
-            </p>
-            <p>Only continue if you opened the toolbar on this site yourself.</p>
-            <nav aria-label="Toolbar authorization">
-                <a href="{{ confirm_url }}" data-attr="toolbar-oauth-authorize">Authorize</a>
-                <a href="/" data-attr="toolbar-oauth-cancel">Cancel</a>
-            </nav>
+            {% if continue_url %}
+                <p>Connecting the toolbar. <a href="{{ continue_url }}">Continue</a> if nothing happens.</p>
+            {% else %}
+                <h1>Authorize the toolbar on {{ domain }}?</h1>
+                <p>
+                    The toolbar will act as {{ email }} in the project <strong>{{ project_name }}</strong> on <strong>{{ redirect_url }}</strong>.
+                    It can read this project's data and change its actions, experiments, and other toolbar features.
+                </p>
+                <p>Only continue if you opened the toolbar on this site yourself.</p>
+                <form method="post" action="/toolbar_oauth/authorize/">
+                    {% csrf_token %}
+                    <input type="hidden" name="nonce" value="{{ nonce }}">
+                    <button type="submit" data-attr="toolbar-oauth-authorize">Authorize</button>
+                    <a href="/" data-attr="toolbar-oauth-cancel">Cancel</a>
+                </form>
+            {% endif %}
         </main>
     </body>
 </html>

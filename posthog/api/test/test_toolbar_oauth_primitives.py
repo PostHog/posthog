@@ -5,12 +5,13 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.conf import settings
 from django.core.cache import cache
-from django.test import SimpleTestCase, override_settings
+from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
 
 import requests
@@ -339,13 +340,13 @@ class ToolbarOAuthAuthorizeMixin:
             {"redirect": redirect_url, "code_challenge": code_challenge},
         )
         assert response.status_code == 200, response.content
-        return self.client.get(response.context["confirm_url"])
+        return self.client.post("/toolbar_oauth/authorize/", {"nonce": response.context["nonce"]}, format="multipart")
 
     def _authorize_and_get_state(self, redirect_url: str = "https://example.com/page") -> str:
         response = self._authorize(redirect_url)
-        assert response.status_code == 302, response.content
+        assert response.status_code == 200, response.content
 
-        auth_url = response["Location"]
+        auth_url = response.context["continue_url"]
         qs = parse_qs(urlparse(auth_url).query)
         return qs["state"][0]
 
@@ -441,26 +442,56 @@ class TestToolbarOAuthCallbackExchange(ToolbarOAuthAuthorizeMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("wrong_nonce", "not-the-nonce", False),
-            ("replayed_nonce", None, True),
+            ("wrong_nonce",),
+            ("replayed_nonce",),
+            ("project_switched",),
+            ("expired",),
         ]
     )
-    def test_authorize_confirm_needs_the_nonce_from_the_confirmation_page(self, _name, confirm, replay):
+    def test_authorize_confirm_needs_a_live_nonce_for_the_same_project(self, case):
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False) as traveller:
+            response = self.client.get(
+                "/toolbar_oauth/authorize/",
+                {"redirect": "https://example.com/page", "code_challenge": "test_challenge"},
+            )
+            nonce = response.context["nonce"]
+            if case == "wrong_nonce":
+                nonce = "not-the-nonce"
+            elif case == "replayed_nonce":
+                self.client.post("/toolbar_oauth/authorize/", {"nonce": nonce}, format="multipart")
+            elif case == "project_switched":
+                other_team = Team.objects.create(organization=self.organization, app_urls=["https://example.com"])
+                self.user.current_team = other_team
+                self.user.save(update_fields=["current_team"])
+            else:
+                traveller.shift(timedelta(minutes=11))
+            response = self.client.post("/toolbar_oauth/authorize/", {"nonce": nonce}, format="multipart")
+        assert response.status_code == 302
+        assert response["Location"] == "/toolbar_oauth/error"
+
+    def test_authorize_wrong_nonce_keeps_the_pending_confirmation(self):
         response = self.client.get(
             "/toolbar_oauth/authorize/",
             {"redirect": "https://example.com/page", "code_challenge": "test_challenge"},
         )
-        confirm_url = response.context["confirm_url"]
-        if replay:
-            assert self.client.get(confirm_url).status_code == 302
-        else:
-            confirm_url = f"/toolbar_oauth/authorize/?confirm={confirm}"
-        response = self.client.get(confirm_url)
-        assert response.status_code == 302
-        assert response["Location"] == "/toolbar_oauth/error"
+        nonce = response.context["nonce"]
+        self.client.post("/toolbar_oauth/authorize/", {"nonce": "not-the-nonce"}, format="multipart")
+        response = self.client.post("/toolbar_oauth/authorize/", {"nonce": nonce}, format="multipart")
+        assert response.status_code == 200
+        assert "/oauth/authorize" in response.context["continue_url"]
 
-    def test_authorize_rejects_post_method(self):
-        response = self.client.post("/toolbar_oauth/authorize/")
+    def test_authorize_post_requires_csrf_token(self):
+        response = self.client.get(
+            "/toolbar_oauth/authorize/",
+            {"redirect": "https://example.com/page", "code_challenge": "test_challenge"},
+        )
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        response = client.post("/toolbar_oauth/authorize/", {"nonce": response.context["nonce"]})
+        assert response.status_code == 403
+
+    def test_authorize_rejects_other_methods(self):
+        response = self.client.put("/toolbar_oauth/authorize/")
         assert response.status_code == 405
 
     def test_authorize_rejects_disallowed_redirect(self):
@@ -741,9 +772,9 @@ class TestToolbarOAuthScopeCeiling(ToolbarOAuthAuthorizeMixin, APIBaseTest):
     )
     def test_authorization_code_flow_grants_only_toolbar_scopes(self, _name, scope_override):
         response = self._authorize(code_challenge=PKCE_CODE_CHALLENGE)
-        assert response.status_code == 302, response.content
+        assert response.status_code == 200, response.content
 
-        authorize_url = urlparse(response["Location"])
+        authorize_url = urlparse(response.context["continue_url"])
         authorize_params = {key: values[0] for key, values in parse_qs(authorize_url.query).items()}
         if scope_override is not None:
             authorize_params["scope"] = scope_override
