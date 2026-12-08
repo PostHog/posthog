@@ -379,10 +379,7 @@ class AssistantContextManager(AssistantContextMixin):
             issue_details = []
             for issue in ui_context.error_tracking_issues:
                 # The name comes from exception events, so it must not start a line or a tag of its own.
-                name = escape_tag_openers(
-                    collapse_to_single_line(issue.name or f"Issue {issue.id}"),
-                    ["attached_context", "error_tracking_context", "system_reminder"],
-                )
+                name = escape_tag_openers(collapse_to_single_line(issue.name or f"Issue {issue.id}"))
                 issue_details.append(f'- Issue ID: "{issue.id}", Name: "{name}"')
             if issue_details:
                 error_tracking_context = f"<error_tracking_context>Error tracking issues the user is referring to:\n{chr(10).join(issue_details)}\n</error_tracking_context>"
