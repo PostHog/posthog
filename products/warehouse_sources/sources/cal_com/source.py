@@ -3,6 +3,8 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.cal_com._config import CalComSourceConfig
 from products.warehouse_sources.sources.cal_com.cal_com import (
     ORGANIZATION_REQUIRED_ERROR,
+    RATE_LIMITED_ERROR,
+    RATE_LIMITED_MESSAGE,
     CalComResumeConfig,
     cal_com_source,
     check_organization_access,
@@ -113,6 +115,14 @@ Pick the region your Cal.com account lives in. Choose EU if you sign in at cal.e
             # Retrying cannot conjure an organization for an account that has none.
             "is not in a Cal.com organization": ORGANIZATION_REQUIRED_ERROR,
         }
+
+    def get_retryable_errors(self) -> set[str]:
+        # The tracked session already retried the 429. Temporal retries the activity again, so this
+        # is not an exception to report.
+        return {RATE_LIMITED_ERROR}
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        return {RATE_LIMITED_ERROR: RATE_LIMITED_MESSAGE}
 
     def get_schemas(
         self,
