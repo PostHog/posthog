@@ -6,7 +6,10 @@ import { LemonButton, LemonInput } from '@posthog/lemon-ui'
 import { LazyLemonRichContentEditor } from 'lib/components/RichContentEditor/LazyRichContent'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { sessionRecordingPlayerLogic } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
+import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 
+import { playerSettingsLogic } from '../playerSettingsLogic'
+import { QuillPlayerCommentForm } from '../watch/QuillPlayerCommentForm'
 import { playerCommentOverlayLogic } from './playerFrameCommentOverlayLogic'
 
 /**
@@ -24,7 +27,47 @@ export const PlayerCommentModal = (): JSX.Element => {
     const { recordingComment, isRecordingCommentSubmitting, richContentEditor } = useValues(theBuiltOverlayLogic)
     const { submitRecordingComment, resetRecordingComment, setRichContentEditor, setRichContent, setAsTask } =
         useActions(theBuiltOverlayLogic)
+    const { replayLayout } = useValues(playerSettingsLogic)
     const isEditing = !!recordingComment.commentId
+
+    const editor = (
+        <LazyLemonRichContentEditor
+            placeholder="Comment on this recording? Use @ to mention team members"
+            data-attr="create-recording-comment-input"
+            onPressCmdEnter={submitRecordingComment}
+            initialContent={recordingComment.richContent}
+            onCreate={(editor) => {
+                setRichContentEditor(editor)
+                editor.focus('end')
+            }}
+            onUpdate={() => {
+                if (richContentEditor) {
+                    setRichContent(richContentEditor.getJSON())
+                }
+            }}
+            minRows={3}
+        />
+    )
+
+    if (playerUsesWatchLayout(replayLayout, logicProps)) {
+        return (
+            <QuillPlayerCommentForm
+                formProps={playerCommentOverlayLogicProps}
+                timeInRecording={recordingComment.timeInRecording}
+                isEditing={isEditing}
+                submitting={isRecordingCommentSubmitting}
+                onCancel={() => {
+                    resetRecordingComment()
+                    setIsCommenting(false)
+                }}
+                onSave={(asTask) => {
+                    setAsTask(asTask)
+                    submitRecordingComment()
+                }}
+                editor={editor}
+            />
+        )
+    }
 
     return (
         <div className="absolute bottom-4 left-4 z-20 w-90">
@@ -51,25 +94,7 @@ export const PlayerCommentModal = (): JSX.Element => {
                         </LemonField>
                     </div>
                     <div>
-                        <LemonField name="content">
-                            <LazyLemonRichContentEditor
-                                placeholder="Comment on this recording? Use @ to mention team members"
-                                data-attr="create-recording-comment-input"
-                                onPressCmdEnter={submitRecordingComment}
-                                initialContent={recordingComment.richContent}
-                                onCreate={(editor) => {
-                                    setRichContentEditor(editor)
-                                    editor.focus('end')
-                                }}
-                                onUpdate={() => {
-                                    // it can't be null by now, but TS doesn't know that
-                                    if (richContentEditor) {
-                                        setRichContent(richContentEditor.getJSON())
-                                    }
-                                }}
-                                minRows={3}
-                            />
-                        </LemonField>
+                        <LemonField name="content">{editor}</LemonField>
                     </div>
                     <div className="flex gap-2 mt-2 justify-between">
                         <LemonButton
