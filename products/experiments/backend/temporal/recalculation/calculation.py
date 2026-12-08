@@ -17,7 +17,6 @@ from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
-from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.errors import NonReportableApplicationError
@@ -25,6 +24,7 @@ from posthog.temporal.common.errors import NonReportableApplicationError
 from products.experiments.backend.hogql_queries.error_handling import classify_experiment_query_error
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.utils import sanitize_non_finite
+from products.experiments.backend.metric_calculation.byte_limited_scans import ByteLimitedScanMemo
 from products.experiments.backend.metric_calculation.config import (
     get_metric_calculation_config,
     team_experiments_configs,
@@ -266,7 +266,13 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 # Also covers the precompute inserts, which run inside this context.
                 ch_user=recalculation_clickhouse_user(task_queue),
             ):
-                result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+                result = ByteLimitedScanMemo(team_id=state.team_id, experiment_id=experiment_id).run_query(
+                    runner,
+                    calculation_config,
+                    window=query_to_dt,
+                    # The retry button scans again, so a person can recover a metric whose read got cheaper.
+                    read_entries=state.trigger != ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
+                )
             result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
             with transaction.atomic():

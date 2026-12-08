@@ -32,7 +32,6 @@ from products.experiments.backend.metric_calculation.results import _recalc_fing
 from products.experiments.backend.models.experiment import (
     Experiment,
     ExperimentMetricResult,
-    ExperimentMetricsRecalculation,
     ExperimentSavedMetric,
     ExperimentToSavedMetric,
 )
@@ -50,7 +49,6 @@ from products.experiments.backend.temporal.recalculation.calculation import (
 )
 from products.experiments.backend.test.utils import patch_calculation_key_version
 from products.experiments.stats.shared.statistics import StatisticError
-from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 from . import test_helpers
 
@@ -71,51 +69,7 @@ def _record_out_of_time(failure: MetricOutOfTimeFailure) -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-class TestCalculateActivity(BaseTest):
-    def _flag(self, key: str) -> FeatureFlag:
-        return FeatureFlag.objects.create(
-            team=self.team,
-            created_by=self.user,
-            key=key,
-            name=f"Flag for {key}",
-            filters={
-                "groups": [{"properties": [], "rollout_percentage": 100}],
-                "multivariate": {
-                    "variants": [
-                        {"key": "control", "name": "Control", "rollout_percentage": 50},
-                        {"key": "test", "name": "Test", "rollout_percentage": 50},
-                    ]
-                },
-            },
-        )
-
-    def _experiment(self, flag_key: str, *, with_start_date: bool = True, metrics=None) -> Experiment:
-        exp = Experiment.objects.create(
-            team=self.team,
-            created_by=self.user,
-            feature_flag=self._flag(flag_key),
-            name="exp",
-            start_date=timezone.now() if with_start_date else None,
-        )
-        if metrics is not None:
-            exp.metrics = metrics
-            exp.save()
-        return exp
-
-    def _recalc(
-        self, exp: Experiment, *, metric_uuids: list[str], total: int | None = None
-    ) -> ExperimentMetricsRecalculation:
-        """Create a recalc row in the post-discovery + post-start state, so the calculate activity's
-        input-validation guards (metric_uuids membership, query_to set) are satisfied as the workflow
-        would have set them."""
-        return ExperimentMetricsRecalculation.objects.create(
-            team=self.team,
-            experiment=exp,
-            metric_uuids=metric_uuids,
-            total_metrics=total if total is not None else len(metric_uuids),
-            query_to=datetime.fromisoformat(test_helpers._QUERY_TO),
-        )
-
+class TestCalculateActivity(test_helpers.CalculationRowsMixin, BaseTest):
     def test_metric_disappeared_between_discovery_and_calc(self):
         # Discovery included m1 in the recalc's metric set (so input validation passes), but the experiment
         # was edited and m1 is no longer present — the calc activity's inner lookup must surface this as a

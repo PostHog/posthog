@@ -21,7 +21,6 @@ from posthog.schema import (
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import tag_queries
-from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 
@@ -45,6 +44,7 @@ from products.experiments.backend.hogql_queries.error_handling import (
 )
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.utils import sanitize_non_finite
+from products.experiments.backend.metric_calculation.byte_limited_scans import ByteLimitedScanMemo
 from products.experiments.backend.models.experiment import Experiment, ExperimentToSavedMetric
 from products.experiments.backend.temporal.timeseries.models import (
     TIMESERIES_METRIC_MAX_ATTEMPTS,
@@ -259,7 +259,9 @@ def _calculate_experiment_regular_metric_sync(
             )
         display_key = calculation_config.legacy_key()
         tag_queries(trigger="warming/experiment_timeseries")
-        result = query_runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        result = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id).run_query(
+            query_runner, calculation_config, window=query_to_utc
+        )
         result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
         record_daily_metric_result(
@@ -566,7 +568,9 @@ def _calculate_experiment_saved_metric_sync(
             )
         display_key = calculation_config.legacy_key()
         tag_queries(trigger="warming/experiment_timeseries")
-        result = query_runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        result = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id).run_query(
+            query_runner, calculation_config, window=query_to_utc
+        )
         result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
         record_daily_metric_result(
