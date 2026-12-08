@@ -53,6 +53,7 @@ rules:
           - '/common/tracing/*.test.*'
           - '/common/utils/db/*.test.*'
           - '/common/utils/env-utils.test.*'
+          - '/common/utils/event-loop-yield.test.*'
           - '/common/utils/geoip.test.*'
           - '/common/utils/posthog.test.*'
           - '/common/utils/event-ingestion-restrictions/*.test.*'
@@ -72,5 +73,3 @@ rules:
           - '/common/utils/seal-intrinsics.test.*'
           - '/messaging/push-subscriptions/*.test.*'
       owners: team-workflows
-    - match: '/common/utils/event-loop-yield.test.*'
-      owners: team-ingestion

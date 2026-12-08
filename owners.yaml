@@ -250,6 +250,7 @@ rules:
           - '/frontend/src/layout/ErrorBoundary/*.test.*'
           - '/frontend/src/layout/navigation-3000/*.test.*'
           - '/frontend/src/layout/navigation-3000/components/*.test.*'
+          - '/frontend/src/layout/navigation-3000/sidepanel/SidePanel.stories.tsx'
           - '/frontend/src/layout/navigation/Breadcrumbs/*.test.*'
           - '/frontend/src/layout/panel-layout/*.test.*'
           - '/frontend/src/layout/panel-layout/ProjectTree/*.test.*'
@@ -283,6 +284,7 @@ rules:
       owners: team-apm
     - match:
           - '/frontend/src/queries/nodes/HogQLX/*.test.*'
+          - '/playwright/e2e/sql-editor.spec.ts'
       owners: team-data-tools
     - match:
           - '/.depot/actions/paths-filter/__tests__/*.test.*'
@@ -359,7 +361,3 @@ rules:
           - '/posthog/invite_analytics.py'
           - '/posthog/test/test_invite_analytics.py'
       owners: team-security
-    - match: '/frontend/src/layout/navigation-3000/sidepanel/SidePanel.stories.tsx'
-      owners: platform-ux
-    - match: '/playwright/e2e/sql-editor.spec.ts'
-      owners: team-data-tools
