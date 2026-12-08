@@ -558,6 +558,14 @@ class TestProcessMessageOwnershipGate:
 
 
 class TestProcessMessageProjections:
+    @parameterized.expand(
+        [
+            ("history", [IDENTITY_PROJECTION, SCD2_PROJECTION]),
+            # Only a row queued before projections existed means the table alone.
+            ("empty", []),
+            ("not_a_list", {IDENTITY_PROJECTION: False}),
+        ]
+    )
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_BATCH_WRITE}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
@@ -565,6 +573,8 @@ class TestProcessMessageProjections:
     @patch(f"{_PROCESSOR}.close_old_connections")
     def test_a_projection_this_loader_cannot_write_fails_before_any_write(
         self,
+        _name: str,
+        projections: Any,
         _close: MagicMock,
         _job_model: MagicMock,
         _helper_cls: MagicMock,
@@ -573,7 +583,7 @@ class TestProcessMessageProjections:
     ) -> None:
         # Writing the table alone would mark the batch done and lose its history rows for good.
         with pytest.raises(ValueError, match="projections"):
-            process_message(_message(projections=[IDENTITY_PROJECTION, SCD2_PROJECTION]))
+            process_message(_message(projections=projections))
 
         mock_writer_cls.return_value.write.assert_not_called()
 

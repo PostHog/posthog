@@ -5180,8 +5180,20 @@ class TestCoalesceGroup:
             {"destination_ids": ["dest-1"]},
             {"latest_attempt": 1},
             {"metadata": {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION]}},
+            # A malformed value loads alone, so only its own batch fails when it is decoded.
+            {"metadata": {"projections": []}},
+            {"metadata": {"projections": {IDENTITY_PROJECTION: False}}},
         ],
-        ids=["cdc", "scd2_companion", "external_destinations", "unknown_subset", "redelivery", "history_projection"],
+        ids=[
+            "cdc",
+            "scd2_companion",
+            "external_destinations",
+            "unknown_subset",
+            "redelivery",
+            "history_projection",
+            "empty_projections",
+            "non_list_projections",
+        ],
     )
     def test_batches_the_sink_loads_one_at_a_time(self, overrides: dict[str, Any]):
         batches = [
