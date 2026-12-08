@@ -31,6 +31,7 @@ class AlertsConfig(AppConfig):
             insight_alert_viewer,
             insight_chart_image,
             render_insight_slack_message,
+            stock_insight_alert_destination_advice,
             subscribers_with_insight_access,
         )
         from products.alerts.backend.platform_source_config import load_insight_source_config  # noqa: PLC0415
@@ -65,6 +66,10 @@ class AlertsConfig(AppConfig):
 
         # cdp cannot import this product, so edits to an insight alert's destinations through the
         # generic hog functions API reach the insight alert API's access checks here.
-        from products.cdp.backend.facade.api import register_alert_destination_edit_gate  # noqa: PLC0415
+        from products.cdp.backend.facade.api import (  # noqa: PLC0415
+            register_alert_destination_create_advisor,
+            register_alert_destination_edit_gate,
+        )
 
         register_alert_destination_edit_gate("$insight_alert_", insight_alert_destination_edit_refusal)
+        register_alert_destination_create_advisor("$insight_alert_firing", stock_insight_alert_destination_advice)

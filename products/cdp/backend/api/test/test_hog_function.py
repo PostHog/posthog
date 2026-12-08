@@ -284,6 +284,44 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         listed_ids = {item["id"] for item in list_response.json()["results"]}
         self.assertIn(function_id, listed_ids)
 
+    @parameterized.expand(
+        [
+            ("stock", "", None, True, True),
+            ("customized", "Our own words", None, True, False),
+            ("custom code", "", "return event", True, False),
+            ("disabled", "", None, False, False),
+        ]
+    )
+    def test_generic_api_advises_the_native_endpoint_for_a_stock_insight_alert_destination(
+        self, _: str, text: str, hog: str | None, enabled: bool, advised: bool
+    ) -> None:
+        alert_id = "01936a2e-0000-7000-8000-0000000000aa"
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                **({"hog": hog} if hog else {}),
+                "enabled": enabled,
+                "name": "Insight alert destination",
+                "type": "internal_destination",
+                "template_id": template_slack.id,
+                "inputs": {
+                    "slack_workspace": {"value": 1},
+                    "channel": {"value": "C1"},
+                    "text": {"value": text},
+                },
+                "filters": {
+                    "events": [{"id": "$insight_alert_firing", "type": "events"}],
+                    "properties": [{"key": "alert_id", "value": alert_id, "operator": "exact", "type": "event"}],
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        warnings = response.json()["warnings"]
+        self.assertEqual(len(warnings), int(advised))
+        if advised:
+            self.assertIn(f"/alerts/{alert_id}/destinations.", warnings[0])
+
     def _create_internal_destination(self, filters: dict, deleted: bool = False) -> HogFunction:
         return HogFunction.objects.create(
             team=self.team,
@@ -1660,6 +1698,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "version": 1,
             "draft": None,
             "draft_updated_at": None,
+            "warnings": [],
         }
 
         id = response.json()["id"]

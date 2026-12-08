@@ -511,6 +511,8 @@ export interface HogFunctionApi {
     readonly draft_updated_at: string | null
     /** Optimistic concurrency: the updated_at (or draft_updated_at when editing a staged draft) you last read. If the stored side is newer, the write fails with 409 instead of overwriting the concurrent edit. Omit to overwrite unconditionally. */
     base_updated_at?: string
+    /** Advice about the function just created, such as a better endpoint for it. Set only on the create response, and the create still succeeded. Empty when there is none. */
+    readonly warnings: readonly string[]
 }
 
 /**
@@ -601,6 +603,8 @@ export interface PatchedHogFunctionApi {
     readonly draft_updated_at?: string | null
     /** Optimistic concurrency: the updated_at (or draft_updated_at when editing a staged draft) you last read. If the stored side is newer, the write fails with 409 instead of overwriting the concurrent edit. Omit to overwrite unconditionally. */
     base_updated_at?: string
+    /** Advice about the function just created, such as a better endpoint for it. Set only on the create response, and the create still succeeded. Empty when there is none. */
+    readonly warnings?: readonly string[]
 }
 
 /**

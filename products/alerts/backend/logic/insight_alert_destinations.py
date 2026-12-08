@@ -247,7 +247,7 @@ _TEAMS_TEXT: Final = (
     "{event.properties.breaches}\n\n"
     "[View alert]({project.url}/insights/{event.properties.insight_id}/alerts?alert_id={event.properties.alert_id})"
 )
-_WEBHOOK_BODY: Final = {
+ALERT_WEBHOOK_BODY: Final = {
     "alert_name": "{event.properties.alert_name}",
     "insight_name": "{event.properties.insight_name}",
     "breaches": "{event.properties.breaches}",
@@ -269,7 +269,7 @@ def build_insight_alert_url_config(
         label, inputs = "Microsoft Teams", {"text": {"value": _TEAMS_TEXT}, "webhookUrl": {"value": url}}
     else:
         label = f"Webhook {url_hostname(url)}"
-        inputs = {"url": {"value": url}, "body": {"value": _WEBHOOK_BODY}}
+        inputs = {"url": {"value": url}, "body": {"value": ALERT_WEBHOOK_BODY}}
         # An added header usually holds a credential, which the template's secret input encrypts and masks.
         if headers := data.get("webhook_headers"):
             inputs["secret_headers"] = {"value": headers}
