@@ -1309,12 +1309,21 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
             "type": "validation_error",
         }
 
-    def test_get_matching_events_rejects_a_malformed_query(self) -> None:
-        response = self.client.get(
-            f"/api/projects/{self.team.id}/session_recordings/matching_events?session_ids=not-a-list"
-        )
+    @parameterized.expand(
+        [
+            ("not_a_list", "session_ids=not-a-list", "not-a-list"),
+            (
+                "unknown_property_type",
+                "properties=" + json.dumps([{"type": "rejected-tag" * 50, "key": "k"}] * 10),
+                "rejected-tag",
+            ),
+        ]
+    )
+    def test_get_matching_events_rejects_a_malformed_query(self, _name: str, query: str, rejected: str) -> None:
+        response = self.client.get(f"/api/projects/{self.team.id}/session_recordings/matching_events?{query}")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["type"] == "validation_error"
+        assert rejected not in response.json()["detail"]
 
     def test_get_matching_events_for_must_send_a_single_session_id_filter(self) -> None:
         response = self.client.get(f"/api/projects/{self.team.id}/session_recordings/matching_events?")
