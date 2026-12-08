@@ -3,7 +3,7 @@
 import json
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from enum import Enum
@@ -66,6 +66,7 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.actions.experiments import LaunchExperimentAction
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
@@ -1249,6 +1250,8 @@ class ExperimentService:
         self.validate_experiment_metrics(metrics_secondary)
         validate_metric_action_ids(metrics, self.team, user=self.user)
         validate_metric_action_ids(metrics_secondary, self.team, user=self.user)
+        # Before the checks that read the shared metrics' queries, whose errors would name what a denied metric uses.
+        self._validate_saved_metric_access(saved_metrics_ids)
         validate_metric_action_ids(
             self._collect_saved_metric_queries(saved_metrics_ids), self.team, user=self.user, require_existing=False
         )
@@ -1923,6 +1926,36 @@ class ExperimentService:
             for link in experiment.experimenttosavedmetric_set.select_related("saved_metric")
             if link.saved_metric.query
         ]
+
+    def _validate_saved_metric_access(
+        self, saved_metrics_ids: list | None, *, known_saved_metric_ids: Collection[int] = ()
+    ) -> None:
+        """A linked shared metric shows its definition and results on the experiment, so linking one needs viewer
+        access to it. ``known_saved_metric_ids`` exempts the experiment's current links, so that an update that
+        resends them still works for a collaborator who can't view one of them."""
+        # Synthetic principals (project secret API keys) and userless system writes bypass access control.
+        if not saved_metrics_ids or not isinstance(self.user, User):
+            return
+        ids = [
+            sm["id"]
+            for sm in saved_metrics_ids
+            if isinstance(sm, dict) and "id" in sm and sm["id"] not in known_saved_metric_ids
+        ]
+        if not ids:
+            return
+        rows = ExperimentSavedMetric.objects.filter(id__in=ids, team_id=self.team.id).values_list(
+            "id", "team_id", "created_by_id"
+        )
+        denied = UserAccessControl(user=self.user, team=self.team).denied_object_ids(
+            "experiment_saved_metric",
+            [(str(saved_metric_id), team_id, created_by_id) for saved_metric_id, team_id, created_by_id in rows],
+            "viewer",
+        )
+        if denied:
+            raise PermissionDenied(
+                f"You don't have viewer access to shared metric(s) {', '.join(denied)}. "
+                "Remove them from the experiment, or ask for access."
+            )
 
     def _collect_saved_metric_queries(self, saved_metrics_ids: list | None) -> list[dict]:
         """Query definitions of the attached saved metrics, so their tables get the same warehouse
@@ -3756,6 +3789,12 @@ class ExperimentService:
 
         if "saved_metrics_ids" in update_data:
             self.validate_saved_metrics_ids(update_data["saved_metrics_ids"], self.team.id)
+            self._validate_saved_metric_access(
+                update_data["saved_metrics_ids"],
+                known_saved_metric_ids=set(
+                    experiment.experimenttosavedmetric_set.values_list("saved_metric_id", flat=True)
+                ),
+            )
             saved_metric_uuids = self._collect_saved_metric_uuids(update_data["saved_metrics_ids"])
             # A stored inline metric can carry the uuid of a shared metric this update links, for
             # example one promoted from it. Send that list through the uuid assignment below so the

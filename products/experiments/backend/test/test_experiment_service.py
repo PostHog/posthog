@@ -7503,6 +7503,37 @@ class TestExperimentService(APIBaseTest):
 
         assert len(experiment.metrics or []) + experiment.experimenttosavedmetric_set.count() == 1
 
+    @patch(
+        "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
+    )
+    def test_linking_shared_metric_needs_viewer_access_unless_already_linked(self):
+        saved_metric = ExperimentSavedMetric.objects.create(
+            team=self.team,
+            name="Restricted",
+            query={
+                "kind": "ExperimentMetric",
+                "metric_type": "mean",
+                "source": {"kind": "EventsNode", "event": "$pageview"},
+            },
+            created_by=self.user,
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="experiment_saved_metric", resource_id=str(saved_metric.id), access_level="none"
+        )
+        definition = {"saved_metrics_ids": [{"id": saved_metric.id, "metadata": {"type": "primary"}}]}
+        linked = self._service().create_experiment(name="Linked", feature_flag_key="linked-shared-metric", **definition)
+        unlinked = self._service().create_experiment(name="Unlinked", feature_flag_key="unlinked-shared-metric")
+        member_service = ExperimentService(team=self.team, user=self._create_user("experiment-member@example.com"))
+
+        with self.assertRaises(PermissionDenied):
+            member_service.create_experiment(name="Member", feature_flag_key="member-shared-metric", **definition)
+        with self.assertRaises(PermissionDenied):
+            member_service.update_experiment(unlinked, definition)
+        member_service.update_experiment(linked, definition)
+
+        assert unlinked.experimenttosavedmetric_set.count() == 0
+        assert linked.experimenttosavedmetric_set.count() == 1
+
     def test_funnel_metric_with_empty_series_raises(self):
         # The experiment exposure event is prepended as step_0 at query time, so an
         # empty series would produce a degenerate single-step funnel with no conversion event.
