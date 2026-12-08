@@ -250,16 +250,16 @@ def recording_access_satisfied(
 def shared_recording_data(
     team_id: int, session_id: str, *, serializer_context: Mapping[str, object], create_missing: bool
 ) -> dict[str, JsonValue] | None:
-    """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
+    """The recording as the shared and exported player reads it, or None when it has no row and none is created.
+
+    With create_missing, raises RecordingNotFoundError when the team has no recording of the session.
+    """
     from products.session_replay.backend.presentation.views.recording_serializers import (  # noqa: PLC0415 -- the serializers pull in DRF and the person API
         SessionRecordingSerializer,
     )
 
     if create_missing:
-        created = get_or_create_recordings(team_id, [session_id]).get(session_id)
-        if created is None:
-            return None
-        recording = created
+        recording = get_or_create_recording(team_id, session_id)
     else:
         found = SessionRecording.objects.filter(team_id=team_id, session_id=session_id).first()
         if found is None:

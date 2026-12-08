@@ -1283,8 +1283,6 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 recording_data = session_replay_api.shared_recording_data(
                     resource.team_id, session_recording_id, serializer_context=context, create_missing=True
                 )
-                if recording_data is None:
-                    raise NotFound("No recording found")
 
                 exported_data.update(
                     {
