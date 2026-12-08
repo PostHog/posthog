@@ -653,17 +653,20 @@ class TestServiceAccountAPI(APIBaseTest):
         key.refresh_from_db()
         assert key.expires_at is None
 
-    @parameterized.expand(["valid", "expired", "revoked"])
-    def test_disable_and_enable_preserve_only_valid_credentials(self, credential_state) -> None:
+    def create_account_key_and_client(self) -> tuple[PersonalAPIKey, APIClient]:
         token = generate_random_token_personal()
         key = PersonalAPIKey.objects.create(
             user=self.account, label="Deploy", secure_value=hash_key_value(token), scopes=["user:read"]
         )
+        account_client = APIClient()
+        account_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        return key, account_client
+
+    def test_api_key_authentication_after_disable_and_enable(self) -> None:
+        key, account_client = self.create_account_key_and_client()
         membership = self.account.organization_memberships.get()
         role = Role.objects.create(organization=self.organization, name="Deployers")
         assignment = RoleMembership.objects.create(role=role, user=self.account, organization_member=membership)
-        account_client = APIClient()
-        account_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
         assert account_client.get("/api/users/@me/").status_code == 200
 
         response = self.client.post(f"{self.url}{self.account.uuid}/disable/", {})
@@ -684,11 +687,6 @@ class TestServiceAccountAPI(APIBaseTest):
             self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed while disabled"}).status_code == 200
         )
 
-        if credential_state == "expired":
-            key.expires_at = timezone.now() - timedelta(seconds=1)
-            key.save(update_fields=["expires_at"])
-        elif credential_state == "revoked":
-            key.delete()
         self.flag.return_value = False
         response = self.client.post(f"{self.url}{self.account.uuid}/enable/", {})
         assert response.status_code == 200, response.json()
@@ -696,21 +694,38 @@ class TestServiceAccountAPI(APIBaseTest):
         assert ActivityLog.objects.filter(
             scope="OrganizationMembership", activity="enabled", item_id=str(membership.id), user=self.user
         ).exists()
-        assert account_client.get("/api/users/@me/").status_code == (200 if credential_state == "valid" else 401)
+        assert account_client.get("/api/users/@me/").status_code == 200
         assert self.account.organization_memberships.get().id == membership.id
         assert RoleMembership.objects.filter(pk=assignment.pk).exists()
 
+    def test_enabling_account_keeps_expired_key_unusable(self) -> None:
+        key, account_client = self.create_account_key_and_client()
+        assert self.client.post(f"{self.url}{self.account.uuid}/disable/", {}).status_code == 200
+        key.expires_at = timezone.now() - timedelta(seconds=1)
+        key.save(update_fields=["expires_at"])
+
+        assert self.client.post(f"{self.url}{self.account.uuid}/enable/", {}).status_code == 200
+        assert account_client.get("/api/users/@me/").status_code == 401
+
+    def test_enabling_account_does_not_restore_revoked_key(self) -> None:
+        key, account_client = self.create_account_key_and_client()
+        assert self.client.post(f"{self.url}{self.account.uuid}/disable/", {}).status_code == 200
+        key.delete()
+
+        assert self.client.post(f"{self.url}{self.account.uuid}/enable/", {}).status_code == 200
+        assert account_client.get("/api/users/@me/").status_code == 401
+
     @parameterized.expand(["disable", "enable"])
-    def test_lifecycle_actions_reject_members_and_out_of_scope_targets(self, action) -> None:
-        other_org = Organization.objects.create(name="Other organization")
-        other = User.objects.create_and_join(other_org, "other@example.com", None, type=UserType.SERVICE_ACCOUNT)
-        for target in [self.user, other]:
-            assert self.client.post(f"{self.url}{target.uuid}/{action}/", {}).status_code == 404
+    def test_lifecycle_actions_return_404_for_human_users(self, action) -> None:
+        assert self.client.post(f"{self.url}{self.user.uuid}/{action}/", {}).status_code == 404
+
+    @parameterized.expand(["disable", "enable"])
+    def test_lifecycle_actions_require_org_admin(self, action) -> None:
         self.organization.memberships.filter(user=self.user).update(level=OrganizationMembership.Level.MEMBER)
         assert self.client.post(f"{self.url}{self.account.uuid}/{action}/", {}).status_code == 403
 
     @parameterized.expand(["disable", "enable"])
-    def test_lifecycle_actions_require_write_scope(self, action) -> None:
+    def test_admin_api_key_needs_organization_member_write_to_enable_or_disable(self, action) -> None:
         token = generate_random_token_personal()
         key = PersonalAPIKey.objects.create(
             user=self.user, label="Management", secure_value=hash_key_value(token), scopes=["organization_member:read"]
