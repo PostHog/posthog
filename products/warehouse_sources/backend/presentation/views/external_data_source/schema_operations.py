@@ -406,7 +406,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             config = source.parse_config(source_inputs)
             # Explicit user action — bypass any cached schema discovery so newly added
             # upstream resources (e.g. Slack channels) appear immediately.
-            schemas = executor.get_schemas(
+            schemas = executor.discover_schemas(
                 source_type,
                 config,
                 self.team_id,
@@ -705,24 +705,22 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         access_method = payload.get("access_method", ExternalDataSource.AccessMethod.WAREHOUSE)
         try:
             if isinstance(source, (PostgresSource, MySQLSource)):
-                credentials_valid, credentials_error = executor.validate_credentials_for_access_method(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_model,
                     source_config,
                     self.team_id,
-                    access_method,
+                    access_method=access_method,
                     require_ssl=new_source_requires_ssl(source_config),
                 )
             elif isinstance(source, CustomSource):
                 # Schema discovery for an as-yet-uncreated source: an integration-backed manifest may only use
                 # an unbound integration owned by the requester, or the probe could send another source's token
                 # to the submitted host.
-                credentials_valid, credentials_error = executor.validate_credentials(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_model, source_config, self.team_id, owner_user_id=self.request.user.id
                 )
             else:
-                credentials_valid, credentials_error = executor.validate_credentials(
-                    source_type_model, source_config, self.team_id
-                )
+                credentials_valid, credentials_error = executor.validate(source_type_model, source_config, self.team_id)
         except Exception as e:
             credentials_valid, credentials_error = helpers._credentials_validation_failed(source, self.team_id, e)
         if not credentials_valid:
@@ -732,7 +730,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             )
 
         try:
-            schemas = executor.get_schemas(source_type_model, source_config, self.team_id)
+            schemas = executor.discover_schemas(source_type_model, source_config, self.team_id)
         except NotImplementedError:
             # Source doesn't implement schema discovery (e.g. an unreleased source), so there are
             # no tables to list — a caller mistake, not a server error worth capturing. Mirrors `setup`.
@@ -834,7 +832,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         try:
             source_impl = base.SourceRegistry.get_source(source.source_type)
             config = source_impl.parse_config(SourceInputsStore.load(source))
-            discovered = executor.get_schemas(
+            discovered = executor.discover_schemas(
                 source.source_type,
                 config,
                 self.team_id,

@@ -25,9 +25,8 @@ def _schema(name: str = "Customer") -> SourceSchema:
 
 def _fake_executor() -> MagicMock:
     executor = MagicMock(spec=ConnectorExecutor)
-    executor.validate_credentials.return_value = (True, None)
-    executor.validate_credentials_for_access_method.return_value = (True, None)
-    executor.get_schemas.return_value = [_schema()]
+    executor.validate.return_value = (True, None)
+    executor.discover_schemas.return_value = [_schema()]
     executor.get_endpoint_permissions.return_value = {"Customer": "missing scope"}
     executor.get_connection_metadata.return_value = None
     return executor
@@ -56,8 +55,7 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
             (
                 "api_source",
                 {"source_type": "Stripe", "auth_method": {"selection": "api_key", "stripe_secret_key": "sk_test_fake"}},
-                "validate_credentials",
-                "validate_credentials_for_access_method",
+                None,
             ),
             (
                 "sql_source",
@@ -71,14 +69,11 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
                     "password": "pass",
                     "schema": "public",
                 },
-                "validate_credentials_for_access_method",
-                "validate_credentials",
+                "direct",
             ),
         ]
     )
-    def test_database_schema_runs_every_connection_call_on_the_executor(
-        self, _name, payload, expected_validation, unused_validation
-    ):
+    def test_database_schema_runs_every_connection_call_on_the_executor(self, _name, payload, expected_access_method):
         executor = _fake_executor()
 
         with patch(GET_EXECUTOR, return_value=executor) as get_executor:
@@ -86,10 +81,10 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         get_executor.assert_called_once_with(self.team.pk)
-        getattr(executor, expected_validation).assert_called_once()
-        getattr(executor, unused_validation).assert_not_called()
-        assert getattr(executor, expected_validation).call_args.args[:1] == (payload["source_type"],)
-        executor.get_schemas.assert_called_once()
+        executor.validate.assert_called_once()
+        assert executor.validate.call_args.args[:1] == (payload["source_type"],)
+        assert executor.validate.call_args.kwargs.get("access_method") == expected_access_method
+        executor.discover_schemas.assert_called_once()
         executor.get_endpoint_permissions.assert_called_once()
         assert executor.get_endpoint_permissions.call_args.args[3] == ["Customer"]
         assert [(row["table"], row["permission_error"]) for row in response.json()] == [("Customer", "missing scope")]
@@ -97,7 +92,7 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
     def test_refresh_schemas_discovers_through_the_executor(self):
         source = self._create_source()
         executor = _fake_executor()
-        executor.get_schemas.return_value = [_schema("Customer"), _schema("Invoice")]
+        executor.discover_schemas.return_value = [_schema("Customer"), _schema("Invoice")]
 
         with patch(GET_EXECUTOR, return_value=executor) as get_executor:
             response = self.client.post(
@@ -106,9 +101,9 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         get_executor.assert_called_once_with(self.team.pk)
-        executor.get_schemas.assert_called_once()
-        assert executor.get_schemas.call_args.args[0] == "Stripe"
-        assert executor.get_schemas.call_args.kwargs["force_refresh"] is True
+        executor.discover_schemas.assert_called_once()
+        assert executor.discover_schemas.call_args.args[0] == "Stripe"
+        assert executor.discover_schemas.call_args.kwargs["force_refresh"] is True
         assert set(ExternalDataSchema.objects.filter(source=source).values_list("name", flat=True)) == {
             "Customer",
             "Invoice",
@@ -120,7 +115,7 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
             name="Customer", team_id=self.team.pk, source=source, should_sync=False, sync_type=None
         )
         executor = _fake_executor()
-        executor.get_schemas.side_effect = requests.ConnectionError("connection refused")
+        executor.discover_schemas.side_effect = requests.ConnectionError("connection refused")
 
         with patch(GET_EXECUTOR, return_value=executor) as get_executor:
             response = self.client.patch(
@@ -132,6 +127,6 @@ class TestSchemaDiscoveryUsesExecutor(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "could not read the source" in response.json()["detail"]
         get_executor.assert_called_once_with(self.team.pk)
-        executor.get_schemas.assert_called_once()
-        assert executor.get_schemas.call_args.args[0] == "Stripe"
-        assert executor.get_schemas.call_args.kwargs["names"] == ["Customer"]
+        executor.discover_schemas.assert_called_once()
+        assert executor.discover_schemas.call_args.args[0] == "Stripe"
+        assert executor.discover_schemas.call_args.kwargs["names"] == ["Customer"]

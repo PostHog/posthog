@@ -35,6 +35,7 @@ export interface ErrorTrackingOptions {
     sourceRoot?: string
     // An absolute folder for posthog-meta.properties, which names the uploaded JVM bundle.
     metaOut?: string
+    mapping?: string
     dryRun: boolean
 }
 
