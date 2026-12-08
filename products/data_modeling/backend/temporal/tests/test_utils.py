@@ -97,3 +97,8 @@ class TestStripHostnameFromError:
         ):
             result = strip_hostname_from_error(input_error)
         assert result == expected_output
+
+    def test_malformed_bucket_url_setting_does_not_raise(self) -> None:
+        with override_settings(BUCKET_URL="s3://[bad", DATAWAREHOUSE_BUCKET="warehouse-bucket"):
+            result = strip_hostname_from_error("Cannot open s3://warehouse-bucket/a.parquet (from chi-01.local:9000)")
+        assert result == "Cannot open [internal storage] (from [host])"

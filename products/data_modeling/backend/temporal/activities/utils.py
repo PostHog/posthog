@@ -269,7 +269,12 @@ def _internal_storage_url_pattern() -> re.Pattern[str] | None:
     Only that bucket is matched. The URL of a bucket the user connected themselves stays in the
     error, because it tells them which of their own resources the query could not read.
     """
-    buckets = {urlparse(settings.BUCKET_URL or "").netloc, settings.DATAWAREHOUSE_BUCKET or ""} - {""}
+    try:
+        bucket_url_host = urlparse(settings.BUCKET_URL or "").netloc
+    except ValueError:
+        # A malformed setting must not stop a failed run from being recorded.
+        bucket_url_host = ""
+    buckets = {bucket_url_host, settings.DATAWAREHOUSE_BUCKET or ""} - {""}
     prefixes: list[str] = []
     for bucket in sorted(buckets):
         name = re.escape(bucket)

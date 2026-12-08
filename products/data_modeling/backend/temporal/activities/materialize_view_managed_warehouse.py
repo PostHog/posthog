@@ -466,7 +466,7 @@ async def _materialize_view_managed_warehouse(
             dag_id=inputs.dag_id,
             saved_query_id=saved_query.id,
             engine=job_engine,
-            reason=str(e),
+            reason=strip_hostname_from_error(str(e)),
             job_id=inputs.job_id,
         )
         if suspended:
