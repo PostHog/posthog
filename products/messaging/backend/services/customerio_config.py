@@ -55,6 +55,16 @@ def save_app_integration(team_id: int, api_key: str, created_by_id: int | None) 
     return integration
 
 
+def link_stored_app_integration(team_id: int, integration_id: int) -> bool:
+    """Point the sync config at a stored key without creating one. False when the key is gone."""
+    if stored_app_api_key(team_id, integration_id) is None:
+        return False
+    config, _ = OptOutSyncConfig.objects.get_or_create(team_id=team_id)
+    config.app_integration_id = integration_id
+    config.save(update_fields=["app_integration"])
+    return True
+
+
 def stored_app_integration_id(team_id: int) -> int | None:
     integration = IntegrationManager.customerio_app.token.find(team_id)
     return integration.id if integration else None

@@ -418,6 +418,8 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
             ):
                 raise PermissionDenied("You need edit access to integrations to save a Customer.io key.")
+            if not TeamMemberStrictManagementPermission().has_permission(request, self):
+                raise PermissionDenied("Only project admins can save a Customer.io key.")
         spend_person_key_check(request.user.id, self.team_id, _credential(request), "start")
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:

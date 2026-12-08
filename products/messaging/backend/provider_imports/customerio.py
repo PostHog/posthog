@@ -179,9 +179,10 @@ class CustomerIOImportProvider(ImportProvider):
 
     def store_credentials(self, team_id: int, credentials: ImportCredentials, created_by_id: int | None) -> int:
         if credentials.stored_integration_id is not None:
-            # Someone deleted the stored key while this start checked it, and saving it would bring it back.
-            if customerio_config.stored_app_api_key(team_id, credentials.stored_integration_id) is None:
+            # Reusing a key never creates one, so a key deleted while this start checked it stays deleted.
+            if not customerio_config.link_stored_app_integration(team_id, credentials.stored_integration_id):
                 raise ImportCredentialsMissing(STORED_KEY_DELETED_MESSAGE)
+            return credentials.stored_integration_id
         return customerio_config.save_app_integration(team_id, credentials.api_key, created_by_id).id
 
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:

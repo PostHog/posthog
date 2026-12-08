@@ -57,6 +57,21 @@ describe('emailPreviewDocument', () => {
         expect(preview(tag).querySelectorAll('meta[name="referrer" i]')).toHaveLength(1)
     })
 
+    it.each([
+        ['quoted', '<meta name="referrer" content="unsafe-url">'],
+        ['unquoted, after its content', '<META content=unsafe-url name=Referrer>'],
+        ['with a closing bracket in a value', '<meta content="a>b" name="referrer">'],
+    ])('removes a %s referrer policy before the dashboard parses the email', (_name, tag) => {
+        const parse = jest.spyOn(DOMParser.prototype, 'parseFromString')
+        try {
+            emailPreviewDocument(`<html><head>${tag}</head><body><p>Hi</p></body></html>`)
+
+            expect(parse.mock.calls.map(([markup]) => markup).join('')).not.toMatch(/referrer/i)
+        } finally {
+            parse.mockRestore()
+        }
+    })
+
     it.each([['_self'], ['_top'], ['_parent'], ['']])(
         'opens a link with target %p in a tab the sandbox refuses',
         (target) => {
