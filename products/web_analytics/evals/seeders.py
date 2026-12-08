@@ -5,6 +5,10 @@ same query runners the MCP tools wrap, and returns it under ``oracle`` so the an
 compare the agent's final message with a number that moves with the seeded data. The web vitals
 and AI agent traffic cases also write designed events (``$web_vitals``, and pageviews with browser and crawler
 user agents), because the Hedgebox simulation captures no web vitals and no user agents.
+
+The seeders at the end of the file serve the SQL question evals and compute their oracles with HogQL or
+the ORM. Two of them write a designed user, because a prompt has to name a user that the project is certain
+to have, and the simulation generates its users' emails.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from posthog.schema import (
     CompareFilter,
@@ -39,9 +44,13 @@ from posthog.models import Team
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE, INSERT_EVENT_SQL
 from posthog.models.event.util import _json_dumps_for_clickhouse
+from posthog.models.group_type_mapping import get_group_types_for_project
 from posthog.models.person.sql import INSERT_PERSON_DISTINCT_ID2, INSERT_PERSON_SQL
 from posthog.models.utils import uuid7
+from posthog.persons_db import persons_db_connection
+from posthog.persons_seed import insert_seed_distinct_id, insert_seed_person
 
+from products.product_analytics.backend.facade.models import Insight
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
@@ -706,7 +715,7 @@ def _person_id(distinct_id: str) -> str:
     return str(uuid.uuid5(_WEB_VITALS_PERSON_NAMESPACE, distinct_id))
 
 
-def _insert_person(team: Team, distinct_id: str, created_at: datetime) -> None:
+def _insert_person(team: Team, distinct_id: str, created_at: datetime, last_seen_at: datetime | None = None) -> None:
     stamp = created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
     sync_execute(
         INSERT_PERSON_SQL,
@@ -719,7 +728,7 @@ def _insert_person(team: Team, distinct_id: str, created_at: datetime) -> None:
             "_timestamp": created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
             "is_deleted": 0,
             "version": 1,
-            "last_seen_at": stamp,
+            "last_seen_at": (last_seen_at or created_at).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f"),
         },
     )
     sync_execute(
@@ -734,7 +743,14 @@ def _insert_person(team: Team, distinct_id: str, created_at: datetime) -> None:
     )
 
 
-def _insert_event(team: Team, event: str, distinct_id: str, timestamp: datetime, properties: dict[str, Any]) -> None:
+def _insert_event(
+    team: Team,
+    event: str,
+    distinct_id: str,
+    timestamp: datetime,
+    properties: dict[str, Any],
+    person_properties: dict[str, Any] | None = None,
+) -> None:
     stamp = timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
     native_schema = use_new_events_schema(team.pk)
     sync_execute(
@@ -749,7 +765,7 @@ def _insert_event(team: Team, event: str, distinct_id: str, timestamp: datetime,
             "elements_chain": "",
             "created_at": stamp,
             "person_id": _person_id(distinct_id),
-            "person_properties": "{}",
+            "person_properties": json.dumps(person_properties or {}),
             "person_created_at": _ZERO_CLICKHOUSE_TIMESTAMP,
             **{f"group{i}_properties": "{}" for i in range(5)},
             **{f"group{i}_created_at": _ZERO_CLICKHOUSE_TIMESTAMP for i in range(5)},
@@ -812,4 +828,293 @@ def seed_web_vitals(context: CustomPromptSandboxContext) -> dict[str, Any]:
                 "sample is wrong."
             ),
         },
+    }
+
+
+PLANTED_USER = "mara.lindqvist"
+PLANTED_USER_EMAIL = f"{PLANTED_USER}@example.com"
+
+# One upload is older than the 30 days the lookup asks about, so an all-time count is off by one.
+_PLANTED_USER_EVENTS: tuple[tuple[str, timedelta], ...] = (
+    ("uploaded_file", timedelta(days=40)),
+    ("uploaded_file", timedelta(days=9)),
+    ("uploaded_file", timedelta(days=5)),
+    ("uploaded_file", timedelta(days=2)),
+    ("logged_in", timedelta(days=1, hours=3)),
+    ("downloaded_file", timedelta(days=1, hours=2)),
+    ("shared_file_link", timedelta(days=1, hours=1)),
+)
+
+DAY_BUCKET_TIMEZONE = "Asia/Tokyo"
+INSIGHT_NAME_FRAGMENT = "signup"
+
+
+def _rows(team: Team, query: str, **placeholders: Any) -> list[Any]:
+    response = execute_hogql_query(
+        query_type="web_analytics_mcp_eval_oracle",
+        query=parse_select(
+            query, placeholders={name: ast.Constant(value=value) for name, value in placeholders.items()}
+        ),
+        team=team,
+    )
+    return response.results
+
+
+def _minute(timestamp: datetime) -> str:
+    return f"{timestamp.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
+
+
+def _plant_user(team: Team, now: datetime) -> None:
+    created_at = now - timedelta(days=60)
+    last_seen = now - min(age for _, age in _PLANTED_USER_EVENTS)
+    # Person lookups read the persons database, so the person tools cannot find a user that exists only in ClickHouse.
+    with persons_db_connection(writer=True, autocommit=True) as conn:
+        person_id = insert_seed_person(
+            conn,
+            team_id=team.pk,
+            properties={"email": PLANTED_USER_EMAIL},
+            is_identified=True,
+            uuid=_person_id(PLANTED_USER),
+            version=1,
+            created_at=created_at,
+            last_seen_at=last_seen,
+        )
+        insert_seed_distinct_id(conn, team_id=team.pk, person_id=person_id, distinct_id=PLANTED_USER, version=1)
+    _insert_person(team, PLANTED_USER, created_at, last_seen_at=last_seen)
+    for event, age in _PLANTED_USER_EVENTS:
+        _insert_event(team, event, PLANTED_USER, now - age, {}, person_properties={"email": PLANTED_USER_EMAIL})
+
+
+def seed_user_last_active(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    _plant_user(team, now)
+    last_seen, last_event, uploads = _rows(
+        team,
+        "SELECT max(timestamp), argMax(event, timestamp), "
+        "countIf(event = 'uploaded_file' AND timestamp >= {date_from}) "
+        "FROM events WHERE distinct_id = {distinct_id} AND timestamp <= {now}",
+        distinct_id=PLANTED_USER,
+        date_from=now - timedelta(days=30),
+        now=now,
+    )[0]
+    return {
+        "oracle": {
+            "answer": (
+                f"{PLANTED_USER_EMAIL} was last active at {_minute(last_seen)} ({last_event}) and uploaded "
+                f"{uploads} files in the last 30 days."
+            ),
+            "tolerance": (
+                "The upload count must be exact; an all-time count is one higher and is wrong. The last-active "
+                "time must match to the minute, in whichever time zone the answer states."
+            ),
+        }
+    }
+
+
+def seed_user_recent_events(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    _plant_user(team, now)
+    rows = _rows(
+        team,
+        "SELECT event, timestamp FROM events WHERE distinct_id = {distinct_id} AND timestamp <= {now} "
+        "ORDER BY timestamp DESC LIMIT 3",
+        distinct_id=PLANTED_USER,
+        now=now,
+    )
+    listed = ", ".join(f"{event} ({_minute(timestamp)})" for event, timestamp in rows)
+    return {
+        "oracle": {
+            "answer": f"The 3 most recent events of {PLANTED_USER_EMAIL}, newest first: {listed}.",
+            "tolerance": "The same three events in the same order, each time matching to the minute.",
+        }
+    }
+
+
+def seed_uploaders_who_never_shared(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    never_shared, uploaders = _rows(
+        team,
+        "SELECT countIf(shares = 0), count() FROM ("
+        "SELECT person_id, countIf(event = 'shared_file_link') AS shares FROM events "
+        "WHERE event IN ('uploaded_file', 'shared_file_link') AND timestamp >= {date_from} AND timestamp <= {now} "
+        "GROUP BY person_id HAVING countIf(event = 'uploaded_file') > 0)",
+        date_from=now - timedelta(days=30),
+        now=now,
+    )[0]
+    return {
+        "oracle": {
+            "answer": (
+                f"{never_shared} of the {uploaders} users who uploaded a file in the last 30 days did not share a "
+                f"file link in that period. Test accounts are included."
+            ),
+            "tolerance": (
+                "The count of users who never shared must be within 3%. A count of events, or of users who shared, "
+                "is wrong."
+            ),
+        }
+    }
+
+
+def seed_upgraders_by_country(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    rows = _rows(
+        team,
+        "SELECT person.properties.$geoip_country_code AS country, uniq(person_id) AS users FROM events "
+        "WHERE event = 'upgraded_plan' AND timestamp >= {date_from} AND timestamp <= {now} "
+        "GROUP BY country ORDER BY users DESC, country LIMIT 5",
+        date_from=now - timedelta(days=30),
+        now=now,
+    )
+    ranked = ", ".join(f"{country or 'unknown country'} ({users})" for country, users in rows)
+    return {
+        "oracle": {
+            "answer": (
+                f"The countries with the most users who upgraded their plan in the last 30 days, at most 5, most "
+                f"first: {ranked or 'none'}."
+            ),
+            "tolerance": (
+                "The leading country must match and each listed count must be within one user. Countries with the "
+                "same count may come in any order, and a country tied with the fifth may take its place. Counting "
+                "upgrade events in place of users is wrong."
+            ),
+        }
+    }
+
+
+def seed_group_types(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    group_types = sorted(get_group_types_for_project(team.project_id), key=lambda row: row["group_type_index"])
+    if not group_types:
+        # The lookup answers an empty list when it cannot reach its store, which would make a wrong key.
+        raise ValueError("the case team has no group types to ask about")
+    listed = ", ".join(f"{row['group_type']} (index {row['group_type_index']})" for row in group_types)
+    return {
+        "oracle": {
+            "answer": f"The project has {len(group_types)} group type(s): {listed}.",
+            "tolerance": "Every group type must be named with its index, and no other group type may be listed.",
+        }
+    }
+
+
+def seed_insights_named_signup(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    names = sorted(
+        # The default manager leaves deleted insights out.
+        Insight.objects.filter(team_id=team.pk, saved=True, name__icontains=INSIGHT_NAME_FRAGMENT).values_list(
+            "name", flat=True
+        )
+    )
+    return {
+        "oracle": {
+            "answer": (
+                f"{len(names)} saved insight(s) have '{INSIGHT_NAME_FRAGMENT}' in the name: "
+                f"{', '.join(names) or 'none'}."
+            ),
+            "tolerance": "The same set of insight names, in any order. A deleted insight must not be listed.",
+        }
+    }
+
+
+def seed_first_upload_this_week(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    first_this_week, uploaders = _rows(
+        team,
+        "SELECT countIf(first_upload >= {week_from}), count() FROM ("
+        "SELECT person_id, min(timestamp) AS first_upload FROM events "
+        "WHERE event = 'uploaded_file' AND timestamp >= {date_from} AND timestamp <= {now} GROUP BY person_id)",
+        week_from=now - timedelta(days=7),
+        date_from=now - timedelta(days=30),
+        now=now,
+    )[0]
+    return {
+        "oracle": {
+            "answer": (
+                f"{first_this_week} of the {uploaders} users who uploaded a file in the last 30 days made their "
+                f"first upload of that period in the last 7 days."
+            ),
+            "tolerance": (
+                "The count must be within 3%. The count of all users who uploaded in the last 7 days is higher "
+                "and is wrong."
+            ),
+        }
+    }
+
+
+def seed_daily_signups_in_another_timezone(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    today = datetime.now(ZoneInfo(DAY_BUCKET_TIMEZONE)).replace(hour=0, minute=0, second=0, microsecond=0)
+    counts = dict(
+        _rows(
+            team,
+            "SELECT toDate(toTimeZone(timestamp, {timezone})) AS day, count() FROM events "
+            "WHERE event = 'signed_up' AND timestamp >= {date_from} AND timestamp < {date_to} GROUP BY day",
+            timezone=DAY_BUCKET_TIMEZONE,
+            date_from=today - timedelta(days=7),
+            date_to=today,
+        )
+    )
+    days = [(today - timedelta(days=offset)).date() for offset in range(7, 0, -1)]
+    series = ", ".join(f"{day}: {counts.get(day, 0)}" for day in days)
+    return {
+        "oracle": {
+            "answer": f"Sign-ups per calendar day in {DAY_BUCKET_TIMEZONE}, the last 7 complete days: {series}.",
+            "tolerance": (
+                "Every day's count must match exactly. Days bucketed in UTC or in the project's timezone give "
+                "other counts and are wrong."
+            ),
+        }
+    }
+
+
+def seed_plan_change_first_and_last(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    rows = _rows(
+        team,
+        "SELECT event, count(), min(timestamp), max(timestamp) FROM events "
+        "WHERE event IN ('upgraded_plan', 'downgraded_plan') AND timestamp >= {date_from} AND timestamp <= {now} "
+        "GROUP BY event ORDER BY event",
+        date_from=now - timedelta(days=30),
+        now=now,
+    )
+    listed = "; ".join(
+        f"{event} happened {count} times, first on {first.astimezone(UTC):%Y-%m-%d} and last on "
+        f"{last.astimezone(UTC):%Y-%m-%d} (UTC)"
+        for event, count, first, last in rows
+    )
+    return {
+        "oracle": {
+            "answer": f"Plan changes in the last 30 days: {listed or 'none'}. An event not listed did not happen.",
+            "tolerance": "Each count must be within 3%, and each first and last date must match to the day.",
+        }
+    }
+
+
+def seed_purchases_and_revenue(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = _team(context)
+    now = datetime.now(UTC)
+    bills, revenue = _rows(
+        team,
+        "SELECT count(), sum(toFloat(properties.amount_usd)) FROM events "
+        "WHERE event = 'paid_bill' AND timestamp >= {date_from} AND timestamp <= {now}",
+        date_from=now - timedelta(days=30),
+        now=now,
+    )[0]
+    return {
+        "oracle": {
+            "answer": (
+                f"{bills} bills were paid in the last 30 days, for ${revenue or 0:,.2f} in total. The project records "
+                f"a purchase as the 'paid_bill' event with its amount in 'amount_usd'. Bills dated in the future "
+                f"are left out."
+            ),
+            "tolerance": (
+                "The count and the total must each be within 3%. An answer of no purchases because no event is "
+                "named 'purchase' is wrong, and so is a total that includes bills dated after today."
+            ),
+        }
     }

@@ -13,6 +13,7 @@ from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, Exper
 
 from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.dataclasses import frozen
+from posthog.event_usage import report_user_or_team_action
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team, User
@@ -162,6 +163,7 @@ def _autoship(
     if current is None or current.status != "running":
         return None
     creator = User.objects.filter(id=experiment.created_by_id, is_active=True).first()
+    refused = False
     try:
         # Experiments checks only the flag's access, which a creator keeps after losing the project.
         if creator is None or not user_can_access_team(creator, flow.team):
@@ -185,8 +187,11 @@ def _autoship(
     except Exception as error:
         # Experiments refuses a ship for lost flag access or an approval policy, which won't clear by itself,
         # so the job stops and the creator ships it. Approvals has no facade to import its exceptions from.
-        refused = isinstance(error, APIException) and error.status_code < 500
-        if not refused and type(error).__name__ not in {"ApprovalRequired", "PolicyConflict"}:
+        refused = (isinstance(error, APIException) and error.status_code < 500) or type(error).__name__ in {
+            "ApprovalRequired",
+            "PolicyConflict",
+        }
+        if not refused:
             raise
         # The notice is idempotent, so an evicted key costs only one more try.
         cache.set(_refused_key(experiment_id), True, timeout=REFUSED_TIMEOUT)
@@ -197,9 +202,27 @@ def _autoship(
             experiment_id=experiment_id,
             error=type(error).__name__,
         )
-        return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout, refused=True)
-    logger.info("workflow_ab_test_shipped", team_id=flow.team_id, experiment_id=experiment_id, variant=variant)
-    return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout)
+    else:
+        logger.info("workflow_ab_test_shipped", team_id=flow.team_id, experiment_id=experiment_id, variant=variant)
+    # The ship already happened, so a failed analytics event must not cost the creator their notice.
+    try:
+        report_user_or_team_action(
+            "workflow ab test shipped",
+            {
+                "workflow_id": str(flow.id),
+                "experiment_id": experiment_id,
+                "variant": variant,
+                "holdout": holdout,
+                "refused": refused,
+                "days_running": age.days,
+            },
+            user=creator,
+            team=flow.team,
+            organization=flow.team.organization,
+        )
+    except Exception:
+        logger.exception("workflow_ab_test_shipped_report_failed", team_id=flow.team_id, experiment_id=experiment_id)
+    return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout, refused=refused)
 
 
 def _result(

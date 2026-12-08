@@ -322,7 +322,7 @@ jobs:
             contents: read
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         defaults:
             run:
@@ -347,7 +347,7 @@ jobs:
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Setup main repo and dependencies
               env:
@@ -622,7 +622,7 @@ jobs:
             contents: read
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         defaults:
             run:
@@ -639,7 +639,7 @@ jobs:
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             # kafka-secondary is a second, empty cluster for the cross-cluster changelog tests.
             - name: Start Postgres, two Kafka clusters, and etcd
