@@ -31,7 +31,6 @@ _INCARNATION_MODULES = (
     "posthog.ingress.sns.provider",
     "posthog.ingress.vercel.provider",
     "posthog.ingress.linear.provider",
-    "posthog.ingress.posthog_docs.provider",
 )
 
 

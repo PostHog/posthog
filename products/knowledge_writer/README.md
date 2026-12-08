@@ -12,8 +12,8 @@ The knowledge writer is not a security check.
 It assumes what it reads, merged pull requests and their discussion, has already been through a review that would have caught obvious problems.
 So every source that arrives through GitHub is a merged pull request, never an open one.
 The one open pull request a run builds on besides the writer's own is a maintainer's docs pull request from a branch of the docs repository (below), because its author can already push to the docs repository.
-The one source that is never reviewed is docs feedback: text anyone can send from a docs page or through the MCP feedback tool.
-A scout the writer owns reads that feedback and records findings that must match a schema. A finding starts a run only when the scout judged the page wrong and its quote of the page is on the page. Its text is marked untrusted, its run and pull requests are held to half of the caps, and its pull request is always a draft.
+The one source that is never reviewed is the team's query: rows from a saved view, which can hold text anyone wrote.
+Its rows are marked untrusted, the run may edit only the page they name, its runs and pull requests are held to half of the caps, and its pull request is always a draft.
 It still takes basic measures: a read-only docs token in the sandbox, a commit only the server makes, the path check below, and prompt markers around untrusted text.
 It does not claim to detect or stop a bad actor, and it never runs or validates the code in a page it writes.
 Whether a docs page is safe to build is the docs repository's call.
@@ -60,9 +60,7 @@ Stages, in order:
 To back out, turn off `knowledge-writer-open-prs` to stop opening pull requests, or `knowledge-writer-agent-launch` to stop new runs, which still lets runs already going publish.
 Turn off `knowledge-writer` to stop everything, publishing included.
 
-## Docs feedback
+## Query requests
 
-A CDP webhook destination on `$scout_structured_output` for that scout sends `{"type": "docs_feedback_ready", "run_id": "{event.properties.run_id}"}` to `/webhooks/knowledge_writer/docs-reports`, signed with `DOCS_REPORT_WEBHOOK_SECRET`.
-`python manage.py knowledge_writer_docs_feedback_scout` creates or updates the scout paused, with only `execute-sql` and the scout run tools, which needs the Signals flag `scouts-tool-access` on the team. Signals applies that tool list only while the flag is on, so pause the scout if the flag goes off. Enable the scout in Signals only after `knowledge-writer` and `knowledge-writer-docs-feedback` are on, and pause it there when either goes off, since the flags gate the intake, not the scout. The ping only wakes the writer: it reads the scout's latest record through the Signals facade, which accepts only records stamped by a real run. The team flag `knowledge-writer-docs-feedback` gates the intake.
-A finding that passes its checks joins the docs queue like a merge, but each finding gets a writer run of its own, so a docs feedback run keeps its own caps, skips grounding and stays a draft.
-A docs feedback run opens its draft under `knowledge-writer-open-prs` alone, since it has no source author to opt in. A run that finds the page right is captured with the outcome `left`.
+A team points the writer at its own data by saving a SQL view named `knowledge_writer_requests` with the columns `page_url`, `text` and `at`. Once a day the writer reads the last 14 days of it, keeps the rows whose `page_url` is a page in the docs repository, and starts one request per page and ISO week of `at`, so a rerun or a late row for the same week is a duplicate. With no view, or a view without those columns, it starts nothing.
+Each request gets a writer run of its own, keeps its own caps, skips grounding and stays a draft. It opens its draft under `knowledge-writer-open-prs` alone, since it has no source author to opt in. A run that finds the page right is captured with the outcome `left`.

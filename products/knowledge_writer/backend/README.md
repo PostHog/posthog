@@ -1,6 +1,6 @@
 # Knowledge writer
 
-- `adapters/`: one per input, holding its source and the writer's opening sentence; `repo_merge.py` builds every input's verdict from its merge check report, since the docs command runs the same check. `docs_feedback.py` is the exception: it holds the scout's finding contract and builds a verdict from each finding that `logic/docs_feedback_intake.py` reads.
+- `adapters/`: one per input, holding its source and the writer's opening sentence; `repo_merge.py` builds every input's verdict from its merge check report, since the docs command runs the same check. `query.py` is the exception: it builds a verdict from the rows of one docs page and week that `logic/query_intake.py` reads from the team's `knowledge_writer_requests` view.
 - `facade/finished_check_hooks.py`: tells products that cannot be imported, such as commands, how a docs command's check ended.
 - `logic/intake.py`: caps, page routing, and the start decision.
 - `logic/launch.py`: creates the writer task.

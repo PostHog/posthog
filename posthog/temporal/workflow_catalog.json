@@ -840,11 +840,6 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "knowledge-writer-docs-feedback-intake",
-    "product": "knowledge_writer",
-    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "knowledge-writer-docs-queue",
     "product": "knowledge_writer",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -866,6 +861,11 @@
   },
   {
     "temporal_workflow_type": "knowledge-writer-pull-request",
+    "product": "knowledge_writer",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "knowledge-writer-query-intake",
     "product": "knowledge_writer",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },

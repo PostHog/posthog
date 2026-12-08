@@ -1,4 +1,3 @@
-import re
 from collections.abc import Mapping
 from types import ModuleType
 from typing import Any
@@ -6,19 +5,14 @@ from typing import Any
 import structlog
 
 from posthog.github.installations import installation_id
-from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
 
 from ...merge_check.sources import LandedChange, merged_pull_request_change
 from ..feature_flags import WriterFlagUnreadable
-from ..logic.docs_feedback_scout import is_scout_run
 from ..logic.launch import HEAD_BRANCH_PREFIX
 from ..settings import configured_writer_team_id, docs_source, source_repositories, writer_settings
 from .contracts import DocsCommandRequest
 
 logger = structlog.get_logger(__name__)
-
-RUN_ID_PATTERN = re.compile(r"^[0-9a-f-]{36}$")
-DOCS_FEEDBACK_INTAKE_BUDGET = Budget(burst=5, per_hour=1)
 
 
 def writer_team_id() -> int | None:
@@ -37,36 +31,6 @@ def temporal_client() -> ModuleType:
 
 def request_docs_for_pull_request(command: DocsCommandRequest, *, team_id: int, waiter_id: str | None) -> None:
     temporal_client().start_command_check(command, team_id=team_id, waiter_id=waiter_id)
-
-
-def record_docs_feedback_ready(payload: Mapping[str, Any]) -> None:
-    run_id = payload.get("run_id")
-    team_id = configured_writer_team_id()
-    if not isinstance(run_id, str) or not RUN_ID_PATTERN.match(run_id):
-        logger.info("knowledge_writer_docs_feedback_skipped", reason="invalid_ping")
-        return
-    if team_id is None:
-        logger.info("knowledge_writer_docs_feedback_skipped", reason="no_writer_team")
-        return
-    if not is_scout_run(team_id, run_id):
-        logger.info("knowledge_writer_docs_feedback_skipped", reason="not_a_scout_run", run_id=run_id)
-        return
-    budget_key = f"knowledge_writer:docs_feedback_intake_budget:{team_id}"
-    decision = consume(budget_key, DOCS_FEEDBACK_INTAKE_BUDGET)
-    if isinstance(decision, BucketUnavailable):
-        raise DocsFeedbackBudgetUnavailable(decision.error)
-    if not decision.allowed:
-        logger.warning("knowledge_writer_docs_feedback_skipped", reason="over_budget", run_id=run_id)
-        return
-    try:
-        temporal_client().start_docs_feedback_intake(run_id, team_id=team_id)
-    except Exception:
-        refund(budget_key, DOCS_FEEDBACK_INTAKE_BUDGET)
-        raise
-
-
-class DocsFeedbackBudgetUnavailable(Exception):
-    pass
 
 
 def record_pull_request_event(payload: Mapping[str, Any]) -> None:

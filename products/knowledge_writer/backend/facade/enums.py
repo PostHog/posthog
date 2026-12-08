@@ -4,7 +4,7 @@ from enum import StrEnum
 class DocsRequestSource(StrEnum):
     REPO_MERGE = "repo_merge"
     COMMAND_TAG = "command_tag"
-    DOCS_FEEDBACK = "docs_feedback"
+    QUERY = "query"
 
 
 class DocsChangeKind(StrEnum):

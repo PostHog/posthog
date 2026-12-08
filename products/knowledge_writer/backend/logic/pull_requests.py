@@ -46,7 +46,7 @@ from .docs_pages import (
     is_editable_base_mode,
 )
 from .grounding import GROUNDING_NOT_RUN, MAX_GROUNDED_LINES, GroundingResult, ground_draft
-from .launch import HEAD_BRANCH_PREFIX, is_docs_feedback_head_branch, replace_entry_with
+from .launch import HEAD_BRANCH_PREFIX, is_query_head_branch, replace_entry_with
 from .records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
@@ -203,11 +203,11 @@ def pull_request_body(requests: Sequence[DocsRequest], flags: DraftFlags) -> str
 def introduction(requests: Sequence[DocsRequest]) -> list[str]:
     requesters = dict.fromkeys(request.requested_by for request in requests if request.requested_by)
     requester = f" for {', '.join(requesters)}" if requesters else ""
-    is_from_reader_feedback = has_docs_feedback(requests)
-    hero = [] if is_from_reader_feedback else [f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">']
+    is_from_query = has_query_request(requests)
+    hero = [] if is_from_query else [f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">']
     origin = (
-        "Readers reported a problem with the docs page linked below. Knowledge Writer checked the report"
-        if is_from_reader_feedback
+        "Your team's saved query named the docs page linked below. Knowledge Writer checked what it says"
+        if is_from_query
         else "Knowledge Writer read the merged code linked below"
     )
     return [
@@ -221,8 +221,8 @@ def introduction(requests: Sequence[DocsRequest]) -> list[str]:
     ]
 
 
-def has_docs_feedback(requests: Sequence[DocsRequest]) -> bool:
-    return any(request.source == DocsRequestSource.DOCS_FEEDBACK for request in requests)
+def has_query_request(requests: Sequence[DocsRequest]) -> bool:
+    return any(request.source == DocsRequestSource.QUERY for request in requests)
 
 
 def listed_companion_flags(flags: DraftFlags) -> tuple[str, ...]:
@@ -626,7 +626,7 @@ def open_pull_request_page_claim(
     open_pull_requests: Sequence[OpenDocsPullRequest],
     docs_folders: tuple[str, ...],
     source_urls: list[str],
-    is_docs_feedback: bool,
+    is_query_request: bool,
 ) -> PageClaim:
     overlapping = [
         listed
@@ -635,7 +635,7 @@ def open_pull_request_page_claim(
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
-    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls, is_docs_feedback):
+    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls, is_query_request):
         return joining_claim(writer_overlapping[0], open_pull_requests)
     stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
     if len(stackable_overlapping) == 1 and not stackable_overlapping[0].has_unlisted_paths:
@@ -643,14 +643,14 @@ def open_pull_request_page_claim(
     return FREE_PAGES
 
 
-def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str], is_docs_feedback: bool) -> bool:
+def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str], is_query_request: bool) -> bool:
     if listed.writer_pull_request is None:
         return False
     return (
         not listed.is_approved
         and not listed.has_unlisted_paths
         and has_room_to_join(listed.body, source_urls)
-        and is_docs_feedback_head_branch(listed.writer_pull_request.head_branch) == is_docs_feedback
+        and is_query_head_branch(listed.writer_pull_request.head_branch) == is_query_request
     )
 
 
@@ -951,8 +951,8 @@ def publish_change(
     if change is None:
         fail_draft(draft, "no_writer_change")
         return None
-    is_docs_feedback = has_docs_feedback(requests)
-    if not change.paths and is_docs_feedback:
+    is_query_request = has_query_request(requests)
+    if not change.paths and is_query_request:
         capture_draft(draft, outcome="left")
         record_pull_request_failure(task_id, team_id, PAGE_LEFT_UNCHANGED)
         return None
@@ -980,7 +980,7 @@ def publish_change(
     flags = DraftFlags(
         grounding=(
             GROUNDING_NOT_RUN
-            if is_docs_feedback
+            if is_query_request
             else ground_draft(source_github_by_change(team_id, requests, writer.docs_repository), changed_files)
         ),
         extra_pages=extra_pages(changed_files, docs_folders, routed_keys),
@@ -989,10 +989,10 @@ def publish_change(
         unrun_enforcers=change.unrun_enforcers,
     )
     draft = replace(draft, flags=flags)
-    if is_docs_feedback and (
+    if is_query_request and (
         flags.rules_flags or changes_more_than_routed_pages(changed_files, docs_folders, routed_keys)
     ):
-        refuse_draft(draft, "docs_feedback_beyond_its_page")
+        refuse_draft(draft, "query_request_beyond_its_page")
         return None
     store_draft_content(draft)
     is_opening_pull_requests = open_pull_requests_flag_state(Team.objects.get(id=team_id))
@@ -1002,7 +1002,7 @@ def publish_change(
         capture_draft(draft, outcome="logged")
         record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
         return None
-    is_author_opted_in = True if is_docs_feedback else authors_opt_in_state(source_authors_of(requests))
+    is_author_opted_in = True if is_query_request else authors_opt_in_state(source_authors_of(requests))
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:

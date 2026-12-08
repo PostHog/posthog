@@ -8,28 +8,13 @@ import structlog
 
 from posthog.exceptions_capture import capture_exception
 
-from products.signals.backend.facade.source_scouts import register_source_scout_refresher
-from products.skills.backend.api.archive_guards import (
-    register_skill_archive_guard,
-    register_skill_publish_guard,
-    register_skill_rename_hook,
-)
 from products.tasks.backend.facade.task_run_signals import TaskOriginProduct, connect_task_run_post_save
-
-from . import scout_skill_guards
-from .adapters.docs_feedback import SCOUT_SOURCE_PRODUCT
 
 logger = structlog.get_logger(__name__)
 
 
 def connect() -> None:
     connect_task_run_post_save(open_docs_pull_request, dispatch_uid="knowledge_writer_docs_pull_request")
-    register_skill_publish_guard(scout_skill_guards.refuse_scout_skill_edit)
-    register_skill_archive_guard(scout_skill_guards.refuse_scout_skill_archive)
-    register_skill_rename_hook(scout_skill_guards.refuse_scout_skill_rename)
-    register_source_scout_refresher(
-        SCOUT_SOURCE_PRODUCT, "products.knowledge_writer.backend.logic.docs_feedback_scout.refresh_scout_skill"
-    )
 
 
 def open_docs_pull_request(sender: type, instance: Any, created: bool, **kwargs: Any) -> None:

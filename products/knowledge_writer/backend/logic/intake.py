@@ -329,7 +329,7 @@ def page_claim_of(
         open_pull_requests,
         docs_folders_of(writer, routed_launch.queued.request.docs_content_root),
         [routed_launch.queued.request.source_url],
-        is_docs_feedback(routed_launch.queued.request),
+        is_query_request(routed_launch.queued.request),
     )
 
 
@@ -339,14 +339,14 @@ def is_batchable(lead: RoutedLaunch, other: RoutedLaunch) -> bool:
         return False
     if bool(lead.routing.page_urls) != bool(other.routing.page_urls):
         return False
-    if is_docs_feedback(lead_request) or is_docs_feedback(other_request):
+    if is_query_request(lead_request) or is_query_request(other_request):
         return False
     lead_opt_in = author_opt_in_state(lead_request.source_author_login)
     return lead_opt_in is not None and lead_opt_in == author_opt_in_state(other_request.source_author_login)
 
 
-def is_docs_feedback(request: DocsRequest) -> bool:
-    return request.source == DocsRequestSource.DOCS_FEEDBACK
+def is_query_request(request: DocsRequest) -> bool:
+    return request.source == DocsRequestSource.QUERY
 
 
 def launch_routed_batch(

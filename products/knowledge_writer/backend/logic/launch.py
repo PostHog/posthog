@@ -65,7 +65,7 @@ RUN_INPUT_TTL_DAYS = "30"
 CHECK_SCRIPT_ATTACHMENT_NAME = "check-writer-change.py"
 WRITER_GITHUB_TOKEN_SCOPE = "read"
 HEAD_BRANCH_PREFIX = "knowledge-writer/"
-DOCS_FEEDBACK_HEAD_BRANCH_PREFIX = f"{HEAD_BRANCH_PREFIX}docs-feedback-"
+QUERY_HEAD_BRANCH_PREFIX = f"{HEAD_BRANCH_PREFIX}query-"
 JOINED_PULL_REQUEST_INSTRUCTION = (
     "The pages you start from are those of an open docs pull request for earlier source changes, "
     "and your change joins that pull request. Where its pages list versions or exceptions, "
@@ -239,11 +239,11 @@ def replace_entry_with(value: object) -> Callable[[object], tuple[object, None]]
 
 
 def head_branch_prefix_for(source: DocsRequestSource) -> str:
-    return DOCS_FEEDBACK_HEAD_BRANCH_PREFIX if source == DocsRequestSource.DOCS_FEEDBACK else HEAD_BRANCH_PREFIX
+    return QUERY_HEAD_BRANCH_PREFIX if source == DocsRequestSource.QUERY else HEAD_BRANCH_PREFIX
 
 
-def is_docs_feedback_head_branch(head_branch: str) -> bool:
-    return head_branch.startswith(DOCS_FEEDBACK_HEAD_BRANCH_PREFIX)
+def is_query_head_branch(head_branch: str) -> bool:
+    return head_branch.startswith(QUERY_HEAD_BRANCH_PREFIX)
 
 
 def start_writer(
