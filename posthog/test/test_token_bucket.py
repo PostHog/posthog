@@ -132,14 +132,14 @@ class TestTokenBucket(SimpleTestCase):
         with time_machine.travel("2026-01-01 00:00:00", tick=False) as frozen:
             spent = buckets.consume("bucket:spent", one)
             buckets.consume("bucket:other", one)
-            newcomers = [buckets.consume(key, one) for key in ("sender:1", "project:1", "sender:2")]
+            newcomers = [buckets.consume(key, one) for key in ("sender:1:a", "project:1", "sender:1:b", "sender:2:a")]
             frozen.shift(5)
             # A fast-refilling newcomer can't evict a bucket that refills slower and is still spent.
             buckets.consume("pace:1", fast)
             again = buckets.consume("bucket:spent", one)
 
         assert spent.allowed
-        assert [d.allowed for d in newcomers] == [True, True, False]
+        assert [d.allowed for d in newcomers] == [True, True, False, True]
         assert not again.allowed
 
     @parameterized.expand(

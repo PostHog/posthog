@@ -244,8 +244,9 @@ class LocalBuckets:
             if key not in self._buckets and len(self._buckets) >= self._max_keys:
                 self._evict_full(now)
                 if len(self._buckets) >= self._max_keys:
-                    # Nothing is safe to drop, so new keys share a bucket per limit rather than reset anyone's.
-                    key = f"{_LOCAL_OVERFLOW_KEY}:{key.split(':', 1)[0]}"
+                    # Nothing is safe to drop, so new keys share a bucket per limit and scope (the key's first two
+                    # parts, such as the project) rather than reset anyone's.
+                    key = ":".join([_LOCAL_OVERFLOW_KEY, *key.split(":", 2)[:2]])
             tokens, updated_at, _full_at = self._buckets.get(key, (float(budget.burst), now, now))
             now = max(now, updated_at)
             tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
