@@ -247,7 +247,6 @@ class PostgresCDCAdapter:
             if lag_bytes is None:
                 return None
             retention_cap_mb = get_max_slot_wal_keep_size_mb(conn)
-            # Only the cap check reads the retained WAL, so a server without a cap skips the query.
             retained_bytes = get_slot_retained_wal_bytes(conn, slot_name) if retention_cap_mb is not None else None
         return CDCLag(behind_bytes=lag_bytes, retention_cap_mb=retention_cap_mb, retained_bytes=retained_bytes)
 

@@ -573,7 +573,6 @@ class TestGetLag:
     @parameterized.expand(
         [
             ("capped_slot", 4096, 2048, 8192, CDCLag(behind_bytes=4096, retention_cap_mb=2048, retained_bytes=8192)),
-            # Without a cap nothing reads the retained WAL, so the adapter skips that query.
             ("uncapped_slot", 4096, None, 8192, CDCLag(behind_bytes=4096, retention_cap_mb=None, retained_bytes=None)),
             ("slot_missing", None, 2048, None, None),
         ]

@@ -1249,10 +1249,8 @@ class TestCleanupOrphanSlotsRetentionCap:
 
     @parameterized.expand(
         [
-            # The cap's 80% line (800 MB) is under the configured critical line, so the lag alone trips it.
             ("lag_near_the_cap", 900, None, 1000, 10240, True),
             ("unlimited_retention_keeps_the_configured_threshold", 900, None, None, 10240, False),
-            # restart_lsn trails on every slot, so retained WAL past the configured line is normal.
             ("retained_wal_past_the_configured_line_but_under_the_cap", 1000, 2500, 4096, 2048, False),
             ("retained_wal_near_the_cap_while_the_lag_is_low", 1000, 3400, 4096, 10240, True),
             ("retained_wal_without_a_cap", 1000, 3000, None, 2048, False),

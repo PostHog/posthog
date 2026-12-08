@@ -363,12 +363,13 @@ def get_slot_lag_bytes(conn: psycopg.Connection, slot_name: str) -> int | None:
 def get_slot_retained_wal_bytes(conn: psycopg.Connection, slot_name: str) -> int | None:
     """Get the WAL in bytes that a replication slot keeps on the server, measured from restart_lsn.
 
+    Postgres applies max_slot_wal_keep_size to restart_lsn, not confirmed_flush_lsn. restart_lsn
+    trails confirmed_flush_lsn by about one advance even on a healthy slot, and further while a
+    transaction is open, so this reads higher than get_slot_lag_bytes.
+
     Returns None if the slot doesn't exist or has no restart_lsn, which is the case for a slot that
     Postgres invalidated.
     """
-    # Postgres applies max_slot_wal_keep_size to restart_lsn, not confirmed_flush_lsn. restart_lsn
-    # trails confirmed_flush_lsn by about one advance even on a healthy slot, and further while a
-    # transaction is open, so this reads higher than get_slot_lag_bytes.
     with conn.cursor() as cur:
         cur.execute(
             sql.SQL(

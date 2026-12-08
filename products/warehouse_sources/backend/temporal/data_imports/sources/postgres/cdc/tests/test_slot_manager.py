@@ -143,7 +143,6 @@ class TestSlotWalQueries:
             ("lag_without_a_confirmed_position", get_slot_lag_bytes, (None,), None),
             ("lag_of_a_missing_slot", get_slot_lag_bytes, None, None),
             ("retained_reported", get_slot_retained_wal_bytes, (3_221_225_472,), 3_221_225_472),
-            # An invalidated slot keeps its row with a NULL restart_lsn, and that must not read as no WAL held.
             ("retained_of_an_invalidated_slot", get_slot_retained_wal_bytes, (None,), None),
             ("retained_of_a_missing_slot", get_slot_retained_wal_bytes, None, None),
         ]
@@ -156,8 +155,6 @@ class TestSlotWalQueries:
 
     @parameterized.expand(
         [
-            # The configured thresholds and the lag metric read confirmed_flush_lsn. The cap check reads
-            # restart_lsn, which trails it by about one advance on every slot.
             ("lag", get_slot_lag_bytes, "pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)"),
             ("retained", get_slot_retained_wal_bytes, "pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)"),
         ]

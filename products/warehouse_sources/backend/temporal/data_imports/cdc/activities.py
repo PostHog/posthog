@@ -120,7 +120,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager
     serves_buffered_lane,
     snapshot_can_start_in_buffer,
 )
-from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCConfig, ChangeEvent
+from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCConfig, CDCLag, ChangeEvent
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.organization_state import organization_deactivated
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.masking import (
@@ -1800,6 +1800,23 @@ def validate_cdc_prerequisites_activity(inputs: ValidateCDCPrerequisitesInput) -
 # ---------------------------------------------------------------------------
 
 
+def tripped_critical_threshold_mb(lag: CDCLag, configured_critical_mb: int) -> int | None:
+    """The critical line that the stream reached, or None when it is below every line.
+
+    The configured line applies to the lag. The engine's cap applies to the retained backlog,
+    which on Postgres trails the lag by about one capture interval on every slot, so only the
+    cap line reads it.
+    """
+    lag_mb = lag.behind_bytes / (1024 * 1024)
+    if lag_mb >= configured_critical_mb:
+        return configured_critical_mb
+    if lag.retention_cap_mb is None:
+        return None
+    cap_threshold_mb = int(lag.retention_cap_mb * RETENTION_CAP_SAFETY_FACTOR)
+    retained_mb = max(lag.behind_bytes, lag.retained_bytes or 0) / (1024 * 1024)
+    return cap_threshold_mb if retained_mb >= cap_threshold_mb else None
+
+
 @activity.defn
 def cleanup_orphan_slots_activity() -> None:
     """Safety-net sweeper: clean up orphaned CDC slots and monitor WAL lag.
@@ -1983,20 +2000,9 @@ def cleanup_orphan_slots_activity() -> None:
             lag_mb = lag.behind_bytes / (1024 * 1024)
             retention_cap_mb = lag.retention_cap_mb
 
-            # The engine applies its cap to the retained backlog, which on Postgres trails the lag by about
-            # one capture interval on every slot. So only the cap check reads it, and the configured
-            # thresholds stay on the lag.
-            retained_mb = lag_mb
-            if lag.retained_bytes is not None:
-                retained_mb = max(lag_mb, lag.retained_bytes / (1024 * 1024))
-            critical_threshold_mb = cdc_config.lag_critical_threshold_mb
-            near_retention_cap = False
-            if retention_cap_mb is not None:
-                cap_threshold_mb = int(retention_cap_mb * RETENTION_CAP_SAFETY_FACTOR)
-                near_retention_cap = retained_mb >= cap_threshold_mb
-                if near_retention_cap and lag_mb < critical_threshold_mb:
-                    critical_threshold_mb = cap_threshold_mb
-            lag_critical = near_retention_cap or lag_mb >= critical_threshold_mb
+            tripped_threshold_mb = tripped_critical_threshold_mb(lag, cdc_config.lag_critical_threshold_mb)
+            lag_critical = tripped_threshold_mb is not None
+            critical_threshold_mb = tripped_threshold_mb or cdc_config.lag_critical_threshold_mb
 
             will_auto_drop = (
                 lag_critical
@@ -2022,7 +2028,7 @@ def cleanup_orphan_slots_activity() -> None:
                 source_log.error(
                     "slot_lag_critical",
                     lag_mb=round(lag_mb, 1),
-                    retained_mb=round(retained_mb, 1),
+                    retained_bytes=lag.retained_bytes,
                     threshold_mb=critical_threshold_mb,
                     retention_cap_mb=retention_cap_mb,
                 )
@@ -2100,7 +2106,7 @@ def cleanup_orphan_slots_activity() -> None:
             source_log.info(
                 "slot_lag_checked",
                 lag_mb=round(lag_mb, 1),
-                retained_mb=round(retained_mb, 1),
+                retained_bytes=lag.retained_bytes,
                 duration_ms=round((dt.datetime.now(tz=dt.UTC) - source_started).total_seconds() * 1000),
             )
 
