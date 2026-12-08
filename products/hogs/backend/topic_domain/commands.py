@@ -313,6 +313,8 @@ COMMANDS = {
         model=nullable(text, omit=True),
         weekly_usd=nullable(weekly_budget, omit=True),
     ),
+    "DeferNeed": fields(need_id=identifier),
+    "WithdrawNeed": fields(need_id=identifier, reason=lambda value: bounded_text(value, 200)),
     "StopWork": fields(task=nullable(identifier, omit=True)),
     "SetRoutine": fields(
         routine=fields(

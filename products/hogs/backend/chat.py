@@ -40,7 +40,7 @@ from products.hogs.backend.task_results import research_result
 from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import title_line
-from products.hogs.backend.topic_domain.needs import open_needs, reply_context
+from products.hogs.backend.topic_domain.needs import close_stopped_access, open_needs, reply_context
 from products.hogs.backend.topic_domain.rules import (
     REPOSITORY_SCOPE,
     compatible_rules,
@@ -232,6 +232,7 @@ def start_turn(
     steer: bool = False,
     state: dict | None = None,
     person_started: bool = True,
+    allow_once: str | None = None,
 ) -> bool:
     report_messages = [
         row["report_reaction"]["message_id"]
@@ -296,7 +297,7 @@ def start_turn(
     first_prompt = FIRST_TURN_PROMPT if first_turn else ""
     need_prompt = reply_context(topic.state) if target_message_id is None else ""
     model, adapter, effort = resolve_run_model(topic)
-    rules = rule_instructions(settings_state)
+    rules = rule_instructions(settings_state, allow_once=allow_once)
     routine_model = routine_model_instructions(model, effort)
     if first_turn or rotate_chat:
         task_history = f"{recent_chat_history(topic)}\n\n" if rotate_chat and not fresh else ""
@@ -318,7 +319,7 @@ def start_turn(
                 adapter=adapter,
                 model=model,
                 reasoning_effort=effort,
-                mcp_scopes=run_scopes(settings_state, HOGS_CONNECTED_CHAT),
+                mcp_scopes=run_scopes(settings_state, HOGS_CONNECTED_CHAT, allow_once=allow_once),
                 github_access=HOGS_CONNECTED_CHAT.github_access,
                 output_schema=output_schema,
             ),
@@ -362,7 +363,11 @@ def start_turn(
             "mode": "background",
         }
         scopes = tuple(
-            run_scopes(settings_state, HOGS_CONNECTED_CHAT if chat_profile == HOGS_CONNECTED_CHAT.key else HOGS_CHAT)
+            run_scopes(
+                settings_state,
+                HOGS_CONNECTED_CHAT if chat_profile == HOGS_CONNECTED_CHAT.key else HOGS_CHAT,
+                allow_once=allow_once,
+            )
         )
         result = api.run_task(
             topic.conversation_id,
@@ -407,6 +412,10 @@ def start_turn(
             topic.save_internal_state()
     if state is not None and change and (thread := find_thread(state, str(message_id))) is not None:
         thread["product_change_trigger"] = change.trigger["id"]
+    if allow_once and (thread := find_thread(settings_state, str(target_message_id or message_id))) is not None:
+        thread["posthog_access_once"] = {"run": str(run_id), "area": allow_once}
+        if state is None:
+            topic.save_internal_state()
     ChatTurn.objects.for_team(topic.team_id).create(
         team_id=topic.team_id,
         topic=topic,
@@ -920,6 +929,8 @@ def _close_turns(
             ).update(finished_at=now)
             answered_elsewhere = {str(earlier.message_id) for earlier in steered}
             for thread in all_threads(topic.state, allow_missing=True):
+                if status != "completed" and thread.get("access_request_run") == str(turn.run_id):
+                    close_stopped_access(topic.state, thread["id"], timestamp(now))
                 if thread["id"] in answered_elsewhere and not isinstance(thread.get("state"), dict):
                     thread["state"] = "Handled"
             if status == "cancelled":
@@ -942,6 +953,7 @@ def _close_turns(
                 else:
                     thread.pop("run_failed", None)
                 thread.pop("access_request_run", None)
+                thread.pop("posthog_access_once", None)
                 thread.pop("held_followup_run", None)
                 thread.pop("watch_created_run", None)
                 thread.pop("watch_confirmation", None)

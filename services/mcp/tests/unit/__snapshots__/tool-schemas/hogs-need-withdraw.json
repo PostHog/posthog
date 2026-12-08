@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "need_id": {
+            "description": "ID of the Hog's open request.",
+            "type": "string"
+        },
+        "reason": {
+            "description": "One short sentence explaining why the request is stale.",
+            "maxLength": 200,
+            "type": "string"
+        }
+    },
+    "required": ["id", "need_id", "reason"],
+    "type": "object"
+}

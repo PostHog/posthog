@@ -374,6 +374,33 @@ const hogsNeedRespond = (): ToolBase<ReturnType<typeof HogsNeedRespondSchema>, S
     },
 })
 
+const HogsNeedWithdrawSchema = () => {
+    const HogsTopicsWithdrawNeedBody = orvalSchemas.HogsTopicsWithdrawNeedBody()
+    const HogsTopicsWithdrawNeedParams = orvalSchemas.HogsTopicsWithdrawNeedParams()
+    return HogsTopicsWithdrawNeedParams.omit({ project_id: true }).extend(HogsTopicsWithdrawNeedBody.shape)
+}
+
+const hogsNeedWithdraw = (): ToolBase<ReturnType<typeof HogsNeedWithdrawSchema>, Schemas.HogCommandReceipt> => ({
+    name: 'hogs-need-withdraw',
+    schema: HogsNeedWithdrawSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsNeedWithdrawSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.need_id !== undefined) {
+            body['need_id'] = params.need_id
+        }
+        if (params.reason !== undefined) {
+            body['reason'] = params.reason
+        }
+        const result = await context.api.request<Schemas.HogCommandReceipt>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/needs/withdraw/`,
+            body,
+        })
+        return result
+    },
+})
+
 const HogsStopWorkSchema = () => {
     const HogsTopicsStopWorkBody = orvalSchemas.HogsTopicsStopWorkBody()
     const HogsTopicsStopWorkParams = orvalSchemas.HogsTopicsStopWorkParams()
@@ -497,6 +524,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'hogs-topic-edit': hogsTopicEdit,
     'hogs-proposal-respond': hogsProposalRespond,
     'hogs-need-respond': hogsNeedRespond,
+    'hogs-need-withdraw': hogsNeedWithdraw,
     'hogs-stop-work': hogsStopWork,
     'hogs-topic-add-source': hogsTopicAddSource,
     'hogs-topic-file-read': hogsTopicFileRead,

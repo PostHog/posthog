@@ -36,6 +36,8 @@ from products.hogs.backend.presentation.replica_serializers import (
     HogGoalSerializer,
     HogGoalTrendSerializer,
     HogNeedResponseSerializer,
+    HogNeedWithdrawSerializer,
+    HogOpenRequestSerializer,
     HogPermissionGroupSerializer,
     HogProposalResponseSerializer,
     HogRuleSerializer,
@@ -495,6 +497,7 @@ class HogsTopicContextSerializer(serializers.Serializer):
     mcp_servers = HogsMcpServerSerializer(many=True, help_text="External service connection status.")
     goal_status = HogsGoalStatusSerializer(many=True, help_text="Latest status for each goal.")
     open_proposals = HogsOpenProposalSerializer(many=True, help_text="Proposals waiting for a decision.")
+    open_requests = HogOpenRequestSerializer(many=True, help_text="Requests waiting for the person, in queue order.")
     routines = HogsLinkedRoutineSerializer(many=True, help_text="Workflows linked to this Hog.")
     routine_results = serializers.ListField(
         child=serializers.CharField(), help_text="Paths to recent routine results, newest first."
@@ -880,6 +883,26 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         payload = HogNeedResponseSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         result = api.respond_to_need(
+            team=self.team,
+            user=request.user,
+            topic_id=pk,
+            parent_task_id=starter.parent_task_id,
+            parent_run_id=starter.parent_run_id,
+            **payload.validated_data,
+        )
+        return Response(HogCommandReceiptSerializer(result).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_withdraw_need",
+        request=HogNeedWithdrawSerializer,
+        responses=HogCommandReceiptSerializer,
+    )
+    @action(methods=["post"], detail=True, url_path="needs/withdraw", required_scopes=["hogs_task:write"])
+    def withdraw_need(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        starter = self._delegating_run(request)
+        payload = HogNeedWithdrawSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        result = api.withdraw_need(
             team=self.team,
             user=request.user,
             topic_id=pk,

@@ -2,7 +2,7 @@ import './hogChatEvent.scss'
 import './hogKnowledge.scss'
 
 import { router } from 'kea-router'
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { IconCheck, IconMinus } from '@posthog/icons'
 import {
@@ -37,6 +37,7 @@ import { HogButtonCard } from './HogButtonCard'
 import { HogChatTasks } from './HogChatTasks'
 import { HogClampText } from './HogClampText'
 import type { HogNeedAnswer } from './hogNeedAnswer'
+import { closureLabel } from './hogNeedKind'
 import { isPostHogAccessNeed } from './hogPermissionValues'
 import { hogUrl } from './hogSections'
 import { HogShowDetails } from './HogShowDetails'
@@ -98,6 +99,7 @@ export function HogChatNeed({
     typed,
     bare,
     answer,
+    aside,
     onCommand,
     onReply,
 }: {
@@ -115,6 +117,7 @@ export function HogChatNeed({
     typed?: boolean
     bare?: boolean
     answer?: HogNeedAnswer
+    aside?: ReactNode
     onCommand: (command: HogCommandApi) => void
     onReply: () => void
 }): JSX.Element {
@@ -122,21 +125,8 @@ export function HogChatNeed({
     const [form, setForm] = useState<HogNeedOptionApi>()
     const [text, setText] = useState('')
     const [cut, setCut] = useState(false)
-    const card = useRef<HTMLDivElement>(null)
     const headline = useRef<HTMLParagraphElement>(null)
     const id = useId()
-    useEffect(() => {
-        if (!replying) {
-            return
-        }
-        let frame = requestAnimationFrame(() => {
-            frame = requestAnimationFrame(() => {
-                const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                card.current?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' })
-            })
-        })
-        return () => cancelAnimationFrame(frame)
-    }, [replying])
     const task = state.tasks.find((row) => row.id === need.source)
     const step = need.kind === 'goal_check' ? state.goal_findings?.[need.source]?.idea?.step : undefined
     const subject = title ?? step
@@ -160,7 +150,10 @@ export function HogChatNeed({
                 ? state.tasks.find((row) => row.id === resolution.task_id)
                 : undefined
         const messageOnly = !!resolution?.message && MESSAGE_ONLY.has(need.kind)
-        const status = resolution?.message ?? outcome ?? (resolved ? 'Answered.' : 'This no longer needs a reply.')
+        const closedBy = closureLabel(need.closure)
+        const closedStatus = closedBy && need.closure ? `${closedBy} · ${need.closure.reason}` : undefined
+        const status =
+            closedStatus ?? resolution?.message ?? outcome ?? (resolved ? 'Answered.' : 'This no longer needs a reply.')
         const statusBelowAnswer = !!answer?.message && !messageOnly
         return (
             <div className="HogsChatProposal--resolved" data-attr="hogs-need-done">
@@ -203,13 +196,7 @@ export function HogChatNeed({
         ...shown.filter((option) => option.emphasis === 'quiet'),
     ]
     return (
-        <div
-            ref={card}
-            className="HogsNeed"
-            role="group"
-            aria-labelledby={`${id}-question`}
-            data-attr={`hogs-need-${need.kind}`}
-        >
+        <div className="HogsNeed" role="group" aria-labelledby={`${id}-question`} data-attr={`hogs-need-${need.kind}`}>
             <div className="HogsNeed__text">
                 {pullRequest && (
                     <p className="HogsNeed__detail">
@@ -306,6 +293,7 @@ export function HogChatNeed({
                             <Fragment key={option.id}>{button}</Fragment>
                         )
                     })}
+                    {aside && <span className="HogsNeed__aside">{aside}</span>}
                 </div>
             )}
             {form && (

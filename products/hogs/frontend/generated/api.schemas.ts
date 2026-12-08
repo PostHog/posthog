@@ -567,6 +567,193 @@ export interface HogsOpenProposalApi {
     step: string
 }
 
+/**
+ * * `open` - Open
+ * * `resolved` - Resolved
+ * * `closed` - Closed
+ */
+export type HogNeedStatusEnumApi = (typeof HogNeedStatusEnumApi)[keyof typeof HogNeedStatusEnumApi]
+
+export const HogNeedStatusEnumApi = {
+    Open: 'open',
+    Resolved: 'resolved',
+    Closed: 'closed',
+} as const
+
+/**
+ * * `primary` - primary
+ * * `default` - default
+ * * `quiet` - quiet
+ */
+export type EmphasisEnumApi = (typeof EmphasisEnumApi)[keyof typeof EmphasisEnumApi]
+
+export const EmphasisEnumApi = {
+    Primary: 'primary',
+    Default: 'default',
+    Quiet: 'quiet',
+} as const
+
+/**
+ * * `text` - text
+ * * `note` - note
+ * * `draft` - draft
+ * * `repository` - repository
+ * * `model` - model
+ * * `amount` - amount
+ */
+export type InputEnumApi = (typeof InputEnumApi)[keyof typeof InputEnumApi]
+
+export const InputEnumApi = {
+    Text: 'text',
+    Note: 'note',
+    Draft: 'draft',
+    Repository: 'repository',
+    Model: 'model',
+    Amount: 'amount',
+} as const
+
+/**
+ * * `scout` - scout
+ * * `workflow` - workflow
+ */
+export type HogNeedMcpGrantAgentEnumApi = (typeof HogNeedMcpGrantAgentEnumApi)[keyof typeof HogNeedMcpGrantAgentEnumApi]
+
+export const HogNeedMcpGrantAgentEnumApi = {
+    Scout: 'scout',
+    Workflow: 'workflow',
+} as const
+
+export interface HogNeedMcpGrantApi {
+    /** Server to share using the signed-in member's connection. */
+    gateway_server_id: string
+    /** Built-in agent receiving the grant.
+     *
+     * * `scout` - scout
+     * * `workflow` - workflow */
+    agent: HogNeedMcpGrantAgentEnumApi
+}
+
+export interface HogNeedOptionApi {
+    /** Option ID. Send this exact value to answer the card. */
+    id: string
+    /** Label shown on the card. */
+    label: string
+    /** Button emphasis on the card.
+     *
+     * * `primary` - primary
+     * * `default` - default
+     * * `quiet` - quiet */
+    emphasis: EmphasisEnumApi
+    /** More detail about what this option does. */
+    hint?: string
+    /** Value the person enters or selects, if any.
+     *
+     * * `text` - text
+     * * `note` - note
+     * * `draft` - draft
+     * * `repository` - repository
+     * * `model` - model
+     * * `amount` - amount */
+    input: InputEnumApi | null
+    /** Whether the person must use the card directly. */
+    person_only: boolean
+    /** Native connection authorization link, if needed. */
+    href?: string
+    /** Initial text for a draft input. */
+    default_text?: string
+    /** Team grant to apply after the person agrees. */
+    mcp_grant?: HogNeedMcpGrantApi
+}
+
+/**
+ * * `Todo` - To do
+ * * `InProgress` - In progress
+ * * `NeedsYou` - Needs you
+ * * `Done` - Done
+ */
+export type HogTaskColumnEnumApi = (typeof HogTaskColumnEnumApi)[keyof typeof HogTaskColumnEnumApi]
+
+export const HogTaskColumnEnumApi = {
+    Todo: 'Todo',
+    InProgress: 'InProgress',
+    NeedsYou: 'NeedsYou',
+    Done: 'Done',
+} as const
+
+export interface HogNeedResolutionApi {
+    /** ID of the chosen option. */
+    option: string
+    /** What happened after the choice. */
+    message: string
+    /** Person message that answered this card. */
+    answer_message_id?: string
+    /** Typed answer when no chat message was created. */
+    answer_text?: string
+    /** Related board task after the choice. */
+    task_id?: string
+    /** Column of the related task when the answer was saved.
+     *
+     * * `Todo` - To do
+     * * `InProgress` - In progress
+     * * `NeedsYou` - Needs you
+     * * `Done` - Done */
+    task_column?: HogTaskColumnEnumApi
+}
+
+/**
+ * * `answered` - Answered
+ * * `covered` - Covered
+ * * `withdrawn` - Withdrawn
+ * * `closed` - Closed
+ */
+export type HogNeedClosureStateEnumApi = (typeof HogNeedClosureStateEnumApi)[keyof typeof HogNeedClosureStateEnumApi]
+
+export const HogNeedClosureStateEnumApi = {
+    Answered: 'answered',
+    Covered: 'covered',
+    Withdrawn: 'withdrawn',
+    Closed: 'closed',
+} as const
+
+export interface HogNeedClosureApi {
+    state: HogNeedClosureStateEnumApi
+    /** One line explaining why the request no longer waits for a reply. */
+    reason: string
+    /** When the request closed. */
+    at: string
+    /** The chosen option when answered. */
+    option?: string
+}
+
+export interface HogOpenRequestApi {
+    /** Card ID shared by the main timeline and Needs you. */
+    id: string
+    /** Kind of question or decision, such as approval for a task waiting to start. */
+    kind: string
+    /** Question shown in chat. Task and goal research questions are capped at 200 characters. */
+    question: string
+    /** Optional Markdown with what the task or Scout checked. */
+    details?: string
+    /** Current status of the card.
+     *
+     * * `open` - Open
+     * * `resolved` - Resolved
+     * * `closed` - Closed */
+    status: HogNeedStatusEnumApi
+    /** ID of the work that produced the card. */
+    source: string
+    /** When the card appeared. */
+    opened_at: string
+    /** Choices and inputs accepted for this request. */
+    options: HogNeedOptionApi[]
+    /** The recorded choice and what happened. */
+    resolution?: HogNeedResolutionApi
+    /** The final state of the request. */
+    closure?: HogNeedClosureApi
+    /** History thread that contains this request card. */
+    message_id: string
+}
+
 export interface HogsLinkedRoutineApi {
     /** ID of the routine in this Hog. */
     id: string
@@ -669,6 +856,8 @@ export interface HogsTopicContextApi {
     goal_status: HogsGoalStatusApi[]
     /** Proposals waiting for a decision. */
     open_proposals: HogsOpenProposalApi[]
+    /** Requests waiting for the person, in queue order. */
+    open_requests: HogOpenRequestApi[]
     /** Workflows linked to this Hog. */
     routines: HogsLinkedRoutineApi[]
     /** Paths to recent routine results, newest first. */
@@ -1159,6 +1348,7 @@ export interface HogChatEditApi {
  * * `applied` - Applied
  * * `retry` - Retry
  * * `rejected` - Rejected
+ * * `closed` - Closed
  */
 export type HogCommandStatusEnumApi = (typeof HogCommandStatusEnumApi)[keyof typeof HogCommandStatusEnumApi]
 
@@ -1166,14 +1356,16 @@ export const HogCommandStatusEnumApi = {
     Applied: 'applied',
     Retry: 'retry',
     Rejected: 'rejected',
+    Closed: 'closed',
 } as const
 
 export interface HogCommandReceiptApi {
-    /** 'applied' when saved, 'retry' when the Hog is busy, 'rejected' with a reason.
+    /** 'applied' when saved, 'retry' when busy, 'rejected' with a reason, or 'closed' for a closed request.
      *
      * * `applied` - Applied
      * * `retry` - Retry
-     * * `rejected` - Rejected */
+     * * `rejected` - Rejected
+     * * `closed` - Closed */
     status: HogCommandStatusEnumApi
     /** Command ID. */
     id: string
@@ -1183,6 +1375,8 @@ export interface HogCommandReceiptApi {
     revision?: number
     /** Why the command was not applied. */
     reason?: string
+    /** Why the request already closed. */
+    closure?: HogNeedClosureApi | null
 }
 
 export interface HogsConversationBindingApi {
@@ -1222,6 +1416,16 @@ export interface HogNeedResponseApi {
      * @maxLength 32
      */
     option: string
+}
+
+export interface HogNeedWithdrawApi {
+    /** ID of the Hog's open request. */
+    need_id: string
+    /**
+     * One short sentence explaining why the request is stale.
+     * @maxLength 200
+     */
+    reason: string
 }
 
 export interface HogProposalResponseApi {
@@ -2025,139 +2229,6 @@ export interface HogPendingGoalResearchApi {
     segments: HogGoalSegmentApi[]
 }
 
-/**
- * * `open` - open
- * * `resolved` - resolved
- * * `closed` - closed
- */
-export type HogNeedStatusEnumApi = (typeof HogNeedStatusEnumApi)[keyof typeof HogNeedStatusEnumApi]
-
-export const HogNeedStatusEnumApi = {
-    Open: 'open',
-    Resolved: 'resolved',
-    Closed: 'closed',
-} as const
-
-/**
- * * `primary` - primary
- * * `default` - default
- * * `quiet` - quiet
- */
-export type EmphasisEnumApi = (typeof EmphasisEnumApi)[keyof typeof EmphasisEnumApi]
-
-export const EmphasisEnumApi = {
-    Primary: 'primary',
-    Default: 'default',
-    Quiet: 'quiet',
-} as const
-
-/**
- * * `text` - text
- * * `note` - note
- * * `draft` - draft
- * * `repository` - repository
- * * `model` - model
- * * `amount` - amount
- */
-export type InputEnumApi = (typeof InputEnumApi)[keyof typeof InputEnumApi]
-
-export const InputEnumApi = {
-    Text: 'text',
-    Note: 'note',
-    Draft: 'draft',
-    Repository: 'repository',
-    Model: 'model',
-    Amount: 'amount',
-} as const
-
-/**
- * * `scout` - scout
- * * `workflow` - workflow
- */
-export type HogNeedMcpGrantAgentEnumApi = (typeof HogNeedMcpGrantAgentEnumApi)[keyof typeof HogNeedMcpGrantAgentEnumApi]
-
-export const HogNeedMcpGrantAgentEnumApi = {
-    Scout: 'scout',
-    Workflow: 'workflow',
-} as const
-
-export interface HogNeedMcpGrantApi {
-    /** Server to share using the signed-in member's connection. */
-    gateway_server_id: string
-    /** Built-in agent receiving the grant.
-     *
-     * * `scout` - scout
-     * * `workflow` - workflow */
-    agent: HogNeedMcpGrantAgentEnumApi
-}
-
-export interface HogNeedOptionApi {
-    /** Option ID. Send this exact value to answer the card. */
-    id: string
-    /** Label shown on the card. */
-    label: string
-    /** Button emphasis on the card.
-     *
-     * * `primary` - primary
-     * * `default` - default
-     * * `quiet` - quiet */
-    emphasis: EmphasisEnumApi
-    /** More detail about what this option does. */
-    hint?: string
-    /** Value the person enters or selects, if any.
-     *
-     * * `text` - text
-     * * `note` - note
-     * * `draft` - draft
-     * * `repository` - repository
-     * * `model` - model
-     * * `amount` - amount */
-    input: InputEnumApi | null
-    /** Whether the person must use the card directly. */
-    person_only: boolean
-    /** Native connection authorization link, if needed. */
-    href?: string
-    /** Initial text for a draft input. */
-    default_text?: string
-    /** Team grant to apply after the person agrees. */
-    mcp_grant?: HogNeedMcpGrantApi
-}
-
-/**
- * * `Todo` - To do
- * * `InProgress` - In progress
- * * `NeedsYou` - Needs you
- * * `Done` - Done
- */
-export type HogTaskColumnEnumApi = (typeof HogTaskColumnEnumApi)[keyof typeof HogTaskColumnEnumApi]
-
-export const HogTaskColumnEnumApi = {
-    Todo: 'Todo',
-    InProgress: 'InProgress',
-    NeedsYou: 'NeedsYou',
-    Done: 'Done',
-} as const
-
-export interface HogNeedResolutionApi {
-    /** ID of the chosen option. */
-    option: string
-    /** What happened after the choice. */
-    message: string
-    /** Person message that answered this card. */
-    answer_message_id?: string
-    /** Typed answer when no chat message was created. */
-    answer_text?: string
-    /** Related board task after the choice. */
-    task_id?: string
-    /** Column of the related task when the answer was saved.
-     *
-     * * `Todo` - To do
-     * * `InProgress` - In progress
-     * * `NeedsYou` - Needs you
-     * * `Done` - Done */
-    task_column?: HogTaskColumnEnumApi
-}
-
 export interface HogNeedApi {
     /** Card ID shared by the main timeline and Needs you. */
     id: string
@@ -2169,9 +2240,9 @@ export interface HogNeedApi {
     details?: string
     /** Current status of the card.
      *
-     * * `open` - open
-     * * `resolved` - resolved
-     * * `closed` - closed */
+     * * `open` - Open
+     * * `resolved` - Resolved
+     * * `closed` - Closed */
     status: HogNeedStatusEnumApi
     /** ID of the work that produced the card. */
     source: string
@@ -2181,6 +2252,8 @@ export interface HogNeedApi {
     options: HogNeedOptionApi[]
     /** The recorded choice and what happened. */
     resolution?: HogNeedResolutionApi
+    /** The final state of the request. */
+    closure?: HogNeedClosureApi
 }
 
 export type HogPendingQuestionApiSuggestionsItem =
@@ -2632,6 +2705,8 @@ export type HogTopicStateApiRemovedRules = { [key: string]: [string, number, Hog
 export interface HogTopicStateApi {
     /** Permissions grouped for display. */
     permissions: HogPermissionGroupApi[]
+    /** Requests waiting for the person, in queue order. */
+    open_requests: HogOpenRequestApi[]
     /** Name, mission and knowledge of the Hog. */
     topic: HogTopicApi
     /** Findings by trigger ID. */
@@ -3603,6 +3678,25 @@ export interface HogResolveNeedCommandApi {
 /**
  * Command kind.
  */
+export type HogDeferNeedCommandApiKind = (typeof HogDeferNeedCommandApiKind)[keyof typeof HogDeferNeedCommandApiKind]
+
+export const HogDeferNeedCommandApiKind = {
+    DeferNeed: 'DeferNeed',
+} as const
+
+/**
+ * Move an open request to the end of the queue.
+ */
+export interface HogDeferNeedCommandApi {
+    /** Card ID. */
+    need_id: string
+    /** Command kind. */
+    kind: HogDeferNeedCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
 export type HogStopWorkCommandApiKind = (typeof HogStopWorkCommandApiKind)[keyof typeof HogStopWorkCommandApiKind]
 
 export const HogStopWorkCommandApiKind = {
@@ -3702,6 +3796,7 @@ export type HogCommandApi =
     | HogRemoveFactCommandApi
     | HogChatCommandApi
     | HogResolveNeedCommandApi
+    | HogDeferNeedCommandApi
     | HogStopWorkCommandApi
     | HogSetRoutineCommandApi
 

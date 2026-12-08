@@ -2,7 +2,7 @@ import './hogChat.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { IconBell, IconCheck, IconMessage, IconStopFilled } from '@posthog/icons'
 import {
@@ -54,7 +54,6 @@ import { HogChatFollowSent } from './HogChatFollowSent'
 import { HogChatLatestButton } from './HogChatLatestButton'
 import { HogChatNeed } from './HogChatNeed'
 import { HogChatProposal } from './HogChatProposal'
-import { HogChatQuestionPill } from './HogChatQuestionPill'
 import { HogChatReport } from './HogChatReport'
 import { HogChatResult } from './HogChatResult'
 import { timeMarks, turnStarts } from './hogChatRhythm'
@@ -66,6 +65,9 @@ import { HogLoadError } from './HogLoadError'
 import { hogLogic } from './hogLogic'
 import { hogModelsLogic } from './hogModelsLogic'
 import { type HogNeedAnswer, needAnswer } from './hogNeedAnswer'
+import { closureLabel, needKindLabel } from './hogNeedKind'
+import { type HogDockNotice, type HogDockRequest, HogNeedsDock } from './HogNeedsDock'
+import { HogNeedWaiting } from './HogNeedWaiting'
 import { HogPortrait } from './HogPortrait'
 import { HogReplyWork } from './HogReplyWork'
 import { hogUrl, sectionItems } from './hogSections'
@@ -73,6 +75,7 @@ import { hogsLogic } from './hogsLogic'
 import { HogTime } from './HogTime'
 import { HogTranscriptSkeleton } from './HogTranscriptSkeleton'
 import { useVisitMarker } from './hogVisit'
+import { needTitle } from './hogWorkState'
 import type { ConversationMessage } from './replica'
 import { useChatArrivals } from './useChatArrivals'
 import { useChatEndAnchor } from './useChatEndAnchor'
@@ -88,6 +91,9 @@ interface ChatRow {
     messages: ConversationMessage[]
     changes: boolean
 }
+
+const waitingThreadOf = (messages: ConversationMessage[]): string | undefined =>
+    messages.filter((message) => message.waiting).at(-1)?.thread
 
 const TAP_IGNORE = 'a, button, input, textarea, select, [role="button"], [contenteditable="true"]'
 
@@ -108,8 +114,8 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const { budget, reached: budgetUsed } = useValues(hogBudgetLogic({ project, hog }))
     const { models } = useValues(hogModelsLogic({ project, hog }))
     const commandLogic = hogCommandLogic({ project, hog, intent: 'conversation' })
-    const { busy: commandBusy, error: commandError } = useValues(commandLogic)
-    const { runCommand } = useActions(commandLogic)
+    const { busy: commandBusy, error: commandError, closedAnswer } = useValues(commandLogic)
+    const { runCommand, dismissClosedAnswer } = useActions(commandLogic)
     const filesLogic = hogFilesLogic({ project, hog })
     const { entries: files } = useValues(filesLogic)
     const { requestHogFiles } = useActions(filesLogic)
@@ -209,8 +215,19 @@ export function HogConversation({ project, hog }: { project: number; hog: string
         return need?.status === 'open' && thread ? [{ message: row.id, thread, need }] : []
     })
     const replyNeed = questions.find((question) => question.need.id === replyTarget)?.need
-    const answerable = questions.filter(({ need }) => need.options.some((option) => option.input === 'text'))
-    const typedNeed = answerable.length === 1 && answerable[0].need.id !== untyped ? answerable[0].need : undefined
+    const openRequests = snapshot.state.open_requests
+    const historyNeed = (id: string): HogNeedApi | undefined =>
+        snapshot.state.threads.find((thread) => thread.need?.id === id)?.need
+    const waitingThread = waitingThreadOf(messages)
+    const answeredKnown = !!answering && !!historyNeed(answering)
+    const answeredStillOpen = openRequests.some((request) => request.id === answering)
+    const workRunning = !!waitingThread || liveTasks.size > 0
+    const workingAfterAnswer = answeredKnown && !answeredStillOpen && workRunning
+    const dockFirst = workingAfterAnswer ? undefined : openRequests[0]?.id
+    const typedNeed = questions.find(
+        ({ need }) =>
+            need.id === dockFirst && need.id !== untyped && need.options.some((option) => option.input === 'text')
+    )?.need
     const composerNeed = replyNeed ?? typedNeed
     const answers = new Map<string, HogNeedAnswer>()
     const answerStatus = new Map<string, string>()
@@ -262,7 +279,6 @@ export function HogConversation({ project, hog }: { project: number; hog: string
         !row.messages[0].fromUser && row.messages.some((entry) => arrivals.has(entry.id)) ? [row.id] : []
     )
     const questionThreads = new Set(questions.map((question) => question.thread))
-    const question = questions.at(-1)
     const needs = sectionItems(snapshot.state, 'needs').filter(
         (item) => item.id !== session?.id && !questionThreads.has(item.id)
     )
@@ -288,7 +304,12 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const modelChoices = models?.models ?? []
     const taskContext = { hog, state: snapshot.state, live: liveTasks }
     const needContext = { ...taskContext, models: modelChoices, busy: commandBusy, onCommand: answerNeed }
-    const proposalCard = (proposal: HogGoalProposalApi, need?: HogNeedApi, bare?: boolean): JSX.Element => (
+    const proposalCard = (
+        proposal: HogGoalProposalApi,
+        need?: HogNeedApi,
+        bare?: boolean,
+        aside?: ReactNode
+    ): JSX.Element => (
         <HogChatProposal
             {...needContext}
             proposal={proposal}
@@ -297,9 +318,82 @@ export function HogConversation({ project, hog }: { project: number; hog: string
             resultMessage={proposal.task_id ? resultMessages.get(proposal.task_id) : undefined}
             replying={false}
             bare={bare}
+            aside={aside}
             onReply={() => undefined}
         />
     )
+    const proposalOf = (row: ChatRow | undefined): HogGoalProposalApi | undefined => {
+        const message = row?.messages[0]
+        const event = message && events.get(message.id)
+        if (event?.kind === 'finding') {
+            return event.proposal ?? undefined
+        }
+        return !event && message?.proposal ? snapshot.state.goal_proposals?.[message.proposal] : undefined
+    }
+    const requestTitle = (row: ChatRow | undefined, need: HogNeedApi): string =>
+        needTitle(snapshot.state, need, proposalOf(row)?.step)
+    const rowOfThread = (thread: string): ChatRow | undefined =>
+        rows.find((row) => row.id === thread || row.messages[0].thread === thread)
+    const historyRow = (id: string): ChatRow | undefined => rows.find((row) => row.messages[0].need?.id === id)
+    const laterButton = (id: string): ReactNode =>
+        openRequests.length > 1 ? (
+            <Button
+                size="xs"
+                variant="link-muted"
+                data-attr="hogs-dock-later"
+                onClick={() => command({ kind: 'DeferNeed', need_id: id })}
+            >
+                Later
+            </Button>
+        ) : undefined
+    const requestCard = (row: ChatRow | undefined, need: HogNeedApi, aside: ReactNode): ReactNode => {
+        const proposal = proposalOf(row)
+        if (proposal) {
+            return proposalCard(proposal, need, false, aside)
+        }
+        return (
+            <HogChatNeed
+                {...needContext}
+                need={need}
+                error={answering === need.id ? answerError : null}
+                replying={replyNeed?.id === need.id}
+                typed={!replyNeed && typedNeed?.id === need.id}
+                aside={aside}
+                onReply={() => setReplyTarget(need.id)}
+            />
+        )
+    }
+    const dockRequests: HogDockRequest[] = openRequests.map((request) => {
+        const row = rowOfThread(request.message_id)
+        return {
+            id: request.id,
+            row: row?.id,
+            kind: needKindLabel(request),
+            openedAt: request.opened_at,
+            card: requestCard(row, request, laterButton(request.id)),
+        }
+    })
+    const noticeFor = (id: string): HogDockNotice | undefined => {
+        const need = id === answering ? undefined : historyNeed(id)
+        return need?.closure
+            ? {
+                  status: closureLabel(need.closure) ?? 'Answered',
+                  title: requestTitle(historyRow(id), need),
+                  reason: need.closure.reason,
+              }
+            : undefined
+    }
+    const closedNeed = closedAnswer ? historyNeed(closedAnswer.needId) : undefined
+    const closedCard =
+        closedAnswer && closedNeed
+            ? {
+                  id: closedAnswer.needId,
+                  kind: needKindLabel(closedNeed),
+                  title: requestTitle(historyRow(closedAnswer.needId), closedNeed),
+                  status: closureLabel(closedAnswer.closure) ?? 'Answered',
+                  reason: closedAnswer.closure.reason.replace(/\.$/, ''),
+              }
+            : undefined
     const linkedTarget = targetRow
     const missingTarget = !!target && !linkedTarget
     startAtEnd.current = !linkedTarget && !newRow
@@ -309,7 +403,6 @@ export function HogConversation({ project, hog }: { project: number; hog: string
             Object.fromEntries(Object.entries(searchParams).filter(([key]) => key !== 'item'))
         )
     }
-    const waitingThread = messages.filter((message) => message.waiting).at(-1)?.thread
     const waiting = Boolean(waitingThread)
     const researching =
         !!snapshot.live?.scouts?.length ||
@@ -355,19 +448,25 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                         ? snapshot.state.goal_proposals?.[message.proposal]
                                         : undefined
                                 const findingCard = event?.kind === 'finding'
-                                const needCard = message.need && message.need.kind !== 'proposal' && (
-                                    <HogChatNeed
-                                        {...needContext}
-                                        need={message.need}
-                                        error={answering === message.need.id ? answerError : null}
-                                        outcome={message.thread && receipts.get(message.thread)}
-                                        replying={replyNeed?.id === message.need.id}
-                                        typed={!replyNeed && typedNeed?.id === message.need.id}
-                                        bare={findingCard}
-                                        answer={answers.get(message.need.id)}
-                                        onReply={() => setReplyTarget(message.need?.id)}
-                                    />
+                                const waitingLine = message.need?.status === 'open' && !!message.thread && (
+                                    <HogNeedWaiting title={requestTitle(row, message.need)} />
                                 )
+                                const needCard =
+                                    message.need &&
+                                    message.need.kind !== 'proposal' &&
+                                    (waitingLine || (
+                                        <HogChatNeed
+                                            {...needContext}
+                                            need={message.need}
+                                            error={answering === message.need.id ? answerError : null}
+                                            outcome={message.thread && receipts.get(message.thread)}
+                                            replying={replyNeed?.id === message.need.id}
+                                            typed={!replyNeed && typedNeed?.id === message.need.id}
+                                            bare={findingCard}
+                                            answer={answers.get(message.need.id)}
+                                            onReply={() => setReplyTarget(message.need?.id)}
+                                        />
+                                    ))
                                 const research =
                                     event?.kind === 'finding' && event.finding.research_task_id
                                         ? snapshot.state.tasks.find(
@@ -463,9 +562,10 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                             showGoal={goalOf(row) !== goalOf(rows[index - 1])}
                                                             resultOf={event.measured && measuredLink(event.measured)}
                                                             next={
-                                                                event.proposal
+                                                                waitingLine ||
+                                                                (event.proposal
                                                                     ? proposalCard(event.proposal, message.need, true)
-                                                                    : needCard
+                                                                    : needCard)
                                                             }
                                                             research={
                                                                 research && (
@@ -499,7 +599,9 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                             )}
                                                         </QuillAssistantBubble>
                                                     ) : null}
-                                                    {proposal && proposalCard(proposal, message.need)}
+                                                    {proposal &&
+                                                        !needCard &&
+                                                        (waitingLine || proposalCard(proposal, message.need))}
                                                     {answerStatus.has(message.id) && (
                                                         <p
                                                             className="HogsChatProposal__resolved HogsChatAnswerStatus"
@@ -597,7 +699,6 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                         </ChatMessageScrollerContent>
                     </ChatMessageScrollerViewport>
                     <div className="HogsChatControls">
-                        {question && <HogChatQuestionPill message={question.message} count={questions.length} />}
                         <HogChatLatestButton arrivals={latestArrivals} far={latestDistance} />
                     </div>
                 </ChatMessageScroller>
@@ -664,6 +765,16 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                 </CalloutContent>
                             </Callout>
                         )}
+                    <HogNeedsDock
+                        requests={dockRequests}
+                        holding={workingAfterAnswer}
+                        closed={closedCard}
+                        noticeFor={noticeFor}
+                        onClosedOk={() => {
+                            setAnswering(undefined)
+                            dismissClosedAnswer()
+                        }}
+                    />
                     <HogChatComposer
                         stop={
                             stopping ? (
@@ -689,6 +800,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                 aimed: composerNeed === replyNeed,
                             }
                         }
+                        onSent={() => setAnswering(composerNeed?.id)}
                         onClearTarget={() => (replyNeed ? setReplyTarget(undefined) : setUntyped(typedNeed?.id))}
                         hog={hog}
                         project={project}

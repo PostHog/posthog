@@ -736,6 +736,7 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             [card] = [row for row in state()["threads"] if row.get("need", {}).get("status") == "open"]
             assert card["key"].startswith("chat-event:")
             assert (card["need"]["question"], card["need"]["details"]) == ("Which dates?", details)
+            assert state()["open_requests"] == [{**card["need"], "message_id": card["id"]}]
             message = {
                 "kind": "Chat",
                 "message_id": str(uuid4()),
@@ -748,7 +749,9 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             key = uuid4()
             assert send(message, key=key)["status"] == "applied"
             assert send(message, key=key)["status"] == "applied"
-            assert send({**message, "message_id": str(uuid4())})["status"] == "rejected"
+            late = send({**message, "message_id": str(uuid4())})
+            assert late["status"] == "closed"
+            assert (late["closure"]["state"], late["closure"]["option"]) == ("answered", "answer")
             assert BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic_id, item_id=task_id).count() == 2
             assert not ChatTurn.objects.for_team(self.team.pk).filter(topic_id=topic_id).exists()
 

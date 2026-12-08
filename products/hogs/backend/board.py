@@ -60,7 +60,7 @@ from products.hogs.backend.tasks.tasks import check_topic_goals
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import title_line
 from products.hogs.backend.topic_domain.context import build_repository_keys
-from products.hogs.backend.topic_domain.needs import hold_for_budget
+from products.hogs.backend.topic_domain.needs import close_stopped_access, hold_for_budget
 from products.hogs.backend.topic_domain.research import continue_research, followup_finding, record_implementation
 from products.hogs.backend.topic_domain.rules import compatible_rules
 from products.hogs.backend.topic_domain.threads import conversation_event, find_thread
@@ -221,6 +221,7 @@ def resume_board_run(
     model: str | None = None,
     request_id: UUID | None = None,
     by_person: bool = False,
+    allow_once: str | None = None,
 ) -> BoardRun | None:
     from products.hogs.backend.replication import apply_command  # noqa: PLC0415 — replication imports board actions
 
@@ -234,7 +235,9 @@ def resume_board_run(
     )
     topic.refresh_from_db(fields=["state"])
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(previous.item_id)), {})
-    return resume_run(topic, previous, item, text, model=model, request_id=request_id, by_person=by_person)
+    return resume_run(
+        topic, previous, item, text, model=model, request_id=request_id, by_person=by_person, allow_once=allow_once
+    )
 
 
 def _person_resume_source(topic: Topic, previous: BoardRun) -> UUID:
@@ -271,6 +274,7 @@ def resume_run(
     model: str | None = None,
     request_id: UUID | None = None,
     by_person: bool = False,
+    allow_once: str | None = None,
 ) -> BoardRun | None:
     if item.get("proposal_id"):
         repository = build_repository(topic, topic.state, item)
@@ -288,8 +292,8 @@ def resume_run(
         )
         if updated is None:
             raise ValidationError("This task is no longer available.")
-    rules = rule_instructions(topic.state, include_posthog=not item.get("report_check"))
-    if compatible_rules(topic.state):
+    rules = rule_instructions(topic.state, include_posthog=not item.get("report_check"), allow_once=allow_once)
+    if allow_once or compatible_rules(topic.state):
         text = f"{rules}\n\n{text}"
     result = api.run_task(
         previous.task_id,
@@ -304,7 +308,7 @@ def resume_run(
             "reasoning_effort": effort,
         },
         mcp_installation_ids=installation_ids(topic, bool(item.get("mcp_person_started"))),
-        mcp_scopes=tuple(_board_profile_and_scopes(topic.state, item)[1]),
+        mcp_scopes=tuple(_board_profile_and_scopes(topic.state, item, allow_once=allow_once)[1]),
     )
     if result is None or result.run_id is None:
         return None
@@ -358,6 +362,7 @@ def send_task_message(
     model: str | None,
     *,
     message_id: UUID | None = None,
+    allow_once: str | None = None,
 ) -> None:
     lock_owner(owner_id)
     owner = User.objects.get(pk=owner_id)
@@ -388,6 +393,8 @@ def send_task_message(
     if run is None or run.task_id != job.task_id or run.created_by_id != owner_id:
         raise NotFound()
     if not run.is_terminal:
+        if allow_once:
+            raise ValidationError("Wait for the current run to finish, then try again.")
         if job.finished or job.cancel_requested_at is not None:
             stop_board_run(job.run_id, job.task_id, topic)
             raise ValidationError("The task is still stopping. Send your message again in a moment.")
@@ -405,6 +412,8 @@ def send_task_message(
     finish_board(job.run_id, team_id)
     topic.refresh_from_db(fields=["state"])
     if budget_blocked(topic):
+        if allow_once:
+            raise ValidationError(BUDGET_USED)
         question = item.get("input_question")
         state = _budget_block(topic.state, str(item_id))
         waiting = next(t for t in state["tasks"] if t["id"] == str(item_id))
@@ -426,8 +435,14 @@ def send_task_message(
         )
     if job.parent_turn_id:
         check_child_capacity(topic)
-    if resume_board_run(topic, owner, job, text, model=model, by_person=not (question and job.parent_turn_id)) is None:
+    resumed = resume_board_run(
+        topic, owner, job, text, model=model, by_person=not (question and job.parent_turn_id), allow_once=allow_once
+    )
+    if resumed is None:
         raise ValidationError("Couldn’t resume the task.")
+    if allow_once:
+        item = next(t for t in topic.state["tasks"] if t["id"] == str(item_id))
+        item["posthog_access_once"] = {"run": str(resumed.run_id), "area": allow_once}
     topic.state.setdefault("board_followup_receipts", {})[key] = fingerprint
     topic.save_internal_state()
 
@@ -534,14 +549,16 @@ def start_run(
     return state
 
 
-def _board_profile_and_scopes(state: dict, item: dict) -> tuple[TaskProfile, list[str]]:
+def _board_profile_and_scopes(
+    state: dict, item: dict, *, allow_once: str | None = None
+) -> tuple[TaskProfile, list[str]]:
     if item.get("report_check"):
         return HOGS_CHAT, HOGS_READ_SCOPES
     profile = HOGS_BUILD if item.get("proposal_id") else HOGS_PERSON_BOARD if item.get("mcp_person_started") else HOGS
     excluded = {"hogs_task:write"}
     if item.get("proposal_id") or item.get("research_trigger"):
         excluded.add("hogs_scout:write")
-    return profile, run_scopes(state, profile, excluded=excluded)
+    return profile, run_scopes(state, profile, excluded=excluded, allow_once=allow_once)
 
 
 def create_board_run(
@@ -654,6 +671,8 @@ def apply_board_action(
         if kind in ("DeleteTask", "CancelRun", "MoveTask"):
             jobs = jobs.filter(item_id=item_id)
         stop_jobs(topic, state, list(jobs))
+        if kind == "CancelRun" or (kind == "MoveTask" and command["column"] == "Done"):
+            close_stopped_access(state, item_id, timestamp(timezone.now()), task=True)
         if kind in ("DeleteTopic", "ArchiveTopic"):
             for run_id in topic.turns.filter(finished_at=None).values_list("run_id", flat=True).distinct():
                 transaction.on_commit(lambda run_id=run_id: stop_turn(run_id, topic.team_id, topic.owner), robust=True)
@@ -776,7 +795,10 @@ def finish_board(run_id: UUID, team_id: int) -> None:
     )
     updated_item = next(t for t in topic.state["tasks"] if t["id"] == str(job.item_id))
     updated_item.pop("access_request_run", None)
+    updated_item.pop("posthog_access_once", None)
     if not (requested and asks_person):
+        if requested:
+            close_stopped_access(topic.state, updated_item["id"], at, task=True)
         updated_item.pop("repository_request", None)
         updated_item.pop("connector_request", None)
         updated_item.pop("posthog_access_request", None)

@@ -5,6 +5,7 @@ from products.hogs.backend.delegation import (
     spawn_child,
     stop_work_from_chat,
     wait_for_children,
+    withdraw_need,
 )
 from products.hogs.backend.facade.contracts import RuleOptions
 from products.hogs.backend.report_turns import submit_report_next_step
@@ -66,6 +67,7 @@ __all__ = [
     "edit_topic_from_chat",
     "respond_to_proposal",
     "respond_to_need",
+    "withdraw_need",
     "submit_report_next_step",
     "stop_work_from_chat",
     "bind_topic_routine",

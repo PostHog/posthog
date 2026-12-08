@@ -29,13 +29,13 @@ from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
 from products.hogs.backend.scouts import enforce_scout_budget, pause_scouts, remove_goal_scout
 from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.tasks.tasks import check_topic_goals, purge_deleted_topic
-from products.hogs.backend.topic_domain import commands
+from products.hogs.backend.topic_domain import commands, needs
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import conversation_notice
 from products.hogs.backend.topic_domain.needs import hold_for_budget
 from products.hogs.backend.topic_domain.research import MULTIPLE_PROPOSALS, open_proposals
 from products.hogs.backend.topic_domain.rules import POSTHOG_ACCESS_PREFIX
-from products.hogs.backend.topic_domain.threads import expect_thread
+from products.hogs.backend.topic_domain.threads import expect_thread, find_thread
 from products.tasks.backend.facade.api import personal_repository_available
 
 
@@ -103,6 +103,7 @@ def apply_command(
     agent_task_id: UUID | None = None,
     answer_message_id: UUID | None = None,
     fact_only: bool = False,
+    from_need: bool = False,
 ) -> dict[str, Any]:
     lock_owner(owner.pk)
     topic = Topic.objects.for_team(team_id).filter(owner=owner, pk=topic_id).first()
@@ -142,10 +143,14 @@ def apply_command(
             action.startswith(POSTHOG_ACCESS_PREFIX) for action in rule.get("effect", {}).values()
         ):
             raise PermissionDenied("The person decides which PostHog changes to allow.")
-    if kind in {"ResolveNeed", "StopWork"} or (kind == "Chat" and command.get("need_id")):
-        if topic is None or topic.deleted or topic.archived:
+    if kind in {"ResolveNeed", "DeferNeed", "WithdrawNeed", "StopWork"} or (kind == "Chat" and command.get("need_id")):
+        if topic is None or topic.deleted:
             raise ValidationError("This Hog is unavailable.")
         need_actions = import_module("products.hogs.backend.need_actions")
+        if topic.archived:
+            if command.get("need_id") and (closed := need_actions.closed_result(topic, command_id, command["need_id"])):
+                return closed
+            raise ValidationError("This Hog is unavailable.")
         if kind == "StopWork":
             return need_actions.stop_work(topic, command_id, fingerprint, command.get("task"))
         return need_actions.resolve(
@@ -159,6 +164,17 @@ def apply_command(
         )
 
     previous_state = snapshot(topic)["state"] if topic else None
+    legacy_need_id = legacy_option = None
+    if (
+        topic
+        and previous_state
+        and not from_need
+        and kind in {"Answer", "Approve", "DeclineFollowUp", "SendBack", "ApproveProposal", "DeclineProposal"}
+    ):
+        need_actions = import_module("products.hogs.backend.need_actions")
+        legacy_need_id, legacy_option = need_actions.legacy_answer(previous_state, command)
+        if legacy_need_id and (closed := need_actions.closed_result(topic, command_id, legacy_need_id)):
+            return closed
     previous_limit = weekly_limit(topic) if topic else None
     insight = None
     if topic and not topic.deleted and not topic.archived:
@@ -182,6 +198,9 @@ def apply_command(
         },
         goal_insight=insight,
     )
+    if legacy_need_id and legacy_option and (thread := find_thread(state, legacy_need_id)):
+        message = state["activity"][-1]["text"]
+        needs.close(thread, commands.timestamp(timezone.now()), {"option": legacy_option, "message": message})
     if kind == "SetPermission" and command["key"].startswith("connector:"):
         if topic is None:
             raise ValidationError("This Hog is unavailable.")

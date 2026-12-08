@@ -298,6 +298,16 @@ export const HogsTopicsRespondToNeedBody = /* @__PURE__ */ zod.object({
     option: zod.string().max(hogsTopicsRespondToNeedBodyOptionMax).describe('An option offered by the card.'),
 })
 
+export const hogsTopicsWithdrawNeedBodyReasonMax = 200
+
+export const HogsTopicsWithdrawNeedBody = /* @__PURE__ */ zod.object({
+    need_id: zod.uuid().describe("ID of the Hog's open request."),
+    reason: zod
+        .string()
+        .max(hogsTopicsWithdrawNeedBodyReasonMax)
+        .describe('One short sentence explaining why the request is stale.'),
+})
+
 export const HogsTopicsRespondToProposalBody = /* @__PURE__ */ zod.object({
     proposal_id: zod.uuid().describe('ID of the open proposal the person answered.'),
     approve: zod.boolean().describe('True to approve. False to decline.'),
@@ -524,7 +534,7 @@ export const hogsV1CommandsBodyCommandsItemCommandOneFouroneByAgentDefault = fal
 export const hogsV1CommandsBodyCommandsItemCommandOneFoursevenQueueDefault = false
 export const hogsV1CommandsBodyCommandsItemCommandOneFoureightTextMax = 32000
 
-export const hogsV1CommandsBodyCommandsItemCommandOneFivezeroRoutineOneEnabledDefault = true
+export const hogsV1CommandsBodyCommandsItemCommandOneFiveoneRoutineOneEnabledDefault = true
 export const hogsV1CommandsBodyCommandsItemSteerDefault = false
 
 export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
@@ -1261,6 +1271,12 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                             .describe('Answer an item in the main chat timeline.'),
                         zod
                             .object({
+                                need_id: zod.uuid().describe('Card ID.'),
+                                kind: zod.enum(['DeferNeed']).describe('Command kind.'),
+                            })
+                            .describe('Move an open request to the end of the queue.'),
+                        zod
+                            .object({
                                 task: zod
                                     .uuid()
                                     .optional()
@@ -1282,7 +1298,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                         enabled: zod
                                             .boolean()
                                             .default(
-                                                hogsV1CommandsBodyCommandsItemCommandOneFivezeroRoutineOneEnabledDefault
+                                                hogsV1CommandsBodyCommandsItemCommandOneFiveoneRoutineOneEnabledDefault
                                             )
                                             .describe('Whether the routine runs on its trigger.'),
                                     })

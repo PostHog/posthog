@@ -141,6 +141,18 @@ tools:
             idempotent: true
         title: Pass a reply to the open request
         description: Use the request ID and offered option only when this is the person's first reply to the only open request and they clearly gave that answer. For a task or goal research question pass answer as the option. Hogs uses the person's own message. For a clear decline of the only open proposal, pass decline on any reply. The person approves proposals on the card and directly authorizes changes to budget, permissions, access, or model.
+    hogs-need-withdraw:
+        operation: hogs_topics_withdraw_need
+        enabled: true
+        feature_flag: hogs
+        scopes:
+            - hogs_task:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Withdraw a Hog request
+        description: Close an open request this Hog raised that no longer needs a decision. Pass the request ID from open requests and a short reason the person can read.
     hogs-stop-work:
         operation: hogs_topics_stop_work
         enabled: true

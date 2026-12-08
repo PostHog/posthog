@@ -1,5 +1,7 @@
 import './hogChatEvent.scss'
 
+import type { ReactNode } from 'react'
+
 import { IconCheck, IconX } from '@posthog/icons'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
@@ -38,6 +40,7 @@ export function HogChatProposal({
     resultMessage,
     replying,
     bare,
+    aside,
     onCommand,
     onReply,
 }: {
@@ -52,6 +55,7 @@ export function HogChatProposal({
     resultMessage?: string
     replying: boolean
     bare?: boolean
+    aside?: ReactNode
     onCommand: (command: HogCommandApi) => void
     onReply: () => void
 }): JSX.Element {
@@ -70,6 +74,7 @@ export function HogChatProposal({
                 detail={proposal.gap_label || undefined}
                 replying={replying}
                 bare={bare}
+                aside={aside}
                 onCommand={onCommand}
                 onReply={onReply}
             />

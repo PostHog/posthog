@@ -19,6 +19,7 @@ import type {
     HogCommandsRequestApi,
     HogCommandsResponseApi,
     HogNeedResponseApi,
+    HogNeedWithdrawApi,
     HogProposalResponseApi,
     HogReportNextStepApi,
     HogReportStepReceiptApi,
@@ -265,6 +266,24 @@ export const hogsTopicsRespondToNeed = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogNeedResponseApi),
+    })
+}
+
+export const getHogsTopicsWithdrawNeedUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/needs/withdraw/`
+}
+
+export const hogsTopicsWithdrawNeed = async (
+    projectId: string,
+    id: string,
+    hogNeedWithdrawApi: HogNeedWithdrawApi,
+    options?: RequestInit
+): Promise<HogCommandReceiptApi> => {
+    return apiMutator<HogCommandReceiptApi>(getHogsTopicsWithdrawNeedUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogNeedWithdrawApi),
     })
 }
 

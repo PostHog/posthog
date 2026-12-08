@@ -206,6 +206,20 @@ class HogCommandStatus(models.TextChoices):
     APPLIED = "applied", "Applied"
     RETRY = "retry", "Retry"
     REJECTED = "rejected", "Rejected"
+    CLOSED = "closed", "Closed"
+
+
+class HogNeedStatus(models.TextChoices):
+    OPEN = "open", "Open"
+    RESOLVED = "resolved", "Resolved"
+    CLOSED = "closed", "Closed"
+
+
+class HogNeedClosureState(models.TextChoices):
+    ANSWERED = "answered", "Answered"
+    COVERED = "covered", "Covered"
+    WITHDRAWN = "withdrawn", "Withdrawn"
+    CLOSED = "closed", "Closed"
 
 
 class HogBilling(models.TextChoices):

@@ -291,6 +291,11 @@ class TestTopicScouts(APIBaseTest):
         decline = self.agent.post(self.url + "needs/respond/", body, format="json")
         assert decline.status_code == 200 and decline.json()["status"] == "applied", decline.content
         assert self.agent.post(self.url + "needs/respond/", body, format="json").json() == decline.json()
+        late = self.agent.post(
+            self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": False}, format="json"
+        )
+        assert late.status_code == 200 and late.json()["status"] == "closed", late.content
+        assert late.json()["closure"]["option"] == "decline"
         self.topic.refresh_from_db()
         assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "declined"
         assert not needs.open_needs(self.topic.state)
@@ -677,15 +682,16 @@ class TestTopicScouts(APIBaseTest):
 
         command_url = f"/api/projects/{self.team.pk}/hogs/v1/commands/"
 
-        def send(command: dict) -> None:
+        def send(command: dict, status: str = "applied") -> dict:
             response = self.client.post(
                 command_url,
                 {"commands": [{"id": str(uuid4()), "topic": str(self.topic.pk), "command": command}]},
                 format="json",
             )
-            assert response.status_code == 200 and response.json()["results"][0]["status"] == "applied", (
-                response.content
-            )
+            assert response.status_code == 200, response.content
+            [result] = response.json()["results"]
+            assert result["status"] == status, result
+            return result
 
         def ask() -> None:
             send({"kind": "Chat", "message_id": str(uuid4()), "task_id": str(uuid4()), "text": "Change the flag."})
@@ -712,18 +718,18 @@ class TestTopicScouts(APIBaseTest):
             complete_task_run(team_id=self.team.pk, run_id=turn.run_id, output={"reply": "Here is the update."})
             finish_turn(turn.run_id, self.team.pk)
 
-        def open_access_need() -> dict:
-            response = self.agent.post(
-                self.url + "context/", {"kind": "posthog_access", "text": "feature_flags"}, format="json"
-            )
+        def queue() -> list[dict]:
+            return self.client.get(snapshot_url).json()["state"]["open_requests"]
+
+        def open_access_need(area: str = "feature_flags") -> dict:
+            before = {card["id"] for card in queue()}
+            response = self.agent.post(self.url + "context/", {"kind": "posthog_access", "text": area}, format="json")
             assert response.status_code == 200, response.content
-            threads = self.client.get(snapshot_url).json()["state"]["threads"]
-            return next(
-                row["need"]
-                for row in threads
-                if row.get("need", {}).get("question") == "Can I make changes to feature flags?"
-                and row["need"]["status"] == "open"
-            )
+            [card] = [row for row in queue() if row["id"] not in before]
+            state = self.client.get(snapshot_url).json()["state"]
+            assert next(row for row in state["threads"] if row["id"] == card["message_id"])["need"]["id"] == card["id"]
+            assert self.agent.get(self.url).json()["context"]["open_requests"] == state["open_requests"]
+            return card
 
         def permission(key: str) -> str:
             state = self.client.get(snapshot_url).json()["state"]
@@ -752,6 +758,7 @@ class TestTopicScouts(APIBaseTest):
             ).status_code in {400, 403}
             card = open_access_need()
             assert [(option["label"], option["person_only"]) for option in card["options"]] == [
+                ("Allow once", True),
                 ("Always allow", True),
                 ("Deny", True),
             ]
@@ -762,9 +769,36 @@ class TestTopicScouts(APIBaseTest):
                 self.url + "needs/respond/", {"need_id": card["id"], "option": "allow"}, format="json"
             )
             assert response.status_code == 403, response.content
+            next_card = open_access_need()
+            assert [row["id"] for row in queue()] == [card["id"], next_card["id"]]
+            send({"kind": "DeferNeed", "need_id": card["id"]})
+            assert [row["id"] for row in queue()] == [next_card["id"], card["id"]]
+            assert queue()[-1]["opened_at"] == card["opened_at"]
+            finish()
+            send({"kind": "ResolveNeed", "need_id": next_card["id"], "option": "allow_once"})
+            assert "feature_flag:write" in active_scopes()
+            response = self.agent.post(
+                self.url + "context/", {"kind": "posthog_access", "text": "feature_flags"}, format="json"
+            )
+            assert response.status_code == 400 and "already allowed" in response.json()["detail"], response.content
+            assert permission(key) == "Ask"
+            assert [row["id"] for row in queue()] == [card["id"]]
+            finish()
+            ask()
+            assert "feature_flag:write" not in active_scopes()
+            covered = open_access_need()
+            withdrawn = self.agent.post(
+                self.url + "needs/withdraw/", {"need_id": next_card["id"], "reason": "Already answered."}, format="json"
+            )
+            assert withdrawn.status_code == 200, withdrawn.content
+            assert withdrawn.json()["closure"]["state"] == "answered"
             finish()
             send({"kind": "ResolveNeed", "need_id": card["id"], "option": "allow"})
             assert "feature_flag:write" in active_scopes()
+            assert not queue()
+            receipt = send({"kind": "ResolveNeed", "need_id": covered["id"], "option": "deny"}, "closed")
+            assert receipt["closure"]["state"] == "covered"
+            assert receipt["closure"]["reason"] == "Feature flags: Allow"
             assert permission(key) == "Allow"
             self.topic.refresh_from_db()
             assert "rules" not in self.topic.state["topic"]
@@ -776,11 +810,33 @@ class TestTopicScouts(APIBaseTest):
             assert "feature_flag:write" not in active_scopes()
             card = open_access_need()
             finish()
+            ask()
+            active_scopes()
+            response = self.agent.post(
+                self.url + "needs/withdraw/",
+                {"need_id": card["id"], "reason": "I found a different way."},
+                format="json",
+            )
+            assert response.status_code == 200 and response.json()["status"] == "applied", response.content
+            assert not queue()
+            receipt = send({"kind": "ResolveNeed", "need_id": card["id"], "option": "allow"}, "closed")
+            assert receipt["closure"]["state"] == "withdrawn"
+            assert receipt["closure"]["reason"] == "I found a different way."
+            card = open_access_need()
+            finish()
+            ask()
+            active_scopes()
+            covered = open_access_need()
+            finish()
             send({"kind": "ResolveNeed", "need_id": card["id"], "option": "deny"})
             assert "feature_flag:write" not in active_scopes()
             state = self.client.get(snapshot_url).json()["state"]
             [denied] = [row["need"] for row in state["threads"] if row["id"] == card["id"]]
             assert denied["resolution"]["option"] == "deny"
+            assert (
+                next(row["need"]["closure"]["state"] for row in state["threads"] if row["id"] == covered["id"])
+                == "covered"
+            )
             assert (
                 self.agent.post(
                     self.url + "context/", {"kind": "posthog_access", "text": "feature_flags"}, format="json"
@@ -808,6 +864,32 @@ class TestTopicScouts(APIBaseTest):
             finish()
             ask()
             assert "feature_flag:write" not in active_scopes()
+            send({"kind": "SetPermission", "key": key, "value": "Ask"})
+            stopped_card = open_access_need()
+            turn = self.topic.turns.get(finished_at=None)
+            with (
+                patch("products.tasks.backend.facade.cancellation.cancel_task_run", return_value=("accepted", None)),
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                stopped = self.client.post(f"{snapshot_url}threads/{turn.message_id}/stop/")
+            assert stopped.status_code == 200 and stopped.json()["status"] == "stopping", stopped.content
+            stopped_snapshot = self.client.get(snapshot_url).json()
+            assert not stopped_snapshot["state"]["open_requests"]
+            state = stopped_snapshot["state"]
+            record = next(row["need"]["closure"] for row in state["threads"] if row["id"] == stopped_card["message_id"])
+            assert (record["state"], record["reason"]) == ("closed", "the run stopped")
+            receipt = send(
+                {
+                    "kind": "Chat",
+                    "need_id": stopped_card["id"],
+                    "message_id": str(uuid4()),
+                    "task_id": str(uuid4()),
+                    "text": "Go ahead",
+                },
+                "closed",
+            )
+            assert receipt["closure"] == record
+            assert self.client.get(snapshot_url).json() == stopped_snapshot
 
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
         item_id, run_id = uuid4(), uuid4()

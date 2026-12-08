@@ -44,7 +44,7 @@ from products.hogs.backend.source_links import normalize_reply_links
 from products.hogs.backend.topic_domain import research
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import notice_line
-from products.hogs.backend.topic_domain.needs import project_needs
+from products.hogs.backend.topic_domain.needs import project_needs, request_queue
 from products.hogs.backend.topic_domain.rules import compatible_rules
 from products.hogs.backend.topic_domain.threads import all_threads
 from products.hogs.backend.topic_domain.timeline import first_unseen
@@ -130,7 +130,7 @@ def command(
     scout_request: Request | None = None,
 ) -> CommandOutcome:
     try:
-        if body.get("kind") == "StoreGoalChecks":
+        if body.get("kind") in {"StoreGoalChecks", "WithdrawNeed"}:
             raise ValidationError("This change can only be made by Hogs.")
         result = replication.apply_command(
             team_id, User.objects.get(pk=owner_id), command_id, topic_id, body, steer=steer, scout_request=scout_request
@@ -362,14 +362,16 @@ def _plain_state(state: dict) -> dict:
         for thread in all_threads(state, allow_missing=True)
     ]
     project_needs(state, threads, timezone.now())
+    open_requests = request_queue({**state, "threads": threads})
     for thread in threads:
         thread.pop("posthog_access_request", None)
+        thread.pop("posthog_access_once", None)
     tasks = []
     for item in state.get("tasks", []):
         task = {
             key: value
             for key, value in item.items()
-            if key not in {"posthog_person_requested_at", "posthog_access_request"}
+            if key not in {"posthog_person_requested_at", "posthog_access_request", "posthog_access_once"}
         }
         if isinstance(task.get("result"), str):
             task["result"] = normalize_reply_links(task["result"])
@@ -389,6 +391,7 @@ def _plain_state(state: dict) -> dict:
             "scout_registry",
             "scout_stop",
             "last_visited_at",
+            "request_queue_position",
         }
     }
     return {
@@ -430,6 +433,7 @@ def _plain_state(state: dict) -> dict:
         },
         "removed_rules": state.get("removed_rules", {}),
         "threads": threads,
+        "open_requests": open_requests,
         "tasks": tasks,
         "pending_goal_research": [
             {
@@ -515,7 +519,13 @@ def _without_restricted_reports(topic: Topic, state: dict, include_scouts: bool)
             for key, row in state.get("removed_facts", {}).items()
             if row.get("provenance", {}).get("thread") not in report_ids
         },
-        "threads": [thread for thread in all_threads(state) if thread["id"] not in report_ids],
+        "threads": [
+            thread
+            for thread in all_threads(state)
+            if thread["id"] not in report_ids
+            and thread.get("need", {}).get("event") not in report_ids
+            and thread.get("need", {}).get("source") not in hidden_tasks
+        ],
         "archived_threads": [thread_id for thread_id in state["archived_threads"] if thread_id not in report_ids],
         "activity": [
             entry
@@ -715,6 +725,7 @@ def topic_context(
     state = _snapshot(topic, include_scouts, connections)["state"]
     context = {k: state["topic"][k] for k in ("goals", "facts", "rules", "context_sources")}
     context["permissions"] = state["permissions"]
+    context["open_requests"] = state["open_requests"]
     context["mcp_servers"] = connector_status(topic, connections)
     context["goal_status"] = goal_status(topic)
     context["open_proposals"] = [

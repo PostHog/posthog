@@ -40,7 +40,7 @@ RULE_DECISIONS = {"Allow": "Allow", "Ask": "Ask the person first", "Deny": "Deny
 START_ASK_DECISION = "Call hogs-task-start at once without asking; Hogs holds the task for the person's approval"
 
 
-def rule_instructions(state: dict, *, include_posthog: bool = True) -> str:
+def rule_instructions(state: dict, *, include_posthog: bool = True, allow_once: str | None = None) -> str:
     effective = {}
     for rule in compatible_rules(state):
         kind = next(iter(rule["effect"].values()))
@@ -53,12 +53,15 @@ def rule_instructions(state: dict, *, include_posthog: bool = True) -> str:
         lines.append(f"- {decision}, action kind `{kind}`: {text}")
     if include_posthog:
         lines += [
-            f"- {label}: {effective_permission_value(state, f'{POSTHOG_ACCESS_PREFIX}{area}')}"
-            for area, (label, _) in POSTHOG_WRITE_AREAS.items()
+            f"- {label}: {_run_permission(state, area, allow_once)}" for area, (label, _) in POSTHOG_WRITE_AREAS.items()
         ]
         lines.append(
-            "Use effective_value when reading PostHog permissions. "
-            "For Allow, continue the requested change. For Ask, use the access request tool and say you asked "
+            (
+                f"The person allowed {POSTHOG_WRITE_AREAS[allow_once][0].lower()} for this run only. "
+                if allow_once
+                else "Use effective_value when reading PostHog permissions. "
+            )
+            + "For Allow, continue the requested change. For Ask, use the access request tool and say you asked "
             "only if it confirms the request. For Deny, leave the change alone."
         )
     return (
@@ -96,15 +99,21 @@ HOGS_MCP_SCOPES = list(
 OWN_WORK_SCOPES = frozenset({"insight:write", "hog_flow:write", "hogs_scout:write", "hogs_task:write"})
 
 
+def _run_permission(state: dict, area: str, allow_once: str | None) -> str:
+    value = effective_permission_value(state, f"{POSTHOG_ACCESS_PREFIX}{area}")
+    return "Allow" if area == allow_once and value == "Ask" else value
+
+
 def run_scopes(
     state: dict,
     profile: TaskProfile,
     *,
     excluded: frozenset[str] | set[str] = frozenset(),
+    allow_once: str | None = None,
 ) -> list[str]:
     available = [scope for scope in resolve_scopes(profile.mcp_scopes) if scope not in excluded]
     write_permissions = {
-        scope: effective_permission_value(state, f"{POSTHOG_ACCESS_PREFIX}{area}")
+        scope: _run_permission(state, area, allow_once)
         for area, (_, scopes) in POSTHOG_WRITE_AREAS.items()
         for scope in scopes
     }

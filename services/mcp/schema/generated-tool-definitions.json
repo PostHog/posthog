@@ -9580,6 +9580,22 @@
         },
         "feature_flag": "hogs"
     },
+    "hogs-need-withdraw": {
+        "description": "Close an open request this Hog raised that no longer needs a decision. Pass the request ID from open requests and a short reason the person can read.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Withdraw a Hog request",
+        "title": "Withdraw a Hog request",
+        "required_scopes": ["hogs_task:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/needs/withdraw/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "hogs"
+    },
     "hogs-proposal-respond": {
         "description": "Record the person's clear decline of the only open proposal on any reply. Pass the exact proposal ID and set approve to false. The person approves using the button on the proposal card.",
         "category": "Hogs",

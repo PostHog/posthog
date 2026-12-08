@@ -205,6 +205,10 @@ a.HogsChatEvent__subject:focus-visible {
     align-items: center;
 }
 
+.HogsNeed__aside {
+    margin-left: auto;
+}
+
 .HogsNeed__quiet {
     margin-left: 4px;
     font-size: 12px;
@@ -336,21 +340,6 @@ a.HogsChatEvent__subject:focus-visible {
     mask-image: linear-gradient(to bottom, #000 calc(100% - 104px), transparent calc(100% - 40px));
 }
 
-.HogsChatPillRow {
-    display: flex;
-}
-
-.HogsChatPillRow[data-seen] {
-    display: none;
-}
-
-.HogsChat .HogsChatJump--pill {
-    gap: 8px;
-    height: 2.25rem;
-    padding-inline: 14px 16px;
-    border-radius: 9999px;
-}
-
 @media (prefers-reduced-motion: no-preference) {
     .HogsChat .HogsChatControls .quill-chat-message-scroller__button {
         transition:
@@ -365,13 +354,6 @@ a.HogsChatEvent__subject:focus-visible {
             opacity 0.2s,
             margin-inline-start 0s 0.2s;
     }
-}
-
-.HogsChatJump__dot {
-    width: 6px;
-    height: 6px;
-    background: var(--primary);
-    border-radius: 999px;
 }
 
 .HogsChatNeed__question {

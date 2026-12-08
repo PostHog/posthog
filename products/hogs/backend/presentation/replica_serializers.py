@@ -424,6 +424,13 @@ class HogNeedResolutionSerializer(serializers.Serializer):
     )
 
 
+class HogNeedClosureSerializer(serializers.Serializer):
+    state = serializers.ChoiceField(choices=replica_fields.HogNeedClosureState.choices)
+    reason = serializers.CharField(help_text="One line explaining why the request no longer waits for a reply.")
+    at = serializers.DateTimeField(help_text="When the request closed.")
+    option = serializers.CharField(required=False, help_text="The chosen option when answered.")
+
+
 class HogNeedSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Card ID shared by the main timeline and Needs you.")
     kind = serializers.CharField(
@@ -433,11 +440,18 @@ class HogNeedSerializer(serializers.Serializer):
         help_text="Question shown in chat. Task and goal research questions are capped at 200 characters."
     )
     details = serializers.CharField(required=False, help_text="Optional Markdown with what the task or Scout checked.")
-    status = serializers.ChoiceField(choices=["open", "resolved", "closed"], help_text="Current status of the card.")
+    status = serializers.ChoiceField(
+        choices=replica_fields.HogNeedStatus.choices, help_text="Current status of the card."
+    )
     source = serializers.UUIDField(help_text="ID of the work that produced the card.")
     opened_at = serializers.DateTimeField(help_text="When the card appeared.")
     options = HogNeedOptionSerializer(many=True, help_text="Choices and inputs accepted for this request.")
     resolution = HogNeedResolutionSerializer(required=False, help_text="The recorded choice and what happened.")
+    closure = HogNeedClosureSerializer(required=False, help_text="The final state of the request.")
+
+
+class HogOpenRequestSerializer(HogNeedSerializer):
+    message_id = serializers.UUIDField(help_text="History thread that contains this request card.")
 
 
 class HogThreadSerializer(serializers.Serializer):
@@ -583,6 +597,7 @@ class HogPermissionGroupSerializer(serializers.Serializer):
 
 class HogTopicStateSerializer(serializers.Serializer):
     permissions = HogPermissionGroupSerializer(many=True, help_text="Permissions grouped for display.")
+    open_requests = HogOpenRequestSerializer(many=True, help_text="Requests waiting for the person, in queue order.")
     topic = HogTopicSerializer(help_text="Name, mission and knowledge of the Hog.")
     goal_findings = serializers.DictField(child=HogGoalFindingSerializer(), help_text="Findings by trigger ID.")
     goal_proposals = serializers.DictField(child=HogGoalProposalSerializer(), help_text="Proposals by ID.")
@@ -942,6 +957,7 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         model=serializers.CharField(required=False, help_text="Available model selected for a retry."),
         weekly_usd=serializers.FloatField(required=False, help_text="New weekly budget, where the choice asks for it."),
     ),
+    "DeferNeed": _command("DeferNeed", "Move an open request to the end of the queue.", need_id=_id("Card ID.")),
     "StopWork": _command(
         "StopWork",
         "Stop the current work or stop a specific board task.",
@@ -990,6 +1006,11 @@ class HogNeedResponseSerializer(serializers.Serializer):
     option = serializers.CharField(max_length=32, help_text="An option offered by the card.")
 
 
+class HogNeedWithdrawSerializer(serializers.Serializer):
+    need_id = serializers.UUIDField(help_text="ID of the Hog's open request.")
+    reason = serializers.CharField(max_length=200, help_text="One short sentence explaining why the request is stale.")
+
+
 class HogStopWorkSerializer(serializers.Serializer):
     task = serializers.UUIDField(required=False, help_text="A task in this Hog, or omit to stop its active work.")
 
@@ -1012,12 +1033,13 @@ class HogCommandsRequestSerializer(serializers.Serializer):
 class HogCommandReceiptSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=replica_fields.HogCommandStatus.choices,
-        help_text="'applied' when saved, 'retry' when the Hog is busy, 'rejected' with a reason.",
+        help_text="'applied' when saved, 'retry' when busy, 'rejected' with a reason, or 'closed' for a closed request.",
     )
     id = serializers.UUIDField(help_text="Command ID.")
     topic = serializers.UUIDField(required=False, help_text="Hog the command changed, when applied.")
     revision = serializers.IntegerField(required=False, help_text="Hog revision after the command, when applied.")
     reason = serializers.CharField(required=False, help_text="Why the command was not applied.")
+    closure = HogNeedClosureSerializer(required=False, allow_null=True, help_text="Why the request already closed.")
 
     def to_representation(self, instance: Any) -> dict[str, Any]:
         return {key: value for key, value in super().to_representation(instance).items() if value is not None}

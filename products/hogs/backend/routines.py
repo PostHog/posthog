@@ -1,6 +1,6 @@
 import re
 from datetime import UTC, datetime
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -324,13 +324,15 @@ def _request_access(
             raise PermissionDenied(
                 f"This permission blocks changes to {label}. The person can change it under Permissions."
             )
-        if verdict == "Allow":
+        if verdict == "Allow" or anchor.get("posthog_access_once") == {"run": str(run_id), "area": name}:
             raise ValidationError("This area is already allowed for the Hog. Continue the change without approval.")
         if existing := anchor.get("posthog_access_request"):
             if existing["area"] == name:
                 return {"kind": kind, "id": existing["id"], "text": "The person already has this request."}
             raise ValidationError("Wait for the person to answer the current PostHog access request.")
         key = uuid5(run_id, f"posthog-access:{name}")
+        if CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=key).exists():
+            key = uuid4()
         anchor["posthog_access_request"] = {"id": str(key), "area": name}
         anchor["access_request_run"] = str(run_id)
         topic.save_and_publish(command_id=key)

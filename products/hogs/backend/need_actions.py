@@ -27,7 +27,7 @@ from products.hogs.backend.tasks.tasks import check_topic_goals, schedule_topic_
 from products.hogs.backend.topic_domain import context, needs, research
 from products.hogs.backend.topic_domain.commands import timestamp, weekly_budget
 from products.hogs.backend.topic_domain.rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS
-from products.hogs.backend.topic_domain.threads import conversation_event, find_thread
+from products.hogs.backend.topic_domain.threads import all_threads, conversation_event, find_thread
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade import (
     api as tasks,
@@ -38,7 +38,9 @@ logger = structlog.get_logger(__name__)
 
 
 def _send(topic: Topic, command_id: UUID, body: dict, request: Request | None = None) -> None:
-    result = replication.apply_command(topic.team_id, topic.owner, command_id, topic.pk, body, scout_request=request)
+    result = replication.apply_command(
+        topic.team_id, topic.owner, command_id, topic.pk, body, scout_request=request, from_need=True
+    )
     if result["status"] != "applied":
         raise ValidationError(result.get("reason") or "This change could not be applied. Try again.")
     topic.refresh_from_db()
@@ -78,8 +80,8 @@ def _retry_chat(topic: Topic, key: UUID, source: str, model: str | None) -> None
         _thread(topic.state, message_id)["retried_start_failure"] = failure
 
 
-def _resume_chat(topic: Topic, source: str, message: str) -> None:
-    if not start_turn(topic, topic.owner, uuid4(), message, target_message_id=UUID(source)):
+def _resume_chat(topic: Topic, source: str, message: str, *, allow_once: str | None = None) -> None:
+    if not start_turn(topic, topic.owner, uuid4(), message, target_message_id=UUID(source), allow_once=allow_once):
         raise ValidationError("Wait for the current reply or stop it, then try again.")
     topic.refresh_from_db()
 
@@ -440,26 +442,31 @@ def _perform(
             area = anchor.pop("posthog_access_request")["area"]
             area_label = POSTHOG_WRITE_AREAS[area][0]
             label = area_label.lower()
-            at = timestamp(timezone.now())
-            context.set_permission(
-                topic.state,
-                f"{POSTHOG_ACCESS_PREFIX}{area}",
-                "Allow" if action == "allow" else "Deny",
-                None,
-                str(key),
-                at,
-            )
-            if action == "allow":
+            once = area if action == "allow_once" else None
+            if not once:
+                context.set_permission(
+                    topic.state,
+                    f"{POSTHOG_ACCESS_PREFIX}{area}",
+                    "Allow" if action == "allow" else "Deny",
+                    None,
+                    str(key),
+                    timestamp(timezone.now()),
+                )
+            if action in {"allow", "allow_once"}:
                 line = f"{area_label}: Allow"
+                if once:
+                    line = f"{area_label}: Allow once"
                 prompt = f"The person allowed changes to {label}. Continue the original request."
             else:
                 line = f"{area_label}: Deny"
                 prompt = f"The person declined changes to {label}. Continue the original request without those changes."
             topic.save_internal_state()
             if chat:
-                _resume_chat(topic, source, prompt)
+                _resume_chat(topic, source, prompt, allow_once=once)
             else:
-                send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(source), prompt, None, message_id=key)
+                send_task_message(
+                    topic.team_id, topic.owner_id, topic.pk, UUID(source), prompt, None, message_id=key, allow_once=once
+                )
                 topic.refresh_from_db()
             return line
         case "connector":
@@ -500,6 +507,99 @@ def _resolution(state: dict, need: dict, action: str, message: str) -> dict:
     return resolution
 
 
+def closed_result(topic: Topic, command_id: UUID, need_id: str) -> dict | None:
+    thread = find_thread(topic.state, need_id, allow_missing=True)
+    if thread is not None and (record := needs.closure_record(thread)):
+        return {"status": "closed", "id": command_id, "topic": topic.pk, "closure": record}
+    return None
+
+
+def proposal_request_id(state: dict, proposal: dict) -> str:
+    return next(
+        (
+            need["id"]
+            for thread in all_threads(state)
+            if (need := thread.get("need")) and need["resource"] == "proposal" and need["source"] == proposal["id"]
+        ),
+        proposal["trigger_id"],
+    )
+
+
+def legacy_answer(state: dict, command: dict) -> tuple[str | None, str | None]:
+    kind = command["kind"]
+    if kind in {"ApproveProposal", "DeclineProposal"}:
+        proposal = state.get("goal_proposals", {}).get(command["proposal"])
+        if proposal:
+            return proposal_request_id(state, proposal), "approve" if kind == "ApproveProposal" else "decline"
+    elif kind in {"Answer", "Approve", "DeclineFollowUp", "SendBack"}:
+        inbox = kind == "Answer"
+        resource = "inbox" if inbox else "task"
+        source = command["thread" if inbox else "task"]
+        expected = command.get("expected_review")
+        for thread in reversed(all_threads(state)):
+            need = thread.get("need")
+            if not need or (need["resource"], need["source"]) != (resource, source):
+                continue
+            review = need.get("review_version")
+            if review is None and inbox:
+                review = int(need["version"])
+            if expected is not None and review is not None and expected != review:
+                continue
+            if need["status"] != "open":
+                return need["id"], None
+            if inbox:
+                anchor = find_thread(state, source)
+                disposition = anchor["state"] if anchor else None
+                suggestions = (
+                    disposition.get("NeedsYou", {}).get("suggestions", []) if isinstance(disposition, dict) else []
+                )
+                if command["suggestion"] in suggestions:
+                    return need["id"], f"choice_{suggestions.index(command['suggestion'])}"
+            else:
+                action = "decline" if kind == "DeclineFollowUp" else "send_back" if kind == "SendBack" else "approve"
+                if kind == "SendBack" and need["kind"] in {"model", "retry"}:
+                    action = "retry"
+                if kind == "Approve":
+                    action = "always" if command.get("always") else "edit" if command.get("edited_draft") else "approve"
+                if any(option["id"] == action for option in need["options"]):
+                    return need["id"], action
+            break
+    return None, None
+
+
+def _withdraw(state: dict, thread: dict, reason: str, at: str) -> None:
+    need = thread["need"]
+    source = need["source"]
+    match need["resource"]:
+        case "proposal":
+            state["goal_proposals"][source]["status"] = "closed"
+        case "posthog_chat" | "posthog_task" | "connector":
+            anchor = _task(state, source) if need["resource"] == "posthog_task" else _thread(state, source)
+            field = "connector_request" if need["resource"] == "connector" else "posthog_access_request"
+            anchor.pop(field, None)
+        case "task" if need["kind"] in {"question", "connector", "repository"}:
+            item = _task(state, source)
+            for field in ("input_question", "input_question_details", "connector_request", "repository_request"):
+                item.pop(field, None)
+        case "inbox" if need["kind"] == "repository":
+            anchor = _thread(state, source)
+            if not any(message["producer"] == "User" and message["id"] == source for message in anchor["messages"]):
+                raise PermissionDenied("This request belongs to the inbox.")
+            anchor.update(state="Handled", unseen=False)
+        case "goal_question":
+            state["goal_findings"][source]["question_status"] = "dismissed"
+        case "goal_check":
+            state["goal_findings"][source]["check_status"] = "dismissed"
+        case "report_question" | "report_check":
+            reaction = _thread(state, source)["report_reaction"]
+            reaction.pop("need", None)
+            if need["resource"] == "report_check":
+                reaction.pop("report", None)
+        case _:
+            raise PermissionDenied("The Hog can only withdraw its own requests.")
+    needs.close(thread, at, state="withdrawn", reason=reason)
+
+
 def resolve(
     topic: Topic,
     command_id: UUID,
@@ -515,8 +615,22 @@ def resolve(
     needs.sync_needs(topic.state, now)
     thread = _thread(topic.state, command["need_id"])
     need = thread.get("need")
+    if closed := closed_result(topic, command_id, command["need_id"]):
+        return closed
     if not need or need["status"] != "open":
         raise ValidationError("This request is no longer open.")
+    if command["kind"] in {"DeferNeed", "WithdrawNeed"}:
+        at = timestamp(now)
+        if command["kind"] == "DeferNeed":
+            if agent:
+                raise PermissionDenied("Only the person can move a request to Later.")
+            needs.move_to_queue_end(topic.state, need)
+        else:
+            if not agent:
+                raise PermissionDenied("Only the Hog can withdraw its request.")
+            _withdraw(topic.state, thread, command["reason"], at)
+        topic.save_and_publish(command_id=command_id, fingerprint=fingerprint)
+        return {"status": "applied", "id": command_id, "topic": topic.pk, "revision": topic.revision}
     is_reply = command["kind"] == "Chat"
     message_id = command["message_id"] if is_reply else str(answer_message_id) if answer_message_id else None
     action = "answer" if is_reply else command["option"]

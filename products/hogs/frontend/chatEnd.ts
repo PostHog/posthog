@@ -7,6 +7,8 @@ interface EndWatch {
     viewport: HTMLElement
     pinned: boolean
     heldUntil: number
+    dockUntil: number
+    settle?: ReturnType<typeof setTimeout>
     gap: number
 }
 
@@ -26,7 +28,7 @@ function publish(watch: EndWatch): void {
 }
 
 export function watchEnd(viewport: HTMLElement, pinned: boolean): () => void {
-    const watch: EndWatch = { viewport, pinned, heldUntil: 0, gap: gapOf(viewport) }
+    const watch: EndWatch = { viewport, pinned, heldUntil: 0, dockUntil: 0, gap: gapOf(viewport) }
     current = watch
     let last = viewport.scrollTop
     const onScroll = (): void => {
@@ -39,6 +41,11 @@ export function watchEnd(viewport: HTMLElement, pinned: boolean): () => void {
         publish(watch)
     }
     const onResize = (): void => {
+        if (performance.now() < watch.dockUntil) {
+            last = viewport.scrollTop
+            publish(watch)
+            return
+        }
         if (performance.now() < watch.heldUntil) {
             watch.pinned = gapOf(viewport) <= END_SLACK
         } else if (watch.pinned) {
@@ -59,6 +66,7 @@ export function watchEnd(viewport: HTMLElement, pinned: boolean): () => void {
     viewport.addEventListener('pointerdown', hold, true)
     viewport.addEventListener('keydown', hold, true)
     return () => {
+        clearTimeout(watch.settle)
         observer.disconnect()
         viewport.removeEventListener('scroll', onScroll)
         viewport.removeEventListener('pointerdown', hold, true)
@@ -68,6 +76,26 @@ export function watchEnd(viewport: HTMLElement, pinned: boolean): () => void {
             listeners.forEach((listener) => listener())
         }
     }
+}
+
+export function holdEnd(): void {
+    const watch = current
+    if (!watch) {
+        return
+    }
+    watch.dockUntil = performance.now() + HOLD_MS
+    clearTimeout(watch.settle)
+    watch.settle = setTimeout(() => {
+        if (watch.pinned) {
+            watch.viewport.scrollTop = watch.viewport.scrollHeight
+        }
+        publish(watch)
+    }, HOLD_MS)
+}
+
+export function endHeld(): boolean {
+    const now = performance.now()
+    return !!current && (now < current.heldUntil || now < current.dockUntil)
 }
 
 export function followEnd(): void {

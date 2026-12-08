@@ -1,0 +1,162 @@
+@use './hogLayout' as layout;
+
+.HogsDock {
+    gap: 6px;
+
+    &:empty {
+        display: none;
+    }
+
+    @include layout.column;
+}
+
+.HogsDock__card,
+.HogsDock__hold,
+.HogsDock__notice {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.HogsDock__card {
+    gap: 6px;
+    padding: 10px 12px 12px;
+    box-shadow: var(--shadow-md);
+
+    .HogsNeed {
+        padding: 0;
+        margin: 0;
+        background: none;
+        border: 0;
+        border-radius: 0;
+    }
+
+    @include layout.column;
+}
+
+.HogsDock__eyebrow {
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+    min-height: 22px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--hogs-muted);
+
+    @include layout.flex-gap(6px);
+}
+
+.HogsDock__dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    background: var(--primary);
+    border-radius: 50%;
+}
+
+.HogsDock__meta {
+    gap: 8px;
+    align-items: center;
+    margin-left: auto;
+
+    @include layout.flex-gap(8px);
+}
+
+.HogsDock__rest {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.HogsDock__show {
+    gap: 4px;
+}
+
+.HogsDock__showIcon {
+    width: 12px;
+    height: 12px;
+}
+
+.HogsDock__body {
+    min-width: 0;
+}
+
+.HogsDock__card[data-settling] {
+    .HogsDock__body {
+        animation: HogsDock__Arrive 200ms ease-out;
+    }
+
+    .HogsNeed__actions,
+    .HogsNeed__form {
+        pointer-events: none;
+        opacity: 0.5;
+    }
+}
+
+.HogsDock__hold,
+.HogsDock__notice {
+    gap: 8px;
+    align-items: center;
+    min-height: 36px;
+    padding: 4px 6px 4px 12px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--hogs-muted);
+
+    @include layout.flex-gap(8px);
+}
+
+.HogsDock__noticeIcon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+
+.HogsDock__noticeText {
+    flex: 1;
+    min-width: 0;
+
+    strong {
+        font-weight: 500;
+        color: var(--foreground);
+    }
+}
+
+@keyframes HogsDock__Arrive {
+    from {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsDock__card[data-settling] .HogsDock__body {
+        animation: none;
+    }
+}
+
+.HogsDock__closedTitle {
+    flex: 1;
+    min-width: 0;
+
+    @include layout.truncate;
+}
+
+.HogsDock__closedHeading {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    color: var(--foreground);
+}
+
+.HogsDock__closedDetail {
+    margin: 2px 0 0;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--hogs-muted);
+}
+
+.HogsDock__closedActions {
+    margin-top: 10px;
+}

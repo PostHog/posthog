@@ -90,6 +90,7 @@ export function hogState(
         removed_facts: {},
         removed_rules: {},
         threads: [],
+        open_requests: [],
         tasks: [],
         activity: [],
         history: [],

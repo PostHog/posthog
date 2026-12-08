@@ -139,11 +139,12 @@ class TopicBudget:
 
 @frozen
 class CommandOutcome:
-    status: Literal["applied", "retry", "rejected"]
+    status: Literal["applied", "retry", "rejected", "closed"]
     id: UUID
     topic: UUID | None = None
     revision: int | None = None
     reason: str | None = None
+    closure: dict[str, JsonValue] | None = None
 
 
 @frozen

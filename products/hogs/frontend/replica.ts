@@ -6,6 +6,7 @@ import type {
     HogActivityApi,
     HogCommandEnvelopeApi,
     HogNeedApi,
+    HogNeedClosureApi,
     HogSnapshotApi,
     HogThreadApi,
 } from './generated/api.schemas'
@@ -255,12 +256,21 @@ export async function submitCommand(project: number, envelope: HogCommandEnvelop
         commands: [steer ? { ...envelope, steer } : envelope],
     })
     const receipt = results.find((result) => result.id === envelope.id)
+    if (receipt?.status === 'closed' && receipt.closure) {
+        throw new HogClosedRequest(receipt.closure)
+    }
     if (receipt?.status !== 'applied') {
         throw new HogNotice(receipt?.reason || 'Could not save this change. Try again.')
     }
 }
 
 export class HogNotice extends Error {}
+
+export class HogClosedRequest extends HogNotice {
+    constructor(readonly closure: HogNeedClosureApi) {
+        super(closure.reason)
+    }
+}
 
 export function failureMessage(failure: unknown, fallback: string): string {
     if (failure instanceof HogNotice) {

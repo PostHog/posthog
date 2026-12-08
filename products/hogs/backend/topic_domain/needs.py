@@ -9,9 +9,10 @@ from .common import split_question
 from .context import build_repository_keys, github_repository_keys
 from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_basis
 from .rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS, REPOSITORY_SCOPE, permission_choice, permission_overrides
-from .threads import all_threads, conversation_event, has_threads, threads_by_id
+from .threads import all_threads, conversation_event, find_thread, has_threads, threads_by_id
 
 CLOSED = "This no longer needs a reply."
+RUN_STOPPED = "the run stopped"
 BUTTONS = "Use the options on the card in chat."
 PRIMARY_NEED_KINDS = {"approval", "proposal", "review", "goal_check"}
 ALWAYS_HINT = (
@@ -116,15 +117,19 @@ def _spec(
 
 def _posthog_access_need(resource: str, source: str, request: dict) -> dict:
     label = POSTHOG_WRITE_AREAS[request["area"]][0].lower()
-    return _spec(
-        resource,
-        source,
-        request["id"],
-        "approval",
-        f"Can I make changes to {label}?",
-        option("allow", "Always allow"),
-        option("deny", "Deny"),
-    )
+    return {
+        **_spec(
+            resource,
+            source,
+            request["id"],
+            "approval",
+            f"Can I make changes to {label}?",
+            option("allow_once", "Allow once"),
+            option("allow", "Always allow"),
+            option("deny", "Deny"),
+        ),
+        "area": request["area"],
+    }
 
 
 def _task_need(task: dict) -> dict | None:
@@ -344,7 +349,7 @@ def _proposal_need(state: dict, proposal: dict) -> dict:
 def _need_specs(state: dict, now: datetime) -> Iterator[dict]:
     for task in state["tasks"]:
         if need := _task_need(task):
-            yield need
+            yield {**need, "review_version": task.get("review_version", 0)}
     for thread in all_threads(state):
         if thread["id"] in state["archived_threads"]:
             continue
@@ -515,7 +520,10 @@ def open_needs(state: dict) -> list[dict]:
         need
         for thread in all_threads(state, allow_missing=True)
         if (need := thread.get("need", {})).get("status") == "open"
-        and (need["kind"] != "proposal" or _proposal_for_event(proposals, need["source"], thread["id"]))
+        and (
+            need["kind"] != "proposal"
+            or _proposal_for_event(proposals, need["source"], need.get("event", thread["id"]))
+        )
     ]
     if not any(item["kind"] == "repository" for item in items):
         return items
@@ -525,6 +533,22 @@ def open_needs(state: dict) -> list[dict]:
         if spec["kind"] == "repository"
     }
     return [item for item in items if item["kind"] != "repository" or item["id"] in repository_cards]
+
+
+def request_queue(state: dict) -> list[dict]:
+    items = sorted(
+        open_needs(state),
+        key=lambda need: (need.get("queue_position", 0), need.get("created_at", need["opened_at"])),
+    )
+    return [
+        {**need, "opened_at": need.get("created_at", need["opened_at"]), "message_id": need["id"]} for need in items
+    ]
+
+
+def move_to_queue_end(state: dict, need: dict) -> None:
+    position = state.get("request_queue_position", 0) + 1
+    state["request_queue_position"] = position
+    need["queue_position"] = position
 
 
 def reply_context(state: dict) -> str:
@@ -579,23 +603,23 @@ def reply_context(state: dict) -> str:
     )
 
 
-def _identity(state: dict, candidate: dict) -> str:
-    if event := candidate.get("event"):
-        return event
-    return str(
-        uuid5(UUID(state["topic"]["id"]), f"need:{candidate['resource']}:{candidate['source']}:{candidate['version']}")
-    )
+def _identity(state: dict, candidate: dict, occupied: dict[str, dict]) -> str:
+    event = candidate.get("event")
+    key = f"need:{candidate['resource']}:{candidate['source']}:{candidate['version']}"
+    namespace = UUID(state["topic"]["id"])
+    card_id = event or str(uuid5(namespace, key))
+    if card_id not in occupied or all(
+        occupied[card_id].get(field) == candidate[field] for field in ("resource", "source", "version", "kind")
+    ):
+        return card_id
+    return str(uuid5(namespace, f"{key}:{candidate['kind']}"))
 
 
 def _candidates(state: dict, now: datetime) -> Iterator[dict]:
     repositories = _satisfied_repositories(state)
     for spec in _need_specs(state, now):
         if spec["resource"] in {"posthog_chat", "posthog_task"}:
-            anchors = all_threads(state) if spec["resource"] == "posthog_chat" else state["tasks"]
-            area = next(
-                anchor["posthog_access_request"]["area"] for anchor in anchors if anchor["id"] == spec["source"]
-            )
-            if permission_choice(state, f"{POSTHOG_ACCESS_PREFIX}{area}")[0] != "Ask":
+            if permission_choice(state, f"{POSTHOG_ACCESS_PREFIX}{spec['area']}")[0] != "Ask":
                 continue
         if repository := spec.get("repository"):
             if repository in repositories:
@@ -605,7 +629,12 @@ def _candidates(state: dict, now: datetime) -> Iterator[dict]:
 
 
 def _candidates_by_id(state: dict, now: datetime) -> dict[str, dict]:
-    return {_identity(state, spec): spec for spec in _candidates(state, now)}
+    occupied = {thread["id"]: need for thread in all_threads(state) if (need := thread.get("need"))}
+    result = {}
+    for spec in _candidates(state, now):
+        key = _identity(state, spec, occupied)
+        occupied[key] = result[key] = spec
+    return result
 
 
 def _close_obsolete_repository_reviews(threads: list[dict], candidates: dict[str, dict]) -> None:
@@ -617,18 +646,54 @@ def _close_obsolete_repository_reviews(threads: list[dict], candidates: dict[str
             thread.update(state="Handled", unseen=False)
 
 
-def close(thread: dict, now: str, resolution: dict | None = None) -> None:
+def closure_record(thread: dict) -> dict | None:
+    need = thread.get("need")
+    if not need or need["status"] == "open":
+        return None
+    if record := need.get("closure"):
+        return record
+    if resolution := need.get("resolution"):
+        return {
+            "state": "answered",
+            "reason": resolution["message"],
+            "option": resolution["option"],
+            "at": thread["updated_at"],
+        }
+    return {"state": "closed", "reason": CLOSED, "at": thread["updated_at"]}
+
+
+def close(
+    thread: dict, now: str, resolution: dict | None = None, *, state: str = "closed", reason: str = CLOSED
+) -> None:
     need = thread["need"]
-    line = resolution["message"] if resolution else CLOSED
+    line = resolution["message"] if resolution else reason
     reply = {"Reply": {"to": "User", "text": line, "at": now, "system": True}}
     if need["status"] == "closed" and resolution:
         thread["outcomes"][-1] = reply
     elif need["status"] == "open":
         thread["outcomes"].append(reply)
-    thread["need"] = (
-        {**need, "status": "resolved", "resolution": resolution} if resolution else {**need, "status": "closed"}
-    )
+    updated = {**need, "status": "closed", "closure": {"state": state, "reason": line, "at": now}}
+    if resolution:
+        updated.update(
+            status="resolved",
+            resolution=resolution,
+            closure={"state": "answered", "reason": line, "at": now, "option": resolution["option"]},
+        )
+    thread["need"] = updated
     thread.update(state="Handled", unseen=False, updated_at=now)
+
+
+def close_stopped_access(state: dict, source: str, at: str, *, task: bool = False) -> None:
+    resources = {"posthog_task", "task"} if task else {"posthog_chat", "connector", "inbox"}
+    for thread in all_threads(state):
+        need = thread.get("need", {})
+        if (
+            need.get("status") == "open"
+            and need["source"] == source
+            and need["resource"] in resources
+            and (need["resource"].startswith("posthog_") or need["kind"] in {"connector", "repository"})
+        ):
+            close(thread, at, reason=RUN_STOPPED)
 
 
 def _proposal_for_event(proposals: dict, proposal_id: str, event_id: str) -> bool:
@@ -640,7 +705,9 @@ def _close_orphaned_proposals(state: dict, threads: list[dict], at: str | None =
     proposals = state.get("goal_proposals", {})
     for thread in threads:
         need = thread.get("need", {})
-        if need.get("kind") == "proposal" and not _proposal_for_event(proposals, need["source"], thread["id"]):
+        if need.get("kind") == "proposal" and not _proposal_for_event(
+            proposals, need["source"], need.get("event", thread["id"])
+        ):
             if need["status"] == "open":
                 close(thread, at or thread["updated_at"])
         disposition = thread["state"]
@@ -664,15 +731,16 @@ def project_needs(state: dict, threads: list[dict], now: datetime) -> None:
     task_columns = {task["id"]: task["column"] for task in state.get("tasks", [])}
     for thread in threads:
         need = thread.get("need", {})
-        if need.get("kind") == "repository" and need["status"] in {"open", "closed"} and thread["id"] not in candidates:
-            thread.update(state="Handled", unseen=False, outcomes=[])
-            thread.pop("need")
+        if need.get("kind") == "repository" and need["status"] == "open" and thread["id"] not in candidates:
+            close(thread, thread["updated_at"])
             continue
         if need.get("status") == "open" and (spec := candidates.get(thread["id"])):
             thread["need"] = {**need, **spec}
         elif need:
             if (resolution := need.get("resolution")) and (column := task_columns.get(resolution.get("task_id"))):
                 need = {**need, "resolution": {**resolution, "task_column": column}}
+            if record := closure_record(thread):
+                need = {**need, "closure": record}
             thread["need"] = need
 
 
@@ -685,12 +753,27 @@ def sync_needs(state: dict[str, Any], now: datetime) -> None:
     _close_obsolete_repository_reviews(all_threads(state), candidates)
     threads = threads_by_id(state)
     for thread in threads.values():
-        if thread.get("need", {}).get("status") == "open" and thread["id"] not in candidates:
+        need = thread.get("need", {})
+        if need.get("status") != "open" or thread["id"] in candidates:
+            continue
+        area = need.get("area")
+        if not area and need["resource"] in {"posthog_chat", "posthog_task"}:
+            anchor = (
+                find_thread(state, need["source"])
+                if need["resource"] == "posthog_chat"
+                else next((row for row in state["tasks"] if row["id"] == need["source"]), None)
+            )
+            area = (anchor or {}).get("posthog_access_request", {}).get("area")
+        choice = permission_choice(state, f"{POSTHOG_ACCESS_PREFIX}{area}")[0] if area else "Ask"
+        if choice == "Ask":
             close(thread, at)
+        else:
+            close(thread, at, state="covered", reason=f"{POSTHOG_WRITE_AREAS[area][0]}: {choice}")
     for event_id, spec in candidates.items():
         thread = threads.get(event_id)
         if thread is not None and (current := thread.get("need")):
             if current["status"] == "open":
+                current.setdefault("created_at", current["opened_at"])
                 if {row["id"] for row in spec["options"]} - {row["id"] for row in current["options"]}:
                     current["opened_at"] = at
                 current.update(**spec)
@@ -699,4 +782,5 @@ def sync_needs(state: dict[str, Any], now: datetime) -> None:
             thread = conversation_event(
                 state, event_id, spec["question"], at, needs_you={"reason": spec["question"], "suggestions": []}
             )
-        thread["need"] = {**spec, "id": event_id, "status": "open", "opened_at": at}
+        thread["need"] = {**spec, "id": event_id, "status": "open", "opened_at": at, "created_at": at}
+        move_to_queue_end(state, thread["need"])

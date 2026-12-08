@@ -28566,6 +28566,47 @@
             "validators": []
         }
     },
+    "hogs-need-withdraw": {
+        "name": "hogs-need-withdraw",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/needs/withdraw/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "need_id",
+                    "key": "need_id"
+                },
+                {
+                    "param": "reason",
+                    "key": "reason"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "hogs-proposal-respond": {
         "name": "hogs-proposal-respond",
         "kind": "http",

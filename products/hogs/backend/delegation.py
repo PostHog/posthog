@@ -14,6 +14,7 @@ from products.hogs.backend.chat import failed_run_text, run_answer, start_turn
 from products.hogs.backend.facade.contracts import CommandOutcome
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, CommandReceipt, Topic
+from products.hogs.backend.need_actions import closed_result, proposal_request_id
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.task_results import research_result
 from products.hogs.backend.topic_domain.needs import BUTTONS, open_needs
@@ -64,16 +65,23 @@ def respond_to_proposal(
     proposal = topic.state.get("goal_proposals", {}).get(str(proposal_id))
     if not proposal:
         raise NotFound("This proposal is unavailable.")
+    need_id = proposal_request_id(topic.state, proposal)
     posted_at = proposal_posted_at(topic.state, proposal)
     turn = topic.turns.filter(run_id=parent_run_id, finished_at=None, target_message_id=None).last()
+    key = uuid5(turn.message_id if turn else parent_run_id, f"proposal:{proposal_id}")
+    command = {"kind": "ResolveNeed", "need_id": need_id, "option": "decline"}
+    if CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=key).exists():
+        return CommandOutcome(**apply_command(team.pk, user, key, topic_id, command, agent_task_id=parent_task_id))
+    if closed := closed_result(topic, key, need_id):
+        return CommandOutcome(**closed)
     if len(open_needs(topic.state)) != 1 or posted_at is None or turn is None or turn.created_at <= posted_at:
         raise PermissionDenied(f"Decline the only open proposal from the person's current reply. {PROPOSAL_BUTTONS}")
     result = apply_command(
         team.pk,
         user,
-        uuid5(turn.message_id, f"proposal:{proposal_id}"),
+        key,
         topic_id,
-        {"kind": "ResolveNeed", "need_id": proposal["trigger_id"], "option": "decline"},
+        command,
         agent_task_id=parent_task_id,
     )
     return CommandOutcome(**result)
@@ -93,14 +101,18 @@ def respond_to_need(
     topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
     open_items = open_needs(topic.state)
     turn = topic.turns.filter(run_id=parent_run_id, finished_at=None, target_message_id=None).last()
+    key = uuid5(turn.message_id if turn else parent_run_id, f"need:{need_id}")
     if turn is None:
+        if closed := closed_result(topic, key, str(need_id)):
+            return CommandOutcome(**closed)
         raise PermissionDenied(f"Answer from the person's current message. {BUTTONS}")
-    key = uuid5(turn.message_id, f"need:{need_id}")
     command = {"kind": "ResolveNeed", "need_id": str(need_id), "option": option}
     if option == "answer":
         command["text"] = turn.text
     if CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=key).exists():
         return CommandOutcome(**apply_command(team.pk, user, key, topic_id, command, agent_task_id=parent_task_id))
+    if closed := closed_result(topic, key, str(need_id)):
+        return CommandOutcome(**closed)
     if len(open_items) != 1 or open_items[0]["id"] != str(need_id):
         raise PermissionDenied(f"Exactly one item must be open. {BUTTONS}")
     need = open_items[0]
@@ -118,6 +130,30 @@ def respond_to_need(
         command,
         agent_task_id=parent_task_id,
         answer_message_id=turn.message_id if option == "answer" else None,
+    )
+    return CommandOutcome(**result)
+
+
+@transaction.atomic
+def withdraw_need(
+    *,
+    team: Team,
+    user: User,
+    topic_id: UUID,
+    parent_task_id: UUID,
+    parent_run_id: UUID,
+    need_id: UUID,
+    reason: str,
+) -> CommandOutcome:
+    _parent(team, user, parent_task_id, topic_id, parent_run_id)
+    result = apply_command(
+        team.pk,
+        user,
+        uuid5(parent_run_id, f"withdraw:{need_id}"),
+        topic_id,
+        {"kind": "WithdrawNeed", "need_id": str(need_id), "reason": " ".join(reason.split())},
+        agent_task_id=parent_task_id,
+        verify_replay=False,
     )
     return CommandOutcome(**result)
 

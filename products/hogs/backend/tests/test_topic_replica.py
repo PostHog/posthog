@@ -132,6 +132,7 @@ class TestTopicReplica(conftest.TopicsTestCase):
         assert page["topics"][0].keys() == {"revision", "state", "live", "first_unseen"}
         assert page["topics"][0]["state"].keys() == {
             "permissions",
+            "open_requests",
             "topic",
             "goal_findings",
             "goal_proposals",

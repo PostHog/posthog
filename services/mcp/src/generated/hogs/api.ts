@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 16 enabled ops
+ * PostHog API - MCP 17 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -378,6 +378,25 @@ export const hogsTopicsRespondToNeedBodyOptionMax = 32
 export const HogsTopicsRespondToNeedBody = () => zod.object({
     need_id: zod.string().describe('Card ID the person is answering.'),
     option: zod.string().max(hogsTopicsRespondToNeedBodyOptionMax).describe('An option offered by the card.'),
+})
+
+export const HogsTopicsWithdrawNeedParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const hogsTopicsWithdrawNeedBodyReasonMax = 200
+
+export const HogsTopicsWithdrawNeedBody = () => zod.object({
+    need_id: zod.string().describe("ID of the Hog's open request."),
+    reason: zod
+        .string()
+        .max(hogsTopicsWithdrawNeedBodyReasonMax)
+        .describe('One short sentence explaining why the request is stale.'),
 })
 
 export const HogsTopicsRespondToProposalParams = () => zod.object({
