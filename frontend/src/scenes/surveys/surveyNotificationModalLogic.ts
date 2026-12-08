@@ -151,7 +151,7 @@ function collectsResponses<Q extends SurveyQuestionForNotification>(question: Q)
 }
 
 export function hasResponseToken<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
-    return collectsResponses(question) && !/['"`\\{}]/.test(question.id)
+    return collectsResponses(question) && /^[\w.-]+$/.test(question.id)
 }
 
 function getQuestionLine(question: QuestionWithResponseToken, index: number): string {
@@ -554,11 +554,12 @@ function replaceSurveyResponseKeys(
             ''
         )
     }
-    const longestSourceKeyFirst = [...responseKeyMap.keys(), ...unmappedResponseKeys]
-        .sort((a, b) => b.length - a.length)
-        .map(escapeRegExp)
-        .join('|')
-    return nextValue.replace(new RegExp(longestSourceKeyFirst, 'g'), (sourceKey) => responseKeyMap.get(sourceKey) ?? '')
+    const anySourceKey = [...responseKeyMap.keys(), ...unmappedResponseKeys].map(escapeRegExp).join('|')
+    return nextValue.replace(
+        new RegExp(`^(${anySourceKey})$|(['"])(${anySourceKey})\\2`, 'g'),
+        (_, wholeValueKey, quote = '', quotedKey) =>
+            `${quote}${responseKeyMap.get(wholeValueKey ?? quotedKey) ?? ''}${quote}`
+    )
 }
 
 export function remapSurveyResponseProperties<T>(value: T, survey: SurveyNotificationContext): T {
