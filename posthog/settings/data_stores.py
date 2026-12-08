@@ -817,6 +817,8 @@ CACHES: dict[str, dict[str, Any]] = {
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            # Writes the same bytes as django-redis's pickle serializer, so the feature-flags crate is unaffected.
+            "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.RestrictedPickleShadowSerializer",
         },
         "KEY_PREFIX": "posthog",
     }
