@@ -143,6 +143,21 @@ class TestMailtrapTemplates(SimpleTestCase):
             "variables.grants == empty %}b{% endif %}"
         )
 
+    @parameterized.expand(
+        [
+            ("block", '{{#customHelper "sk_live_SECRET123"}}x{{/customHelper}}', "a `#customHelper` block"),
+            ("helper", '{{formatDate when "sk_live_SECRET123"}}', "a `formatDate` helper"),
+            ("chained_branch", '{{#if ok}}a{{else if a "sk_live_SECRET123"}}b{{/if}}', "an `else` branch"),
+        ]
+    )
+    def test_notes_name_a_tag_that_didnt_convert_without_its_arguments(self, _name: str, html: str, kind: str) -> None:
+        converted = convert_template({"subject": "s", "body_html": html})
+
+        # Notes reach the run's results and the template's description, and a tag's arguments can hold private values.
+        notes = " ".join(converted.notes)
+        assert "sk_live_SECRET123" not in notes and "sk_live_SECRET123" not in " ".join(converted.unconverted_blocks)
+        assert kind in notes
+
     def test_triple_braces_print_html_unescaped(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<div>{{{footer_html}}}</div>"})
         assert "| raw" in converted.html
