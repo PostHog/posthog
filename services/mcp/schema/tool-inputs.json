@@ -333,6 +333,7 @@
                 },
                 "operations": {
                     "minItems": 1,
+                    "maxItems": 100,
                     "type": "array",
                     "items": {
                         "oneOf": [
@@ -4136,6 +4137,7 @@
                 "operations": {
                     "description": "Ordered edits applied atomically to the step's email - the same operations as workflows-patch-email-template. The result is rendered to html and plain text server-side, so the sent email always matches the document. Address blocks by path in config.inputs.email.value.design.emailDocument.doc (read it via workflows-get with expand).",
                     "minItems": 1,
+                    "maxItems": 100,
                     "type": "array",
                     "items": {
                         "oneOf": [

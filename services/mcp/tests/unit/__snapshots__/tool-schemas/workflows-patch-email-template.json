@@ -340,6 +340,7 @@
                     }
                 ]
             },
+            "maxItems": 100,
             "minItems": 1,
             "type": "array"
         }

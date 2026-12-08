@@ -1867,6 +1867,7 @@ export const EmailTemplateDesignPatchSchema = z.strictObject({
     operations: z
         .array(EmailDesignPatchOperationSchema)
         .min(1)
+        .max(100)
         .describe(
             "Ordered edits applied atomically to the template's email document: the stored document is read, the ops " +
                 'are applied in order, the result is rendered to html and plain text, and saved only if the editor can ' +
@@ -1883,6 +1884,7 @@ export const WorkflowActionEmailPatchSchema = z
         operations: z
             .array(EmailDesignPatchOperationSchema)
             .min(1)
+            .max(100)
             .optional()
             .describe(
                 "Ordered edits applied atomically to the step's email - the same operations as " +
