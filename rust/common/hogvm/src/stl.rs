@@ -1105,8 +1105,10 @@ pub fn stl() -> Vec<(String, NativeFunction)> {
                 })?;
                 let n = utc.naive_utc();
                 let weekday = n.weekday().number_from_monday() as i64; // Mon=1..Sun=7
-                let start = (n.date() - chrono::Duration::days(weekday - 1))
-                    .and_hms_opt(0, 0, 0)
+                let start = n
+                    .date()
+                    .checked_sub_signed(chrono::Duration::days(weekday - 1))
+                    .and_then(|monday| monday.and_hms_opt(0, 0, 0))
                     .ok_or_else(|| VmError::NativeCallFailed("toStartOfWeek: bad date".to_string()))?;
                 make_hog_datetime(zone_local_timestamp(&zone, &start)?, &zone)
             }),

@@ -357,3 +357,15 @@ fn format_datetime_drops_a_percent_sign_that_ends_the_format() {
         assert_eq!(formatted, json!(expected), "format {format:?}");
     }
 }
+
+#[test]
+fn to_start_of_week_rejects_a_date_before_the_first_representable_monday() {
+    let earliest = call("fromUnixTimestamp", &[int_lit(-8_334_601_228_800)]);
+    let mut bytecode = vec![json!("_H"), json!(1)];
+    bytecode.extend(call("toStartOfWeek", &[earliest]));
+    bytecode.push(json!(OP_RETURN));
+    let context = ExecutionContext::with_defaults(Program::new(bytecode).expect("valid program"))
+        .with_globals(json!({}));
+
+    assert!(sync_execute(&context, false).is_err());
+}

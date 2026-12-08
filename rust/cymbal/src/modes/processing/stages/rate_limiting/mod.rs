@@ -570,6 +570,15 @@ fn evaluate_bypass_rules<'a>(
                     );
                     continue;
                 }
+                Err(VmError::Panicked(message)) => {
+                    tracing::error!(
+                        rule_id = %rule.id,
+                        team_id = %rule.team_id,
+                        message,
+                        "bypass rule panicked on this event, skipping"
+                    );
+                    continue;
+                }
                 // Any other error means the rule is broken: flag it for disabling and skip it for
                 // the rest of the batch so it stops erroring on every later event.
                 Err(err) => {
@@ -989,23 +998,29 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_bypass_step_budget_skips_without_disabling() {
-        let items: Vec<_> = (0..3).map(|_| event(7, Some(Uuid::now_v7()))).collect();
-        let rules_by_team = HashMap::from([(7, vec![bypass_rule(Uuid::now_v7(), 7, 0)])]);
-        let cfg = HashMap::from([(7, settings(Some(100), Some(100)))]);
-        let calls = AtomicUsize::new(0);
+    fn evaluate_bypass_per_event_failures_skip_without_disabling() {
+        let per_event_failures: [fn() -> VmError; 2] = [
+            || VmError::OutOfResource("steps".to_string()),
+            || VmError::Panicked("boom".to_string()),
+        ];
+        for failure in per_event_failures {
+            let items: Vec<_> = (0..3).map(|_| event(7, Some(Uuid::now_v7()))).collect();
+            let rules_by_team = HashMap::from([(7, vec![bypass_rule(Uuid::now_v7(), 7, 0)])]);
+            let cfg = HashMap::from([(7, settings(Some(100), Some(100)))]);
+            let calls = AtomicUsize::new(0);
 
-        let (bypassed, outcomes, to_disable) =
-            evaluate_bypass_rules(&items, &rules_by_team, &cfg, |_rule, _props| {
-                calls.fetch_add(1, Ordering::Relaxed);
-                Err(VmError::OutOfResource("steps".to_string()))
-            });
+            let (bypassed, outcomes, to_disable) =
+                evaluate_bypass_rules(&items, &rules_by_team, &cfg, |_rule, _props| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Err(failure())
+                });
 
-        // Step-budget exhaustion is per-event: unlike a broken rule, the rule is not disabled and
-        // is retried on every event.
-        assert!(to_disable.is_empty());
-        assert_eq!(calls.load(Ordering::Relaxed), 3);
-        assert!(bypassed.is_empty());
-        assert!(outcomes.is_empty());
+            // A per-event failure does not show that the rule is broken, so the rule is not
+            // disabled and is retried on every event.
+            assert!(to_disable.is_empty(), "{:?}", failure());
+            assert_eq!(calls.load(Ordering::Relaxed), 3);
+            assert!(bypassed.is_empty());
+            assert!(outcomes.is_empty());
+        }
     }
 }

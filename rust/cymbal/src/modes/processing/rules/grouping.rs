@@ -178,6 +178,15 @@ where
                 );
                 continue;
             }
+            Err(VmError::Panicked(message)) => {
+                tracing::error!(
+                    rule_id = %rule.id,
+                    team_id = %rule.team_id,
+                    message,
+                    "grouping rule panicked on this event, skipping"
+                );
+                continue;
+            }
             Err(err) => {
                 rule.disable(pool, err.to_string(), props.clone()).await?;
                 team_manager.grouping_rules.invalidate(&team_id);

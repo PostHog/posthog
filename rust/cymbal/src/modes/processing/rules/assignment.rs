@@ -279,6 +279,15 @@ pub async fn try_assignment_rules(
                 );
                 continue;
             }
+            Err(VmError::Panicked(message)) => {
+                tracing::error!(
+                    rule_id = %rule.id,
+                    team_id = %rule.team_id,
+                    message,
+                    "assignment rule panicked on this event, skipping"
+                );
+                continue;
+            }
             Err(err) => {
                 rule.disable(
                     &mut *con,

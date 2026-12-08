@@ -279,6 +279,14 @@ pub async fn try_severity_rules(
                     "severity rule exceeded HogVM step budget for this event, skipping"
                 );
             }
+            Err(VmError::Panicked(message)) => {
+                tracing::error!(
+                    rule_id = %rule.id,
+                    team_id = %rule.team_id,
+                    message,
+                    "severity rule panicked on this event, skipping"
+                );
+            }
             Err(error) => {
                 rule.disable(
                     &mut *connection,
