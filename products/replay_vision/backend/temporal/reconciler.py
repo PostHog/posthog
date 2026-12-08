@@ -8,7 +8,7 @@ from uuid import UUID
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 
 from posthog.scheduling.jitter import deterministic_offset
 from posthog.temporal.common.base import PostHogWorkflow
@@ -17,6 +17,7 @@ from products.replay_vision.backend.temporal.constants import (
     COMPLETE_OBSERVATION_REQUESTS_TIMEOUT,
     LIST_ENABLED_SCANNERS_TIMEOUT,
     LIST_SCANNER_SCHEDULES_TIMEOUT,
+    PLAN_SCANNER_SCHEDULE_OPS_SCHEDULE_TO_CLOSE,
     PLAN_SCANNER_SCHEDULE_OPS_TIMEOUT,
     REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
     REAP_BACKFILL_SCHEDULES_SCHEDULE_TO_CLOSE,
@@ -139,12 +140,17 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
                 plan = await workflow.execute_activity(
                     plan_scanner_schedule_ops_activity,
                     start_to_close_timeout=PLAN_SCANNER_SCHEDULE_OPS_TIMEOUT,
+                    schedule_to_close_timeout=PLAN_SCANNER_SCHEDULE_OPS_SCHEDULE_TO_CLOSE,
                     retry_policy=RetryPolicy(maximum_attempts=3),
                     priority=RECONCILER_ACTIVITY_PRIORITY,
                 )
             except ActivityError as err:
+                if is_cancelled_exception(err):
+                    raise
                 # Returned rather than raised, so the reapers still run on a tick that cannot plan.
-                return ReconcileScannerSchedulesResult(), ApplicationError(f"reconciler: planning failed: {err}")
+                return ReconcileScannerSchedulesResult(), ApplicationError(
+                    f"reconciler: planning failed: {err.cause or err}"
+                )
             upsert_team_ids = {op.scanner_id: op.team_id for op in plan.upserts}
             to_delete = plan.deletes
         else:

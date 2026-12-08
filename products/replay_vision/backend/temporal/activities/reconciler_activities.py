@@ -122,8 +122,11 @@ def plan_scanner_schedule_ops(
 @track_activity()
 async def plan_scanner_schedule_ops_activity() -> ScannerScheduleOpsPlan:
     """Diffs the scanner table against Temporal here, so only the capped operations cross the payload limit."""
-    enabled, existing = await asyncio.gather(_list_enabled_scanners(), _list_scanner_schedules())
-    return plan_scanner_schedule_ops(enabled, existing)
+    # TaskGroup cancels the other listing when one fails, so a dead tick stops paging Temporal.
+    async with asyncio.TaskGroup() as group:
+        enabled = group.create_task(_list_enabled_scanners())
+        existing = group.create_task(_list_scanner_schedules())
+    return plan_scanner_schedule_ops(enabled.result(), existing.result())
 
 
 @activity.defn
