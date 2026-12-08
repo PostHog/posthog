@@ -59,7 +59,7 @@ pub fn install_panic_hook() {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("Rule panicked: {message}")]
+#[error("Rule panicked at {}", .location.as_deref().unwrap_or("an unknown location"))]
 struct RulePanic {
     message: String,
     location: Option<String>,
@@ -92,7 +92,7 @@ pub(crate) fn contain_panics<T>(
         metrics::counter!(RULE_PANICS, "kind" => rule_kind).increment(1);
         let message = panic.message.clone();
         if first_panic_in_report_window(rule_id) {
-            // The panic message can quote event data, so it goes to error tracking and not to the logs.
+            // The panic message can quote event data, so the log and the report carry the panic location instead.
             tracing::error!(
                 %rule_id,
                 %team_id,
@@ -165,7 +165,8 @@ mod test {
         let contained = catch_panic(|| panic!("contained")).unwrap_err();
 
         assert!(!seen_this_thread());
-        assert!(contained.location.unwrap().contains("rules/mod.rs"));
+        let report = contained.to_string();
+        assert!(report.contains("rules/mod.rs") && !report.contains("contained"));
 
         assert!(catch_unwind(|| panic!("not contained")).is_err());
 
