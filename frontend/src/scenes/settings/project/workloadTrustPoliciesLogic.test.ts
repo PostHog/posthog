@@ -41,6 +41,8 @@ describe('workloadTrustPoliciesLogic', () => {
             const logic = workloadTrustPoliciesLogic()
             logic.mount()
             logic.actions.setEditingPolicyId('new')
+            logic.actions.setEditingPolicyValue('service_account_id', 'existing-account')
+            expect(logic.values.editingPolicyValidationErrors.service_account_id).toBeFalsy()
             logic.actions.setNewServiceAccountName('Deploys')
             expect(logic.values.editingPolicyValidationErrors.service_account_id).toBeTruthy()
 
@@ -59,6 +61,7 @@ describe('workloadTrustPoliciesLogic', () => {
             const logic = workloadTrustPoliciesLogic()
             logic.mount()
             logic.actions.setEditingPolicyId('new')
+            logic.actions.setEditingPolicyValue('service_account_id', 'existing-account')
             logic.actions.setNewServiceAccountName('Deploys')
 
             await expectLogic(logic, () => {
@@ -66,7 +69,7 @@ describe('workloadTrustPoliciesLogic', () => {
                 logic.actions.setNewServiceAccountName(null)
             }).toDispatchActions(['createServiceAccountSuccess'])
 
-            expect(logic.values.editingPolicy.service_account_id).toBeNull()
+            expect(logic.values.editingPolicy.service_account_id).toEqual('existing-account')
             expect(logic.values.serviceAccounts?.map((account) => account.id)).toContain('new-account')
         })
 
