@@ -617,6 +617,7 @@ class DesignPatchSerializer(serializers.Serializer):
     operations = serializers.ListField(
         child=DesignOperationSerializer(),
         allow_empty=False,
+        max_length=100,
         help_text=(
             "Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops "
             "are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — "

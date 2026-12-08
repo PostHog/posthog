@@ -1482,7 +1482,10 @@ export interface DesignOperationApi {
 }
 
 export interface PatchedDesignPatchApi {
-    /** Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — otherwise the template is unchanged. Reference blocks by id so you never resend the whole design. */
+    /**
+     * Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — otherwise the template is unchanged. Reference blocks by id so you never resend the whole design.
+     * @maxItems 100
+     */
     operations?: DesignOperationApi[]
 }
 

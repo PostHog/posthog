@@ -1796,6 +1796,8 @@ export const hogFlowsActionsEmailPartialUpdateBodyOperationsItemPathItemMin = 0
 
 export const hogFlowsActionsEmailPartialUpdateBodyOperationsItemPathMax = 32
 
+export const hogFlowsActionsEmailPartialUpdateBodyOperationsMax = 100
+
 export const hogFlowsActionsEmailPartialUpdateBodyDropOwnSenderSettingsDefault = false
 
 export const HogFlowsActionsEmailPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -1878,6 +1880,7 @@ export const HogFlowsActionsEmailPartialUpdateBody = /* @__PURE__ */ zod.object(
                     .describe('add_\*\/move_content only. 0-based insert position; omit to append to the end.'),
             })
         )
+        .max(hogFlowsActionsEmailPartialUpdateBodyOperationsMax)
         .optional()
         .describe(
             "Ordered design edits applied atomically to this step's email design - the same operations as the email template patch. The result is re-rendered to HTML server-side, so the sent email always matches the patched design."
