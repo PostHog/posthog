@@ -20,14 +20,14 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import HogQLQueryThrottle
 
-from products.access_control.backend.facade.testing import create_property_access_control
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.data_catalog.backend.facade.enums import RelationshipStatus
 from products.data_catalog.backend.logic import relationships
 from products.data_catalog.backend.logic.exceptions import CatalogConflict
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
 from products.data_catalog.backend.models import RelationshipProposal
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
-from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.event_definitions.backend.facade.testing import create_property_definition
 
 # events and persons always exist in the HogQL database, so propose-time existence checks pass.
@@ -175,6 +175,32 @@ class TestAcceptProposal(BaseTest):
 
         proposal.refresh_from_db()
         assert proposal.status == RelationshipStatus.PROPOSED
+        assert not DataWarehouseJoin.objects.filter(team_id=self.team.id).exists()
+
+    def test_accept_refuses_a_join_named_after_an_expression_hidden_from_the_reviewer(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name=_JOIN["field_name"], expression="event"
+        )
+        create_access_control(
+            team_id=self.team.pk,
+            resource="warehouse_view",
+            resource_id=str(expression.id),
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user=self.user).id,
+        )
+        proposal = propose_relationship(team=self.team, user=self.user, **_JOIN)
+
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch.object(relationships, "execute_hogql_query"),
+            self.assertRaises(ValidationError),
+        ):
+            accept_proposal(proposal, self.user)
+
         assert not DataWarehouseJoin.objects.filter(team_id=self.team.id).exists()
 
     def test_accept_refuses_a_join_a_scheduled_view_reads_hidden_data_through(self) -> None:

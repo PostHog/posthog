@@ -34,6 +34,7 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade.contracts import MaterializationEngine
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
+from products.data_tools.backend.facade.models import DataWarehouseExpression
 
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from .incremental_filter import bind_window_start_sql
@@ -145,6 +146,8 @@ def checked_join_write(
     team_id: int, user: User, *, source_table_name: str, field_name: str, joining_table_key: str
 ) -> Iterator[None]:
     """Keep the join write made inside the block only if `user` can read what the join and the scheduled views it changes read."""
+    if field_name in _saved_expression_names(team_id, source_table_name):
+        raise exceptions.ValidationError(f'Field name "{field_name}" already exists on table "{source_table_name}"')
     team = Team.objects.get(pk=team_id)
     with transaction.atomic():
         previous_worker_database = _worker_database(team)
@@ -154,6 +157,15 @@ def checked_join_write(
             _join_probe_sql(source_table_name, field_name, joining_table_key), team_id, user, database=user_database
         )
         _assert_changed_views_read_nothing_hidden(team, user, previous_worker_database, user_database)
+
+
+def _saved_expression_names(team_id: int, table_name: str) -> set[str]:
+    return set(
+        DataWarehouseExpression.objects.for_team(team_id)
+        .filter(table_name=table_name, connection_id__isnull=True)
+        .exclude(deleted=True)
+        .values_list("field_name", flat=True)
+    )
 
 
 def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: str) -> str:

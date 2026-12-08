@@ -775,6 +775,18 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 status.HTTP_400_BAD_REQUEST,
             ),
             (
+                "create_onto_an_expression_hidden_from_the_member",
+                None,
+                {"field_name": "hidden_tag"},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "rename_onto_an_expression_hidden_from_the_member",
+                {},
+                {"field_name": "hidden_tag"},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
                 "point_the_asof_timestamp_at_the_denied_property",
                 {"joining_table_name": "events", "joining_table_key": "distinct_id", "source_table_key": "distinct_id"},
                 {"configuration": {"experiments_optimized": True, "experiments_timestamp_key": "secret_timestamp"}},
@@ -790,6 +802,12 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
             field_name="secret_timestamp",
             expression="toDateTime(properties.secret_field)",
             created_by=self.user,
+        )
+        hidden_expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="hidden_tag", expression="event", created_by=self.user
+        )
+        self._create_access_control(
+            self.editor_user, resource="warehouse_view", resource_id=str(hidden_expression.id), access_level="none"
         )
         url = f"/api/environments/{self.team.pk}/warehouse_view_links/"
         join = {
