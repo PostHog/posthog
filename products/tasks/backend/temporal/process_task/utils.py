@@ -652,7 +652,9 @@ def include_personal_mcp_for_task(task: Task, state: dict[str, Any] | None) -> b
     profile = task.stored_profile
     if profile is not None:
         return profile.personal_mcp
-    return not task.internal
+    from products.tasks.backend.models import Task as TaskModel
+
+    return not task.internal and task.origin_product != TaskModel.OriginProduct.SIGNALS_SCOUT
 
 
 def _token_may_run_write_tools(token: str) -> bool:

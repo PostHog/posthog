@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from django.db.models import Max, Min, QuerySet
+from django.db.models import Max, Min
 
 from posthog.models.team.team import Team
 
@@ -180,24 +180,23 @@ def resolve_skill_owner_user_uuids(team: Team, skill_name: str) -> list[str]:
     ]
 
 
-def earliest_member_author_id(team: Team, versions: QuerySet[LLMSkill]) -> int | None:
-    """The author of the earliest version in `versions` who is still an active member of `team`."""
-    return (
-        versions.filter(created_by__isnull=False, created_by__in=team.all_users_with_access())
-        .order_by("created_at", "id")
-        .values_list("created_by_id", flat=True)
-        .first()
-    )
-
-
-def resolve_scout_acting_user_id(team: Team, skill_name: str, config: SignalScoutConfig | None) -> int | None:
+def resolve_scout_acting_user_id(
+    team: Team, skill_name: str, config: SignalScoutConfig | None, *, version: int | None = None
+) -> int | None:
     """User id a scout run acts as, which is also where its AI spend is attributed.
 
-    The version-history creator (earliest version row with a known author) wins: they wrote the
-    prompt the run executes, so acting as them mirrors how user-triggered runs act as the
-    triggering user. For skills with no attributable version author, such as a pristine canonical
-    scout whose seeded versions are all system-authored, the fallback is the config's `enabled_by`
-    (who last switched the scout on) and then its `created_by`, both stamped server-side from the
+    The author of the body the run executes wins: the latest version with a known author, at or
+    before `version` (`None` follows latest, the way runs load their skill). Acting as them mirrors
+    how user-triggered runs act as the triggering user, and it means that whoever writes a scout's
+    instructions runs them with their own access, never with the access of an earlier author.
+    System-published versions (canonical seeds and syncs, source refreshes) carry no author, so
+    they are skipped and the last human author stays responsible for the body. When that author is
+    no longer a member, the version history resolves no identity, because an earlier author did not
+    write the body that runs.
+
+    For skills with no attributable version author, such as a pristine canonical scout whose
+    seeded versions are all system-authored, the fallback is the config's `enabled_by` (who last
+    switched the scout on) and then its `created_by`, both stamped server-side from the
     authenticated requester, so each candidate identity took the enabling action themselves.
 
     Every identity source here must be self-consenting or editor-proof. `LLMSkillOwner` is
@@ -210,9 +209,12 @@ def resolve_scout_acting_user_id(team: Team, skill_name: str, config: SignalScou
     mints a sandbox token as this user. Returns None when no path resolves a member; the runner
     then falls back to the team-level default (`resolve_acting_user_id_for_team`).
     """
-    creator_id = earliest_member_author_id(team, LLMSkill.objects.filter(team=team, name=skill_name, deleted=False))
-    if creator_id is not None:
-        return creator_id
+    versions = LLMSkill.objects.filter(team=team, name=skill_name, deleted=False, created_by__isnull=False)
+    if version is not None:
+        versions = versions.filter(version__lte=version)
+    author_id = versions.order_by("-version", "-created_at").values_list("created_by_id", flat=True).first()
+    if author_id is not None:
+        return author_id if team.all_users_with_access().filter(id=author_id).exists() else None
     if config is None:
         return None
     candidate_ids = [user_id for user_id in (config.enabled_by_id, config.created_by_id) if user_id is not None]

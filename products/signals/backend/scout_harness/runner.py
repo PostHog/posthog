@@ -496,11 +496,12 @@ async def _arun_signals_scout(
             skip_reason="prior run still in progress",
         )
 
-    # Resolve the acting user up front: the skill's creator (else the config's enabler/creator)
-    # when one resolves, so a scout's runs, and the AI spend attributed off the task row, land on
-    # the human who authored or enabled the scout instead of pooling on one team-level default
-    # user. A scout clones with the team's read-only mint rather than the acting user's own
-    # credential, so it needs no personal GitHub link even when it pins repositories
+    # Resolve the acting user up front: the author of the skill version this run executes (else
+    # the config's enabler/creator) when one resolves, so a scout's runs, and the AI spend
+    # attributed off the task row, land on the human who wrote or enabled the scout instead of
+    # pooling on one team-level default user. A scout clones with the team's read-only mint
+    # rather than the acting user's own credential, so it needs no personal GitHub link even when
+    # it pins repositories
     # — the `resolve_acting_user_id_for_team` fallback prefers the GitHub creator when present but
     # falls back to any other member with access to this project, so a team that never connected
     # GitHub still runs (these dominated the fleet failure rate when the run instead crashed ~5s
@@ -508,7 +509,11 @@ async def _arun_signals_scout(
     # genuine "no member can act" case; like the withheld / in-flight skips it leaves no row, no
     # lifecycle event, and a `skip_reason` the coordinator can surface — not a failure.
     acting_user = await database_sync_to_async(resolve_scout_run_acting_user, thread_sensitive=False)(
-        team, skill.name, config, trial_user_id=trial.user_id if trial is not None else None
+        team,
+        skill.name,
+        config,
+        trial_user_id=trial.user_id if trial is not None else None,
+        skill_version=skill.version,
     )
     if acting_user is None:
         logger.info(
@@ -1207,16 +1212,16 @@ def _mcp_server_names_for_run(team: Team, user_id: int, config: SignalScoutConfi
 
     Mirrors the launch path's resolution parameter for parameter (`start_agent_server` →
     `get_installations_for_sandbox`): same origin and agent key, no credential owner, the
-    per-scout server selection, and the personal-inclusion posture of a non-internal task —
-    so the prompt names exactly the servers the sandbox mounts. A resolution error degrades
-    to an empty list rather than propagating, for the same reason as the flag fallback above:
+    per-scout server selection, and no personal installations (the scout profile sets
+    `personal_mcp=False`), so the prompt names exactly the servers the sandbox mounts. A
+    resolution error degrades to an empty list rather than propagating, for the same reason as the flag fallback above:
     the servers still mount (or not) at launch regardless, so the fallback only costs steering.
     """
     try:
         return get_sandbox_mcp_server_names(
             team.id,
             user_id=user_id,
-            include_personal=True,
+            include_personal=False,
             task_origin=tasks_facade.TaskOriginProduct.SIGNALS_SCOUT,
             task_agent_key="scout",
             credential_owner_id=None,

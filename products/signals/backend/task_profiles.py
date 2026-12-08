@@ -187,6 +187,7 @@ _SCOUT = replace(
     warm=None,
     runtimes=("acp", "pi"),
     network=NetworkPolicy(levels=(NetworkAccess.TRUSTED,)),
+    personal_mcp=False,
     mcp_agent="scout",
     mcp_scopes=SCOUT_MCP_SCOPES,
     github_resolution=GithubResolution.ALWAYS,

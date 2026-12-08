@@ -3546,7 +3546,7 @@ def assert_can_grant_scout_write_scopes(
     holds it as the scout's resolved acting user rather than as the person editing the config. So it
     asks for a stronger claim on the scout than tuning its schedule does: the person the runs act
     as, or a project admin. The acting user comes from `resolve_scout_acting_user_id`, which only
-    reads identity sources the person set themselves (the version-history creator, then who
+    reads identity sources the person set themselves (the author of the latest version, then who
     enabled or created the config). `LLMSkillOwner` is deliberately not consulted: any skill editor
     can rewrite the owner list, so it would let an editor appoint themselves and pass this gate.
 

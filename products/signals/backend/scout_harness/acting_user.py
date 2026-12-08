@@ -22,7 +22,12 @@ class ScoutActingUser:
 
 
 def resolve_scout_run_acting_user(
-    team: Team, skill_name: str, config: SignalScoutConfig | None, *, trial_user_id: int | None = None
+    team: Team,
+    skill_name: str,
+    config: SignalScoutConfig | None,
+    *,
+    trial_user_id: int | None = None,
+    skill_version: int | None = None,
 ) -> ScoutActingUser | None:
     """The trial's user, else the scout's own identity, else the team-level default.
 
@@ -34,7 +39,7 @@ def resolve_scout_run_acting_user(
 
     if trial_user_id is not None:
         return ScoutActingUser(user_id=trial_user_id)
-    user_id = resolve_scout_acting_user_id(team, skill_name, config)
+    user_id = resolve_scout_acting_user_id(team, skill_name, config, version=skill_version)
     if user_id is not None:
         return ScoutActingUser(user_id=user_id)
     fallback_id = resolve_acting_user_id_for_team(team.id)

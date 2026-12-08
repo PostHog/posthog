@@ -383,25 +383,49 @@ class TestSkillLoader(BaseTest):
             team_id=self.team.id, skill_name="signals-scout-errors", **kwargs
         )
 
-    def test_acting_user_is_creator_even_when_config_names_an_enabler(self) -> None:
-        # The creator authored the prompt the run executes, so they must win over whoever
-        # merely switched the scout on.
-        ben = User.objects.create_and_join(self.organization, "ben@example.com", None, "Ben")
-        v1 = self._create_skill("signals-scout-errors")
-        v1.created_by = ben
-        v1.is_latest = False
-        v1.save()
+    def _publish_version(self, version: int, created_by: User | None) -> None:
+        LLMSkill.objects.filter(team=self.team, name="signals-scout-errors").update(is_latest=False)
         LLMSkill.objects.create(
             team=self.team,
             name="signals-scout-errors",
             description="A test skill",
-            body="edited body",
-            version=2,
+            body=f"body v{version}",
+            version=version,
             is_latest=True,
-            created_by=self.user,
+            created_by=created_by,
         )
-        config = self._create_config(enabled_by=self.user)
-        assert resolve_scout_acting_user_id(self.team, "signals-scout-errors", config) == ben.id
+
+    def test_acting_user_is_author_of_the_executed_version(self) -> None:
+        ben = User.objects.create_and_join(self.organization, "ben@example.com", None, "Ben")
+        cara = User.objects.create_and_join(self.organization, "cara@example.com", None, "Cara")
+        v1 = self._create_skill("signals-scout-errors")
+        v1.created_by = ben
+        v1.save()
+        self._publish_version(2, created_by=self.user)
+        config = self._create_config(enabled_by=cara)
+
+        assert resolve_scout_acting_user_id(self.team, "signals-scout-errors", config) == self.user.id
+        assert resolve_scout_acting_user_id(self.team, "signals-scout-errors", config, version=1) == ben.id
+
+    @parameterized.expand(
+        [
+            ("system_version_after_the_edit_keeps_the_editor", True),
+            ("editor_without_access_does_not_fall_back_to_the_creator", False),
+        ]
+    )
+    def test_acting_user_after_a_teammate_edit(self, _name: str, editor_keeps_access: bool) -> None:
+        ben = User.objects.create_and_join(self.organization, "ben@example.com", None, "Ben")
+        v1 = self._create_skill("signals-scout-errors")
+        v1.created_by = self.user
+        v1.save()
+        self._publish_version(2, created_by=ben)
+        if editor_keeps_access:
+            self._publish_version(3, created_by=None)
+        else:
+            OrganizationMembership.objects.filter(user=ben).delete()
+
+        acting_user_id = resolve_scout_acting_user_id(self.team, "signals-scout-errors", self._create_config())
+        assert acting_user_id == (ben.id if editor_keeps_access else None)
 
     def test_acting_user_falls_back_to_config_enabler_for_authorless_skill(self) -> None:
         # A pristine canonical scout's versions are all system-authored, so without the config
