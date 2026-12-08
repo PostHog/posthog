@@ -65,10 +65,16 @@ function createTestPersonHogPersonReadRepository(
             )
         }
     }
+    const refuseNul = (ids: string[]): void => {
+        if (ids.some((id) => id.includes('\u0000'))) {
+            throw new ConnectError('Database error: invalid byte sequence for encoding "UTF8": 0x00', Code.Internal)
+        }
+    }
     const transport = createRouterTransport(({ service }) => {
         service(PersonHogService, {
             getPersonsByDistinctIds: (req) => {
                 shedIfAtCapacity()
+                refuseNul(req.teamDistinctIds.map((td) => td.distinctId))
                 const results = []
                 for (const td of req.teamDistinctIds) {
                     const teamId = Number(td.teamId)
@@ -89,6 +95,7 @@ function createTestPersonHogPersonReadRepository(
             },
             getPersonsByUuids: (req) => {
                 shedIfAtCapacity()
+                refuseNul(req.uuids)
                 const teamId = Number(req.teamId)
                 const matched = persons.filter((p) => p.teamId === teamId && req.uuids.includes(p.uuid))
                 return create(PersonsResponseSchema, {
@@ -542,6 +549,22 @@ describe('PersonsManagerService', () => {
             const [valid, invalid] = await Promise.all([
                 manager.getCyclotronPerson(TEAM_1, id, kind),
                 manager.getCyclotronPerson(key as unknown as number, id, kind),
+            ])
+
+            expect(valid?.properties).toEqual({ foo: '1' })
+            expect(invalid).toBeNull()
+        }
+    )
+
+    it.each([
+        ['distinct_id', 'distinct_id_A_1', 'distinct_id_\u0000_1'],
+        ['person_id', TEST_PERSONS[0].uuid, 'aaaaaaaa-0000-0000-0000-\u0000'],
+    ] as const)(
+        'returns null for a %s with a NUL byte without failing the valid id in the same load',
+        async (kind, id, nulId) => {
+            const [valid, invalid] = await Promise.all([
+                manager.getCyclotronPerson(TEAM_1, id, kind),
+                manager.getCyclotronPerson(TEAM_1, nulId, kind),
             ])
 
             expect(valid?.properties).toEqual({ foo: '1' })
