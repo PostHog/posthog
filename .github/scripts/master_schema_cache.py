@@ -218,9 +218,15 @@ class MasterSchemaCache:
             key=lambda artifact: artifact["created_at"],
             reverse=True,
         )
+        master = github.get("git/ref/heads/master")["object"]["sha"]
         for artifact in newest_first[:limit]:
             run = github.get(f"actions/runs/{artifact['workflow_run']['id']}")
             if not _is_master_mirror_run(run):
+                continue
+            # head_branch holds the tag name for a run on a tag, so the run's commit must also be on
+            # the master branch.
+            comparison = github.get(f"compare/{run['head_sha']}...{master}?per_page=1")
+            if comparison["status"] not in ("identical", "ahead"):
                 continue
             # The mirror names its marker after the master commit the dump came from, and uploads it
             # only once the dump reached every destination.

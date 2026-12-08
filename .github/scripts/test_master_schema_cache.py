@@ -191,8 +191,10 @@ runpy.run_path({str(script)!r}, run_name="__main__")
     assert result.stdout.splitlines() == [baseline]
 
 
+MASTER_HEAD = "f" * 40
 MASTER_MIRROR_RUN = {
     "path": ".github/workflows/ci-backend-schema-mirror.yml",
+    "head_sha": "a" * 40,
     "event": "schedule",
     "head_branch": "master",
     "head_repository": {"id": 1},
@@ -209,7 +211,8 @@ class FakeGitHubApi(GitHubApi):
         super().__init__("PostHog/posthog")
         artifacts: list[dict] = []
         self.responses: dict[str, dict] = {
-            "actions/artifacts?name=migrated-schema&per_page=100": {"artifacts": artifacts}
+            "actions/artifacts?name=migrated-schema&per_page=100": {"artifacts": artifacts},
+            "git/ref/heads/master": {"object": {"sha": MASTER_HEAD}},
         }
         self.archives: dict[str, bytes] = {}
         for number, (source, schema, recorded, run) in enumerate(dumps):
@@ -228,6 +231,10 @@ class FakeGitHubApi(GitHubApi):
                 }
             )
             self.responses[f"actions/runs/{run_id}"] = {"id": run_id, **run}
+            on_master = run["head_sha"] == MASTER_MIRROR_RUN["head_sha"]
+            self.responses[f"compare/{run['head_sha']}...{MASTER_HEAD}?per_page=1"] = {
+                "status": "ahead" if on_master else "diverged"
+            }
             run_artifacts = [{"name": "migrated-schema"}]
             if recorded:
                 run_artifacts.append({"name": f"migrated-schema-mirrored-{source}"})
@@ -252,6 +259,9 @@ class FakeGitHubApi(GitHubApi):
         pytest.param("checkout", {"head_repository": {"id": 2}}, id="skips-fork-run"),
         pytest.param(
             "checkout", {"event": "workflow_dispatch", "head_branch": "feature"}, id="skips-dispatch-on-other-branch"
+        ),
+        pytest.param(
+            "checkout", {"event": "workflow_dispatch", "head_sha": "b" * 40}, id="skips-master-tag-off-master-branch"
         ),
         pytest.param("checkout", {"path": ".github/workflows/ci-backend.yml"}, id="skips-other-workflow"),
         pytest.param("checkout", {"recorded": False}, id="skips-unrecorded-dump"),
