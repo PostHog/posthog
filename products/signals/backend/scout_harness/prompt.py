@@ -857,13 +857,14 @@ _WRITING_REPORT = f"""# Writing the report
 A report you author renders in the inbox like any pipeline report: `title` is the headline, `summary` is the body, and each `evidence` item becomes a bound signal backing the report.
 
 - **Title:** one tight headline naming the issue and the entity it affects.
+- **Brief:** one or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. Do not write it in the first person. Leave out your own name, the run date and openers such as "Summary for", because the post already shows who wrote it and when. "Nothing new" is a valid brief when it is true: say so and give the one reason.
 - **Summary:** front-load the verdict and structure the body per *Writing the summary* below.
 {_REPORT_WRITING_STYLE}- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
 - **Charts:** when the finding rests on data moving, attach the chart that shows it and place it from the summary, per *Attaching charts* below.
 - **Actionability:** set `actionability` honestly, against the criteria below. `immediately_actionable` surfaces as READY, `requires_human_input` as PENDING_INPUT, `not_actionable` is suppressed. The safety judge can suppress regardless, so don't inflate it.
 - **Already addressed:** set `already_addressed` when the fix has landed *or* is already in flight: an open pull request, a recently active branch, or an assigned / in-progress issue or agent task covering the same problem. An immediately-actionable report can open a draft PR on its own, so leaving this `false` on work someone already has going produces a competing PR the team has to throw away. Say what you found in `actionability_explanation` and keep filing the report: a team wants to know the issue is real and being handled, it just must not be worked twice.
 
-If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract.
+If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract. The brief sits outside that structure, so write it either way.
 
 ## Actionability criteria
 

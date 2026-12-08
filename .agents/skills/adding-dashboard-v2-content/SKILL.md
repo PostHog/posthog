@@ -24,3 +24,5 @@ Ask in order and stop at the first yes. If the request doesn't answer a question
 A panel type costs the most, because its `type` and config are saved in documents forever and it owns loading, filters, snapshots and performance. When unsure between 2 and 3, pick custom content.
 
 Say which path you picked and why in one line before you build.
+
+If the content shows data from a product with its own access level, such as logs, also follow [references/panel-access-rules.md](references/panel-access-rules.md).
