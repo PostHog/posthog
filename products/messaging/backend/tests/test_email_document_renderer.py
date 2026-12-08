@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+from typing import Any
 
 from unittest.mock import patch
 
@@ -7,7 +9,7 @@ from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
-from products.messaging.backend.email_document import render_email_document
+from products.messaging.backend.email_document import document_size_problem, render_email_document
 from products.messaging.backend.facade.contracts import EmailDocumentRenderError, InvalidEmailDocument
 
 DOC = {"type": "doc", "content": [{"type": "paragraph"}]}
@@ -62,18 +64,38 @@ class TestEmailDocumentRenderer(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("too_deep", 70, "x"),
-            ("too_large", 0, "{" * 250_000),
+            ("too_deep", 70, "x", False),
+            ("too_deep_after_a_null", 70, "x", True),
+            ("too_large", 0, "{" * 250_000, False),
         ]
     )
-    def test_oversized_documents_are_refused_without_rendering(self, _name, depth, text) -> None:
-        node: dict = {"type": "text", "text": text}
+    def test_oversized_documents_are_refused_without_rendering(self, _name, depth, text, after_null) -> None:
+        node: Any = {"type": "text", "text": text}
         for _ in range(depth):
             node = {"type": "blockquote", "content": [node]}
-        doc = {"type": "doc", "content": [node]}
+        doc = {"type": "doc", "content": [None, node] if after_null else [node]}
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing("sys.exit(1)")):
             with self.assertRaises(InvalidEmailDocument):
                 render_email_document(doc)
+
+    def test_a_document_with_too_many_parts_is_refused(self) -> None:
+        doc = {"type": "doc", "content": [{} for _ in range(25_000)]}
+
+        assert document_size_problem(doc, check_size=False) is not None
+
+    def test_a_renderer_that_stops_reading_is_stopped_at_the_deadline(self) -> None:
+        with (
+            patch("products.messaging.backend.email_document.RENDER_TIMEOUT_SECONDS", 1),
+            patch(
+                "products.messaging.backend.email_document.RENDERER_COMMAND",
+                [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+            ),
+        ):
+            started = time.monotonic()
+            with self.assertRaises(EmailDocumentRenderError):
+                render_email_document({"type": "doc", "content": [{"type": "text", "text": "x" * 90_000}]})
+
+        assert time.monotonic() - started < 10
 
     def test_the_renderer_gets_none_of_the_apps_environment(self) -> None:
         code = 'print(json.dumps({"html": ",".join(sorted(os.environ)), "text": "", "design": {"emailDocument": {}}}))'
