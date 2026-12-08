@@ -67,6 +67,28 @@ OCTOLENS_ENDPOINTS: dict[str, OctolensEndpointConfig] = {
             parent_params={"limit": PAGE_SIZE},
         ),
     ),
+    # The agency routes answer only for an agency master key, and list every client workspace of the agency.
+    "agency_workspaces": OctolensEndpointConfig(
+        name="agency_workspaces",
+        path="/agency/workspaces",
+        primary_key=["organizationId"],
+        partition_key="createdAt",
+    ),
+    # The members route also returns pending invitations and queued access grants; only current members
+    # become rows. A user can belong to several workspaces, so the key includes the workspace.
+    "agency_workspace_members": OctolensEndpointConfig(
+        name="agency_workspace_members",
+        path="/agency/workspaces/{orgId}/members",
+        primary_key=["organizationId", "userId"],
+        data_selector="members",
+        fanout=DependentEndpointConfig(
+            parent_name="agency_workspaces",
+            resolve_param="orgId",
+            resolve_field="organizationId",
+            include_from_parent=["organizationId"],
+            parent_field_renames={"organizationId": "organizationId"},
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(OCTOLENS_ENDPOINTS.keys())

@@ -8,7 +8,10 @@ import signal
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from math import ceil
+from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from django.conf import settings
 from django.utils import timezone
@@ -27,6 +30,7 @@ from products.notebooks.backend.compute_pricing import get_default_compute_prese
 from products.notebooks.backend.kernel_sandbox_usage import record_sandbox_ended, record_sandbox_started
 from products.notebooks.backend.models import KernelRuntime, Notebook
 from products.tasks.backend.facade.sandbox import (
+    ExecutionResult,
     SandboxBase,
     SandboxClass,
     SandboxConfig,
@@ -46,6 +50,35 @@ NOTEBOOK_KERNEL_TTL_SECONDS = 1 * 60 * 60
 # Each sandbox is paid compute until its TTL. A normal user starts a few a day.
 NOTEBOOK_KERNEL_STARTS_PER_USER_PER_HOUR = 10
 NOTEBOOK_KERNEL_MAX_RUNNING_PER_TEAM = 20
+APP_VIEWER_KERNEL_PREFIX = "_"
+APP_VIEWER_MAX_OUTPUT_BYTES = 512 * 1024
+MAX_INLINE_KERNEL_COMMAND_BYTES = 64 * 1024
+
+
+def _execute_private_kernel_command(sandbox: SandboxBase, command: str, timeout_seconds: int) -> ExecutionResult:
+    deadline = monotonic() + timeout_seconds
+
+    def remaining_seconds() -> int:
+        remaining = ceil(deadline - monotonic())
+        if remaining <= 0:
+            raise TimeoutError("The calculation timed out.")
+        return remaining
+
+    script = command.encode()
+    if len(script) > MAX_INLINE_KERNEL_COMMAND_BYTES:
+        path = f"/tmp/notebook-app-command-{uuid4().hex}.sh"
+        chunk_size = MAX_INLINE_KERNEL_COMMAND_BYTES // 2
+        for offset in range(0, len(script), chunk_size):
+            chunk = base64.b64encode(script[offset : offset + chunk_size]).decode("ascii")
+            upload = f"umask 077 && base64 -d >> {path} <<'NOTEBOOK_CHUNK'\n{chunk}\nNOTEBOOK_CHUNK"
+            result = sandbox.execute_bounded(upload, timeout_seconds=remaining_seconds(), max_output_bytes=0)
+            if result.exit_code != 0:
+                raise RuntimeError("Could not send the calculation to the sandbox.")
+        command = f"exec 3<{path} && unlink {path} && exec bash <&3"
+    # A streamed cell emits both the display events and their JSON-escaped result envelope.
+    return sandbox.execute_bounded(
+        command, timeout_seconds=remaining_seconds(), max_output_bytes=8 * APP_VIEWER_MAX_OUTPUT_BYTES
+    )
 
 
 class KernelSandboxLimitExceeded(RuntimeError):
@@ -227,6 +260,9 @@ def build_notebook_sandbox_config(notebook: Notebook) -> SandboxConfig:
         sandbox_config.memory_gb = notebook.kernel_memory_gb
     if notebook.kernel_idle_timeout_seconds:
         sandbox_config.ttl_seconds = notebook.kernel_idle_timeout_seconds
+    if notebook._state.adding and notebook.short_id.startswith(APP_VIEWER_KERNEL_PREFIX):
+        sandbox_config.block_network = True
+        sandbox_config.ttl_seconds = 120
     return sandbox_config
 
 
@@ -493,7 +529,9 @@ class KernelRuntimeService:
             )
             return
 
-        if call != "hogql_execute":
+        if handle.runtime.notebook_id is None and handle.runtime.notebook_short_id.startswith(APP_VIEWER_KERNEL_PREFIX):
+            response_payload = {"error": "Use a SQL cell to supply data to an app calculation."}
+        elif call != "hogql_execute":
             logger.warning(
                 "notebook_bridge_unsupported_call",
                 call=call,
@@ -844,6 +882,8 @@ class KernelRuntimeService:
         code = self._build_kernel_bootstrap_code(notebook, user, sandbox.id)
         if not code:
             return
+        if notebook._state.adding and notebook.short_id.startswith(APP_VIEWER_KERNEL_PREFIX):
+            code += "\ndef hogql_execute(*args, **kwargs):\n    raise RuntimeError('Use a SQL cell to supply data to an app calculation.')"
         payload = {
             "connection_file": connection_file,
             "timeout": int(self._startup_timeout),
@@ -1216,6 +1256,8 @@ class KernelRuntimeService:
             "        print('ready')\n"
             "    else:\n"
             "        msg_id = client.execute(code, stop_on_error=False, user_expressions=user_expressions)\n"
+            "        max_output_bytes = payload.get('max_output_bytes')\n"
+            "        output_bytes = 0\n"
             "        stdout = []\n"
             "        stderr = []\n"
             "        traceback_lines = []\n"
@@ -1232,6 +1274,12 @@ class KernelRuntimeService:
             "            content = message.get('content', {})\n"
             "            if msg_type == 'status' and content.get('execution_state') == 'idle':\n"
             "                break\n"
+            "            if max_output_bytes and msg_type in ('stream', 'execute_result', 'display_data', 'error'):\n"
+            "                output_bytes += len(json.dumps(content, ensure_ascii=False).encode('utf-8'))\n"
+            "                if output_bytes > max_output_bytes:\n"
+            "                    print(json.dumps({'type': 'result', 'status': 'error', 'error_name': 'OutputLimitExceeded', "
+            "'stderr': 'The result is too large. Aggregate the data or print a summary.'}), flush=True)\n"
+            "                    sys.exit(0)\n"
             "            if msg_type == 'stream':\n"
             "                destination = stdout if content.get('name') == 'stdout' else stderr\n"
             "                text = content.get('text', '')\n"
@@ -1345,22 +1393,28 @@ class KernelRuntimeService:
             "user_expressions": user_expressions,
             "stream": True,
         }
+        private = handle.runtime.notebook_id is None and handle.runtime.notebook_short_id.startswith(
+            APP_VIEWER_KERNEL_PREFIX
+        )
+        if private:
+            payload["max_output_bytes"] = APP_VIEWER_MAX_OUTPUT_BYTES
         command = self._build_kernel_command(payload, action="execute")
         sandbox_class = self._get_sandbox_class(handle.backend)
         sandbox = sandbox_class.get_by_id(handle.sandbox_id)
         started_at = timezone.now()
-        stream = sandbox.execute_stream(command, timeout_seconds=timeout_seconds)
-
         payload_out: dict[str, Any] | None = None
-        marker = self._notebook_bridge_marker(handle)
-        bridge_parser = _NotebookBridgeParser(marker=marker)
+        if private:
+            result = _execute_private_kernel_command(sandbox, command, timeout_seconds)
+        else:
+            stream = sandbox.execute_stream(command, timeout_seconds=timeout_seconds)
+            marker = self._notebook_bridge_marker(handle)
+            bridge_parser = _NotebookBridgeParser(marker=marker)
+            for line in stream.iter_stdout():
+                event = self._parse_kernel_stream_line(line, handle=handle, bridge_parser=bridge_parser)
+                if event and event["type"] == "result":
+                    payload_out = event["data"]
+            result = stream.wait()
 
-        for line in stream.iter_stdout():
-            event = self._parse_kernel_stream_line(line, handle=handle, bridge_parser=bridge_parser)
-            if event and event["type"] == "result":
-                payload_out = event["data"]
-
-        result = stream.wait()
         if result.exit_code != 0:
             raise RuntimeError(f"Kernel execution failed: {result.stdout} {result.stderr}")
 
@@ -1374,7 +1428,10 @@ class KernelRuntimeService:
             else:
                 raise RuntimeError("Kernel execution returned no output.")
 
-        payload_out["stdout"] = self._strip_notebook_bridge_messages(payload_out.get("stdout", ""), marker)
+        if not private:
+            payload_out["stdout"] = self._strip_notebook_bridge_messages(
+                payload_out.get("stdout", ""), self._notebook_bridge_marker(handle)
+            )
 
         status = payload_out.get("status", "error")
         execution_count = payload_out.get("execution_count")

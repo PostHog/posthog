@@ -22,18 +22,7 @@ from products.replay_vision.backend.scanner_access import (
 from products.replay_vision.backend.scope import experiment_id_of, scope_for
 from products.replay_vision.backend.scope.load import EXPERIMENT_ID_SNAPSHOT_STORES, settings_of, snapshot_experiment_id
 from products.replay_vision.backend.temporal.snapshots import ScannerSnapshot
-
-
-def _make_scanner(team, **overrides) -> ReplayScanner:
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "scope-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "test"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
+from products.replay_vision.backend.tests.helpers import make_scanner
 
 
 class TestScopeResolution(BaseTest):
@@ -85,7 +74,7 @@ class TestScopeResolution(BaseTest):
             self.assertEqual(scope.settings.experiment_id, expected_id)
 
     def test_legacy_singular_variant_becomes_a_one_item_list(self) -> None:
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.MONITOR,
             experiment_targeting={"experiment_id": 5, "variant": "control"},
@@ -97,17 +86,17 @@ class TestScopeResolution(BaseTest):
         self.assertEqual(scope.settings.variants, ["control"])
 
     def test_a_malformed_scope_reads_as_no_scope(self) -> None:
-        scanner = _make_scanner(self.team, scope={"kind": "experiment", "experiment_id": "not-an-int"})
+        scanner = make_scanner(self.team, scope={"kind": "experiment", "experiment_id": "not-an-int"})
 
         self.assertIsNone(scope_for(scanner))
 
     def test_an_unknown_kind_reads_as_no_scope(self) -> None:
-        scanner = _make_scanner(self.team, scope={"kind": "funnel", "steps": []})
+        scanner = make_scanner(self.team, scope={"kind": "funnel", "steps": []})
 
         self.assertIsNone(scope_for(scanner))
 
     def test_scope_narrows_a_recordings_query_to_the_exposed_population(self) -> None:
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"experiment_id": 9, "variants": ["control", "test"]},
@@ -122,7 +111,7 @@ class TestScopeResolution(BaseTest):
         self.assertEqual(narrowed.experiment_exposure.variants, ["control", "test"])
 
     def test_reads_a_snapshot_the_same_way_as_a_scanner(self) -> None:
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"experiment_id": 21, "variants": ["a"]},
@@ -136,7 +125,7 @@ class TestScopeResolution(BaseTest):
         # `experiment_scope` reads only the two older stores, so a scanner whose experiment lives
         # in `scope` alone reads as untargeted there. The gate has to see the column, or it admits
         # a caller who cannot view the experiment.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.MONITOR,
             scope={"kind": "experiment", "experiment_id": 31},
@@ -220,7 +209,7 @@ class TestScopesTheMirrorWroteBeforeBalance(BaseTest):
     def test_a_stale_mirrored_scope_still_samples_proportionally(self) -> None:
         # The regression: reading the blob as it stands gives `balance` its default of True, so a
         # scanner whose config turned balancing off starts sampling evenly on its next sweep.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={
@@ -243,7 +232,7 @@ class TestScopesTheMirrorWroteBeforeBalance(BaseTest):
     def test_a_scope_that_already_carries_balance_is_left_alone(self) -> None:
         # Every row saved once this ships carries the key, so the fill is skipped without deriving
         # anything. That is the common path after the migration, and the one that costs nothing.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"prompt": "p", "experiment_id": 9, "variants": ["control", "test"]},
@@ -266,7 +255,7 @@ class TestScopesTheMirrorWroteBeforeBalance(BaseTest):
     def test_a_scope_set_by_hand_keeps_its_own_default(self) -> None:
         # Only a blob this row's own mirror owns is filled. A scope that disagrees with the older
         # store was set deliberately, and a `balance` left at its default there means True.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={
@@ -288,13 +277,13 @@ class TestScopesTheMirrorWroteBeforeBalance(BaseTest):
 
 class TestScopeDualWrite(BaseTest):
     def test_saving_a_legacy_scanner_mirrors_its_experiment_into_scope(self) -> None:
-        scanner = _make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 31})
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 31})
         scanner.refresh_from_db()
 
         self.assertEqual(scanner.scope, {"kind": "experiment", "experiment_id": 31})
 
     def test_saving_a_native_experiment_scanner_mirrors_its_config_into_scope(self) -> None:
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"experiment_id": 32, "variants": ["control"]},
@@ -306,7 +295,7 @@ class TestScopeDualWrite(BaseTest):
     def test_a_native_scanner_that_samples_proportionally_carries_that_into_scope(self) -> None:
         # The sampler reads `balance` from the scope, so a config that turned balancing off has to
         # survive the derivation. Losing it would silently switch the scanner to balanced rates.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"experiment_id": 32, "variants": ["control"], "balance_variants": False},
@@ -322,7 +311,7 @@ class TestScopeDualWrite(BaseTest):
         # The mirror decides whether it owns a row's scope by comparing the stored blob against a
         # fresh derivation. A defaulted key written into the blob would move that shape under every
         # row already mirrored, and the mirror would read them all as scopes set by hand.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"experiment_id": 32, "variants": ["control"], "balance_variants": True},
@@ -332,13 +321,13 @@ class TestScopeDualWrite(BaseTest):
         self.assertEqual(scanner.scope, {"kind": "experiment", "experiment_id": 32, "variants": ["control"]})
 
     def test_an_unscoped_scanner_keeps_a_null_scope(self) -> None:
-        scanner = _make_scanner(self.team, scanner_type=ScannerType.MONITOR)
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR)
         scanner.refresh_from_db()
 
         self.assertIsNone(scanner.scope)
 
     def test_retargeting_moves_the_mirrored_scope(self) -> None:
-        scanner = _make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 41})
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 41})
 
         scanner.experiment_targeting = {"experiment_id": 42}
         scanner.save()
@@ -347,7 +336,7 @@ class TestScopeDualWrite(BaseTest):
         self.assertEqual(scanner.scope, {"kind": "experiment", "experiment_id": 42})
 
     def test_clearing_targeting_clears_the_mirrored_scope(self) -> None:
-        scanner = _make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 43})
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 43})
 
         scanner.experiment_targeting = None
         scanner.save()
@@ -356,7 +345,7 @@ class TestScopeDualWrite(BaseTest):
         self.assertIsNone(scanner.scope)
 
     def test_retargeting_bumps_the_scanner_version(self) -> None:
-        scanner = _make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 44})
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 44})
         before = scanner.scanner_version
 
         scanner.experiment_targeting = {"experiment_id": 45}
@@ -369,9 +358,7 @@ class TestScopeDualWrite(BaseTest):
         # A sweep holds the scanner from before a retarget. Its `turn_off` persists only `enabled`,
         # so the mirror must leave `scope` alone. Deriving it from this stale instance would
         # authorize the previous experiment while the recording query targets the new one.
-        scanner = _make_scanner(
-            self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 111}
-        )
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR, experiment_targeting={"experiment_id": 111})
         stale = ReplayScanner.objects.get(pk=scanner.pk)
 
         retargeted = ReplayScanner.objects.get(pk=scanner.pk)
@@ -386,7 +373,7 @@ class TestScopeDualWrite(BaseTest):
         self.assertEqual(experiment_id_of(scanner), 222)
 
     def test_mirroring_on_an_update_that_names_its_fields(self) -> None:
-        scanner = _make_scanner(self.team, scanner_type=ScannerType.MONITOR)
+        scanner = make_scanner(self.team, scanner_type=ScannerType.MONITOR)
         ReplayScanner.objects.filter(pk=scanner.pk).update(scope=None)
         scanner.refresh_from_db()
 

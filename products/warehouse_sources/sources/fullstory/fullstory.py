@@ -24,12 +24,14 @@ from products.warehouse_sources.sources.fullstory.settings import (
     SEGMENTS_PAGE_SIZE,
 )
 from products.warehouse_sources.sources.sdk import (
+    BasePaginator,
     ClientConfig,
     DependentEndpointConfig,
     JobStatus,
     JSONResponseCursorPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
+    SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
     format_datetime,
@@ -136,11 +138,18 @@ def _listing_resource(
     job_id: str,
     resumable_source_manager: ResumableSourceManager[FullStoryResumeConfig],
 ) -> Iterable[Any]:
+    paginator: BasePaginator
     if endpoint == "segments":
         path = "/segments/v1"
         params: dict[str, Any] = {"limit": SEGMENTS_PAGE_SIZE}
         data_selector = "segments"
         paginator = FullStoryCursorPaginator(cursor_path="nextPaginationToken", cursor_param="paginationToken")
+    elif endpoint == "datasets":
+        # Fullstory serves datasets only on its beta channel, and the listing is unpaginated.
+        path = "/v2beta/datasets"
+        params = {}
+        data_selector = "datasets"
+        paginator = SinglePagePaginator()
     else:
         path = f"/v2/{endpoint}"
         params = {}

@@ -64,13 +64,14 @@ def _error_page(_team: object, _user: object, _selection: object, **_kwargs: obj
         page=Page(results=[ITEM], count=3),
         counts=COUNTS,
         bucket_starts=STARTS,
+        last_bucket_partial=False,
         nothing_captured=False,
         order=diagnostics.ErrorOrder.TRACES,
     )
 
 
 def _error_detail(*_args: object) -> Callable[[], ErrorGroupDetail]:
-    return lambda: ErrorGroupDetail(item=ITEM, bucket_starts=STARTS, previous_series=[1, 2])
+    return lambda: ErrorGroupDetail(item=ITEM, bucket_starts=STARTS, last_bucket_partial=False, previous_series=[1, 2])
 
 
 def _first_seen(*_args: object) -> ErrorFirstSeenList:
@@ -162,6 +163,7 @@ class TestErrorViews(APIBaseTest):
             "results": [ITEM.model_dump(mode="json", by_alias=True)],
             "counts": {"total": 3, "increasing": 1, "decreasing": 0, "maxOccurrences": 7},
             "bucketStarts": ["2026-09-01T09:00:00Z", "2026-09-01T10:00:00Z"],
+            "lastBucketPartial": False,
             "nothingCaptured": False,
             "order": "traces",
         }

@@ -1,6 +1,6 @@
 from dataclasses import replace
 from email.message import Message
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -19,6 +19,7 @@ from posthog.slack.channels import MAX_HEADER_CHARS, MAX_SECTION_CHARS
 from products.alerts_platform.backend.delivery.dispatch import deliver
 from products.alerts_platform.backend.delivery.message import UNTRACKED_GROUPS_LABEL
 from products.alerts_platform.backend.delivery.slack import (
+    MAX_LINK_LINES,
     SLACK_EDIT_TIMEOUT_SECONDS,
     SLACK_SEND_TIMEOUT_SECONDS,
     SlackTransport,
@@ -113,6 +114,94 @@ class TestSlackBlocks(SimpleTestCase):
         assert "&lt;!channel&gt;" in body
         assert context == "Services: &lt;!channel&gt;"
         assert project == "Project: <https://app.example.com/project/2|Prod &lt;!channel&gt;>"
+
+    def test_a_url_under_a_url_label_is_a_link_and_all_text_stays_verbatim(self) -> None:
+        message = alert_message(
+            details=(MessageDetail(label="Service", value="https://evil.example.com/login"),),
+            rule_details=(
+                MessageDetail(label="dashboard_url", value="https://grafana.example.com/d/abc?a=1&viewPanel=2"),
+                MessageDetail(label="wiki_url", value="https://x.example.com/ see wiki"),
+                MessageDetail(label="runbook_url", value="https://x.example.com/|https://good.example.com"),
+                MessageDetail(label="status_url", value="https://x.example.com/<!channel>"),
+                MessageDetail(label="docs", value="https://docs.example.com/alerts"),
+                MessageDetail(label="team", value="payments"),
+            ),
+        )
+
+        text, links = blocks_for(message)[1:3]
+
+        assert links["text"]["text"] == "*dashboard_url:* <https://grafana.example.com/d/abc?a=1&amp;viewPanel=2>"
+        assert links["text"]["verbatim"] is True
+        assert text["text"]["verbatim"] is True
+        assert "*Service:* https://evil.example.com/login" in text["text"]["text"]
+        assert "*docs:* https://docs.example.com/alerts" in text["text"]["text"]
+        assert "*team:* payments" in text["text"]["text"]
+        assert "&lt;!channel&gt;" in text["text"]["text"]
+        assert "<!" not in text["text"]["text"] + links["text"]["text"]
+
+    @parameterized.expand(
+        [
+            ("plain_http", "http://x.example.com/login"),
+            ("bidi_override", "https://x.example.com/\u202egpj.exe"),
+            ("zero_width_space", "https://x.example.com/\u200bpath"),
+            ("userinfo_before_host", "https://good.example@evil.example/"),
+            ("userinfo_with_password", "https://good.example:443@evil.example/"),
+        ]
+    )
+    def test_a_url_label_value_that_is_not_plain_https_stays_plain_text(self, _name: str, value: str) -> None:
+        message = alert_message(rule_details=(MessageDetail(label="dashboard_url", value=value),))
+
+        blocks = blocks_for(message)
+
+        assert not any("<http" in block.get("text", {}).get("text", "") for block in blocks)
+        assert f"*dashboard_url:* {value}" in blocks[1]["text"]["text"]
+
+    def test_a_source_detail_under_a_url_label_stays_plain_text(self) -> None:
+        message = alert_message(details=(MessageDetail(label="source_url", value="https://evil.example.com/login"),))
+
+        blocks = blocks_for(message)
+
+        assert [block["type"] for block in blocks] == ["header", "section", "actions"]
+        assert blocks[1]["text"]["text"] == "*source_url:* https://evil.example.com/login"
+
+    def test_a_card_with_only_links_carries_no_empty_text_section(self) -> None:
+        message = alert_message(rule_details=(MessageDetail(label="runbook_url", value="https://x.example.com/r"),))
+
+        blocks = blocks_for(message)
+
+        assert [block["type"] for block in blocks] == ["header", "section", "actions"]
+        assert blocks[1]["text"]["text"] == "*runbook_url:* <https://x.example.com/r>"
+
+    def test_a_long_url_under_a_long_label_is_still_a_link(self) -> None:
+        label = "x" * 46 + "_url"
+        url = "https://x.example.com/" + "a" * 400
+
+        links = blocks_for(alert_message(rule_details=(MessageDetail(label=label, value=url),)))[1]
+
+        assert links["text"]["text"] == f"*{label}:* <{url}>"
+
+    @parameterized.expand([("with_its_own_url", MAX_LINK_LINES), ("that_repeats_the_first_link", 0)])
+    def test_a_url_detail_past_the_link_limit_stays_as_plain_text(self, _name: str, last: int) -> None:
+        details = tuple(
+            MessageDetail(label=f"link_{i}_url", value=f"https://x.example.com/{i}")
+            for i in (*range(MAX_LINK_LINES), last)
+        )
+
+        text, links = blocks_for(alert_message(rule_details=details))[1:3]
+
+        assert len(links["text"]["text"].splitlines()) == MAX_LINK_LINES
+        assert text["text"]["text"] == f"*link_{last}_url:* https://x.example.com/{last}"
+
+    def test_escaped_links_stay_inside_what_slack_accepts(self) -> None:
+        url = "https://grafana.example.com/d?" + "&".join(f"p{i}=1" for i in range(40))
+        message = alert_message(rule_details=tuple(MessageDetail(label=f"link_{i}_url", value=url) for i in range(8)))
+
+        text, links = blocks_for(message)[1:3]
+
+        assert len(links["text"]["text"]) <= MAX_SECTION_CHARS
+        assert links["text"]["text"].endswith(">")
+        assert text["text"]["verbatim"] is True
+        assert "*link_7_url:*" in text["text"]["text"]
 
     def test_escaped_context_stays_inside_what_slack_accepts(self) -> None:
         message = alert_message(context=("&" * 300,) * 3)
@@ -227,7 +316,7 @@ class TestSlackTransport(APIBaseTest):
 
     def test_a_workspace_another_team_owns_is_refused(self) -> None:
         # An unscoped lookup finds the integration by id alone and sends into it.
-        with pytest.raises(DeliveryError):
+        with pytest.raises(DestinationMisconfigured):
             self._send(team_id=self.team.id + 1)
 
     @parameterized.expand(
@@ -372,8 +461,12 @@ class TestSlackTransport(APIBaseTest):
 
 
 class TestSlackAttachmentTransport(SimpleTestCase):
-    @parameterized.expand([(False,), (True,)])
-    def test_attachments_survive_send_retry_and_state_update(self, refuse_image: bool) -> None:
+    @parameterized.expand(
+        [(None, None), (None, "none"), ("send", None), ("send", "none"), ("edit", None), ("edit", "none")]
+    )
+    def test_attachments_survive_send_retry_and_state_update(
+        self, refuse_image: Literal["send", "edit"] | None, parse: Literal["none"] | None
+    ) -> None:
         image = {"type": "image", "image_url": "https://example.com/chart.png", "alt_text": "Chart"}
         actions = {
             "type": "actions",
@@ -385,7 +478,9 @@ class TestSlackAttachmentTransport(SimpleTestCase):
             "color": "#D97706",
             "blocks": [{"type": "section", "text": {"type": "plain_text", "text": "Limit exceeded"}}],
         }
-        content = SlackMessageContent(text="", blocks=[], attachments=[metadata, {"blocks": [image, actions]}])
+        content = SlackMessageContent(
+            text="", blocks=[], attachments=[metadata, {"blocks": [image, actions]}], parse=parse
+        )
         target = cast(AlertDestinationData, {"type": "slack", "slack_workspace_id": 1, "slack_channel_id": "C-SAMPLE"})
         with (
             patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for") as renderer,
@@ -395,16 +490,21 @@ class TestSlackAttachmentTransport(SimpleTestCase):
             renderer.return_value.return_value = content
             post = integration.return_value.client.chat_postMessage
             responses: list[Any] = [{"ts": "1700000000.1"}]
-            if refuse_image:
+            if refuse_image == "send":
                 responses.insert(0, SlackApiError("invalid_blocks", {"error": "invalid_blocks"}))
             post.side_effect = responses
+            if refuse_image == "edit":
+                integration.return_value.client.chat_update.side_effect = [
+                    SlackApiError("invalid_blocks", {"error": "invalid_blocks"}),
+                    {},
+                ]
             transport = SlackTransport()
             handle = transport.deliver(team_id=1, target=target, message=MESSAGE)
             assert handle is not None
             sent = post.call_args.kwargs["attachments"]
             assert sent[0] == metadata
             assert sent[1]["blocks"][-1] == actions
-            assert any(block["type"] == "image" for block in sent[1]["blocks"]) is not refuse_image
+            assert any(block["type"] == "image" for block in sent[1]["blocks"]) is (refuse_image != "send")
             transport.edit_root(team_id=1, target=target, root=handle, state_line="Resolved")
             update = integration.return_value.client.chat_update.call_args.kwargs
             updated = update["attachments"]
@@ -413,7 +513,13 @@ class TestSlackAttachmentTransport(SimpleTestCase):
             assert updated[1]["blocks"][-2]["elements"][0]["text"] == "Resolved"
             # The card is the attachment, so the edit must not promote the stand-in below.
             assert update["blocks"] == []
+            requests = [*post.call_args_list, *integration.return_value.client.chat_update.call_args_list]
+            for request in requests:
+                assert ("parse" in request.kwargs) is (parse is not None)
+                assert request.kwargs.get("parse") == parse
             assert handle.root_content is not None
+            assert ("parse" in handle.root_content) is (parse is not None)
+            assert handle.root_content.get("parse") == parse
             assert handle.root_content["attachments"] == sent
             # A reader from before attachments existed edits `blocks` and indexes its last element,
             # so an attachment card leaves it something to work on rather than an empty list.
@@ -488,9 +594,9 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
         if not without_actions:
             rendered.append({"type": "actions", "elements": []})
         content = (
-            SlackMessageContent(text="Alert", blocks=rendered)
+            SlackMessageContent(text="Alert", blocks=rendered, parse="none")
             if blocks_only
-            else SlackMessageContent(text="Alert", blocks=[], attachments=[{"blocks": rendered}])
+            else SlackMessageContent(text="Alert", blocks=[], attachments=[{"blocks": rendered}], parse="none")
         )
         message = replace(
             MESSAGE,
@@ -498,16 +604,23 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
                 MessageDetail(label="Value", value="300"),
                 MessageDetail(label=UNTRACKED_GROUPS_LABEL, value="2 more groups not tracked"),
             ),
-            rule_details=(MessageDetail(label="team", value="payments"),),
+            rule_details=(
+                MessageDetail(label="runbook_url", value="https://x.example.com/r"),
+                MessageDetail(label="team", value="payments"),
+            ),
         )
         with patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for") as renderer:
             renderer.return_value.return_value = content
             result = content_for(team_id=1, message=message)
+        assert result.parse == "none"
         blocks = result.blocks if blocks_only else result.attachments[0]["blocks"]
         assert "2 more groups not tracked" in str(blocks)
         assert "*team:* payments" in str(blocks)
         notice = next(block for block in blocks if "*team:* payments" in block.get("text", {}).get("text", ""))
         assert notice["text"]["verbatim"] is True
         assert "*Value:*" not in str(blocks)
+        links = blocks[blocks.index(notice) + 1]
+        assert links["text"]["text"] == "*runbook_url:* <https://x.example.com/r>"
+        assert blocks[-1 if without_actions else -2] is links
         # Above the buttons when there are buttons, so the notice is never read as one of them.
         assert blocks[-1]["type"] == ("section" if without_actions else "actions")

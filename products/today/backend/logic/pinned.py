@@ -10,20 +10,20 @@ from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
 
 from products.customer_analytics.backend.facade.api import get_key_metrics
+from products.highlights.backend.facade import contracts as highlight_contracts
 
-from ..facade import contracts
 from ..temporal.inputs import PinnedNumber, ResolvePinsInputs, ResolvePinsResult
 from .highlight_types import Context
 from .pulse_pins import INSIGHT_PREFIX, required_scopes
 from .today_highlights.key_metrics import tile
 from .today_highlights.routine import dashboard_tile_metric, insight_metric
 
-PINNED_METRICS = TypeAdapter(list[contracts.HighlightMetric])
+PINNED_METRICS = TypeAdapter(list[highlight_contracts.HighlightMetric])
 PIN_SECONDS = 150
 
 
 def resolve_pins(
-    inputs: ResolvePinsInputs, publish: Callable[[contracts.HighlightMetric], None] | None = None
+    inputs: ResolvePinsInputs, publish: Callable[[highlight_contracts.HighlightMetric], None] | None = None
 ) -> ResolvePinsResult:
     context = Context(
         Team.objects.get(id=inputs.team_id),
@@ -31,7 +31,7 @@ def resolve_pins(
         date.fromisoformat(inputs.local_day),
         None if inputs.scopes is None else frozenset(inputs.scopes),
     )
-    metrics: list[contracts.HighlightMetric] = []
+    metrics: list[highlight_contracts.HighlightMetric] = []
     deadline = monotonic() + PIN_SECONDS
     with tags_context(product=Product.TODAY, feature=Feature.QUERY, team_id=context.team.id):
         for pin in inputs.pins:
@@ -66,7 +66,7 @@ def resolve_pins(
     )
 
 
-def _insight(context: Context, pin: PinnedNumber, deadline: float) -> contracts.HighlightMetric | None:
+def _insight(context: Context, pin: PinnedNumber, deadline: float) -> highlight_contracts.HighlightMetric | None:
     short_id = pin.key.removeprefix(INSIGHT_PREFIX)
     if pin.dashboard_id is not None:
         return dashboard_tile_metric(context, pin.dashboard_id, short_id, blocking=True, wait_until=deadline)

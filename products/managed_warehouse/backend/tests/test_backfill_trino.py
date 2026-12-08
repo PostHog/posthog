@@ -130,7 +130,7 @@ def test_the_backfill_connection_uses_the_canary_host_only_when_asked(canary: bo
         with connect_backfill_catalog("org-1", canary=canary):
             pass
 
-    connect.assert_called_once_with("org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=canary)
+    connect.assert_called_once_with("org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=canary, source="posthog-import")
 
 
 class TestRegisterFiles:
@@ -505,7 +505,9 @@ class TestHoglakeBackfillCatalog:
             with connect_hoglake_backfill_catalog("org-1", canary=True, team_id=7):
                 pass
 
-        connect.assert_called_once_with("org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=True)
+        connect.assert_called_once_with(
+            "org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=True, source="posthog-import"
+        )
 
 
 @pytest.fixture
@@ -586,6 +588,36 @@ class TestTrinoBackendFor:
             assert trino_backend_for("org-1", use_cache=True) == first
 
         assert request.call_count == requests
+
+    @parameterized.expand(
+        [
+            ("unavailable", 502, "hoglake"),
+            ("rate_limited", 429, "hoglake"),
+            ("forbidden", 403, None),
+        ]
+    )
+    def test_a_cached_caller_keeps_an_expired_backend_while_the_control_plane_cannot_answer(
+        self, _name: str, code: int, expected: str | None
+    ) -> None:
+        clock = [1_000.0]
+        reported = self._status({"enabled": True, "status": {"org": "org-1", "backend": "hoglake"}})
+        failed = self._status({"error": "boom"}, code)
+        with (
+            patch(
+                "products.managed_warehouse.backend.presentation.views._request",
+                side_effect=[reported, failed, failed],
+            ),
+            patch("products.managed_warehouse.backend.backfill_trino.time.monotonic", side_effect=lambda: clock[0]),
+        ):
+            assert trino_backend_for("org-1", use_cache=True) == "hoglake"
+            clock[0] += 7 * 3_600
+            if expected is None:
+                with pytest.raises(CPUnavailableError):
+                    trino_backend_for("org-1", use_cache=True)
+            else:
+                assert trino_backend_for("org-1", use_cache=True) == expected
+            with pytest.raises(CPUnavailableError):
+                trino_backend_for("org-1")
 
     def test_a_sensor_reads_the_status_once_per_ttl_and_a_run_always_reads_it(self) -> None:
         body = {"enabled": True, "status": {"org": "org-1", "backend": "hoglake"}}

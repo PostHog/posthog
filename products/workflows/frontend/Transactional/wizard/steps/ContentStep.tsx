@@ -1,20 +1,43 @@
 import { useActions, useValues } from 'kea'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonTag } from '@posthog/lemon-ui'
 
 import { EmailTemplater, TemplatePickerModal } from 'scenes/hog-functions/email-templater/EmailTemplater'
+import {
+    SandboxSenderChoice,
+    SandboxSenderChoiceContext,
+} from 'scenes/hog-functions/email-templater/SandboxSenderChoiceContext'
 
+import { sandboxSenderLogic } from '../../../Channels/sandboxSenderLogic'
 import { cleanVariableName } from '../emailVariables'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
 export function ContentStep(): JSX.Element {
-    const { draft, variables, panelVariables, editorGlobals } = useValues(transactionalEmailWizardLogic)
+    const { draft, variables, panelVariables, editorGlobals, sendsFromTestSender } =
+        useValues(transactionalEmailWizardLogic)
+    const { sandboxStatus } = useValues(sandboxSenderLogic)
     const { updateDraft, addVariable } = useActions(transactionalEmailWizardLogic)
     const [newVariable, setNewVariable] = useState('')
     const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
     const newVariableName = cleanVariableName(newVariable)
+    const fromLine = sandboxStatus?.from_address
+        ? `${sandboxStatus.display_name} <${sandboxStatus.from_address}>`
+        : null
+    const testSenderChoice = useMemo<SandboxSenderChoice | null>(
+        () =>
+            sendsFromTestSender
+                ? {
+                      selected: true,
+                      onlySender: true,
+                      fromLine,
+                      onSelect: () => {},
+                      nextStepNote: 'After you verify a sending domain, make this email transactional on its API tab.',
+                  }
+                : null,
+        [sendsFromTestSender, fromLine]
+    )
     const submitNewVariable = (): void => {
         if (newVariableName) {
             addVariable(newVariableName)
@@ -35,13 +58,15 @@ export function ContentStep(): JSX.Element {
                         Start from template
                     </LemonButton>
                 </div>
-                <EmailTemplater
-                    value={draft.email}
-                    onChange={(email) => updateDraft({ email })}
-                    type="native_email_transactional_template"
-                    variables={editorGlobals}
-                    layout="inline"
-                />
+                <SandboxSenderChoiceContext.Provider value={testSenderChoice}>
+                    <EmailTemplater
+                        value={draft.email}
+                        onChange={(email) => updateDraft({ email })}
+                        type="native_email_transactional_template"
+                        variables={editorGlobals}
+                        layout="inline"
+                    />
+                </SandboxSenderChoiceContext.Provider>
                 {/* The picker reads the unkeyed templater logic, so it renders after the editor to mount that logic with the editor's props. */}
                 <TemplatePickerModal isOpen={templatePickerOpen} onClose={() => setTemplatePickerOpen(false)} />
             </div>

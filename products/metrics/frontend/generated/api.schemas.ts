@@ -1279,7 +1279,7 @@ export interface _MetricQueryRequestApi {
 export interface _MetricQueryResponseApi {
     /** One series per (clause, label-set). A single ungrouped query returns exactly one series with empty labels. */
     results: _MetricSeriesApi[]
-    /** Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result. */
+    /** Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped. */
     hint?: string
     /** Number of series left out because every point was zero or null. Set only when dropEmptySeries left some out. */
     omitted_empty_series?: number

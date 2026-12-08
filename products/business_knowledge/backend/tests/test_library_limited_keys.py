@@ -35,7 +35,6 @@ READ_ROUTES = [
 
 
 @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestLibraryLimitedKeys(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -77,7 +76,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         return {hit["document_id"] for hit in response.json()}
 
-    def test_post_search_applies_the_library_limit(self, _ff: Any, _embed: Any) -> None:
+    def test_post_search_applies_the_library_limit(self, _embed: Any) -> None:
         self._use_key(None, "whole project")
         assert self._searched_documents_by_post({"library_id": str(self.public.id)}) == {str(self.public_document.id)}
 
@@ -89,7 +88,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert other.status_code == status.HTTP_404_NOT_FOUND
 
     @parameterized.expand([("get",), ("post",)])
-    def test_search_rejects_a_query_past_the_length_cap(self, method: str, _ff: Any, _embed: Any) -> None:
+    def test_search_rejects_a_query_past_the_length_cap(self, method: str, _embed: Any) -> None:
         query = "lorem " * 400
 
         if method == "get":
@@ -100,7 +99,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == "query"
 
-    def test_limited_key_searches_only_its_library(self, _ff: Any, _embed: Any) -> None:
+    def test_limited_key_searches_only_its_library(self, _embed: Any) -> None:
         self._use_key(None, "whole project")
         assert self._searched_documents() == {str(self.public_document.id), str(self.internal_document.id)}
 
@@ -110,7 +109,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
 
     @parameterized.expand([("limited", True), ("whole_project", False)])
     def test_key_learns_its_project_and_library_without_naming_the_project(
-        self, _ff: Any, _embed: Any, _name: str, limited: bool
+        self, _embed: Any, _name: str, limited: bool
     ) -> None:
         self._use_key(self.public if limited else None)
         response = self.client.get("/api/projects/@current/business_knowledge/access/")
@@ -121,13 +120,13 @@ class TestLibraryLimitedKeys(APIBaseTest):
             "library_id": str(self.public.id) if limited else None,
         }
 
-    def test_limited_key_lists_only_its_library(self, _ff: Any, _embed: Any) -> None:
+    def test_limited_key_lists_only_its_library(self, _embed: Any) -> None:
         self._use_key(self.public)
         response = self.client.get(f"{self.base}/libraries/")
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [library["id"] for library in response.json()] == [str(self.public.id)]
 
-    def test_limited_key_reads_documents_in_its_library(self, _ff: Any, _embed: Any) -> None:
+    def test_limited_key_reads_documents_in_its_library(self, _embed: Any) -> None:
         self._use_key(self.public)
         response = self.client.get(f"{self.base}/documents/{self.public_document.id}/window/?around_ordinal=0")
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -142,7 +141,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
             ("repository_file", "/repositories/file/?repo=acme/billing&path=src/billing.py&library_id={library}"),
         ]
     )
-    def test_limited_key_gets_not_found_outside_its_library(self, _ff: Any, _embed: Any, _name: str, path: str) -> None:
+    def test_limited_key_gets_not_found_outside_its_library(self, _embed: Any, _name: str, path: str) -> None:
         self._use_key(self.public)
         response = self.client.get(
             self.base + path.format(library=self.internal.id, document=self.internal_document.id)
@@ -150,7 +149,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert response.status_code == status.HTTP_404_NOT_FOUND, response.content
 
     @parameterized.expand(READ_ROUTES)
-    def test_key_reads_nothing_after_its_library_is_deleted(self, _ff: Any, _embed: Any, _name: str, path: str) -> None:
+    def test_key_reads_nothing_after_its_library_is_deleted(self, _embed: Any, _name: str, path: str) -> None:
         self._use_key(self.public)
         libraries.delete_library(self.team.id, self.public.id)
         response = self.client.get(
@@ -158,7 +157,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
 
-    def test_key_deleted_during_a_request_reads_nothing(self, _ff: Any, _embed: Any) -> None:
+    def test_key_deleted_during_a_request_reads_nothing(self, _embed: Any) -> None:
         key = self._use_key(self.public)
 
         def find_then_delete(_token: str) -> ProjectSecretAPIKey:
@@ -179,7 +178,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    def test_created_key_reads_only_the_chosen_library(self, _ff: Any, _embed: Any) -> None:
+    def test_created_key_reads_only_the_chosen_library(self, _embed: Any) -> None:
         self._become_admin()
         response = self._create_key(self.public.id)
         assert response.status_code == status.HTTP_201_CREATED, response.content
@@ -191,7 +190,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {created['value']}")
         assert self._searched_documents() == {str(self.public_document.id)}
 
-    def test_key_created_without_a_library_reads_all_business_knowledge(self, _ff: Any, _embed: Any) -> None:
+    def test_key_created_without_a_library_reads_all_business_knowledge(self, _embed: Any) -> None:
         self._become_admin()
         response = self._create_key(None)
         assert response.status_code == status.HTTP_201_CREATED, response.content
@@ -202,25 +201,25 @@ class TestLibraryLimitedKeys(APIBaseTest):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {created['value']}")
         assert self._searched_documents() == {str(self.public_document.id), str(self.internal_document.id)}
 
-    def test_request_that_names_no_library_creates_no_key(self, _ff: Any, _embed: Any) -> None:
+    def test_request_that_names_no_library_creates_no_key(self, _embed: Any) -> None:
         self._become_admin()
         response = self.client.post(f"{self.base}/keys/", {"label": "Docs agent"}, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert not ProjectSecretAPIKey.objects.filter(team=self.team).exists()
 
-    def test_unknown_library_creates_no_key(self, _ff: Any, _embed: Any) -> None:
+    def test_unknown_library_creates_no_key(self, _embed: Any) -> None:
         self._become_admin()
         response = self._create_key(uuid4())
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert not ProjectSecretAPIKey.objects.filter(team=self.team).exists()
 
-    def test_member_who_cannot_manage_the_project_creates_no_key(self, _ff: Any, _embed: Any) -> None:
+    def test_member_who_cannot_manage_the_project_creates_no_key(self, _embed: Any) -> None:
         response = self._create_key(self.public.id)
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
         assert not ProjectSecretAPIKey.objects.filter(team=self.team).exists()
 
     @parameterized.expand([("personal_key_without_the_knowledge_scope",), ("id_jag_token",)])
-    def test_token_that_may_not_issue_keys_creates_no_key(self, _ff: Any, _embed: Any, credential: str) -> None:
+    def test_token_that_may_not_issue_keys_creates_no_key(self, _embed: Any, credential: str) -> None:
         self._become_admin()
         if credential == "id_jag_token":
             token = id_jag_access_token(self.user, self.organization, "project:write business_knowledge:read")
@@ -236,9 +235,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert not ProjectSecretAPIKey.objects.filter(team=self.team).exists()
 
     @parameterized.expand([("list", "get"), ("create", "post")])
-    def test_child_environment_is_sent_to_the_parent_project(
-        self, _ff: Any, _embed: Any, _name: str, method: str
-    ) -> None:
+    def test_child_environment_is_sent_to_the_parent_project(self, _embed: Any, _name: str, method: str) -> None:
         self._become_admin()
         child = Team.objects.create(
             organization=self.organization, parent_team=self.team, project=self.team.project, name="Child environment"
@@ -251,7 +248,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert f"project ID {self.team.id}" in response.json()["detail"]
 
-    def test_list_shows_what_each_key_reads(self, _ff: Any, _embed: Any) -> None:
+    def test_list_shows_what_each_key_reads(self, _embed: Any) -> None:
         whole = self._use_key(None, "whole project")
         limited = self._use_key(self.public, "public")
         orphaned = self._use_key(self.internal, "internal")

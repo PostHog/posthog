@@ -72,7 +72,7 @@ The default specialist shape, and the one most surfaces fit.
   The "raw total moved" false positive is the most common one here.
 - **Watch the mix, not only the level — a stable total hides a broken part.** Where the metric decomposes into segments (locales, categories, entry methods, products, channels), score each segment's **share** of the total as its own series alongside the total.
   A localized app can lose one language route entirely, a content feed can lose a category to a curation bug, and a physical entry method (a scanned tag, a deep link) can stop working — all while aggregate volume holds, because the remaining segments absorb the traffic and the total-only watcher stays silent through every one of them.
-  This is the same masked-shift logic `signals-scout-customer-analytics-billing-and-usage` applies per account and product, and it generalizes to any dimension whose members substitute for each other.
+  This masked-shift logic generalizes to any dimension whose members substitute for each other.
   Two rules stop it firing constantly: require a **minimum volume per segment** before scoring its share, and score each share against **its own** trailing baseline rather than an expected even split — segments are legitimately uneven.
   Apply that floor to the segment's **trailing or expected** volume, never to the bucket being scored: a segment that has gone to zero fails a current-volume floor and drops out of the sweep, which is exactly the outage the watcher exists to catch.
 - **Contract (SLO) variant.** When the team has explicit success-rate contracts — SLOs with error budgets — score against the **contract**, not a trailing baseline: detect fast burns (an active incident eating the budget now) and slow burns (a rolling success rate creeping below target), SRE-style.
@@ -456,6 +456,7 @@ Proven shapes: a daily LLM-analytics digest (latency / errors / clusters / cost 
 - **Budget discipline is load-bearing.** The digest has a fixed section structure and a hard run budget, so query economically: one combined SQL returning several sections' numbers beats one query per section, and a shallow digest that posts beats a thorough one that times out.
   Name the budget and the query cap near the top of the body.
 - **Write for the forward.** Compose the report `summary` Slack-ready — a TL;DR line plus 1–3 quantified lines per section, source ids cited inline — because the common delivery is a CDP destination forwarding the emitted report verbatim to a Slack channel.
+  Title it by the lead finding (`Checkout errors doubled after the 14:00 deploy`), not `<scout name> daily digest: <date>`: the inbox and Slack already show which scout wrote it and when, so a fixed template only repeats them and makes every day's title look the same.
   Route it to its known owner via `suggested_reviewers` (resolve once via `scout-members-list`, cache as `reviewer:<domain>:owner`), and default `actionability` to `requires_human_input` — never `not_actionable`, which suppresses the report, and the digest _is_ the product.
 - **Seam with the anomaly sibling:** a digest does not own per-anomaly findings.
   Run it alongside the surface's anomaly/specialist scout — the specialist files urgent per-entity reports on its own dedupe keys; the digest owns the morning synthesis.

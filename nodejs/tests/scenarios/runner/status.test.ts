@@ -59,6 +59,7 @@ const UNJUDGED: InvariantResult = {
 
 const EMAIL_WORKER = 'cdp-cyclotron-worker-email'
 const HOGFLOW_WORKER = 'cdp-cyclotron-worker-hogflow'
+const EVENTS_CONSUMER = 'cdp-processed-events'
 
 const at = (second: number): string => new Date(Date.UTC(2026, 0, 5, 10, 0, second)).toISOString()
 
@@ -174,6 +175,24 @@ describe('statusOf', () => {
             { exits: [exited(HOGFLOW_WORKER, 20)] },
             'failed',
             `${HOGFLOW_WORKER} exited (SIGKILL) without a valve causing it`,
+        ],
+        [
+            'its liveness probe killed a role while its reads were throttled',
+            {
+                timeline: [{ ...failedOver, valve: 'pg.read_throttle', target: 'reader' }],
+                exits: [{ ...exited(EVENTS_CONSUMER, 20), byLiveness: true }],
+            },
+            'failed',
+            `${EVENTS_CONSUMER} was killed by its liveness probe, while pg.read_throttle on reader was applied`,
+        ],
+        [
+            'its liveness probe stopped a role cleanly while its connections were dropped',
+            {
+                timeline: [dropped(18, 22)],
+                exits: [{ ...exited(EVENTS_CONSUMER, 20), code: 0, signal: null, byLiveness: true }],
+            },
+            'failed',
+            `${EVENTS_CONSUMER} was killed by its liveness probe, while pg.drop_connections on postgres was applied`,
         ],
         [
             'a second replica exited while its role was killed on replica 0',
@@ -909,6 +928,15 @@ describe('statusOf', () => {
             { timeline: [failedOver], exits: [exitedWithError('cdp-ses-webhooks', 15)] },
             'failed',
             'cdp-ses-webhooks exited (code 1) without a valve causing it, while pg.failover on cyclotron was applied',
+        ],
+        [
+            'a role that never opens Cyclotron exited with an error while the writer was down',
+            {
+                timeline: [{ ...failedOver, valve: 'pg.writer_down' }],
+                exits: [exitedWithError('cdp-ses-webhooks', 15)],
+            },
+            'failed',
+            'cdp-ses-webhooks exited (code 1) without a valve causing it, while pg.writer_down on cyclotron was applied',
         ],
         [
             'a role that writes to Cyclotron was killed during the failover, and tsx reported the kill as an exit code',

@@ -56,6 +56,20 @@ USER_REPORTS_TYPE = 0
 # sweep stamps it on to keep them unique across years.
 USER_REPORTS_YEAR_FIELD = "year"
 
+# Non-business days are definitions that the API evaluates for one requested year at a time
+# (recurring and Easter-based holidays move between years). The sweep covers every year from the
+# Clockodo launch year to next year, because the holidays of next year are already known.
+NONBUSINESS_DAYS_FIRST_YEAR = USER_REPORTS_FIRST_YEAR
+
+# The change request list pages at up to 1000 items; the largest page keeps the request count low.
+WORK_TIME_CHANGE_REQUESTS_PAGE_SIZE = 1000
+
+# The access endpoints take one co-worker per request, as a path segment.
+USER_ACCESS_PATH_PARAM = "users_id"
+# Access types of each access endpoint, as the keys of its response body.
+USER_CUSTOMER_PROJECT_ACCESS_TYPES = ("add", "report", "edit")
+USER_SERVICE_ACCESS_TYPES = ("add",)
+
 
 CLOCKODO_ENDPOINTS_V2: dict[str, ClockodoEndpointConfig] = {
     "customers": ClockodoEndpointConfig(
@@ -131,6 +145,62 @@ CLOCKODO_ENDPOINTS_V2: dict[str, ClockodoEndpointConfig] = {
         description="Attendance per co-worker per day, with the clock-in/clock-out intervals of "
         f"the day. Starts at {WORK_TIMES_FIRST_DATE.isoformat()}, the first day the API reports. "
         "Separate from the project time in `entries`.",
+    ),
+    "work_time_change_requests": ClockodoEndpointConfig(
+        name="work_time_change_requests",
+        path="v2/workTimes/changeRequests",
+        data_key="change_requests",
+        paginated=True,
+        extra_params={"items_per_page": str(WORK_TIME_CHANGE_REQUESTS_PAGE_SIZE)},
+        description="Requests to correct the attendance of a day, with the intervals to add or remove. "
+        "Holds the requests that are pending or declined.",
+    ),
+    "holidays_quota": ClockodoEndpointConfig(
+        name="holidays_quota",
+        path="v2/holidaysQuota",
+        data_key="data",
+        description="Holiday entitlement per co-worker, in days per year, and the years it applies to.",
+    ),
+    "holidays_carry": ClockodoEndpointConfig(
+        name="holidays_carry",
+        path="v3/holidaysCarry",
+        data_key="data",
+        description="Holiday days carried over into a year, per co-worker.",
+    ),
+    "overtime_carry": ClockodoEndpointConfig(
+        name="overtime_carry",
+        path="v3/overtimeCarry",
+        data_key="data",
+        description="Overtime hours carried over into a year, per co-worker.",
+    ),
+    "nonbusiness_groups": ClockodoEndpointConfig(
+        name="nonbusiness_groups",
+        path="v2/nonbusinessGroups",
+        data_key="data",
+        description="Holiday calendars (groups of non-business days) that co-workers are assigned to.",
+    ),
+    "nonbusiness_days": ClockodoEndpointConfig(
+        name="nonbusiness_days",
+        path="v2/nonbusinessDays",
+        data_key="data",
+        primary_keys=["id", "evaluated_date"],
+        description="Public holidays and other non-business days of each holiday calendar. One row per "
+        f"day per year it falls on, from {NONBUSINESS_DAYS_FIRST_YEAR} to next year.",
+    ),
+    "user_customer_project_access": ClockodoEndpointConfig(
+        name="user_customer_project_access",
+        path=f"v2/users/{{{USER_ACCESS_PATH_PARAM}}}/access/customers-projects",
+        data_key="",
+        primary_keys=["users_id", "access_type"],
+        description="Customers and projects that each co-worker can add, report on or edit time for. "
+        "One row per co-worker per access type.",
+    ),
+    "user_service_access": ClockodoEndpointConfig(
+        name="user_service_access",
+        path=f"v2/users/{{{USER_ACCESS_PATH_PARAM}}}/access/services",
+        data_key="",
+        primary_keys=["users_id", "access_type"],
+        description="Services that each co-worker can book time to. One row per co-worker per access type.",
     ),
 }
 

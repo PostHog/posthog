@@ -1,0 +1,14 @@
+.PieLoading {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+}
+
+.PieLoading__disc {
+    height: 80%;
+    max-height: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 9999px;
+}

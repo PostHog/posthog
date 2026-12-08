@@ -5,6 +5,7 @@ from uuid import UUID
 
 from django.db import models
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.ai_observability.backend.offline_evaluation_service import OfflineEvaluationValidationError
@@ -79,6 +80,7 @@ class OfflineResultCellQuery:
 
 @frozen
 class OfflineExperimentAuthor:
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

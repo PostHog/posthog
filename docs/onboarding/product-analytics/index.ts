@@ -1,6 +1,7 @@
 // Snippet builder
 export { buildJsHtmlSnippet, snippetFunctions } from './_snippets/js-snippet-builder'
 export type { BuildJsHtmlSnippetConfig, SnippetOption } from './_snippets/js-snippet-builder'
+export { SDK_DEFAULTS_DATE } from './_snippets/sdkDefaults'
 
 // Snippet components
 export { JSEventCapture } from './_snippets/js-event-capture'

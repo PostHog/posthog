@@ -1,7 +1,5 @@
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
@@ -40,46 +38,16 @@ describe('transactionalEmailMetricsLogic', () => {
 
     afterEach(() => logic.unmount())
 
-    it.each([
-        [
-            'without the flag, as before',
-            undefined,
-            {
-                'tpl-1': urls.transactionalTemplate('tpl-1'),
-                'flow-2': urls.transactionalTemplate('flow-2'),
-                'flow-3': null,
-            },
-        ],
-        [
-            'with the flag off, as before',
-            false,
-            {
-                'tpl-1': urls.transactionalTemplate('tpl-1'),
-                'flow-2': urls.transactionalTemplate('flow-2'),
-                'flow-3': null,
-            },
-        ],
-        [
-            'with the flag on, to its own email',
-            true,
-            {
-                'tpl-1': urls.transactionalTemplate('tpl-1'),
-                'flow-2': urls.transactionalCodeEmail('code-1'),
-                'flow-3': null,
-            },
-        ],
-    ])('links each email row %s', async (_name, sendLinks, links) => {
-        if (sendLinks !== undefined) {
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags(sendLinks ? [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS] : [], {
-                [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]: sendLinks,
-            })
-        }
+    it('links each email row to its own email', async () => {
         logic = transactionalEmailMetricsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.templateStatsLinks).toEqual(links)
+        expect(logic.values.templateStatsLinks).toEqual({
+            'tpl-1': urls.transactionalTemplate('tpl-1'),
+            'flow-2': urls.transactionalCodeEmail('code-1'),
+            'flow-3': null,
+        })
     })
 
     it('offers the templates and every email sent from code, sent in the period or not', async () => {

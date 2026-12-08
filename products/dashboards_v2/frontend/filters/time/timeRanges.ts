@@ -5,12 +5,12 @@ import { type Dayjs, dayjs } from 'lib/dayjs'
 import { RELATIVE_TIME, type TimeRange } from './timeRangeSchema'
 
 /** A preset the picker offers, which runs from `from` to now, such as `{ label: 'Last hour', from: 'now-1h' }`. */
-export type QuickRange = {
+export type TimeRangePreset = {
     label: string
     from: string
 }
 
-export const DEFAULT_QUICK_RANGES: QuickRange[] = [
+export const DEFAULT_TIME_RANGE_PRESETS: TimeRangePreset[] = [
     { label: 'Last 24 hours', from: 'now-24h' },
     { label: 'Last 7 days', from: 'now-7d' },
     { label: 'Last 14 days', from: 'now-14d' },
@@ -51,7 +51,7 @@ function resolveEnd(point: string, timezone?: string): Dayjs {
 }
 
 /** The presets as quill's picker takes them. Ids start at 1, because 0 is the picker's custom range. */
-export function pickerRanges(quick: QuickRange[], timezone?: string): DateTimeRange[] {
+export function pickerRanges(quick: TimeRangePreset[], timezone?: string): DateTimeRange[] {
     return quick.map(({ label, from }, index) => ({
         id: index + 1,
         name: label,
@@ -59,7 +59,7 @@ export function pickerRanges(quick: QuickRange[], timezone?: string): DateTimeRa
     }))
 }
 
-export function toPickerValue(time: TimeRange, quick: QuickRange[], timezone?: string): DateTimeValue {
+export function toPickerValue(time: TimeRange, quick: TimeRangePreset[], timezone?: string): DateTimeValue {
     const index = time.to === 'now' ? quick.findIndex((range) => range.from === time.from) : -1
     return {
         start: resolve(time.from, timezone).toDate(),
@@ -68,7 +68,7 @@ export function toPickerValue(time: TimeRange, quick: QuickRange[], timezone?: s
     }
 }
 
-export function fromPickerValue(value: DateTimeValue, quick: QuickRange[]): TimeRange {
+export function fromPickerValue(value: DateTimeValue, quick: TimeRangePreset[]): TimeRange {
     const preset = quick[value.range.id - 1]
     return preset && value.range.id !== CUSTOM_RANGE.id
         ? { from: preset.from, to: 'now' }
@@ -89,7 +89,7 @@ function isMidnight(time: Dayjs): boolean {
     return time.hour() === 0 && time.minute() === 0 && time.second() === 0
 }
 
-export function describeTimeRange(time: TimeRange, quick: QuickRange[], timezone?: string): string {
+export function describeTimeRange(time: TimeRange, quick: TimeRangePreset[], timezone?: string): string {
     const preset = time.to === 'now' ? quick.find((range) => range.from === time.from) : undefined
     if (preset) {
         return preset.label

@@ -8,7 +8,7 @@ from products.warehouse_sources.sources.depot.depot import (
     depot_source,
     validate_credentials as validate_depot_credentials,
 )
-from products.warehouse_sources.sources.depot.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.depot.settings import ENDPOINTS, INCREMENTAL_FIELDS, OFF_BY_DEFAULT
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     CursorSource,
@@ -35,7 +35,7 @@ from products.warehouse_sources.sources.sdk import (
 _REPOSITORY_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 
 
-_RETRY_LOOKBACK = datetime.timedelta(days=7)
+_RETRY_LOOKBACK = datetime.timedelta(days=2)
 _RECONCILIATION_INTERVAL = datetime.timedelta(days=7)
 # GitHub Actions lets a run be re-run for 30 days after it starts. Depot CI documents no limit of its
 # own, so this assumes GitHub's.
@@ -74,7 +74,7 @@ class DepotSource(ResumableSource[DepotSourceConfig, DepotResumeState], CursorSo
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="Depot",
             keywords=["depot.dev", "depot ci"],
-            caption="Sync Depot CI job attempts, job metrics, artifacts, and failure diagnoses for one GitHub repository. Create an organization API token in your Depot organization settings, then enter the repository as `owner/name`.",
+            caption="Sync Depot CI job attempts, job metrics, artifacts, failure diagnoses, and job attempt logs for one GitHub repository. Create an organization API token in your Depot organization settings, then enter the repository as `owner/name`.",
             releaseStatus=ReleaseStatus.GA,
             docsUrl="https://posthog.com/docs/cdp/sources/depot",
             iconPath="/static/services/depot.png",
@@ -125,7 +125,9 @@ class DepotSource(ResumableSource[DepotSourceConfig, DepotResumeState], CursorSo
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=ENDPOINTS)
+        return build_endpoint_schemas(
+            ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=ENDPOINTS, should_sync_default=OFF_BY_DEFAULT
+        )
 
     def validate_credentials(
         self,
@@ -163,10 +165,11 @@ class DepotSource(ResumableSource[DepotSourceConfig, DepotResumeState], CursorSo
             if inputs.should_use_incremental_field
             else None
         )
-        # Creation time cannot reveal a late retry, so each sync replays recent runs and a weekly
-        # reconciliation replays older ones. A run re-run after the last reconciliation listed it was
-        # created at most _RERUN_WINDOW before that re-run. A sync without a watermark or a past
-        # reconciliation reads everything since history_start, the schema's fixed initial floor.
+        # Creation time cannot reveal a late retry. A sync picks up any run, retry included, that reaches
+        # a final status within _RETRY_LOOKBACK of its creation, and the reconciliation picks up later
+        # ones. A run re-run after the last reconciliation listed it was created at most _RERUN_WINDOW
+        # before that re-run. A sync without a watermark or a past reconciliation reads everything since
+        # history_start, the schema's fixed initial floor.
         lower_bound: datetime.datetime | None
         if watermark is None or reconciled_at is None:
             reconcile, lower_bound = True, inputs.history_start

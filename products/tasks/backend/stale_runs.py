@@ -1,6 +1,3 @@
-import json
-import time
-import random
 import asyncio
 from collections import Counter
 from collections.abc import Iterator
@@ -9,33 +6,26 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
 import structlog
-import posthoganalytics
 
 from posthog.dataclasses import frozen
-from posthog.models.team.team import Team
 
 from products.tasks.backend.facade.profiles import find_task_profile
 from products.tasks.backend.models import ENDED_BY_STALE_SWEEP_STATE_KEY, LIVE_RUN_STALE_AFTER, Task, TaskRun
-from products.tasks.backend.task_done import wake_refusal, warm_done_mode
+from products.tasks.backend.task_done import wake_refusal
 
 logger = structlog.get_logger(__name__)
 
 STALE_RUN_GRACE = timedelta(minutes=15)
 STARTUP_ALLOWANCE = timedelta(hours=1)
-SWEEP_FLAG = "tasks-stale-run-sweep"
-SWEEP_MODE_CACHE_SECONDS = 60
 NO_PROFILE = "none"
-SWEEP_MODE_LOOKUP_BUDGET_SECONDS = 20
 MAX_SWEEPS_PER_PASS = 100
 WORKFLOW_LOOKUP_TIMEOUT = timedelta(seconds=10)
 _LIVE_RUN_STATUSES = (TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS)
-_UNRESOLVED_SWEEP_MODE = "unresolved"
 
 
 class StaleRule(StrEnum):
@@ -43,16 +33,8 @@ class StaleRule(StrEnum):
     NO_WRITES_24H = "no_writes_24h"
 
 
-class SweepMode(StrEnum):
-    OFF = "off"
-    SHADOW = "shadow"
-    ENFORCE = "enforce"
-
-
 class ReopenOutcome(StrEnum):
     REOPENED = "reopened"
-    MODE_UNKNOWN = "mode_unknown"
-    STILL_ENFORCED = "still_enforced"
     WORKFLOW_GONE = "workflow_gone"
     MOVED_ON = "moved_on"
 
@@ -79,7 +61,6 @@ class RunToSweep:
 class _LiveRun:
     run_id: UUID
     workflow_id: str
-    team_id: int
     profile: str | None
     environment: str
     status: str
@@ -116,70 +97,6 @@ def quiet_since_q(cutoff: datetime) -> Q:
     )
 
 
-def sweep_mode(profile_key: str | None, team: Team) -> SweepMode:
-    return flag_mode(SWEEP_FLAG, profile_key, team)
-
-
-def flag_mode(flag: str, profile_key: str | None, team: Team) -> SweepMode:
-    profile_key = profile_key or NO_PROFILE
-    key = f"tasks:{flag}:{team.id}:{profile_key}"
-    try:
-        cached = cache.get(key)
-    except Exception:
-        cached = None
-    if cached is not None:
-        return SweepMode.OFF if cached == _UNRESOLVED_SWEEP_MODE else SweepMode(cached)
-    mode = _resolve_mode(flag, profile_key, team)
-    try:
-        cache.set(key, _UNRESOLVED_SWEEP_MODE if mode is None else mode.value, SWEEP_MODE_CACHE_SECONDS)
-    except Exception:
-        logger.warning("task_flag_mode_cache_failed", flag=flag, profile=profile_key, team_id=team.id, exc_info=True)
-    return mode or SweepMode.OFF
-
-
-def _flag_lookup(team: Team) -> dict[str, Any]:
-    organization_id = str(team.organization_id)
-    return {
-        "distinct_id": str(team.uuid),
-        "groups": {"organization": organization_id},
-        "group_properties": {"organization": {"id": organization_id}},
-        "only_evaluate_locally": False,
-        "send_feature_flag_events": False,
-    }
-
-
-def _mode_in(payload: object, profile_key: str) -> SweepMode | None:
-    if isinstance(payload, str):
-        payload = json.loads(payload)
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return SweepMode(str(payload.get(profile_key, SweepMode.OFF)))
-    except ValueError:
-        return SweepMode.OFF
-
-
-def _resolve_mode(flag: str, profile_key: str, team: Team) -> SweepMode | None:
-    try:
-        return _mode_in(posthoganalytics.get_feature_flag_payload(flag, **_flag_lookup(team)), profile_key)
-    except Exception:
-        logger.warning("task_flag_mode_unresolved", flag=flag, profile=profile_key, team_id=team.id, exc_info=True)
-        return None
-
-
-def _confirmed_sweep_mode(profile_key: str, team: Team) -> SweepMode | None:
-    try:
-        result = posthoganalytics.get_feature_flag_result(SWEEP_FLAG, **_flag_lookup(team))
-        if result is None:
-            return None
-        return (_mode_in(result.payload, profile_key) if result.enabled else None) or SweepMode.OFF
-    except Exception:
-        logger.warning(
-            "task_flag_mode_unresolved", flag=SWEEP_FLAG, profile=profile_key, team_id=team.id, exc_info=True
-        )
-        return None
-
-
 def _idle_timeout(profile_key: str | None, origin_product: str | None, run_timeout_seconds: object) -> timedelta:
     from products.tasks.backend.temporal.constants import resolve_inactivity_timeout
 
@@ -201,7 +118,6 @@ def _live_runs(*, sweepable_only: bool = False) -> Iterator[_LiveRun]:
         live.order_by()
         .values_list(
             "id",
-            "team_id",
             "task__profile",
             "origin_product",
             "environment",
@@ -219,7 +135,6 @@ def _live_runs(*, sweepable_only: bool = False) -> Iterator[_LiveRun]:
     )
     for (
         run_id,
-        team_id,
         profile_key,
         origin_product,
         environment,
@@ -243,7 +158,6 @@ def _live_runs(*, sweepable_only: bool = False) -> Iterator[_LiveRun]:
         yield _LiveRun(
             run_id=run_id,
             workflow_id=persisted_workflow_id or TaskRun.get_workflow_id(task_id, run_id),
-            team_id=team_id,
             profile=profile_key,
             environment=environment,
             status=status,
@@ -272,27 +186,7 @@ def collect_stale_live_runs() -> list[StaleRunCount]:
     ]
 
 
-def modes_for(flag: str, pairs: set[tuple[int, str | None]]) -> dict[tuple[int, str | None], SweepMode]:
-    teams = Team.objects.only("id", "uuid", "organization_id").in_bulk({team_id for team_id, _ in pairs})
-    ordered = list(pairs)
-    random.shuffle(ordered)
-    deadline = time.monotonic() + SWEEP_MODE_LOOKUP_BUDGET_SECONDS
-    modes: dict[tuple[int, str | None], SweepMode] = {}
-    for position, (team_id, profile) in enumerate(ordered):
-        if time.monotonic() > deadline:
-            logger.warning("task_flag_mode_budget_spent", flag=flag, left_for_next_pass=len(ordered) - position)
-            break
-        team = teams.get(team_id)
-        if team is not None:
-            modes[(team_id, profile)] = flag_mode(flag, profile, team)
-    return modes
-
-
 def runs_to_sweep() -> list[RunToSweep]:
-    stale = [run for run in _live_runs(sweepable_only=True) if run.rules]
-    if not stale:
-        return []
-    modes = modes_for(SWEEP_FLAG, {(run.team_id, run.profile) for run in stale})
     to_sweep = [
         RunToSweep(
             run_id=run.run_id,
@@ -302,8 +196,8 @@ def runs_to_sweep() -> list[RunToSweep]:
             quiet_since=run.quiet_since,
             not_written_since=run.not_written_since,
         )
-        for run in stale
-        if modes.get((run.team_id, run.profile)) == SweepMode.ENFORCE
+        for run in _live_runs(sweepable_only=True)
+        if run.rules
     ]
     if len(to_sweep) > MAX_SWEEPS_PER_PASS:
         logger.warning("task_stale_sweep_pass_capped", left_for_next_pass=len(to_sweep) - MAX_SWEEPS_PER_PASS)
@@ -320,9 +214,6 @@ def _is_still_the_run_to_reopen(task: Task, run: TaskRun) -> bool:
 
 
 def reopen_swept_run(run_id: UUID, task_id: UUID, team_id: int, *, dry_run: bool = False) -> bool:
-    unlocked_task = Task.objects.filter(pk=task_id, team_id=team_id).only("id", "team_id", "profile", "status").first()
-    if unlocked_task is not None:
-        warm_done_mode(unlocked_task)
     with transaction.atomic():
         task = Task.objects.select_for_update().filter(pk=task_id, team_id=team_id, deleted=False).first()
         if task is None:
@@ -362,19 +253,10 @@ def reopen_swept_runs(
     if team_id is not None:
         swept = swept.filter(team_id=team_id)
     runs = list(swept.order_by("id").values_list("id", "team_id", "task_id", "state__workflow_id"))
-    teams = Team.objects.only("id", "uuid", "organization_id").in_bulk({run_team_id for _, run_team_id, _, _ in runs})
-    modes: dict[int, SweepMode | None] = {}
     workflows = WorkflowLiveness()
     for run_id, run_team_id, task_id, persisted_workflow_id in runs:
         workflow_id = persisted_workflow_id or TaskRun.get_workflow_id(task_id, run_id)
-        if run_team_id not in modes:
-            modes[run_team_id] = _confirmed_sweep_mode(profile, teams[run_team_id])
-        mode = modes[run_team_id]
-        if mode is None:
-            yield ReopenOutcome.MODE_UNKNOWN
-        elif mode == SweepMode.ENFORCE:
-            yield ReopenOutcome.STILL_ENFORCED
-        elif check_workflows and not workflows.is_running(workflow_id):
+        if check_workflows and not workflows.is_running(workflow_id):
             yield ReopenOutcome.WORKFLOW_GONE
         elif reopen_swept_run(run_id, task_id, run_team_id, dry_run=dry_run):
             yield ReopenOutcome.REOPENED

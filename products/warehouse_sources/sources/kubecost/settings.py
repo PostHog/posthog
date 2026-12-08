@@ -34,6 +34,9 @@ class KubecostEndpointConfig:
     # Snapshot endpoints return the current state in one request with no query window,
     # so they sync as a full refresh keyed on these columns.
     snapshot_primary_keys: tuple[str, ...] | None = None
+    # The Forecast API takes the dataset as the last path segment, so a forecast
+    # table makes one request per dataset and labels each row with it.
+    forecast_datasets: tuple[str, ...] = ()
 
 
 KUBECOST_ENDPOINTS: dict[str, KubecostEndpointConfig] = {
@@ -101,6 +104,34 @@ KUBECOST_ENDPOINTS: dict[str, KubecostEndpointConfig] = {
         name="audit_events",
         path="/model/audit/events",
         snapshot_primary_keys=("key",),
+    ),
+    "cluster_sizing_recommendations": KubecostEndpointConfig(
+        name="cluster_sizing_recommendations",
+        path="/model/savings/clusterSizingETL",
+        # The UI offers windows of 1 to 7 days; the longest gives the steadiest recommendation.
+        params={"window": "7d"},
+        snapshot_primary_keys=("key",),
+    ),
+    "abandoned_workloads": KubecostEndpointConfig(
+        name="abandoned_workloads",
+        path="/model/savings/abandonedWorkloads",
+        # A workload is abandoned when its traffic stays below `threshold` bytes per second
+        # over the last `days` days. 7 days is a UI preset.
+        params={"days": "7", "threshold": "500"},
+        snapshot_primary_keys=("clusterId", "namespace", "pod"),
+    ),
+    "budgets": KubecostEndpointConfig(
+        name="budgets",
+        path="/model/budgets",
+        snapshot_primary_keys=("id",),
+    ),
+    # Served by the forecasting container, which can be disabled in the Helm chart.
+    "cost_forecasts": KubecostEndpointConfig(
+        name="cost_forecasts",
+        path="/forecasting/forecast",
+        params={"predictionWindow": "30d"},
+        snapshot_primary_keys=("dataset", "key", "window_start"),
+        forecast_datasets=("allocation", "assets", "cloudcost"),
     ),
 }
 

@@ -10,8 +10,22 @@ from temporalio.service import RPCError, RPCStatusCode
 _DESCRIBE_CONCURRENCY = 20
 
 
-async def _workflow_is_open(temporal: Client, workflow_id: str) -> bool | None:
-    """Whether the latest run of `workflow_id` is still open; `None` when Temporal couldn't answer."""
+_TERMINAL_STATUSES = frozenset(
+    {
+        WorkflowExecutionStatus.COMPLETED,
+        WorkflowExecutionStatus.FAILED,
+        WorkflowExecutionStatus.CANCELED,
+        WorkflowExecutionStatus.TERMINATED,
+        WorkflowExecutionStatus.TIMED_OUT,
+    }
+)
+
+
+async def workflow_is_open(temporal: Client, workflow_id: str) -> bool | None:
+    """Whether the latest run of `workflow_id` is still open; `None` when Temporal couldn't answer.
+
+    Anything short of a terminal status counts as open, so a cleanup never takes a run it cannot prove is over.
+    """
     try:
         desc = await temporal.get_workflow_handle(workflow_id).describe()
     except RPCError as e:
@@ -20,7 +34,7 @@ async def _workflow_is_open(temporal: Client, workflow_id: str) -> bool | None:
         return None
     except Exception:
         return None
-    return desc.status == WorkflowExecutionStatus.RUNNING
+    return desc.status not in _TERMINAL_STATUSES
 
 
 async def classify_stale_rows(
@@ -37,9 +51,9 @@ async def classify_stale_rows(
         if not row[workflow_id_key]:
             return False
         async with semaphore:
-            return await _workflow_is_open(temporal, row[workflow_id_key])
+            return await workflow_is_open(temporal, row[workflow_id_key])
 
-    # No return_exceptions: _workflow_is_open maps every failure to None, so _check never raises.
+    # No return_exceptions: workflow_is_open maps every failure to None, so _check never raises.
     results = await asyncio.gather(*(_check(row) for row in rows))
     reapable: list[dict[str, Any]] = []
     skipped_open = 0

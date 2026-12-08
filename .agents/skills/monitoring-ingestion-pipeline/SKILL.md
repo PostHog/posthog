@@ -20,7 +20,7 @@ Helm chart (golden-chart migration). Each deployment sets `PLUGIN_SERVER_MODE`
 and is distinguished in metrics by two default Prometheus labels:
 
 - `ingestion_pipeline` — values: `analytics`, `heatmaps`, `clientwarnings`, `errortracking`
-- `ingestion_lane` — values: `main`, `overflow`, `historical`, `async`, `turbo`
+- `ingestion_lane` — values: `main`, `overflow`, `historical`, `turbo`, `team2`
 
 The `app` metric label (set by K8s pod labels) matches the deployment name.
 For logs, discover the corresponding `service.name` before filtering.
@@ -48,7 +48,7 @@ Check the dashboard section for region-specific boards.
 
 Key differences:
 
-- `ingestion-analytics-turbo` deployment exists only in **prod-us**.
+- The `ingestion-analytics-turbo` and `ingestion-analytics-team2` deployments exist only in **prod-us**.
 - Both envs use a **dedicated ingestion MSK** cluster separate from the events cluster —
   consumers point at `msk-ingestion` not `events`
   (prod-us: c21; prod-eu: `posthog-prod-eu-ingestion-2026-05-04`).
@@ -77,18 +77,23 @@ These facts change infrequently and are hard to discover dynamically.
 
 ### Deployment roles
 
-All `PLUGIN_SERVER_MODE=ingestion-v2` deployments (the "analytics ingestion" family), plus specialized modes.
+The "analytics ingestion" family, plus specialized modes.
 Each golden-chart deployment runs in its **own namespace** matching the deployment name.
+An analytics, client warnings or heatmaps lane runs two roles in its namespace: a Rust `ingestion-consumer` reads the topic and feeds a pool of Node processors.
+The Mode column gives the `PLUGIN_SERVER_MODE` of the Node role.
+`ingestion-v2` runs only the AI lanes (`ingestion-ai-main`, `ingestion-ai-overflow`).
 
 | Deployment name                         | Mode                           | Pipeline         | Lane         | Consumer group                        | Consume topic (EU example)            |
 | --------------------------------------- | ------------------------------ | ---------------- | ------------ | ------------------------------------- | ------------------------------------- |
-| `ingestion-analytics-main`              | `ingestion-v2`                 | `analytics`      | `main`       | `ingestion-analytics-main`            | `ingestion-analytics-main-512`        |
-| `ingestion-analytics-overflow`          | `ingestion-v2`                 | `analytics`      | `overflow`   | `ingestion-analytics-overflow`        | `ingestion-analytics-overflow-128`    |
-| `ingestion-analytics-historical`        | `ingestion-v2`                 | `analytics`      | `historical` | `ingestion-analytics-historical`      | `ingestion-analytics-historical-128`  |
-| `ingestion-analytics-async`             | `ingestion-v2`                 | `analytics`      | `async`      | `ingestion-analytics-async`           | `ingestion-analytics-async-8`         |
-| `ingestion-analytics-turbo`             | `ingestion-v2`                 | `analytics`      | `turbo`      | `ingestion-analytics-turbo`           | `ingestion-analytics-turbo-1024`      |
-| `ingestion-clientwarnings-main`         | `ingestion-v2`                 | `clientwarnings` | —            | `ingestion-clientwarnings-main`       | `ingestion-clientwarnings-main-32`    |
-| `ingestion-heatmaps-main`               | `ingestion-v2`                 | `heatmaps`       | —            | `ingestion-heatmaps-main`             | `ingestion-heatmaps-main-128`         |
+| `ingestion-analytics-main`              | `ingestion-api`                | `analytics`      | `main`       | `ingestion-analytics-main`            | `ingestion-analytics-main-512`        |
+| `ingestion-analytics-overflow`          | `ingestion-api`                | `analytics`      | `overflow`   | `ingestion-analytics-overflow`        | `ingestion-analytics-overflow-128`    |
+| `ingestion-analytics-historical`        | `ingestion-api`                | `analytics`      | `historical` | `ingestion-analytics-historical`      | `ingestion-analytics-historical-128`  |
+| `ingestion-analytics-turbo`             | `ingestion-api`                | `analytics`      | `turbo`      | `ingestion-analytics-turbo`           | `ingestion-analytics-turbo-1024`      |
+| `ingestion-analytics-team2`             | `ingestion-api`                | `analytics`      | `team2`      | `ingestion-analytics-team2`           | `ingestion-analytics-team2-256`       |
+| `ingestion-clientwarnings-main`         | `ingestion-api`                | `clientwarnings` | —            | `ingestion-clientwarnings-main`       | `ingestion-clientwarnings-main-32`    |
+| `ingestion-heatmaps-main`               | `ingestion-api`                | `heatmaps`       | —            | `ingestion-heatmaps-main`             | `ingestion-heatmaps-main-128`         |
+| `ingestion-ai-main`                     | `ingestion-v2`                 | `ai`             | `main`       | `ingestion-ai-main`                   | `ingestion-ai-main-32`                |
+| `ingestion-ai-overflow`                 | `ingestion-v2`                 | `ai`             | `overflow`   | `ingestion-ai-overflow`               | `ingestion-ai-overflow-8`             |
 | `ingestion-errortracking-main`          | `ingestion-errortracking`      | `errortracking`  | —            | `ingestion-errortracking-main`        | `ingestion-errortracking-main-128`    |
 | `ingestion-errortracking-overflow`      | `ingestion-errortracking`      | `errortracking`  | —            | `ingestion-errortracking-overflow`    | `ingestion-errortracking-overflow-32` |
 | `logs-ingestion`                        | `ingestion-logs`               | —                | —            | `logs-ingestion`                      | `ingestion-logs`                      |
@@ -98,7 +103,7 @@ Each golden-chart deployment runs in its **own namespace** matching the deployme
 
 **Notes:**
 
-- `ingestion-analytics-turbo` exists only in **prod-us**.
+- `ingestion-analytics-turbo` and `ingestion-analytics-team2` exist only in **prod-us**.
 - Topic partition counts differ by env (e.g., main is 1024 in US, 512 in EU).
 - Each deployment also has a DLQ topic (`ingestion-analytics-main-dlq`, etc.).
 - KEDA autoscaling queries reference **both old and new** consumer group names during migration
@@ -175,7 +180,7 @@ Ingestion workers interact with **three Kafka systems** via separate producer/co
 
 3. **MSK ingestion cluster (feedback/DLQ producer)** — same physical cluster as item 1,
    different producer config via `KAFKA_INGESTION_PRODUCER_METADATA_BROKER_LIST`.
-   Used for overflow/DLQ/async topics that route events BACK to the ingestion system.
+   Used for overflow/DLQ topics that route events BACK to the ingestion system.
 
 - **MSK (events/analytics)** — the original events cluster. Still carries some legacy topics and
   ClickHouse consumer groups during migration. prod-us: `posthog-prod-us-events-2026-03-08`
@@ -278,8 +283,8 @@ during the golden-chart migration. Prefer the new `{namespace}/{name}` format.
 | `ingestion-analytics-main/ingestion-analytics-main`                 | Main analytics            |
 | `ingestion-analytics-overflow/ingestion-analytics-overflow`         | Overflow lane             |
 | `ingestion-analytics-historical/ingestion-analytics-historical`     | Historical lane           |
-| `ingestion-analytics-async/ingestion-analytics-async`               | Async lane                |
 | `ingestion-analytics-turbo/ingestion-analytics-turbo`               | Turbo lane (prod-us only) |
+| `ingestion-analytics-team2/ingestion-analytics-team2`               | Team2 lane (prod-us only) |
 | `ingestion-heatmaps-main/ingestion-heatmaps-main`                   | Heatmaps                  |
 | `ingestion-clientwarnings-main/ingestion-clientwarnings-main`       | Client warnings           |
 | `ingestion-errortracking-main/ingestion-errortracking-main`         | Error tracking            |

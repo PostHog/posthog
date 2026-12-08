@@ -10,7 +10,7 @@ from django.utils import timezone
 from posthog.models import Team, User
 
 from products.tasks.backend import push_dispatcher
-from products.tasks.backend.models import SandboxSession, TaskArtifact, TaskPresence, TaskRun
+from products.tasks.backend.models import Channel, SandboxSession, TaskArtifact, TaskPresence, TaskRun
 from products.tasks.backend.push_dispatcher import notify_task_pull_request_outcome
 from products.tasks.backend.redis import get_tasks_cache
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from posthog.temporal.oauth import PosthogMcpScopes
 
 __all__ = [
+    "create_channel",
     "create_completed_task_sandbox_session",
     "create_task_artifact",
     "create_task_presence",
@@ -31,6 +32,18 @@ __all__ = [
     "tasks_cache",
     "run_task_tool",
 ]
+
+
+def create_channel(*, team_id: int, name: str, created_by_id: int, personal: bool = False) -> UUID:
+    """A channel of the team. A personal channel is visible only to its creator."""
+    from posthog.models.scoping import team_scope  # noqa: PLC0415
+
+    channel_type = Channel.ChannelType.PERSONAL if personal else Channel.ChannelType.PUBLIC
+    with team_scope(team_id):
+        channel = Channel.objects.create(
+            team_id=team_id, name=name, channel_type=channel_type, created_by_id=created_by_id
+        )
+    return channel.id
 
 
 def create_completed_task_sandbox_session(*, team_id: int, task_run_id: UUID, duration: timedelta) -> UUID:

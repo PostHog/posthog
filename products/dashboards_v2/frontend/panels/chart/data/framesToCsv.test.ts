@@ -58,6 +58,11 @@ describe('framesToCsv', () => {
             csv: ['path', `"'=SUM(1,\n1)"`],
         },
         {
+            name: 'drops a NUL before a formula, in a value and a column name',
+            frames: [{ fields: [{ name: '\0=1+1', type: 'string', values: ['\0=1+1', '\0\0@SUM(1)'] }] }],
+            csv: [`"'=1+1"`, `"'=1+1"`, `"'@SUM(1)"`],
+        },
+        {
             name: 'flattens a tab or line break in pasted text, so it cannot start a cell of its own',
             frames: [{ fields: [{ name: 'path', type: 'string', values: ['safe\t=1+1', 'safe\n=1+1'] }] }],
             delimiter: '\t',

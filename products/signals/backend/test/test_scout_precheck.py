@@ -20,13 +20,13 @@ from rest_framework import status
 from posthog.clickhouse.client import sync_execute
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.scoping import team_scope
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.customer_analytics.backend.facade.testing import create_account
 from products.experiments.backend.facade.testing import create_experiment
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID
 from products.signals.backend.anomaly_scores.queue import SCORE_EVENT
-from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
+from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun, SignalScratchpad
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY
 from products.signals.backend.scout_harness.precheck import (
     _CODE_PRECHECKS as CODE_PRECHECKS,
@@ -49,6 +49,7 @@ DASHBOARDS_QUERY = "SELECT count() FROM system.dashboards"
 SURVEYS_SKILL = "signals-scout-surveys"
 REVENUE_SKILL = "signals-scout-revenue-analytics"
 WORKFLOWS_SKILL = "signals-scout-workflows"
+MEMORY_UPKEEP_SKILL = "signals-scout-dreaming"
 ROLLOUT_PERCENT = "products.signals.backend.scout_harness.precheck.precheck_default_rollout_percent"
 
 
@@ -748,6 +749,80 @@ class TestSystemTableSkillDefaults(ClickhouseTestMixin, NonAtomicBaseTest):
         assert result is not None
         assert (result.outcome, result.query_source) == (outcome, "skill_default")
         assert capture.call_args.kwargs["properties"].get("error_type") is None
+
+
+@time_machine.travel(NOW, tick=False)
+class TestMemoryUpkeepDefaultPrecheck(ClickhouseTestMixin, NonAtomicBaseTest):
+    # The system tables read Postgres through ClickHouse, which sees only committed rows.
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def setUp(self) -> None:
+        super().setUp()
+        LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SKILL,
+            description="",
+            body="",
+            metadata={"seeded_by": HARNESS_SEEDED_BY},
+        )
+        config = SignalScoutConfig.all_teams.create(team=self.team, skill_name=MEMORY_UPKEEP_SKILL)
+        SignalScoutConfig.all_teams.filter(pk=config.pk).update(created_at=NOW - timedelta(hours=1))
+
+    def _run(self, skill_name: str, *, days_ago: float) -> SignalScoutRun:
+        Task = apps.get_model("tasks", "Task")
+        TaskRun = apps.get_model("tasks", "TaskRun")
+        task = Task.objects.create(
+            team=self.team, title="scout run", description="", origin_product=Task.OriginProduct.SIGNALS_SCOUT
+        )
+        run = SignalScoutRun.all_teams.create(
+            team=self.team,
+            task_run=TaskRun.objects.create(task=task, team=self.team),
+            skill_name=skill_name,
+            skill_version=1,
+        )
+        SignalScoutRun.all_teams.filter(pk=run.pk).update(created_at=NOW - timedelta(days=days_ago))
+        return run
+
+    def _closed_reports(self, count: int, *, days_ago: float) -> None:
+        for _ in range(count):
+            report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.SUPPRESSED, title="r")
+            SignalReport.objects.filter(pk=report.pk).update(updated_at=NOW - timedelta(days=days_ago))
+
+    @parameterized.expand(
+        [
+            ("never_run_with_memory", None, 100, [], "run", "first_run"),
+            ("never_run_with_closed_reports", None, 0, [(3, 30)], "run", "first_run"),
+            # A report closed after the config was created also matches `feedback`, which first_run replaces.
+            ("never_run_first_run_replaces_feedback", None, 0, [(2, 30), (1, 0.01)], "run", "first_run"),
+            ("never_run_below_both_bars", None, 99, [(2, 30)], "skip", None),
+            ("never_run_closed_reports_outside_window", None, 0, [(3, 91)], "skip", None),
+            ("ran_recently_with_evidence", 1, 100, [(3, 30)], "skip", None),
+            ("ran_a_week_ago_with_memory", 8, 100, [], "run", "memory"),
+            ("ran_with_feedback_since", 1, 0, [(1, 0.5)], "run", "feedback"),
+        ]
+    )
+    def test_default_picks_the_mode(self, _name, last_run_days_ago, entries, closed, outcome, mode) -> None:
+        if last_run_days_ago is not None:
+            self._run(MEMORY_UPKEEP_SKILL, days_ago=last_run_days_ago)
+        # Entries another scout wrote: its run does not count as a run of the memory upkeep scout.
+        writer = self._run("signals-scout-general", days_ago=2)
+        SignalScratchpad.all_teams.bulk_create(
+            SignalScratchpad(team=self.team, key=f"errors:{index}", content="x", created_by_run=writer)
+            for index in range(entries)
+        )
+        for count, days_ago in closed:
+            self._closed_reports(count, days_ago=days_ago)
+
+        with (
+            patch(ROLLOUT_PERCENT, return_value=100),
+            patch("products.signals.backend.scout_harness.precheck.posthoganalytics.capture") as capture,
+        ):
+            result = evaluate_scout_precheck(self.team.pk, MEMORY_UPKEEP_SKILL)
+
+        assert result is not None
+        assert (result.outcome, result.query_source, result.mode) == (outcome, "skill_default", mode)
+        properties = capture.call_args.kwargs["properties"]
+        assert (properties["mode"], properties["error_type"]) == (mode, None)
 
 
 @time_machine.travel(NOW, tick=False)

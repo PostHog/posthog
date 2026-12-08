@@ -71,6 +71,15 @@ def _normalize_tag(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _proxy_traffic_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    # The body holds one `<type>TrafficData` object per proxy type (mobile, residential, dataCenter).
+    return [
+        {"proxy_type": key.removesuffix("TrafficData"), **value}
+        for key, value in body.items()
+        if isinstance(value, dict)
+    ]
+
+
 def validate_credentials(api_key: str) -> tuple[bool, str | None]:
     client = RESTClient(
         base_url=BASE_URL,
@@ -177,10 +186,11 @@ def gologin_source(
         if state is not None and "page" in state:
             resumable_source_manager.save_state(GoLoginResumeConfig(page=int(state["page"])))
 
-    config: RESTAPIConfig = {
-        "client": _client_config(api_key),
-        "resources": [{"name": endpoint, "endpoint": endpoint_config, "write_disposition": "replace"}],
-    }
+    resource_config: EndpointResource = {"name": endpoint, "endpoint": endpoint_config, "write_disposition": "replace"}
+    if endpoint == "proxy_traffic":
+        resource_config["data_map"] = _proxy_traffic_rows
+
+    config: RESTAPIConfig = {"client": _client_config(api_key), "resources": [resource_config]}
     resource = rest_api_resource(
         config,
         team_id,
@@ -189,4 +199,4 @@ def gologin_source(
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_state,
     )
-    return SourceResponse(name=endpoint, items=lambda: resource, primary_keys=["id"])
+    return SourceResponse(name=endpoint, items=lambda: resource, primary_keys=PRIMARY_KEYS.get(endpoint, ["id"]))

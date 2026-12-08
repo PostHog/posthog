@@ -18,6 +18,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     is_transient_delta_maintenance_error,
     is_transient_maintenance_error,
     is_transient_object_store_error,
+    is_transient_parent_snapshot_log_race,
     is_warehouse_bucket_error,
 )
 
@@ -462,6 +463,25 @@ class TestIsTransientDeltaLogListingRace:
     )
     def test_classifies_delta_log_listing_race(self, _name: str, error: Exception, expected: bool):
         assert is_transient_delta_log_listing_race(error) is expected
+
+
+class TestIsTransientParentSnapshotLogRace:
+    @parameterized.expand(
+        [
+            # The purge removed every commit file in the segment before the rewrite's own first
+            # commit landed, which delta-rs raises as TableNotFoundError rather than the plain
+            # DeltaError the listing-gap shapes above use.
+            (
+                "delta_log_emptied_by_concurrent_reset",
+                deltalake.exceptions.TableNotFoundError("Generic delta kernel error: No files in log segment"),
+                True,
+            ),
+            ("unrelated_delta_error", deltalake.exceptions.DeltaError("no protocol found in delta log"), False),
+            ("wrong_exception_type", RuntimeError("No files in log segment"), False),
+        ]
+    )
+    def test_classifies_parent_snapshot_log_race(self, _name: str, error: Exception, expected: bool):
+        assert is_transient_parent_snapshot_log_race(error) is expected
 
 
 class TestIsTransientMaintenanceError:

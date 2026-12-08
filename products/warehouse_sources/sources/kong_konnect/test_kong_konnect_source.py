@@ -32,8 +32,11 @@ class TestGetSchemas:
         assert [f["field"] for f in schemas["api_requests"].incremental_fields] == ["request_start"]
         assert schemas["daily_service_metrics"].supports_incremental is True
         assert [f["field"] for f in schemas["daily_service_metrics"].incremental_fields] == ["day"]
+        # AI usage events re-read the late-arrival hour on each run, so append would duplicate rows.
+        assert schemas["ai_usage_events"].supports_incremental is True
+        assert schemas["ai_usage_events"].supports_append is False
         # The lookup list endpoints have no server-side timestamp filter, so they must stay full refresh.
-        for name in set(schemas) - {"api_requests", "daily_service_metrics"}:
+        for name in set(schemas) - {"api_requests", "daily_service_metrics", "ai_usage_events"}:
             assert schemas[name].supports_incremental is False
             assert schemas[name].supports_append is False
 

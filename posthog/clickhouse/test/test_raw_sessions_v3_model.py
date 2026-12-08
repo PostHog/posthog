@@ -18,7 +18,8 @@ from posthog.models.raw_sessions.sessions_v3 import (
     RAW_SESSION_TABLE_BACKFILL_SQL_V3,
 )
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
+
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 distinct_id_counter = 0
 session_id_counter = 0

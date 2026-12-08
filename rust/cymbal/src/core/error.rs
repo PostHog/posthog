@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::metric_consts::EVENT_PROCESSING_FAILURES;
+use crate::metric_consts::{EVENT_PROCESSING_FAILURES, SHED_EVENTS};
 
 #[derive(Debug, Error)]
 pub enum ResolveError {
@@ -59,23 +59,54 @@ pub enum UnhandledError {
     Poison(String),
     #[error("Resolution incomplete ({code}): {message}")]
     ResolutionIncomplete { code: &'static str, message: String },
+    /// The team slot cap or the main-lane budget refused the event before it took its Linking
+    /// connection. It created no issue and produced nothing, so Node can retry it.
+    #[error("Shed ({code}): {message}")]
+    Shed {
+        code: &'static str,
+        message: &'static str,
+    },
+    #[error("The issue disappeared while linking the exception")]
+    IssueDisappeared,
+    #[error(transparent)]
+    Shared(#[from] Arc<UnhandledError>),
     #[error("Unhandled error: {0}")]
     Other(String),
 }
 
 impl UnhandledError {
+    fn unshared(&self) -> &Self {
+        let mut error = self;
+        while let Self::Shared(inner) = error {
+            error = inner.as_ref();
+        }
+        error
+    }
+
+    pub(crate) fn is_issue_disappeared(&self) -> bool {
+        matches!(self.unshared(), Self::IssueDisappeared)
+    }
+
     /// True when the failure stays with its event and does not fail the batch.
     pub fn is_item_failure(&self) -> bool {
         matches!(
-            self,
-            Self::Poison(_) | Self::SerdeError(_) | Self::ResolutionIncomplete { .. }
+            self.unshared(),
+            Self::Poison(_)
+                | Self::SerdeError(_)
+                | Self::ResolutionIncomplete { .. }
+                | Self::IssueDisappeared
+                | Self::Shed { .. }
         )
+    }
+
+    pub(crate) fn is_shed(&self) -> bool {
+        matches!(self.unshared(), Self::Shed { .. })
     }
 
     /// True when a dependency could not be reached or could not take the work. The events are
     /// not at fault then, so the caller retries the whole request later instead of the events.
     pub fn is_dependency_unavailable(&self) -> bool {
-        match self {
+        match self.unshared() {
             Self::SqlxError(err) => is_postgres_unavailable(err),
             Self::RedisError(err) => is_redis_unavailable(err),
             Self::KafkaProduceError(KafkaProduceError::KafkaProduceCanceled) => true,
@@ -314,6 +345,16 @@ pub enum EventError {
     },
 }
 
+impl EventError {
+    pub fn shed(code: &'static str, message: &str) -> Self {
+        Self::ProcessingFailed {
+            code,
+            message: message.to_string(),
+            retriable: true,
+        }
+    }
+}
+
 /// A failure that can come from a dependency still fails the batch, as the response contract requires.
 pub fn contain_failure<T>(
     operator: &'static str,
@@ -322,9 +363,14 @@ pub fn contain_failure<T>(
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(err) if err.is_item_failure() => {
+            if let UnhandledError::Shed { code, message } = err.unshared() {
+                metrics::counter!(SHED_EVENTS, "stage" => operator, "code" => *code).increment(1);
+                return Ok(Err(EventError::shed(code, message)));
+            }
             metrics::counter!(EVENT_PROCESSING_FAILURES, "operator" => operator).increment(1);
-            let (code, retriable) = match &err {
+            let (code, retriable) = match err.unshared() {
                 UnhandledError::ResolutionIncomplete { code, .. } => (*code, true),
+                UnhandledError::IssueDisappeared => ("issue_disappeared", true),
                 _ => (codes::INVALID_INPUT, false),
             };
             if retriable {

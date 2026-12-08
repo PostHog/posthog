@@ -15,10 +15,31 @@ ENDPOINTS = (
     "Meetings",
     "Project_Templates",
     "Project_Categories",
+    "Custom_Fields",
 )
 
 # Rows of these endpoints carry no documented `createdAt`, so they skip the `created_at` partition.
-UNPARTITIONED_ENDPOINTS = ("Admins", "Meetings")
+# Custom_Fields is a small lookup table, so it needs no partition either.
+UNPARTITIONED_ENDPOINTS = ("Admins", "Meetings", "Custom_Fields")
+
+PRIMARY_KEYS: dict[str, list[str]] = {
+    # The documented example rows of `/resources/customFields` carry no `id`, and a trait path is unique only
+    # within its model or custom object, so the key is built from all three.
+    "Custom_Fields": ["trait_key"],
+}
+
+# The `model` values `/resources/customFields` accepts without a custom object id. Custom object traits are
+# read once per custom object, with `model=customObjects`.
+CUSTOM_FIELD_MODELS = (
+    "users",
+    "accounts",
+    "organizations",
+    "tasks",
+    "notes",
+    "projects",
+    "conversations",
+    "team",
+)
 
 # Prefix used for schemas that sync the *instances* of a Vitally custom object.
 # The `Custom_Objects` static endpoint syncs the definitions; one schema per object
@@ -105,14 +126,6 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
         }
     ],
     "NPS_Responses": [
-        {
-            "label": "updated_at",
-            "type": IncrementalFieldType.DateTime,
-            "field": "updated_at",
-            "field_type": IncrementalFieldType.DateTime,
-        }
-    ],
-    "Custom_Fields": [
         {
             "label": "updated_at",
             "type": IncrementalFieldType.DateTime,

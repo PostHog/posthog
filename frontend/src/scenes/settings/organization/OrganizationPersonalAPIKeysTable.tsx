@@ -8,8 +8,8 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { LemonTable, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { fullName } from 'lib/utils/strings'
-import { TagList } from 'scenes/settings/user/PersonalAPIKeys'
 import { ScopeGroupSummary } from 'scenes/settings/user/scopes/ScopeGroupSummary'
+import { TagList } from 'scenes/settings/user/TagList'
 
 import type { OrganizationPersonalAPIKeyApi } from 'products/platform_features/frontend/generated/api.schemas'
 

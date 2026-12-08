@@ -31,7 +31,7 @@ jobs:
         steps:
             - name: Checkout code
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       livestream
@@ -40,14 +40,14 @@ jobs:
 
             - name: Set up Go
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-go@v6.2.0
+              uses: actions/setup-go@v6.5.0
               with:
-                  go-version: '1.26.10'
+                  go-version: '1.26.11'
                   cache-dependency-path: livestream/go.sum
 
             - name: Run golangci-lint
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: golangci/golangci-lint-action@v9.2.0
+              uses: golangci/golangci-lint-action@v9.3.0
               with:
                   version: latest
                   working-directory: livestream

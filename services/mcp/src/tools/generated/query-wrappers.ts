@@ -1,4 +1,4 @@
-// AUTO-GENERATED from services/mcp/definitions/query-wrappers.yaml + schema.json — do not edit
+// AUTO-GENERATED from products/product_analytics/mcp/query-wrappers.yaml + schema.json — do not edit
 import { z } from 'zod'
 
 import { createQueryWrapper } from '@/tools/query-wrapper-factory'

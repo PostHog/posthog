@@ -129,6 +129,16 @@ class TestEmailThreadAccountLinks(BaseTest):
         self.thread.message_count = 2
         self.thread.preview = "Reply update"
         self.thread.save(update_fields=["last_message_at", "message_count", "preview", "updated_at"])
+        EmailThreadParticipant.objects.for_team(self.team.id).create(
+            team=self.team,
+            thread=self.thread,
+            email="teammate@example.com",
+            display_name="Teammate",
+            kind=EmailThreadParticipantKind.INTERNAL,
+        )
+        self.message.cc_recipients = [{"name": "Teammate", "email": "Teammate@example.com"}]
+        self.message.save(update_fields=["cc_recipients"])
+        EmailThreadParticipant.objects.for_team(self.team.id).filter(email="csm@example.com").delete()
 
         summaries, count = list_account_email_threads(self.team.id, "account-1")
         message_page = list_account_email_thread_messages(self.team.id, "account-1", str(self.thread.id))
@@ -140,6 +150,10 @@ class TestEmailThreadAccountLinks(BaseTest):
         assert summaries[0].last_message.sender.email == "csm@example.com"
         assert summaries[0].last_message.sent_at == reply_sent_at
         assert summaries[0].last_message.direction == "outbound"
+        assert [(sender.email, sender.display_name, sender.kind) for sender in summaries[0].senders] == [
+            ("csm@example.com", "CSM", "internal"),
+            ("customer@example.com", "Customer", "customer"),
+        ]
         assert message_page is not None
         messages, message_count = message_page
         assert message_count == 2

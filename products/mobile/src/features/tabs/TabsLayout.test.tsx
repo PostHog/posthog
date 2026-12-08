@@ -280,6 +280,7 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
                     errors: null,
                     replay: null,
                     web_analytics: null,
+                    experiments: null,
                 },
             })
             await renderRouter(

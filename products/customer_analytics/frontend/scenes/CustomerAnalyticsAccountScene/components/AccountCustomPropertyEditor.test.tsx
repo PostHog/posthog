@@ -15,6 +15,7 @@ describe('AccountCustomPropertyEditor', () => {
     const definition: CustomPropertyDefinitionApi = {
         id: 'property-1',
         name: 'Property',
+        key: null,
         display_type: 'percent',
         is_canonical: false,
         has_workflow_reference: false,

@@ -427,6 +427,49 @@ describe('featureFlagLogic', () => {
             }
         )
 
+        // The overview's sidebar saves send the whole working copy. A refresh that moved only `version`
+        // forward would send the list's older variants with a current version, and the server's
+        // stale-write check would not stop them overwriting the newer ones.
+        it('takes the server variants and payloads over an older list copy', async () => {
+            logic.unmount()
+            const variantsFilters = (key: string, payload: string): FeatureFlagFilters => ({
+                ...MOCK_FEATURE_FLAG.filters,
+                multivariate: { variants: [{ key, rollout_percentage: 100 }] },
+                payloads: { [key]: payload },
+            })
+            useMocks({
+                get: {
+                    '/api/projects/:projectId/feature_flags/': () => [
+                        200,
+                        {
+                            results: [{ ...MOCK_FEATURE_FLAG, version: 1, filters: variantsFilters('old', '"a"') }],
+                            count: 1,
+                        },
+                    ],
+                    [FLAG_URL]: () => [
+                        200,
+                        { ...MOCK_FEATURE_FLAG, version: 2, filters: variantsFilters('new', '"b"') },
+                    ],
+                },
+            })
+            featureFlagsLogic.mount()
+            featureFlagsLogic.actions.loadFeatureFlags()
+            await expectLogic(featureFlagsLogic).toFinishAllListeners()
+
+            logic = featureFlagLogic({ id: 1 })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['refreshFeatureFlagSuccess']).toFinishAllListeners()
+
+            expect(logic.values.featureFlag.version).toBe(2)
+            expect(v1Filters(logic.values.featureFlag).multivariate?.variants).toEqual([
+                { key: 'new', rollout_percentage: 100 },
+            ])
+            expect(v1Filters(logic.values.originalFeatureFlag!).payloads).toEqual({ new: '"b"' })
+            expect(logic.values.isFormDirty).toBe(false)
+
+            featureFlagsLogic.unmount()
+        })
+
         // The agent path surfaces its failures through this same loader, so its rethrow must not
         // reach this one.
         it('says nothing when the background refresh fails', async () => {
@@ -1359,15 +1402,268 @@ describe('featureFlagLogic', () => {
             }
         })
 
+        const conflictOnSave = async (): Promise<NonNullable<Parameters<typeof lemonToast.error>[1]>> => {
+            jest.spyOn(api, 'update').mockRejectedValueOnce(
+                new ApiError(undefined, 409, undefined, { code: 'conflict', detail: 'Conflict' })
+            )
+            await expectLogic(logic, () => {
+                logic.actions.saveFeatureFlag(logic.values.featureFlag)
+            })
+                .toDispatchActions(['saveFeatureFlagFailure'])
+                .toFinishAllListeners()
+            const options = jest.mocked(lemonToast.error).mock.calls.at(-1)?.[1]
+            expect(options?.button).toBeTruthy()
+            return options!
+        }
+
+        const reloadWith = async (options: Awaited<ReturnType<typeof conflictOnSave>>): Promise<void> => {
+            await expectLogic(logic, () => void options.button?.action())
+                .toDispatchActions(['refreshFeatureFlagSuccess'])
+                .toFinishAllListeners()
+        }
+
+        // Keeping the whole `filters` edit would also take back a condition set added elsewhere, and the
+        // reloaded `version` lets that save through the stale-write check.
+        it('keeps a variant edit but shows the newer release conditions both sides changed', async () => {
+            await editOnFlagPage('test-name')
+            const serverGroups = [
+                { properties: [], rollout_percentage: 0, variant: null },
+                { properties: [], rollout_percentage: 100, variant: null },
+            ]
+            const localVariants = { variants: [{ key: 'local', rollout_percentage: 100 }] }
+            logic.actions.setFeatureFlag({
+                ...logic.values.featureFlag,
+                filters: {
+                    ...v1Filters(logic.values.featureFlag),
+                    groups: [{ properties: [], rollout_percentage: 30, variant: null }],
+                    multivariate: localVariants,
+                },
+            })
+            const options = await conflictOnSave()
+
+            useMocks({
+                get: {
+                    [FLAG_URL]: () => [
+                        200,
+                        {
+                            ...MOCK_FEATURE_FLAG,
+                            version: 4,
+                            filters: { ...MOCK_FEATURE_FLAG.filters, groups: serverGroups },
+                        },
+                    ],
+                },
+            })
+            await expectLogic(logic, () => void options.button?.action())
+                .toDispatchActions(['refreshFeatureFlagSuccess'])
+                .toFinishAllListeners()
+
+            expect(v1Filters(logic.values.featureFlag)).toMatchObject({
+                groups: serverGroups,
+                multivariate: localVariants,
+            })
+            expect(logic.values.featureFlag.version).toBe(4)
+            expect(lemonToast.warning).toHaveBeenCalledTimes(1)
+            expect(capturesOf('feature flag save conflict reloaded')).toEqual([
+                [
+                    'feature flag save conflict reloaded',
+                    {
+                        kept_parts: ['filters.multivariate+payloads'],
+                        replaced_parts: ['filters.groups'],
+                        config_changed: false,
+                    },
+                ],
+            ])
+        })
+
+        it('shows the newer value of a top-level field that both the edit and the newer flag changed', async () => {
+            await editOnFlagPage('Local name')
+
+            const options = await conflictOnSave()
+            useMocks({ get: { [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, name: 'Server name', version: 3 }] } })
+            await reloadWith(options)
+
+            expect(logic.values.featureFlag).toMatchObject({ name: 'Server name', version: 3 })
+            expect(jest.mocked(lemonToast.warning).mock.calls.at(-1)?.[0]).not.toContain('other edits')
+            expect(capturesOf('feature flag save conflict reloaded')).toEqual([
+                [
+                    'feature flag save conflict reloaded',
+                    { kept_parts: [], replaced_parts: ['name'], config_changed: false },
+                ],
+            ])
+        })
+
+        it('takes the newer filters whole when a newer condition overrides a variant the edit removed', async () => {
+            const variants = [
+                { key: 'a', rollout_percentage: 50 },
+                { key: 'b', rollout_percentage: 50 },
+            ]
+            const baseFilters = { ...MOCK_FEATURE_FLAG.filters, multivariate: { variants } }
+            useMocks({ get: { [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, filters: baseFilters }] } })
+            await editOnFlagPage('test-name')
+            logic.actions.setFeatureFlag({
+                ...logic.values.featureFlag,
+                filters: { ...v1Filters(logic.values.featureFlag), multivariate: { variants: [variants[0]] } },
+            })
+            const serverFilters = {
+                ...baseFilters,
+                groups: [{ properties: [], rollout_percentage: 100, variant: 'b' }],
+            }
+
+            const options = await conflictOnSave()
+            useMocks({ get: { [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, version: 4, filters: serverFilters }] } })
+            await reloadWith(options)
+
+            expect(v1Filters(logic.values.featureFlag)).toMatchObject(serverFilters)
+            expect(capturesOf('feature flag save conflict reloaded')).toEqual([
+                [
+                    'feature flag save conflict reloaded',
+                    { kept_parts: [], replaced_parts: ['filters'], config_changed: false },
+                ],
+            ])
+        })
+
+        // A v1 edit cannot go onto a flag rewritten into another config version, so replacing the form
+        // would drop the edits and leave the page reading clean, with nothing to say they are gone.
         it.each([
             [
-                'a version conflict',
-                new ApiError(undefined, 409, undefined, {
-                    code: 'conflict',
-                    detail: 'The feature flag was updated by another user since you started editing it.',
-                }),
-                'The feature flag was updated by another user since you started editing it.',
+                'the conflict reload',
+                async () => void (await conflictOnSave()).button?.action(),
+                () => lemonToast.warning,
             ],
+            [
+                'a PostHog AI change',
+                async () => logic.actions.refreshFeatureFlagAfterAgentChange(),
+                () => lemonToast.info,
+            ],
+        ])(
+            'keeps unsaved edits on screen when %s finds the flag in another config version',
+            async (_, trigger, notice) => {
+                await editOnFlagPage('Edited name')
+                useMocks({
+                    get: {
+                        [FLAG_URL]: () => [
+                            200,
+                            {
+                                ...MOCK_FEATURE_FLAG,
+                                version: 5,
+                                filters: { version: 2, return_type: 'boolean', default_value: false, rules: [] },
+                            },
+                        ],
+                    },
+                })
+
+                await expectLogic(logic, trigger)
+                    .toDispatchActions(['refreshFeatureFlagSuccess'])
+                    .toFinishAllListeners()
+
+                expect(logic.values).toMatchObject({ isFormDirty: true, featureFlag: partial({ name: 'Edited name' }) })
+                expect(v1Filters(logic.values.featureFlag).groups).toBeTruthy()
+                expect(notice()).toHaveBeenCalledTimes(1)
+            }
+        )
+
+        it('closes the reload failure notice when the flag page unmounts', async () => {
+            await editOnFlagPage('Edited name')
+            const options = await conflictOnSave()
+            useMocks({ get: { [FLAG_URL]: () => [500, SERVER_ERROR_BODY] } })
+
+            await expectLogic(logic, () => void options.button?.action()).toFinishAllListeners()
+
+            const failureToastId = jest.mocked(lemonToast.error).mock.calls.at(-1)?.[1]?.toastId
+            expect(failureToastId).toBeTruthy()
+            expect(logic.values.featureFlag.name).toBe('Edited name')
+            logic.unmount()
+            expect(lemonToast.dismiss).toHaveBeenCalledWith(failureToastId)
+            logic.mount()
+        })
+
+        // Scene caching keeps the logic mounted after navigation, so only the route change can close the notice.
+        it('closes the conflict notice when the reader leaves the flag page', async () => {
+            await editOnFlagPage('Edited name')
+            const options = await conflictOnSave()
+            const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
+            try {
+                router.actions.push(urls.featureFlags())
+
+                expect(lemonToast.dismiss).toHaveBeenCalledWith(options.toastId)
+            } finally {
+                confirmSpy.mockRestore()
+            }
+        })
+
+        it('keeps a reload failure notice open with a retry that rebases the edits when it succeeds', async () => {
+            await editOnFlagPage('Edited name')
+            const conflictOptions = await conflictOnSave()
+            useMocks({ get: { [FLAG_URL]: () => [500, SERVER_ERROR_BODY] } })
+            await expectLogic(logic, () => void conflictOptions.button?.action()).toFinishAllListeners()
+
+            const failureOptions = jest.mocked(lemonToast.error).mock.calls.at(-1)?.[1]
+            expect(failureOptions).toMatchObject({ autoClose: false, button: { label: 'Try again' } })
+            expect(failureOptions?.toastId).not.toBe(conflictOptions.toastId)
+
+            useMocks({ get: { [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, description: 'Newer', version: 3 }] } })
+            await expectLogic(logic, () => void failureOptions?.button?.action())
+                .toDispatchActions(['refreshFeatureFlagSuccess'])
+                .toFinishAllListeners()
+
+            expect(logic.values.featureFlag).toMatchObject({ name: 'Edited name', description: 'Newer', version: 3 })
+            expect(lemonToast.dismiss).toHaveBeenCalledWith(failureOptions?.toastId)
+        })
+
+        it('reloads a version conflict onto the newer flag and keeps the edits for the next save', async () => {
+            await editOnFlagPage('Edited name')
+            const detail = 'Your account changed this feature flag since you started editing it.'
+            jest.spyOn(api, 'update').mockRejectedValueOnce(
+                new ApiError(undefined, 409, undefined, { code: 'conflict', detail })
+            )
+
+            await expectLogic(logic, () => {
+                logic.actions.saveFeatureFlag(logic.values.featureFlag)
+            })
+                .toDispatchActions(['saveFeatureFlagFailure'])
+                .toFinishAllListeners()
+
+            expect(logic.values).toMatchObject({ isEditingFlag: true, featureFlag: partial({ name: 'Edited name' }) })
+            const [message, options] = jest.mocked(lemonToast.error).mock.calls[0]
+            expect(message).toBe(detail)
+
+            // Another tab changed a field this edit left alone.
+            useMocks({
+                get: { [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, description: 'From another tab', version: 3 }] },
+            })
+            await expectLogic(logic, () => void options?.button?.action())
+                .toDispatchActions(['refreshFeatureFlagSuccess'])
+                .toFinishAllListeners()
+
+            expect(logic.values).toMatchObject({
+                isEditingFlag: true,
+                isFormDirty: true,
+                featureFlag: partial({ name: 'Edited name', description: 'From another tab', version: 3 }),
+            })
+            expect(capturesOf('feature flag save conflict reloaded')).toEqual([
+                [
+                    'feature flag save conflict reloaded',
+                    { kept_parts: ['name'], replaced_parts: [], config_changed: false },
+                ],
+            ])
+
+            // The retry carries the newer row version and the other tab's description, so the server
+            // accepts it and it does not revert that change.
+            const update = jest.spyOn(api, 'update').mockResolvedValueOnce({ ...logic.values.featureFlag })
+            await expectLogic(logic, () => {
+                logic.actions.saveFeatureFlag(logic.values.featureFlag)
+            })
+                .toDispatchActions(['saveFeatureFlagSuccess'])
+                .toFinishAllListeners()
+            expect(update.mock.calls.at(-1)?.[1]).toMatchObject({
+                name: 'Edited name',
+                description: 'From another tab',
+                version: 3,
+                original_flag: partial({ name: 'test-name', version: 3 }),
+            })
+        })
+
+        it.each([
             [
                 'a policy conflict',
                 new ApiError(undefined, 400, undefined, {
@@ -4194,6 +4490,20 @@ describe('featureFlagLogic', () => {
     })
 
     describe('saveSidebarTags', () => {
+        it('loads the newer flag when the save conflicts, since no editor holds edits to keep', async () => {
+            jest.spyOn(api, 'update').mockRejectedValueOnce(
+                new ApiError(undefined, 409, undefined, { code: 'conflict', detail: 'Conflict' })
+            )
+            useMocks({ get: { [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, version: 7 }] } })
+
+            logic.actions.saveSidebarTags(['beta'], [])
+            await expectLogic(logic)
+                .toDispatchActions(['saveFeatureFlagFailure', 'refreshFeatureFlagSuccess'])
+                .toFinishAllListeners()
+
+            expect(logic.values.featureFlag.version).toBe(7)
+        })
+
         it('saves a v1 flag through the full save, evaluation contexts included', async () => {
             const update = jest
                 .spyOn(api, 'update')

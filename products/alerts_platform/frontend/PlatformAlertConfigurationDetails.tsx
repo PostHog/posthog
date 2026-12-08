@@ -1,4 +1,4 @@
-import { TZLabel } from 'lib/components/TZLabel'
+import { IconClock } from '@posthog/icons'
 
 import { PlatformAlertConfigurationApi } from './generated/api.schemas'
 import { OptionalTimeLabel } from './OptionalTimeLabel'
@@ -20,7 +20,13 @@ export function PlatformAlertConfigurationDetails({
         ['Source', SOURCE_KINDS[configuration.source_kind].label],
         ['Status', <PlatformAlertStatusTag key="status" status={configurationStatus(configuration)} />],
         ['Condition', describeCondition(configuration)],
-        ['Schedule', describeSchedule(configuration)],
+        [
+            'Schedule',
+            <span key="schedule" className="inline-flex items-center gap-1">
+                <IconClock className="shrink-0" />
+                {describeSchedule(configuration)}
+            </span>,
+        ],
         ['Fires after', `${configuration.datapoints_to_alarm} of ${configuration.evaluation_periods} checks breach`],
         ['Cooldown', `${configuration.cooldown_minutes} min`],
         ['Quiet hours', describeQuietHours(configuration)],
@@ -28,8 +34,8 @@ export function PlatformAlertConfigurationDetails({
         ['Failed checks in a row', configuration.consecutive_failures],
         ['Configuration ID', configuration.id],
         ['Legacy configuration ID', configuration.legacy_configuration_id ?? 'None'],
-        ['Created', <TZLabel key="created" time={configuration.created_at} />],
-        ['Updated', <TZLabel key="updated" time={configuration.updated_at} />],
+        ['Created', <OptionalTimeLabel key="created" time={configuration.created_at} fallback="" />],
+        ['Updated', <OptionalTimeLabel key="updated" time={configuration.updated_at} fallback="" />],
     ]
     return (
         <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 m-0">

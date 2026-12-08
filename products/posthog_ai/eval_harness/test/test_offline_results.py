@@ -767,6 +767,7 @@ def test_settings_use_each_suite_destination_with_only_an_api_key() -> None:
             "duplicate_versions",
             replace(SUITE, scorer_versions=dict.fromkeys(SCORER_VERSIONS, SCORER_VERSIONS["boolean_metric"])),
         ),
+        ("unregistered_scorers", replace(SUITE, upload_blocked_reason="scorers are not registered")),
     ]
 )
 def test_settings_reject_invalid_suite_configuration(_name: str, suite: OfflineEvalSuite) -> None:

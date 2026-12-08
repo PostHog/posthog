@@ -164,9 +164,9 @@ class TestBuildOrgPendingReviews(BaseTest):
 
 
 class TestPendingReviewAPI(APIBaseTest):
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
-    def test_counts_proposed_items_the_caller_can_see(self, create_database: MagicMock) -> None:
-        create_database.return_value = MagicMock(_denied_tables={"restricted_source"})
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
+    def test_counts_proposed_items_the_caller_can_see(self, denied_table_names: MagicMock) -> None:
+        denied_table_names.return_value = {"restricted_source"}
         _metric(self.team, "proposed_one")
         _metric(self.team, "approved_one", status=MetricStatus.APPROVED)
         _metric(self.team, "on_denied_table", referenced_table_names=["restricted_source"])
@@ -180,7 +180,7 @@ class TestPendingReviewAPI(APIBaseTest):
         assert [response.json() for response in responses] == [
             {"metrics": 1, "relationships": 1, "certifications": 1}
         ] * 2
-        create_database.assert_called_once()
+        denied_table_names.assert_called_once()
 
     @parameterized.expand(
         [
@@ -188,18 +188,18 @@ class TestPendingReviewAPI(APIBaseTest):
             ("a_reviewed_proposal_keeps_the_cached_table_check", "review", 2),
         ]
     )
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_count_after_table_access_is_revoked(
-        self, _name: str, change: str, expected_count: int, create_database: MagicMock
+        self, _name: str, change: str, expected_count: int, denied_table_names: MagicMock
     ) -> None:
-        create_database.return_value = MagicMock(_denied_tables=set())
+        denied_table_names.return_value = set()
         _metric(self.team, "reads_no_table")
         _metric(self.team, "on_source", referenced_table_names=["restricted_source"])
         reviewed_later = _metric(self.team, "also_on_source", referenced_table_names=["restricted_source"])
         url = f"/api/projects/{self.team.id}/data_catalog/pending_review/"
         count_before = self.client.get(url).json()["metrics"]
 
-        create_database.return_value = MagicMock(_denied_tables={"restricted_source"})
+        denied_table_names.return_value = {"restricted_source"}
         if change == "add":
             _metric(self.team, "new_on_source", referenced_table_names=["restricted_source"])
         else:
@@ -208,9 +208,11 @@ class TestPendingReviewAPI(APIBaseTest):
         assert (count_before, self.client.get(url).json()["metrics"]) == (3, expected_count)
 
     @patch("posthog.utils.cache")
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
-    def test_counts_metrics_when_the_cache_is_unavailable(self, create_database: MagicMock, cache: MagicMock) -> None:
-        create_database.return_value = MagicMock(_denied_tables={"restricted_source"})
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
+    def test_counts_metrics_when_the_cache_is_unavailable(
+        self, denied_table_names: MagicMock, cache: MagicMock
+    ) -> None:
+        denied_table_names.return_value = {"restricted_source"}
         cache.get.side_effect = ConnectionError
         cache.set.side_effect = ConnectionError
         _metric(self.team, "proposed_one")
@@ -222,11 +224,11 @@ class TestPendingReviewAPI(APIBaseTest):
         assert response.json()["metrics"] == 1
 
     @patch("products.data_catalog.backend.logic.metrics.system_table_denials", return_value=frozenset())
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_count_follows_a_change_of_membership_level(
-        self, create_database: MagicMock, _system_table_denials: MagicMock
+        self, denied_table_names: MagicMock, _system_table_denials: MagicMock
     ) -> None:
-        create_database.return_value = MagicMock(_denied_tables={"restricted_source"})
+        denied_table_names.return_value = {"restricted_source"}
         _metric(self.team, "on_denied_table", referenced_table_names=["restricted_source"])
         url = f"/api/projects/{self.team.id}/data_catalog/pending_review/"
 
@@ -238,9 +240,9 @@ class TestPendingReviewAPI(APIBaseTest):
 
         assert counts == [1, 0]
 
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
-    def test_metric_added_after_the_table_check_stays_hidden(self, create_database: MagicMock) -> None:
-        create_database.return_value = MagicMock(_denied_tables={"restricted_source"})
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
+    def test_metric_added_after_the_table_check_stays_hidden(self, denied_table_names: MagicMock) -> None:
+        denied_table_names.return_value = {"restricted_source"}
         _metric(self.team, "reads_no_table")
         visible = metrics_visible_to_user(self.team, self.user, UserAccessControl(user=self.user, team=self.team))
 
@@ -256,14 +258,14 @@ class TestPendingReviewAPI(APIBaseTest):
         ]
     )
     @patch("products.data_catalog.backend.logic.metrics.system_table_denials", return_value=frozenset({"restricted"}))
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_counts_metrics_without_building_the_hogql_database(
         self,
         _name: str,
         level: OrganizationMembership.Level,
         proposed_references: list[list[str]],
         expected_metrics: int,
-        create_database: MagicMock,
+        denied_table_names: MagicMock,
         _system_table_denials: MagicMock,
     ) -> None:
         self.organization_membership.level = level
@@ -274,7 +276,7 @@ class TestPendingReviewAPI(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/data_catalog/pending_review/")
 
         assert response.json()["metrics"] == expected_metrics
-        create_database.assert_not_called()
+        denied_table_names.assert_not_called()
 
     @parameterized.expand(
         [
@@ -318,16 +320,16 @@ class TestCatalogAttentionAPI(APIBaseTest):
             ("warehouse_denied", "warehouse_objects", {"metrics": 1, "relationships": 1, "certifications": 1}, 0),
         ]
     )
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_counts_each_part_the_caller_can_read(
         self,
         _name: str,
         denied_resource: str | None,
         pending_review: dict[str, int],
         failing_models: int,
-        create_database: MagicMock,
+        denied_table_names: MagicMock,
     ) -> None:
-        create_database.return_value = MagicMock(_denied_tables=set())
+        denied_table_names.return_value = set()
         _metric(self.team, "proposed_one")
         _relationship(self.team, "fp_proposed")
         _certification(self.team, "proposed_view")
@@ -342,8 +344,8 @@ class TestCatalogAttentionAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json() == {"pending_review": pending_review, "failing_models": failing_models}
 
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for", side_effect=ValueError("broken view"))
-    def test_counts_failing_models_when_the_review_counts_fail(self, _create_database: MagicMock) -> None:
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names", side_effect=ValueError("broken view"))
+    def test_counts_failing_models_when_the_review_counts_fail(self, _denied_table_names: MagicMock) -> None:
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         _metric(self.team, "on_source", referenced_table_names=["orders_source"])
@@ -373,9 +375,9 @@ class TestMetricAvailabilityAPI(APIBaseTest):
             ("metric_on_a_denied_table", [{"referenced_table_names": ["restricted_source"]}], True),
         ]
     )
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_reports_live_metrics_without_building_the_hogql_database(
-        self, _name: str, metrics: list[dict], expected: bool, create_database: MagicMock
+        self, _name: str, metrics: list[dict], expected: bool, denied_table_names: MagicMock
     ) -> None:
         for index, fields in enumerate(metrics):
             _metric(self.team, f"metric_{index}", **fields)
@@ -384,4 +386,4 @@ class TestMetricAvailabilityAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json() == {"has_metrics": expected}
-        create_database.assert_not_called()
+        denied_table_names.assert_not_called()

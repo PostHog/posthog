@@ -1,9 +1,11 @@
 import os
+import sys
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
 
+from django.conf import settings
 from django.test import override_settings
 
 from dagster import build_op_context
@@ -11,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.dags.common import bounded_batches, run_in_processes
 from posthog.dags.common.ops import get_all_team_ids_op
+from posthog.test.waiting import wait_until
 
 
 def _collect_batches(op_config: dict) -> list[list[int]]:
@@ -83,6 +86,32 @@ def _touch_or_exit(path: str) -> None:
     Path(path).touch()
 
 
+def _write_pid_or_wait_for_its_exit(pid_path: str) -> bool:
+    if pid_path.endswith("first"):
+        partial_path = Path(f"{pid_path}.partial")
+        partial_path.write_text(str(os.getpid()))
+        partial_path.replace(pid_path)
+        return True
+    first_pid_path = Path(pid_path).with_name("first")
+    wait_until(
+        lambda: _process_has_exited(first_pid_path),
+        timeout=60,
+        interval=0.1,
+        message="the first item's process never exited",
+    )
+    return True
+
+
+def _process_has_exited(pid_path: Path) -> bool:
+    if not pid_path.exists():
+        return False
+    try:
+        os.kill(int(pid_path.read_text()), 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 class TestRunInProcesses:
     def test_runs_each_item_in_a_spawned_process_in_item_order(self) -> None:
         with override_settings(TEST=False):
@@ -90,6 +119,17 @@ class TestRunInProcesses:
 
         assert [result["square"] for result in results] == [1, 4, 9]
         assert os.getpid() not in {result["pid"] for result in results}
+
+    def test_spawned_processes_import_the_code_when_it_is_not_on_sys_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        code_dir = Path(settings.BASE_DIR).resolve()
+        monkeypatch.setattr(sys, "path", [path for path in sys.path if Path(path or ".").resolve() != code_dir])
+
+        with override_settings(TEST=False):
+            results = run_in_processes(_square_with_pid, [1, 2])
+
+        assert [result["square"] for result in results] == [1, 4]
 
     def test_an_abrupt_exit_does_not_stop_the_other_items(self, tmp_path: Path) -> None:
         paths = [str(tmp_path / "first"), str(tmp_path / "exit"), str(tmp_path / "last")]
@@ -99,3 +139,11 @@ class TestRunInProcesses:
 
         assert (tmp_path / "first").exists()
         assert (tmp_path / "last").exists()
+
+    def test_a_finished_item_frees_its_process_before_the_slowest_item_finishes(self, tmp_path: Path) -> None:
+        with override_settings(TEST=False):
+            results = run_in_processes(
+                _write_pid_or_wait_for_its_exit, [str(tmp_path / "first"), str(tmp_path / "last")]
+            )
+
+        assert results == [True, True]

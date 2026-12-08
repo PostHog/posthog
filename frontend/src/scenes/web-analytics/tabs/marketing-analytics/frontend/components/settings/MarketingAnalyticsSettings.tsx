@@ -1,7 +1,6 @@
 import { LemonCollapse } from '@posthog/lemon-ui'
 
 import { BaseCurrency } from 'lib/components/BaseCurrency/BaseCurrency'
-import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
@@ -54,20 +53,16 @@ export function MarketingAnalyticsSettings({
                     <BaseCurrency />
                 </>
             )}
-            <FlaggedFeature flag="advance-marketing-analytics-settings">
-                <>
-                    <SceneDivider />
-                    <LemonCollapse
-                        panels={[
-                            {
-                                key: 'advanced-marketing-settings',
-                                header: 'Advanced marketing settings',
-                                content: <MarketingIntegrationAdvancedSettings />,
-                            },
-                        ]}
-                    />
-                </>
-            </FlaggedFeature>
+            <SceneDivider />
+            <LemonCollapse
+                panels={[
+                    {
+                        key: 'advanced-marketing-settings',
+                        header: 'Advanced marketing settings',
+                        content: <MarketingIntegrationAdvancedSettings />,
+                    },
+                ]}
+            />
         </SceneContent>
     )
 }

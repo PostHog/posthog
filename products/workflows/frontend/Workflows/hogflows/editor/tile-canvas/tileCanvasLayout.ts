@@ -114,8 +114,8 @@ const LAYOUT_OPTIONS: Record<string, string> = {
     'elk.edgeLabels.placement': 'CENTER',
 }
 
-// ELK's model-order strategy crashes on nested graphs. Forced node order still keeps the paths in order.
-const FLAT_ONLY_OPTIONS: Record<string, string> = {
+// ELK's model-order strategy crashes inside a frame. At the root it keeps an empty path after an open frame beside it.
+const ROOT_ONLY_OPTIONS: Record<string, string> = {
     'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
 }
 
@@ -174,13 +174,14 @@ const FRAME_PADDING_OPTION = `[left=${FRAME_PADDING.side}, top=${FRAME_PADDING.t
 function elkRootOptions(nested: boolean): Record<string, string> {
     return {
         ...LAYOUT_OPTIONS,
+        ...ROOT_ONLY_OPTIONS,
         ...(nested
             ? {
                   'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
                   'elk.json.shapeCoords': 'ROOT',
                   'elk.json.edgeCoords': 'ROOT',
               }
-            : FLAT_ONLY_OPTIONS),
+            : {}),
         'elk.padding': '[left=0, top=0, right=0, bottom=0]',
     }
 }
@@ -277,7 +278,8 @@ function buildElkGraph(sizes: Record<string, NodeSize>, edges: VisibleEdge[], fr
         id: 'root',
         layoutOptions: elkRootOptions(frames.length > 0),
         children: [],
-        edges: edges.map(elkEdge),
+        // Model order follows the edge array, so the arrows out of a split go in path order.
+        edges: [...edges].sort((a, b) => a.portIndex - b.portIndex).map(elkEdge),
     }
     assignFrameChildren(root, sizes, edges, frames)
     return root

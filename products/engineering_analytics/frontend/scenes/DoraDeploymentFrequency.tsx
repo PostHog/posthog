@@ -8,7 +8,8 @@ import { Section } from '../components/Section'
 import { doraLogic } from './doraLogic'
 
 export function DoraDeploymentFrequency(): JSX.Element {
-    const { dora, doraLoading, environmentScopeLabel, frequencyCounts, frequencyIsoLabels } = useValues(doraLogic)
+    const { dora, doraLoading, environmentScopeLabel, frequencyCounts, frequencyIsoLabels, timezone } =
+        useValues(doraLogic)
     const chartTheme = useChartTheme()
     const frequencySeries = useMemo(
         () => [{ key: 'deployments', label: 'Deployments', data: frequencyCounts }],
@@ -34,7 +35,7 @@ export function DoraDeploymentFrequency(): JSX.Element {
                         theme={chartTheme}
                         config={{
                             xAxis: {
-                                timezone: 'UTC',
+                                timezone,
                                 interval: (dora?.series_granularity ?? 'day') as TimeInterval,
                             },
                             yAxis: { format: 'numeric', decimalPlaces: 0 },

@@ -9,7 +9,6 @@ import { gcsPlugin } from './_destinations/posthog-gcs/template'
 import { laudspeakerPlugin } from './_destinations/posthog-laudspeaker-app/template'
 import { patternsPlugin } from './_destinations/posthog-patterns-app/template'
 import { replicatorPlugin } from './_destinations/posthog-plugin-replicator/template'
-import { pubsubPlugin } from './_destinations/pubsub/template'
 import { rudderstackPlugin } from './_destinations/rudderstack-posthog/template'
 import { salesforcePlugin } from './_destinations/salesforce/template'
 import { sendgridPlugin } from './_destinations/sendgrid/template'
@@ -52,7 +51,6 @@ export const DESTINATION_PLUGINS: LegacyDestinationPlugin[] = [
     laudspeakerPlugin,
     patternsPlugin,
     replicatorPlugin,
-    pubsubPlugin,
     rudderstackPlugin,
     salesforcePlugin,
     sendgridPlugin,
