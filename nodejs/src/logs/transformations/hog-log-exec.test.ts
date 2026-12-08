@@ -148,6 +148,7 @@ describe('hog-log-exec', () => {
         it.each([
             ['a boolean input', true, 0],
             ['a VM state where bytecode belongs', { stack: [], callStack: [], bytecodes: {} }, 1],
+            ['a compiled dictionary with a stack key', { stack: ['_H', 1, 32, 'node'] }, 0],
         ])('refuses %s with the same error text and counts only VM state', async (_, bytecode, counted) => {
             const refused = async (): Promise<number> => {
                 const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()

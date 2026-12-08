@@ -3,6 +3,7 @@ import { register } from 'prom-client'
 import { newHogCallable, newHogClosure } from '@posthog/hogvm'
 
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
+import { logger } from '~/common/utils/logger'
 
 import { compileHog } from '../templates/compiler'
 import { execHog, resumeHog } from './hog-exec'
@@ -40,6 +41,20 @@ describe('hog-exec', () => {
         const ran = await execHog(bytecode, { functions: { print } }, { source: 'hog_function' })
         expect(ran.error).toBeUndefined()
         expect(print).toHaveBeenCalledWith('ran')
+    })
+
+    it('counts every refusal of a bad config but warns about it once', async () => {
+        const warn = jest.spyOn(logger, 'warn')
+        const context = { source: 'filter' as const, teamId: 1, functionId: 'fn-repeat' }
+        const before = await rejectedCount('bytecode_not_array', 'filter')
+
+        for (let i = 0; i < 3; i++) {
+            await execHog('not-a-program', undefined, context)
+        }
+
+        expect(await rejectedCount('bytecode_not_array', 'filter')).toBe(before + 3)
+        expect(warn.mock.calls.filter(([, message]) => message === 'Hog VM refused input')).toHaveLength(1)
+        warn.mockRestore()
     })
 
     it.each([

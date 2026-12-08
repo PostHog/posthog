@@ -68,8 +68,36 @@ function describeShape(value: unknown): { inputType: string; inputSize?: number 
     return { inputType: typeof value }
 }
 
+const REJECTION_LOG_INTERVAL_MS = 60_000
+const MAX_REJECTION_LOG_KEYS = 1000
+// Oldest first: a key is deleted before it is set again, so expired entries sit at the front.
+const rejectionLoggedAt = new Map<string, number>()
+
+// One bad config is refused on every event it sees, so its warning is logged at most once a minute.
+function shouldLogRejection(key: string): boolean {
+    const now = Date.now()
+    if ((rejectionLoggedAt.get(key) ?? 0) > now - REJECTION_LOG_INTERVAL_MS) {
+        return false
+    }
+    for (const [loggedKey, loggedAt] of rejectionLoggedAt) {
+        if (loggedAt > now - REJECTION_LOG_INTERVAL_MS) {
+            break
+        }
+        rejectionLoggedAt.delete(loggedKey)
+    }
+    if (rejectionLoggedAt.size >= MAX_REJECTION_LOG_KEYS) {
+        return false
+    }
+    rejectionLoggedAt.delete(key)
+    rejectionLoggedAt.set(key, now)
+    return true
+}
+
 function recordRejection(reason: HogInputRejection, input: unknown, context: HogExecContext): void {
     hogVMRejectedInput.inc({ reason, source: context.source })
+    if (!shouldLogRejection(`${context.source}|${context.teamId ?? ''}|${context.functionId ?? ''}|${reason}`)) {
+        return
+    }
     // The input did not come from the VM or the compiler, so only its shape is logged.
     logger.warn('🦔', 'Hog VM refused input', {
         reason,
@@ -80,8 +108,13 @@ function recordRejection(reason: HogInputRejection, input: unknown, context: Hog
     })
 }
 
+// A compiled dictionary input can have a key named stack, so one key alone is not a VM state.
 export function looksLikeVMState(value: object): boolean {
-    return 'stack' in value || 'callStack' in value || 'bytecodes' in value
+    const state = value as Record<string, unknown>
+    const hasProgram =
+        Array.isArray(state.bytecode) ||
+        (typeof state.bytecodes === 'object' && state.bytecodes !== null && !Array.isArray(state.bytecodes))
+    return Array.isArray(state.stack) && Array.isArray(state.callStack) && hasProgram
 }
 
 // exec() also accepts a VMState and resumes from it, and a VMState is trusted VM internals. Bytecode
