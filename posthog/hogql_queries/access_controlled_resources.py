@@ -118,6 +118,8 @@ class _WarehouseCatalog:
     view_queries: dict[str, object] = field(default_factory=dict)
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
+    # One entry once looked up. The list is shared with every catalog that `for_next_fingerprint` returns.
+    definitions_read_cohorts: list[bool] = field(default_factory=list)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -129,7 +131,40 @@ class _WarehouseCatalog:
             looked_up_table_names=self.looked_up_table_names,
             view_queries=self.view_queries,
             looked_up_names=self.looked_up_names,
+            definitions_read_cohorts=self.definitions_read_cohorts,
         )
+
+    def definitions_may_read_cohort_membership(self) -> bool:
+        """Whether a definition that a query reaches without naming it may read cohort membership.
+
+        A saved expression is a field on a table, and a view link is a field that joins a saved view. Neither shows in
+        the query text. The check is conservative: a team with a view link reads every saved view it has.
+        """
+        if not self.definitions_read_cohorts:
+            self.definitions_read_cohorts.append(self._look_up_definitions_reading_cohorts())
+        return self.definitions_read_cohorts[0]
+
+    def _look_up_definitions_reading_cohorts(self) -> bool:
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+        from products.data_tools.backend.facade.models import (  # noqa: PLC0415
+            DataWarehouseExpression,
+            DataWarehouseJoin,
+        )
+
+        active = Q(deleted=False) | Q(deleted__isnull=True)
+        expression_texts = (
+            DataWarehouseExpression.objects.unscoped()
+            .filter(active, team_id=self.team_id)
+            .values_list("expression", flat=True)
+        )
+        if any(_may_read_cohort_membership(expression) for expression in expression_texts):
+            return True
+        if not DataWarehouseJoin.objects.filter(active, team_id=self.team_id).exists():
+            return False
+        view_queries = DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list(
+            "query", flat=True
+        )
+        return any(_may_read_cohort_membership(query) for query in view_queries)
 
     def has_table(self, names: set[str]) -> bool:
         # Deferred to break the query_runner -> this module -> hogql import cycle.
@@ -299,13 +334,17 @@ def queried_access_controlled_resources(
 
     A query that may read cohort membership also reads "cohort", because the membership guard drops the rows of
     cohorts the user can't read. A structured query that reads warehouse data counts too, because a saved view it
-    names can read membership and only HogQL view references are walked.
+    names can read membership and only HogQL view references are walked. So does any query on a team whose saved
+    expressions or view links may read membership.
     """
     effective_modifiers = modifiers if modifiers is not None else team.modifiers
     scopes = _queried_table_resources(
         query, team, bypassed_scopes=bypassed_scopes, modifiers=effective_modifiers, _catalog=_catalog
     )
-    if scopes is not None and _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters):
+    if scopes is not None and (
+        _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters)
+        or (_catalog is None and _catalog_for_fingerprint(team.pk).definitions_may_read_cohort_membership())
+    ):
         scopes = {*scopes, "cohort"}
     return scopes
 
@@ -488,11 +527,34 @@ def _queried_table_resources(
 
     # Structured queries can reference warehouse tables without a HogQLQuery in their tree. A saved view
     # named there is not walked, and its definition can read cohort membership.
-    return (
+    scopes = (
         (_with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes) | {"cohort"}
         if _references_data_warehouse(query)
         else set()
     )
+    for nested in _nested_hogql_queries(query):
+        nested_scopes = _queried_table_resources(
+            nested, team, bypassed_scopes=bypassed_scopes, modifiers=modifiers, _catalog=_catalog
+        )
+        if nested_scopes is None:
+            return None
+        scopes |= nested_scopes
+    return scopes
+
+
+def _nested_hogql_queries(value: object) -> Iterator[HogQLQuery]:
+    """The HogQL queries a structured query holds, such as the source of an actors query."""
+    if isinstance(value, HogQLQuery):
+        yield value
+    elif isinstance(value, BaseModel):
+        for field_value in value.__dict__.values():
+            yield from _nested_hogql_queries(field_value)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _nested_hogql_queries(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _nested_hogql_queries(item)
 
 
 def _contains_insight_selection(value, test_account_filters=None) -> bool:

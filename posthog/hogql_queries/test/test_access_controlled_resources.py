@@ -10,6 +10,7 @@ from parameterized import parameterized
 from posthog.schema import (
     AccountsQuery,
     AccountsTableQuery,
+    ActorsQuery,
     DataWarehouseNode,
     EntityType,
     EventsNode,
@@ -41,6 +42,7 @@ from posthog.hogql_queries.access_controlled_resources import (
 
 from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -374,6 +376,36 @@ class TestQueriedAccessControlledResources(BaseTest):
         result = queried_access_controlled_resources(HogQLQuery(query=f"select * from {queried_name}"), self.team)
         assert result == {"external_data_source", "warehouse_table"}
 
+    def test_definitions_that_read_cohort_membership_partition_on_cohort(self):
+        view_query = {"kind": "HogQLQuery", "query": "select person_id from static_cohort_people"}
+        DataWarehouseSavedQuery.objects.create(team=self.team, name="member_view", query=view_query)
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="outer_view", query={"kind": "HogQLQuery", "query": "select * from member_view"}
+        )
+        persons = HogQLQuery(query="select id from persons")
+        nested_view_read = ActorsQuery(source=HogQLQuery(query="select person_id from outer_view"))
+        assert queried_access_controlled_resources(persons, self.team) == set()
+
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="persons",
+            source_table_key="id",
+            joining_table_name="outer_view",
+            joining_table_key="person_id",
+            field_name="members",
+        )
+        assert queried_access_controlled_resources(persons, self.team) == {"cohort"}
+
+        DataWarehouseJoin.objects.all().delete()
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="persons", field_name="in_audience", expression="id IN COHORT 1"
+        )
+        assert queried_access_controlled_resources(persons, self.team) == {"cohort"}
+
+        DataWarehouseExpression.objects.unscoped().all().delete()
+        scopes = queried_access_controlled_resources(nested_view_read, self.team)
+        assert scopes is not None and "cohort" in scopes
+
     def test_warehouse_view_scope(self):
         DataWarehouseSavedQuery.objects.create(
             team=self.team, name="my_warehouse_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}
@@ -524,10 +556,10 @@ class TestQueriedAccessControlledResources(BaseTest):
         table.save()
 
         query = HogQLQuery(query="select * from stripe_customers")
-        # One query each for tables and views. A third means either the .only() field list no
+        # One query each for tables, views, saved expressions and view links. A fifth means either the .only() field list no
         # longer covers what get_data_warehouse_table_name reads (rows silently defer-load per
         # row) or the default manager's externaldataschema_set prefetch leaked back in.
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(4):
             assert queried_access_controlled_resources(query, self.team) == {"external_data_source", "warehouse_table"}
 
     def test_warehouse_table_of_another_team_not_matched(self):

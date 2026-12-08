@@ -60,7 +60,7 @@ from posthog.tasks.calculate_cohort import (
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.persons import create_person
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillTrigger
@@ -78,6 +78,8 @@ from products.cohorts.backend.models.util import (
     insert_static_cohort,
     list_cohort_member_ids,
 )
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.exports.backend.api.test.test_exports import TestExportMixin
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
@@ -10716,6 +10718,55 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         self, _name: str, hidden_filter: Callable[[int], dict[str, Any]]
     ) -> None:
         self.assertEqual(self._persons(self.visible, [hidden_filter(self.hidden.pk)]), [])
+
+    @parameterized.expand([("json", {}), ("csv", {"is_csv_export": "1"})])
+    def test_persons_redact_restricted_person_properties(self, _name: str, extra: dict[str, str]) -> None:
+        definition = create_property_definition(team_id=self.team.pk, name="secret", type=PropertyDefinitionType.PERSON)
+        create_property_access_control(team_id=self.team.pk, property_definition_id=definition.id, access_level="none")
+        self.organization.available_product_features = [
+            *self.organization.available_product_features,
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        person = create_person(
+            team=self.team,
+            uuid=uuid4(),
+            distinct_ids=[f"secret-{uuid4()}"],
+            properties={"secret": "s3cret-value", "plan": "pro-plan"},
+        )
+        flush_persons_and_events()
+        insert_static_cohort([person.uuid], self.visible.pk, team_id=self.team.pk)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{self.visible.pk}/persons", extra)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        body = response.content.decode()
+        self.assertIn("pro-plan", body)
+        self.assertNotIn("s3cret-value", body)
+
+    @parameterized.expand([("hidden", True, 400), ("visible", False, 201)])
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_feature_flag.delay")
+    def test_static_cohort_from_flag_needs_access_to_cohorts_it_targets(
+        self, _name: str, targets_hidden: bool, expected_status: int, _delay: MagicMock
+    ) -> None:
+        cohort = self.hidden if targets_hidden else self.visible
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="targets-cohort",
+            created_by=self.owner,
+            filters={
+                "groups": [
+                    {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
+                ]
+            },
+        )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/create_static_cohort_for_flag", {}, format="json"
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.assertEqual(_delay.called, not targets_hidden)
 
     def test_person_cohorts_leave_out_hidden_cohorts(self) -> None:
         response = self.client.get(

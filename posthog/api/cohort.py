@@ -123,6 +123,7 @@ from posthog.utils import format_query_params_absolute_url, safe_int, str_to_boo
 from products.access_control.backend.facade.api import (
     get_restricted_properties_with_group_type_index_for_team,
     property_key_overlaps_restriction,
+    redact_restricted_properties,
     split_restricted_property_names,
 )
 from products.access_control.backend.facade.contracts import RestrictedPropertyNames
@@ -1763,6 +1764,20 @@ def _restricted_property_names(user: object, team: Team) -> RestrictedPropertyNa
     return split_restricted_property_names(restrictions) if restrictions else None
 
 
+def _redact_restricted_person_properties(serialized_actors: list[dict], user: object, team: Team) -> None:
+    """Mask the person properties `user` cannot read, and recompute the display name from what remains."""
+    from posthog.api.person import get_person_name_helper  # noqa: PLC0415
+
+    restricted = _restricted_property_names(user, team)
+    if restricted is None or not restricted.person:
+        return
+    for actor in serialized_actors:
+        properties = actor.get("properties")
+        if isinstance(properties, dict):
+            actor["properties"] = redact_restricted_properties(properties, restricted.person)
+            actor["name"] = get_person_name_helper(actor["id"], actor["properties"], actor["distinct_ids"], team)
+
+
 def unreadable_criteria_refusal(
     filters: object,
     *,
@@ -2825,6 +2840,31 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             check_view=not criteria_unchanged,
         )
 
+    def _validate_flag_cohorts_viewable(self) -> None:
+        """Refuse to fill a static cohort from a flag that targets a cohort the caller can't view.
+
+        The flags service evaluates the flag with every cohort, so the filled cohort would list members of cohorts the
+        caller can't view. As in `_validate_cohort_references`, the check stops at the flag's direct references.
+        """
+        from products.feature_flags.backend.facade.api import cohort_ids_referenced_by_flag  # noqa: PLC0415
+
+        flag_key = self.context.get("from_feature_flag_key")
+        team = _team_from_serializer_context(self.context)
+        if not flag_key or team is None:
+            return
+        try:
+            cohort_ids = cohort_ids_referenced_by_flag(project_id=team.project_id, flag_key=flag_key)
+        except (ConfigFormatError, AttributeError, TypeError):
+            raise ValidationError("This flag's conditions can't be read, so a cohort can't be filled from it.")
+        if cohort_ids:
+            _validate_referenced_cohorts(
+                team,
+                list(cohort_ids),
+                request_subject(self.context["request"]),
+                restoring=False,
+                check_view=True,
+            )
+
     def _stored_criteria_key(self) -> str:
         # Incoming criteria pass through validate_filters, which turns a legacy string cohort ID
         # into an int. The stored criteria go through the same model, so that a save that resends
@@ -2857,6 +2897,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         if parsed_csv is not None:
             attrs["_parsed_csv"] = parsed_csv
         self._validate_cohort_references(attrs)
+        self._validate_flag_cohorts_viewable()
         self._validate_readable_properties(attrs)
         self._validate_warehouse_access(attrs)
         self._validate_query_access(attrs)
@@ -3977,6 +4018,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
         actor_ids = [row[0] for row in actors_response.results]
         with personhog_caller_tag("cohorts/persons"):
             serialized_actors = get_serialized_people(team, actor_ids, distinct_id_limit=10)
+        _redact_restricted_person_properties(serialized_actors, request.user, team)
 
         _should_paginate = len(actor_ids) >= limit
 

@@ -48,8 +48,9 @@ from products.feature_flags.backend.api.feature_flag import (
     validate_stored_cohort_references as _validate_stored_cohort_references,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
-from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
+from products.feature_flags.backend.facade.config import ConfigFormatError, decode_config, detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
+from products.feature_flags.backend.facade.references import references
 from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
@@ -504,6 +505,17 @@ def existing_flag_ids(
     if access_control is not None:
         queryset = access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
     return set(queryset.values_list("id", flat=True))
+
+
+def cohort_ids_referenced_by_flag(*, project_id: int, flag_key: str) -> frozenset[int]:
+    """The ids of the cohorts that the flag's conditions name directly. Empty when the flag does not exist.
+
+    Raises `ConfigFormatError` when the flag's filters can't be read.
+    """
+    flag = FeatureFlag.objects.filter(team__project_id=project_id, key=flag_key, deleted=False).first()
+    if flag is None:
+        return frozenset()
+    return frozenset(references(decode_config(flag.get_filters()), invalid_cohort_ids="skip").cohort_ids)
 
 
 ROLLING_OUT_FLAGS_SCANNED = 50
