@@ -22,7 +22,6 @@ use crate::{
     metrics_consts::CHANNEL_MESSAGES_IN_FLIGHT,
 };
 
-pub mod api;
 pub mod app_context;
 pub mod batch_ingestion;
 pub mod config;

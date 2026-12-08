@@ -11,6 +11,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import SessionAuthentication
 from posthog.models.user import User
 
 from ..facade import api, contracts
@@ -39,7 +40,14 @@ class LegalDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         # rejects them; bypass it here for the download action only. The
         # download still scopes by URL-provided org_id inside the view, so a
         # staff user can't grab a document that doesn't belong to that org.
-        if self.action == "download" and getattr(self.request.user, "is_staff", False):
+        # The exception applies only to a browser session. A staff user's API key,
+        # OAuth token or internal JWT goes through the default chain, so that the
+        # credential stays limited to its own scopes and organizations.
+        if (
+            self.action == "download"
+            and getattr(self.request.user, "is_staff", False)
+            and isinstance(self.request.successful_authenticator, SessionAuthentication)
+        ):
             return [IsCloudOrDevDeployment(), permissions.IsAuthenticated()]
         raise NotImplementedError()
 

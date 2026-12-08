@@ -16,8 +16,10 @@ import {
 
 import {
     alignGlobalsWithNotificationFilter,
+    appendQuestionToken,
     buildLastSurveyResponseQuery,
     buildTemplateGlobals,
+    buildWebhookBodyTemplate,
     getDefaultSurveyMessage,
     mergeResponseFiltersIntoExistingFilters,
     remapSurveyResponseProperties,
@@ -40,6 +42,124 @@ describe('surveyNotificationModalLogic', () => {
 
 *Responses*
 - What can we improve?: {event.properties['$survey_response_question-1']}`)
+    })
+
+    it.each([
+        ['a brace', 'Rate {product} from 1-5', 'Rate \\{product} from 1-5'],
+        ['a backslash before a brace', 'Folder C:\\{name}', 'Folder C:\\\\\\{name}'],
+    ])('keeps %s in a question label as literal template text', (_name, question, literal) => {
+        const questions = [{ id: 'question-1', question, type: SurveyQuestionType.Open }]
+        const answer = "{event.properties['$survey_response_question-1']}"
+
+        expect(getDefaultSurveyMessage(questions)).toContain(`- ${literal}: ${answer}`)
+        expect(buildWebhookBodyTemplate(questions).responses).toEqual([{ question: literal, answer }])
+    })
+
+    it.each([
+        ['a dot', 'question.1', true],
+        ['a hyphen', '0198-aaaa', true],
+        ['a space', 'job title', false],
+        ['a line break', 'a\nb', false],
+        ['a single quote', "it's", false],
+        ['a double quote', 'say"hi', false],
+        ['a backtick', 'a`b', false],
+        ['a backslash', 'a\\b', false],
+        ['a brace', 'a{b', false],
+    ])('decides the response token for a question id with %s', (_name, id, expected) => {
+        const question = { id, question: 'Any thoughts?', type: SurveyQuestionType.Open }
+        const answer = `{event.properties['$survey_response_${id}']}`
+
+        expect(getDefaultSurveyMessage([question]).includes(answer)).toBe(expected)
+        expect(appendQuestionToken('Hello', question, 0).includes(answer)).toBe(expected)
+        expect(buildWebhookBodyTemplate([question]).responses).toHaveLength(expected ? 1 : 0)
+    })
+
+    it('keeps a label brace escaped when a copy drops a response token inside the label', () => {
+        const message = getDefaultSurveyMessage([
+            {
+                id: 'source-a',
+                question: "{event.properties['$survey_response_source-a']}{event.event}",
+                type: SurveyQuestionType.Open,
+            },
+        ])
+
+        const copied = remapSurveyResponseProperties(message, {
+            id: 'target-survey',
+            name: 'Target survey',
+            type: SurveyType.Popover,
+            enable_partial_responses: true,
+            questions: [],
+        })
+
+        expect(copied).toContain('\\{event.event}')
+        expect(copied).not.toContain('\\\\{event.event}')
+    })
+
+    it('keeps a label brace escaped when a copied input carries the compiled label', () => {
+        const question = '$survey_response_x $survey_response_x{event.event} $survey_response_target-a\\'
+        const value = getDefaultSurveyMessage([{ id: 'source-a', question, type: SurveyQuestionType.Open }])
+
+        const copied = remapSurveyResponseProperties(
+            { text: { value, bytecode: ['_H', 1, 32, `- ${question}: `] } },
+            {
+                id: 'target-survey',
+                name: 'Target survey',
+                type: SurveyType.Popover,
+                enable_partial_responses: true,
+                questions: [{ id: 'target-a', question: 'First?', type: SurveyQuestionType.Open }],
+            }
+        )
+
+        expect(copied.text.value).not.toMatch(/(?<!\\)\{event\.event\}/)
+    })
+
+    it('leaves a copied response unmapped when its target question cannot have a token', () => {
+        const copied = remapSurveyResponseProperties("First: {event.properties['$survey_response_source-a']}", {
+            id: 'target-survey',
+            name: 'Target survey',
+            type: SurveyType.Popover,
+            enable_partial_responses: true,
+            questions: [
+                { id: "it's", question: 'First?', type: SurveyQuestionType.Open },
+                { id: 'target-b', question: 'Second?', type: SurveyQuestionType.Open },
+            ],
+        })
+
+        expect(copied).toEqual('First: ')
+    })
+
+    it.each([
+        ['one source id starts with another', ['q1', 'q10'], ['x', 'y']],
+        ['the target ids are the source ids in another order', ['a', 'b'], ['b', 'a']],
+    ])('binds each copied response to the target question in the same position when %s', (_, sourceIds, targetIds) => {
+        const messageFor = (ids: string[]): string =>
+            ids.map((id, index) => `${index}: {event.properties['$survey_response_${id}']}`).join(' ')
+
+        expect(
+            remapSurveyResponseProperties(messageFor(sourceIds), {
+                id: 'target-survey',
+                name: 'Target survey',
+                type: SurveyType.Popover,
+                enable_partial_responses: true,
+                questions: targetIds.map((id) => ({ id, question: 'Question?', type: SurveyQuestionType.Open })),
+            })
+        ).toEqual(messageFor(targetIds))
+    })
+
+    it.each([
+        ['dotted access', 'Answer: {event.properties.$survey_response_q1}'],
+        ['plain text', 'Reads $survey_response_q1 today'],
+        ['a key no question id can produce', "Answer: {event.properties['$survey_response_q1|x']}"],
+    ])('leaves a copied response key written as %s unchanged', (_, message) => {
+        expect(
+            remapSurveyResponseProperties(message, {
+                id: 'target-survey',
+                name: 'Target survey',
+                type: SurveyType.Popover,
+                enable_partial_responses: true,
+                questions: [{ id: 'target-a', question: 'First?', type: SurveyQuestionType.Open }],
+            })
+        ).toEqual(message)
     })
 
     it('remaps copied survey response properties to the target survey questions by order', () => {

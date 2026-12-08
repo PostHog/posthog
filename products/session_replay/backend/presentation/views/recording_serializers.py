@@ -135,6 +135,50 @@ class SessionRecordingSerializer(serializers.Serializer):
         return list(SessionRecordingExternalReferenceSerializer(references, many=True).data)
 
 
+_JSON_PARAM = " Send it JSON-encoded."
+
+
+class SessionRecordingListParamsSerializer(serializers.Serializer):
+    """The `RecordingsQuery` fields the list endpoint reads from the query string."""
+
+    date_from = serializers.CharField(
+        required=False,
+        help_text="Only recordings that started at or after this time: an ISO 8601 timestamp or a relative offset "
+        "like '-7d'. Defaults to '-3d'.",
+    )
+    date_to = serializers.CharField(
+        required=False,
+        help_text="Only recordings that started at or before this time: an ISO 8601 timestamp or a relative offset.",
+    )
+    filter_test_accounts = serializers.BooleanField(
+        required=False, help_text="Leave out recordings from the project's internal and test users."
+    )
+    person_uuid = serializers.CharField(required=False, help_text="Only recordings of this person.")
+    session_ids = serializers.CharField(
+        required=False, help_text="Only these session IDs, as a list of strings." + _JSON_PARAM
+    )
+    properties = serializers.CharField(
+        required=False,
+        help_text="Property filters the recordings must match, as a list of property filter objects." + _JSON_PARAM,
+    )
+    events = serializers.CharField(
+        required=False, help_text="Event filters, as a list of event filter objects." + _JSON_PARAM
+    )
+    actions = serializers.CharField(
+        required=False, help_text="Action filters, as a list of action filter objects." + _JSON_PARAM
+    )
+    console_log_filters = serializers.CharField(
+        required=False, help_text="Console log filters, as a list of log entry property filters." + _JSON_PARAM
+    )
+    operand = serializers.CharField(required=False, help_text="How the filters combine: 'AND' (default) or 'OR'.")
+    order = serializers.CharField(
+        required=False,
+        help_text="Field to sort by, such as 'start_time' (default), 'duration', 'active_seconds' or "
+        "'console_error_count'.",
+    )
+    order_direction = serializers.CharField(required=False, help_text="'DESC' (default) or 'ASC'.")
+
+
 class SessionRecordingSharedSerializer(serializers.Serializer):
     id = serializers.CharField(source="session_id", read_only=True)
     recording_duration = serializers.IntegerField(source="duration", read_only=True)
