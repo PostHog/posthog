@@ -64,6 +64,7 @@ from posthog.tasks.tasks import (
     redis_heartbeat,
     redispatch_orphaned_queued_task_runs,
     refresh_activity_log_fields_cache,
+    refresh_workload_custom_issuers,
     report_upcoming_events_deletions,
     send_delayed_org_usage_reports,
     send_org_usage_reports,
@@ -650,6 +651,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         reap_stale_prewarm_heatmaps.s(),
         name="reap stale prewarm heatmap screenshots",
         expires_seconds=10 * 60,
+    )
+
+    # Every REFRESH_INTERVAL_SECONDS in posthog/workload_identity/custom_issuer.py, which the docs promise.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/5"),
+        refresh_workload_custom_issuers.s(),
+        name="refresh workload custom oidc issuers",
+        expires_seconds=5 * 60,
     )
 
     # Auth token cache verification - every 6 hours at minute 40

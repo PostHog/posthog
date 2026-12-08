@@ -23,8 +23,9 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
+from posthog.tasks.tasks import refresh_workload_custom_issuer
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, _cached_issuer
+from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, _cached_issuer, trusted_custom_issuers
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
@@ -1040,6 +1041,15 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         discovery.assert_called_once()
 
+    def test_a_queued_refresh_skips_an_issuer_no_enabled_policy_trusts_anymore(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+
+        with patch("posthog.workload_identity.custom_issuer.fetch_json_document") as discovery:
+            refresh_workload_custom_issuer(_CUSTOM_ISSUER)
+
+        discovery.assert_not_called()
+
     def test_a_refusal_names_the_key_url_without_its_query_string(self) -> None:
         self.discovery_document["jwks_uri"] = f"{_CUSTOM_ISSUER}/keys?signature=not-a-real-signature"
         self.keys_document = {"keys": []}
@@ -1092,6 +1102,17 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert second.status_code == status.HTTP_201_CREATED, second.json()
         assert re_enabled.status_code == status.HTTP_400_BAD_REQUEST, re_enabled.json()
         assert re_enabled.json()["attr"] == "subject"
+
+    @parameterized.expand([("plan_removed", {"plan": []}), ("rollout_off", {"flag": False})])
+    def test_the_refresh_skips_issuers_of_organizations_that_lost_access(self, _name: str, change: dict) -> None:
+        self.client.post(self.url, _custom_payload(), format="json")
+        listed_before = trusted_custom_issuers()
+        if "plan" in change:
+            self.organization.available_product_features = change["plan"]
+            self.organization.save()
+        self.flag_enabled = change.get("flag", True)
+
+        assert (listed_before, trusted_custom_issuers()) == ([_CUSTOM_ISSUER], [])
 
     @patch("posthog.workload_identity.custom_issuer.MAX_ISSUERS_PER_ORGANIZATION", 1)
     def test_an_organization_trusts_a_limited_number_of_issuers(self) -> None:

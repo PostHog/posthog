@@ -2,8 +2,9 @@
 can get short-lived project tokens without the curated providers.
 
 PostHog reads the issuer's OpenID Connect discovery document for its JWKS URL and caches the URL and the key
-set as one entry. A policy save reads them, so an admin learns about a broken issuer when they save. The token
-exchange doesn't accept custom issuer tokens yet. Every fetch goes through `fetch_json_document`.
+set as one entry. A policy save reads them, and so does a periodic refresh of every issuer an enabled policy
+trusts, so the cache always holds what the issuer publishes now. The token exchange doesn't accept custom
+issuer tokens yet. Every fetch goes through `fetch_json_document`.
 """
 
 import ipaddress
@@ -14,6 +15,7 @@ from django.core.cache import cache
 from django.db.models import QuerySet
 
 import structlog
+from prometheus_client import Counter
 
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
@@ -52,6 +54,14 @@ _SAVE_READS_PREFIX = "workload_custom_issuer_save_reads:"
 MAX_ISSUERS_PER_ORGANIZATION = 10
 
 logger = structlog.get_logger(__name__)
+
+# No issuer label, because each organization picks its own issuer URLs. The refresh_failed log names the issuer.
+REFRESH_OUTCOME_COUNTER = Counter(
+    "posthog_workload_custom_issuer_refresh_total",
+    "Reads of a trusted custom OIDC issuer by the refresh job. no_answer keeps the cached keys, refused drops them, "
+    "and busy means another read of the issuer was running.",
+    labelnames=["outcome"],
+)
 
 
 class CustomIssuerError(Exception):
@@ -221,6 +231,25 @@ def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
     ) and custom_issuer_rollout_reaches_author(team, author)
 
 
+def _issuer_is_trusted(issuer: str) -> bool:
+    """Whether a live, enabled policy still trusts the issuer, checked before a queued refresh fetches it."""
+    policies = _trusted_policies().filter(issuer=issuer).select_related("team__organization", "created_by")
+    return any(custom_issuer_policy_live(policy.team, policy.created_by) for policy in policies.iterator())
+
+
+def trusted_custom_issuers() -> list[str]:
+    """Every issuer an enabled policy trusts whose organization still has the plan feature and the rollout,
+    which the refresh reads. An organization that lost either makes PostHog fetch nothing more."""
+    issuers: set[str] = set()
+    # Streamed, because many policies can share an issuer and only the first eligible one per issuer matters.
+    for policy in (
+        _trusted_policies().select_related("team__organization", "created_by").order_by().iterator(chunk_size=500)
+    ):
+        if policy.issuer not in issuers and custom_issuer_policy_live(policy.team, policy.created_by):
+            issuers.add(policy.issuer)
+    return sorted(issuers)
+
+
 def check_issuer_quota(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
     """Refuse an issuer that would take the organization past its limit. `policy_id` names the policy being
     edited, whose old issuer doesn't count."""
@@ -256,6 +285,20 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
             f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
             "again."
         )
+
+
+def refresh_custom_issuer(issuer: str) -> None:
+    """Read one trusted issuer again, so exchanges, which only read the cache, see the keys it publishes now.
+    Skipped when no live policy trusts the issuer anymore, which can change while the job waits in the queue."""
+    if not _issuer_is_trusted(issuer):
+        return
+    try:
+        entry = _read_issuer(issuer)
+    except CustomIssuerError as e:
+        REFRESH_OUTCOME_COUNTER.labels(outcome="no_answer" if e.transient else "refused").inc()
+        logger.warning("workload_custom_issuer_refresh_failed", issuer=issuer, error=str(e))
+        return
+    REFRESH_OUTCOME_COUNTER.labels(outcome="busy" if entry is None else "ok").inc()
 
 
 def _cached_issuer(issuer: str) -> dict | None:
