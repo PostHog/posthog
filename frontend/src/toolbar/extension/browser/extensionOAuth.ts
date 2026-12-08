@@ -1,4 +1,4 @@
-import { generatePKCE, parseToolbarAuthHash, requestOAuthTokens } from '~/toolbar/shared/utils'
+import { generatePKCE, issuerMatchesUiHost, parseToolbarAuthHash, requestOAuthTokens } from '~/toolbar/shared/utils'
 
 import type { PageToolbarTokens } from '../messaging/pageToolbarBridge'
 import { waitForTabUrl } from './extensionBrowser'
@@ -46,6 +46,10 @@ export async function authenticateToolbar({
     const { project } = authParams
     if (!project) {
         throw new OAuthExchangeError('PostHog named no project for the authorization code')
+    }
+    // A missing issuer is allowed because the extension can be newer than the self-hosted PostHog it signs in to.
+    if (authParams.issuer !== null && !issuerMatchesUiHost(authParams.issuer, uiHost)) {
+        throw new OAuthExchangeError('A different PostHog issued the authorization code')
     }
 
     const { status, accessToken, refreshToken } = await requestOAuthTokens({

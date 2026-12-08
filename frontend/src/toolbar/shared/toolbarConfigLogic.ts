@@ -29,6 +29,7 @@ import {
     LOCALSTORAGE_KEY,
     OAUTH_LOCALSTORAGE_KEY,
     PKCE_STORAGE_KEY,
+    issuerMatchesUiHost,
     readToolbarAuthHash,
     requestOAuthTokens,
     safeFetch,
@@ -1006,8 +1007,10 @@ async function exchangeCodeForTokens(
         lemonToast.error('Authentication failed. Please try again.')
         return false
     }
-    // A uiHost can forward the sign-in to another PostHog, so the code only goes to the PostHog that issued it.
-    if (issuer !== null && canonicalizeUiHost(issuer) !== uiHost) {
+    // A uiHost can forward the sign-in to another PostHog, so the code only goes to the PostHog that issued it. A
+    // self-hosted PostHog that serves this toolbar names itself in the callback, so only Cloud, mid-deploy, may omit it.
+    const issuerAccepted = issuer === null ? isPostHogCloudHost(uiHost) : issuerMatchesUiHost(issuer, uiHost)
+    if (!issuerAccepted) {
         toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'issuer_mismatch' })
         toolbarLogger.error('auth', 'The OAuth code was issued by a different host, cannot exchange code')
         lemonToast.error('Authentication failed. Please try again.')

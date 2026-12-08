@@ -381,7 +381,11 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('runs the HEAD check when a pending code exchange is present, even if already authenticated', () => {
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
+            window.history.pushState(
+                {},
+                '',
+                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
+            )
             const logic = toolbarConfigLogic.build({
                 uiHost: 'https://selfhosted.example.com',
                 accessToken: 'pha_existing',
@@ -745,7 +749,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:fresh,client_id:new-client,team_id:2,project_id:1'
+                '/#__posthog_toolbar=code:fresh,client_id:new-client,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
             )
             mockTokenExchangeSuccess()
 
@@ -783,7 +787,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1'
+                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
             )
             mockTokenExchangeSuccess()
 
@@ -808,7 +812,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1'
+                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
             )
 
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost', accessToken: 'legacy-access' })
@@ -835,7 +839,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1'
+                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
             )
 
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
@@ -868,7 +872,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1'
+                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
             )
 
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
@@ -891,7 +895,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1'
+                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
             )
 
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
@@ -1307,22 +1311,32 @@ describe('toolbar toolbarConfigLogic', () => {
             expect(body.get('redirect_uri')).toBe('https://us.posthog.com/toolbar_oauth/callback')
         })
 
-        it('does not exchange a code issued by a different host', async () => {
-            setCloudPkce()
+        it.each([
+            [
+                'a code issued by a different host',
+                { posthog: { config: { ui_host: 'https://us.posthog.com' } } },
+                'https://us.posthog.com',
+                ',iss:https%3A%2F%2Feu.posthog.com',
+            ],
+            ['a self-hosted callback that names no issuer', { apiURL: 'http://localhost' }, 'http://localhost', ''],
+        ])('does not exchange %s', async (_label, props, uiHost, issuerField) => {
+            localStorage.setItem(
+                PKCE_STORAGE_KEY,
+                JSON.stringify({ verifier: 'test-verifier', ts: Date.now(), uiHost })
+            )
             window.history.pushState(
                 {},
                 '',
-                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Feu.posthog.com'
+                `/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1${issuerField}`
             )
             mockTokenExchangeSuccess()
 
-            const logic = toolbarConfigLogic.build({
-                posthog: { config: { ui_host: 'https://us.posthog.com' } } as any,
-            } as any)
+            const logic = toolbarConfigLogic.build(props as any)
             logic.mount()
 
             await expectLogic(logic).delay(0).toMatchValues({ accessToken: null, isAuthenticated: false })
-            expect(global.fetch).not.toHaveBeenCalled()
+            const urls = (global.fetch as jest.Mock).mock.calls.map(([url]) => url)
+            expect(urls.filter((url) => url.includes('/oauth/token/'))).toEqual([])
             // The verifier stays for the sign-in that belongs to this host.
             expect(localStorage.getItem(PKCE_STORAGE_KEY)).not.toBeNull()
         })
@@ -1371,7 +1385,11 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('does not trigger temporaryToken migration during code exchange', async () => {
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
+            window.history.pushState(
+                {},
+                '',
+                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
+            )
             mockTokenExchangeSuccess()
 
             const logic = toolbarConfigLogic.build({
@@ -1384,7 +1402,11 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('cleans up localStorage PKCE key after exchange', async () => {
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
+            window.history.pushState(
+                {},
+                '',
+                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
+            )
             mockTokenExchangeSuccess()
 
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
@@ -1422,7 +1444,11 @@ describe('toolbar toolbarConfigLogic', () => {
                 localStorage.setItem(PKCE_STORAGE_KEY, pkce)
             }
 
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
+            window.history.pushState(
+                {},
+                '',
+                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:http%3A%2F%2Flocalhost'
+            )
             mockTokenExchangeSuccess()
 
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
@@ -1500,6 +1526,26 @@ describe('toolbar toolbarConfigLogic', () => {
             [
                 'the issuer from the callback',
                 '/#/login?__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Fus.posthog.com&foo=bar',
+                {
+                    code: 'abc',
+                    clientId: 'xyz',
+                    project: { teamId: 2, projectId: 1 },
+                    issuer: 'https://us.posthog.com',
+                },
+            ],
+            [
+                'the callback parameter, not an encoded look-alike in the page fragment',
+                '/#%26__posthog_toolbar%3Dx%2Ciss%3Ahttps%3A%2F%2Fevil.example&__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Fus.posthog.com',
+                {
+                    code: 'abc',
+                    clientId: 'xyz',
+                    project: { teamId: 2, projectId: 1 },
+                    issuer: 'https://us.posthog.com',
+                },
+            ],
+            [
+                'a literal percent sign in the page fragment',
+                '/#100%&__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Fus.posthog.com',
                 {
                     code: 'abc',
                     clientId: 'xyz',

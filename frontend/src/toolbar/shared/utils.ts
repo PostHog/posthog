@@ -94,23 +94,38 @@ export function readToolbarAuthHash(): ToolbarAuthParams | null {
 }
 
 export function parseToolbarAuthHash(rawHash: string): ToolbarAuthParams | null {
-    let hash: string
-    try {
-        hash = decodeURIComponent(rawHash)
-    } catch {
-        hash = rawHash
+    // Read every field from the last literal parameter, which the callback appends. Decoding the whole hash would let
+    // an encoded look-alike in the page's own fragment supply fields, and a stray `%` there would break the decode.
+    const params = [...rawHash.matchAll(/(?:^|[#?&])__posthog_toolbar=([^&]*)/g)]
+    if (!params.length) {
+        return null
     }
-    const codeMatch = hash.match(/__posthog_toolbar=code:([^,]+),client_id:([^,&]+)/)
+    let value = params[params.length - 1][1]
+    try {
+        value = decodeURIComponent(value)
+    } catch {
+        return null
+    }
+    const codeMatch = value.match(/^code:([^,]+),client_id:([^,]+)/)
     if (!codeMatch) {
         return null
     }
-    const projectMatch = hash.match(/__posthog_toolbar=code:[^,]+,client_id:[^,&]+,team_id:(\d+),project_id:(\d+)/)
-    const issuerMatch = hash.match(/__posthog_toolbar=[^&]*,iss:([^,&]+)/)
+    const projectMatch = value.match(/^code:[^,]+,client_id:[^,]+,team_id:(\d+),project_id:(\d+)/)
+    const issuerMatch = value.match(/,iss:([^,]+)/)
     return {
         code: codeMatch[1],
         clientId: codeMatch[2],
         project: projectMatch ? asToolbarProject(projectMatch[1], projectMatch[2]) : null,
         issuer: issuerMatch ? issuerMatch[1] : null,
+    }
+}
+
+/** Whether a code that `issuer` issued may go to `uiHost`. */
+export function issuerMatchesUiHost(issuer: string, uiHost: string): boolean {
+    try {
+        return new URL(issuer).origin === new URL(uiHost).origin
+    } catch {
+        return false
     }
 }
 
