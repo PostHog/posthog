@@ -35,6 +35,7 @@ type EntryKind = 'item' | 'checkbox' | 'radio'
 type MenubarItemRender = React.ComponentProps<typeof MenubarItem>['render']
 
 interface RegistryEntry {
+    id: string
     menu: string
     path: string[]
     label: string
@@ -106,6 +107,11 @@ const IndexScopeContext = React.createContext<IndexScope | null>(null)
 
 const FoldContext = React.createContext(false)
 
+// Whether the bar shows one "Menu" or a trigger per menu. The bar mounts only the triggers it shows, because the
+// menubar's tab stop moves only when a trigger mounts or unmounts. A trigger hidden with CSS keeps the tab stop, and
+// Tab then skips the whole bar.
+const BarFoldedContext = React.createContext(false)
+
 function textOf(node: React.ReactNode): string {
     if (typeof node === 'string' || typeof node === 'number') {
         return String(node)
@@ -122,7 +128,7 @@ function textOf(node: React.ReactNode): string {
 const PATH_SEPARATOR = '\u0000'
 
 function useRegister(
-    entry: Omit<RegistryEntry, 'menu' | 'path' | 'run' | 'label' | 'getRender'> & {
+    entry: Omit<RegistryEntry, 'id' | 'menu' | 'path' | 'run' | 'label' | 'getRender'> & {
         label: React.ReactNode
         searchLabel?: string
         render?: MenubarItemRender
@@ -145,11 +151,8 @@ function useRegister(
         if (menu === undefined || !registry) {
             return
         }
-        if (!label) {
-            registry.delete(id)
-            return
-        }
         registry.set(id, {
+            id,
             menu,
             path: pathKey ? pathKey.split(PATH_SEPARATOR) : [],
             label,
@@ -185,7 +188,7 @@ function SearchResults({ query, currentMenu }: { query: string; currentMenu: str
         groups.set(currentMenu, [])
     }
     for (const entry of entries) {
-        if ([...entry.path, entry.label].join(' ').toLowerCase().includes(needle)) {
+        if (entry.label && [...entry.path, entry.label].join(' ').toLowerCase().includes(needle)) {
             groups.set(entry.menu, [...(groups.get(entry.menu) ?? []), entry])
         }
     }
@@ -196,8 +199,8 @@ function SearchResults({ query, currentMenu }: { query: string; currentMenu: str
             {shown.map(([menu, hits]) => (
                 <MenubarGroup key={menu}>
                     <MenubarLabel>{menu}</MenubarLabel>
-                    {hits.map((hit, index) => (
-                        <SearchResult key={index} hit={hit} />
+                    {hits.map((hit) => (
+                        <SearchResult key={hit.id} hit={hit} />
                     ))}
                 </MenubarGroup>
             ))}
@@ -293,37 +296,38 @@ export const SearchableMenubar = React.forwardRef<HTMLDivElement, SearchableMenu
 
     return (
         <RegistryContext.Provider value={registry}>
-            <Menubar
-                ref={ref}
-                data-slot="searchable-menubar"
-                data-folded={folded ? '' : undefined}
-                className={cn('group/searchable-menubar h-auto gap-0.5 p-0', className)}
-                {...props}
-            >
-                <DropdownMenuFilterProvider filter={null} value={query} onValueChange={setQuery} autoHighlight>
-                    <MenubarMenu>
-                        <MenubarTrigger
-                            data-slot="searchable-menubar-fold"
-                            className={cn(
-                                'hidden cursor-pointer gap-1.5 group-data-[folded]/searchable-menubar:flex',
-                                entries.length === 0 && 'invisible'
-                            )}
-                        >
-                            <MenuIcon aria-hidden />
-                            <span
-                                data-slot="searchable-menubar-fold-label"
-                                className={folded === 'icon' ? 'sr-only' : undefined}
-                            >
-                                Menu
-                            </span>
-                        </MenubarTrigger>
-                        <SearchableContent currentMenu={null} query={query}>
-                            <FoldContext.Provider value={true}>{children}</FoldContext.Provider>
-                        </SearchableContent>
-                    </MenubarMenu>
-                </DropdownMenuFilterProvider>
-                {children}
-            </Menubar>
+            <BarFoldedContext.Provider value={!!folded}>
+                <Menubar
+                    ref={ref}
+                    data-slot="searchable-menubar"
+                    data-folded={folded ? '' : undefined}
+                    className={cn('h-auto gap-0.5 p-0', className)}
+                    {...props}
+                >
+                    {folded && (
+                        <DropdownMenuFilterProvider filter={null} value={query} onValueChange={setQuery} autoHighlight>
+                            <MenubarMenu>
+                                <MenubarTrigger
+                                    data-slot="searchable-menubar-fold"
+                                    className={cn('cursor-pointer gap-1.5', entries.length === 0 && 'invisible')}
+                                >
+                                    <MenuIcon aria-hidden />
+                                    <span
+                                        data-slot="searchable-menubar-fold-label"
+                                        className={folded === 'icon' ? 'sr-only' : undefined}
+                                    >
+                                        Menu
+                                    </span>
+                                </MenubarTrigger>
+                                <SearchableContent currentMenu={null} query={query}>
+                                    <FoldContext.Provider value={true}>{children}</FoldContext.Provider>
+                                </SearchableContent>
+                            </MenubarMenu>
+                        </DropdownMenuFilterProvider>
+                    )}
+                    {children}
+                </Menubar>
+            </BarFoldedContext.Provider>
         </RegistryContext.Provider>
     )
 })
@@ -344,6 +348,7 @@ export function SearchableMenubarMenu({
     'data-attr': dataAttr,
 }: SearchableMenubarMenuProps): React.ReactElement | null {
     const folded = React.useContext(FoldContext)
+    const barFolded = React.useContext(BarFoldedContext)
     const entries = useEntries()
     const hasItems = entries.some((entry) => entry.menu === label)
     const [query, setQuery] = React.useState('')
@@ -353,7 +358,7 @@ export function SearchableMenubarMenu({
         // The bar's own copy of this menu keeps the index, so the copy in the fold only shows the items.
         return hasItems ? (
             <MenubarSub>
-                <MenubarSubTrigger>{label}</MenubarSubTrigger>
+                <MenubarSubTrigger data-attr={dataAttr}>{label}</MenubarSubTrigger>
                 <MenubarSubContent className={CONTENT_CLASSES}>{children}</MenubarSubContent>
             </MenubarSub>
         ) : null
@@ -364,13 +369,13 @@ export function SearchableMenubarMenu({
             <div hidden data-slot="searchable-menubar-index">
                 <IndexScopeContext.Provider value={scope}>{children}</IndexScopeContext.Provider>
             </div>
-            {hasItems && (
+            {hasItems && !barFolded && (
                 <DropdownMenuFilterProvider filter={null} value={query} onValueChange={setQuery} autoHighlight>
                     <MenubarMenu>
                         <MenubarTrigger
                             data-slot="searchable-menubar-trigger"
                             data-attr={dataAttr}
-                            className="cursor-pointer group-data-[folded]/searchable-menubar:hidden"
+                            className="cursor-pointer"
                         >
                             {label}
                         </MenubarTrigger>

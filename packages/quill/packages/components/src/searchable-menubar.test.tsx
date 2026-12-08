@@ -77,6 +77,30 @@ async function searchFromFile(query: string): Promise<void> {
 describe('SearchableMenubar', () => {
     afterEach(cleanup)
 
+    it.each([
+        { from: false, to: true, stop: 'Menu' },
+        { from: true, to: false, stop: 'File' },
+    ])('moves the tab stop to $stop when the bar changes its fold', async ({ from, to, stop }) => {
+        const bar = (folded: boolean): React.ReactElement => (
+            <SearchableMenubar folded={folded}>
+                <SearchableMenubarMenu label="File">
+                    <SearchableMenubarItem>Export</SearchableMenubarItem>
+                </SearchableMenubarMenu>
+                <SearchableMenubarMenu label="Edit">
+                    <SearchableMenubarItem>Rename</SearchableMenubarItem>
+                </SearchableMenubarMenu>
+            </SearchableMenubar>
+        )
+        const { container, rerender } = render(bar(from))
+        await act(async () => {})
+        await act(async () => {
+            rerender(bar(to))
+        })
+
+        const stops = container.querySelectorAll('[data-slot=searchable-menubar] [tabindex="0"]')
+        expect([...stops].map((element) => element.textContent)).toEqual([stop])
+    })
+
     it('finds an item of a closed menu and toggles it from the search result', async () => {
         render(<LegendToggle />)
 
