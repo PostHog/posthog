@@ -135,6 +135,39 @@ class TestCaptureSettings(APIBaseTest):
         assert HeatmapCaptureConfigVersion.objects.for_team(self.team.pk).count() == 0
         assert TeamHeatmapConfig.objects.filter(team=self.team).exists() is screenshot_setup
 
+    @parameterized.expand(
+        [
+            (
+                "data_url_wins",
+                [("https://ex.com/products?id=42", "https://ex.com/products*")],
+                ["https://ex.com/products*"],
+            ),
+            ("empty_data_url_falls_back", [("https://ex.com/a", "")], ["https://ex.com/a"]),
+            ("site_root_gets_a_slash", [("https://ex.com", None)], ["https://ex.com/"]),
+            ("root_with_query_gets_a_slash", [("https://ex.com?ref=x", None)], ["https://ex.com/?ref=x"]),
+            (
+                "same_page_counts_once",
+                [
+                    ("https://ex.com", None),
+                    ("https://ex.com/", None),
+                    ("https://ex.com/b", None),
+                    ("https://ex.com/c", None),
+                ],
+                ["https://ex.com/", "https://ex.com/b", "https://ex.com/c"],
+            ),
+        ]
+    )
+    def test_free_default_list_uses_the_url_the_heatmap_reads(
+        self, _name: str, heatmaps: list[tuple[str, str | None]], expected: list[str]
+    ) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        for i, (url, data_url) in enumerate(heatmaps):
+            with time_machine.travel(f"2025-01-0{i + 1}", tick=False):
+                SavedHeatmap.objects.create(team=self.team, url=url, data_url=data_url)
+
+        assert self.client.get(self._url()).json()["url_allowlist"] == expected
+
     def test_saved_heatmap_changes_rebuild_the_free_default_in_the_sdk_config(self) -> None:
         self.organization.has_active_subscription = False
         self.organization.save()
@@ -148,6 +181,11 @@ class TestCaptureSettings(APIBaseTest):
             heatmap.url = "https://ex.com/b"
             heatmap.save()
         assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/b"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap.data_url = "https://ex.com/b*"
+            heatmap.save()
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/b*"]
 
         with self.captureOnCommitCallbacks(execute=True):
             heatmap.deleted = True

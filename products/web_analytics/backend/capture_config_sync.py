@@ -8,7 +8,7 @@ from posthog.tasks.remote_config import update_team_remote_config
 
 from products.web_analytics.backend.models import SavedHeatmap
 
-DEFAULT_LIST_INPUTS = ("url", "deleted", "is_prewarm")
+DEFAULT_LIST_INPUTS = ("url", "data_url", "deleted", "is_prewarm")
 CHANGED_ATTR = "_default_capture_list_changed"
 
 

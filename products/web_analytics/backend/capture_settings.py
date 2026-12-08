@@ -1,8 +1,8 @@
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from django.db import transaction
-from django.db.models import Min
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -35,15 +35,35 @@ def default_capture_mode(team: "Team") -> str:
     return TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST
 
 
+def with_root_path(url: str) -> str:
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc or parts.path or "*" in parts.netloc:
+        return url
+    return urlunsplit(parts._replace(path="/"))
+
+
+def first_distinct(urls: Iterable[str], limit: int) -> list[str]:
+    distinct: list[str] = []
+    for url in urls:
+        if url not in distinct:
+            distinct.append(url)
+            if len(distinct) == limit:
+                break
+    return distinct
+
+
+def saved_heatmap_capture_url(data_url: str | None, url: str) -> str | None:
+    return next((candidate for candidate in (data_url, url) if candidate), None)
+
+
 def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
-    return list(
+    heatmaps = (
         SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
-        .exclude(url="")
-        .values("url")
-        .annotate(first_created_at=Min("created_at"))
-        .order_by("first_created_at", "url")
-        .values_list("url", flat=True)[:limit]
+        .order_by("created_at", "id")
+        .values_list("data_url", "url")
     )
+    capture_urls = (saved_heatmap_capture_url(data_url, url) for data_url, url in heatmaps.iterator())
+    return first_distinct((with_root_path(url) for url in capture_urls if url), limit)
 
 
 def has_saved_capture_settings(team: "Team") -> bool:
