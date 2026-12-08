@@ -208,10 +208,9 @@ do
         continue
     fi
     # A background warm of this merge base (bin/helpers/hoglint-command.sh) stores what this
-    # compare reads, so wait for it rather than scan the same base a second time. The wait takes at
-    # most half of the two minutes, so a stuck warm still leaves compare a minute of its own.
-    posthog_hoglint_warm_wait "$merge_base" "$hoglint_pin" $((hoglint_timeout / 2))
-    hoglint_deadline=$((hoglint_timeout - hoglint_warm_waited))
+    # compare reads, so wait up to a minute for it rather than scan the same base a second time.
+    # The wait does not shorten compare's own two minutes.
+    posthog_hoglint_warm_wait "$merge_base" "$hoglint_pin" 60
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     hoglint_json="$(mktemp)"
     hoglint_status=0
@@ -219,7 +218,7 @@ do
     # ignores Ctrl-C, so the trap stops both when the push is interrupted.
     "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" --json-out "$hoglint_json" </dev/null &
     hoglint_pid=$!
-    posthog_hoglint_watchdog "$hoglint_pid" "$hoglint_deadline" "$hoglint_json.timeout"
+    posthog_hoglint_watchdog "$hoglint_pid" "$hoglint_timeout" "$hoglint_json.timeout"
     trap 'kill "$hoglint_pid" "$hoglint_watchdog" 2>/dev/null; exit 130' INT TERM
     wait "$hoglint_pid" || hoglint_status=$?
     trap - INT TERM
