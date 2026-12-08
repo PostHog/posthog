@@ -652,8 +652,7 @@ jobs:
                         # repo-checks fails a test or story file that a pull request leaves with no team
                         # owner, and no other filter matches a new frontend test or story. The filter
                         # reports a moved file as added. Keep in step with _fails_in_ci in
-                        # tools/hogli-commands/hogli_commands/ownership_lint.py, and with runner_for_path
-                        # in packages/owners-yaml/owners_yaml/census.py, which it calls.
+                        # tools/hogli-commands/hogli_commands/ownership_lint.py.
                         - added: '**/test_*.py'
                         - added: '**/*_test.py'
                         - added: '**/*.{test,spec}.{js,jsx,ts,tsx}'

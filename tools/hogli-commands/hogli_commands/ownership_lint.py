@@ -18,15 +18,12 @@ HINT = (
 
 
 def _fails_in_ci(path: str) -> bool:
-    # Storybook runs stories as visual regression tests, so a story fails in CI like a test does.
-    # The match is by file name, so a story outside the main Storybook's roots needs a team as well.
-    # `runner_for_path` leaves stories out because it feeds the per-runner test census.
-    # The `repo_invariants` path filter in .depot/workflows/ci-backend.yml must match the same files,
-    # or `repo-checks` does not run for a pull request that only adds one.
+    # A story runs in CI as a visual regression test. `runner_for_path` does not name stories,
+    # because it feeds the per-runner test census.
     return runner_for_path(path) is not None or matches_globs(path, STORY_FILES)
 
 
-def _teamless_files(against: str, committed_only: bool) -> list[str]:
+def _teamless_tests(against: str, committed_only: bool) -> list[str]:
     # A linked worktree gets the main clone's `owners_yaml`. Imported here, an older copy skips only this check.
     from owners_yaml import newly_unowned
 
@@ -34,11 +31,11 @@ def _teamless_files(against: str, committed_only: bool) -> list[str]:
 
 
 def check_test_owners(scope: Scope) -> Outcome:
-    files = _teamless_files(scope.merge_base, scope.committed_only)
-    if not files:
+    tests = _teamless_tests(scope.merge_base, scope.committed_only)
+    if not tests:
         return "pass", "the branch leaves no test or story file without a team owner"
-    more = f" and {len(files) - 1} more" if len(files) > 1 else ""
-    return "fail", f"the branch leaves {files[0]!r}{more} with no team owner. {HINT}"
+    more = f" and {len(tests) - 1} more" if len(tests) > 1 else ""
+    return "fail", f"the branch leaves {tests[0]!r}{more} with no team owner. {HINT}"
 
 
 @click.command(name="lint:test-owners", help="Fail when the branch leaves a test or story file with no team owner.")
@@ -46,15 +43,15 @@ def check_test_owners(scope: Scope) -> Outcome:
 @click.option("--committed", is_flag=True, help="Read HEAD and not the working tree.")
 def cmd_lint_test_owners(against: str, committed: bool) -> None:
     try:
-        files = _teamless_files(against, committed)
+        tests = _teamless_tests(against, committed)
     except subprocess.CalledProcessError as error:
         reason = error.stderr.strip() or "no merge base"
         raise click.ClickException(f"could not compare with {against!r}: {reason}") from error
-    if not files:
+    if not tests:
         return
     # The pull request author controls each path. The GitHub Actions runner reads a workflow command
     # from `::` at the start of a line and from `##[` anywhere in it, so a path must not put one there.
-    for path in files:
+    for path in tests:
         click.echo(f"no team owner: {path!r}".replace("##[", "## ["))
     click.echo(HINT)
     raise SystemExit(1)

@@ -46,7 +46,7 @@ A story you write only for this check or for a PR screenshot is scratch. Keep it
 - Read [Writing stories](../../../common/storybook/docs/writing-stories.md) first when the story sets feature flags. The wrong way passes in jest and fails only in visual review.
 - Each committed story shows a state no other story shows, because each one adds two baselines that every later change must approve again.
 - Don't commit images from a local snapshot run. CI takes the snapshots, and visual review commits the baseline hashes.
-- A new story file needs a team owner. Check with `hogli owners:who <path>`, and when no team owns the path, name one in the nearest `owners.yaml`. CI and the pre-push hook fail a story file that has none.
+- A new story file needs a team owner, as a test file does. `/writing-tests` says how to name one.
 
 ## Visual review in this repo
 
