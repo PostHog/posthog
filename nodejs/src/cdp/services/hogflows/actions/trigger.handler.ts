@@ -116,7 +116,10 @@ export class TriggerHandler implements ActionHandler {
         const filterResults = await filterFunctionInstrumented({
             fn: invocation.hogFlow,
             filters: trigger.filters,
-            filterGlobals: invocation.filterGlobals,
+            filterGlobals: {
+                ...invocation.filterGlobals,
+                variables: invocation.state.variables,
+            },
             caller: 'hogflow_trigger_action',
         })
 

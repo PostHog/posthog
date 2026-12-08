@@ -403,4 +403,83 @@ describe('DelayHandler with delay_until', () => {
 
         expect(result.scheduledAt?.toISO()).toBe(DateTime.fromISO(NOW).toUTC().plus({ hours: 2 }).toISO())
     })
+
+    describe('anchored variable duration delay_until', () => {
+        // Compiled from: dateAdd('second', toInt(variables.initial_wait_seconds), toDateTime(timestamp))
+        const VARIABLE_WAIT_BYTECODE = [
+            '_H',
+            1,
+            32,
+            'second',
+            32,
+            'initial_wait_seconds',
+            32,
+            'variables',
+            1,
+            2,
+            2,
+            'toInt',
+            1,
+            32,
+            'timestamp',
+            1,
+            1,
+            2,
+            'toDateTime',
+            1,
+            2,
+            'dateAdd',
+            3,
+        ]
+
+        it.each([
+            ['5d', '432000', 432000],
+            ['2d', '172800', 172800],
+            ['12h', '43200', 43200],
+            ['1.5d', '129600', 129600],
+        ])('schedules %s (%s seconds) anchored to event timestamp', async (_label, secondsStr, secondsNum) => {
+            const { invocation, action } = buildDelay({
+                delay_until: {
+                    expression: "dateAdd('second', toInt(variables.initial_wait_seconds), toDateTime(timestamp))",
+                    bytecode: VARIABLE_WAIT_BYTECODE,
+                },
+                max_delay_duration: '365d',
+            })
+            invocation.filterGlobals = { ...invocation.filterGlobals, timestamp: NOW }
+            invocation.state.variables = { initial_wait_seconds: secondsStr }
+
+            const result = await new DelayHandler().execute({ invocation, action, result: {} as any })
+
+            expect(result.scheduledAt?.toUTC().toISO()).toBe(
+                DateTime.fromISO(NOW).toUTC().plus({ seconds: secondsNum }).toISO()
+            )
+        })
+
+        it('keeps the anchored target stable when resumed before elapsed', async () => {
+            const { invocation, action } = buildDelay({
+                delay_until: {
+                    expression: "dateAdd('second', toInt(variables.initial_wait_seconds), toDateTime(timestamp))",
+                    bytecode: VARIABLE_WAIT_BYTECODE,
+                },
+                max_delay_duration: '365d',
+            })
+            invocation.filterGlobals = { ...invocation.filterGlobals, timestamp: NOW }
+            invocation.state.variables = { initial_wait_seconds: '432000' }
+
+            const firstPark = await new DelayHandler().execute({ invocation, action, result: {} as any })
+            const expectedTarget = DateTime.fromISO(NOW).toUTC().plus({ seconds: 432000 }).toISO()
+            expect(firstPark.scheduledAt?.toUTC().toISO()).toBe(expectedTarget)
+
+            // Advance wall clock by 2 days and resume; target must remain anchored to event timestamp
+            jest.setSystemTime(DateTime.fromISO(NOW).plus({ days: 2 }).toJSDate())
+            const resumeBeforeElapsed = await new DelayHandler().execute({ invocation, action, result: {} as any })
+            expect(resumeBeforeElapsed.scheduledAt?.toUTC().toISO()).toBe(expectedTarget)
+
+            // Advance past 5 days; delay completes
+            jest.setSystemTime(DateTime.fromISO(NOW).plus({ seconds: 432000 }).toJSDate())
+            const resumeAfterElapsed = await new DelayHandler().execute({ invocation, action, result: {} as any })
+            expect(resumeAfterElapsed.scheduledAt).toBeUndefined()
+            expect(resumeAfterElapsed.nextAction?.id).toBe('exit')
+        })
+    })
 })

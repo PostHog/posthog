@@ -1773,6 +1773,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
                 team,
                 cohort_membership_supported=cohort_membership_supported,
                 allowed_cohort_ids=validated_cohort_ids,
+                allow_variable_references=bool(self.context.get("allow_variable_references")),
             )
             # Uncompilable filters are only fatal when the function will run (stay enabled).
             # Callers that allow saving anyway (e.g. disabling/deleting a hog function) opt out

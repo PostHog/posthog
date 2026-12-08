@@ -15,23 +15,28 @@
             "events": [
                 {
                     "id": "survey sent",
-                    "name": "survey sent",
-                    "type": "events",
-                    "order": 0,
-                    "properties": [
-                        {
-                            "key": "$survey_completed",
-                            "type": "event",
-                            "value": ["true"],
-                            "operator": "exact"
-                        },
-                        {
-                            "key": "ticket_id",
-                            "type": "event",
-                            "value": "is_set",
-                            "operator": "is_set"
-                        }
-                    ]
+                    "name": "Survey sent",
+                    "type": "events"
+                }
+            ],
+            "properties": [
+                {
+                    "key": "$survey_id",
+                    "type": "event",
+                    "value": "{variables.csat_survey_id}",
+                    "operator": "exact"
+                },
+                {
+                    "key": "$survey_completed",
+                    "type": "event",
+                    "value": true,
+                    "operator": "exact"
+                },
+                {
+                    "key": "ticket_id",
+                    "type": "event",
+                    "value": "is_set",
+                    "operator": "is_set"
                 }
             ],
             "filter_test_accounts": false
@@ -83,7 +88,7 @@
         {
             "id": "trigger_node",
             "name": "CSAT survey completed",
-            "description": "Runs when a survey reached from a ticket CSAT email is completed. To limit it to one survey, add a filter on the survey.",
+            "description": "Runs when the survey configured in the csat_survey_id variable is completed for a support ticket. Set csat_survey_id to your CSAT survey's ID, or pick a survey here directly.",
             "type": "trigger",
             "on_error": null,
             "filters": null,
@@ -94,23 +99,28 @@
                     "events": [
                         {
                             "id": "survey sent",
-                            "name": "survey sent",
-                            "type": "events",
-                            "order": 0,
-                            "properties": [
-                                {
-                                    "key": "$survey_completed",
-                                    "type": "event",
-                                    "value": ["true"],
-                                    "operator": "exact"
-                                },
-                                {
-                                    "key": "ticket_id",
-                                    "type": "event",
-                                    "value": "is_set",
-                                    "operator": "is_set"
-                                }
-                            ]
+                            "name": "Survey sent",
+                            "type": "events"
+                        }
+                    ],
+                    "properties": [
+                        {
+                            "key": "$survey_id",
+                            "type": "event",
+                            "value": "{variables.csat_survey_id}",
+                            "operator": "exact"
+                        },
+                        {
+                            "key": "$survey_completed",
+                            "type": "event",
+                            "value": true,
+                            "operator": "exact"
+                        },
+                        {
+                            "key": "ticket_id",
+                            "type": "event",
+                            "value": "is_set",
+                            "operator": "is_set"
                         }
                     ],
                     "filter_test_accounts": false
@@ -313,6 +323,13 @@
         }
     ],
     "abort_action": null,
-    "variables": [],
+    "variables": [
+        {
+            "key": "csat_survey_id",
+            "type": "string",
+            "default": "",
+            "label": "CSAT survey ID"
+        }
+    ],
     "billable_action_types": ["function"]
 }
