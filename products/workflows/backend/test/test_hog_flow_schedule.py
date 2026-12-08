@@ -81,6 +81,35 @@ class TestHogFlowScheduleAPI(APIBaseTest):
     def _schedule_detail_url(self, workflow_id, schedule_id):
         return f"/api/projects/{self.team.id}/hog_flows/{workflow_id}/schedules/{schedule_id}/"
 
+    @parameterized.expand(
+        [("one_time", "FREQ=DAILY;COUNT=1", status.HTTP_201_CREATED), ("recurring", "FREQ=WEEKLY;BYDAY=MO", 400)]
+    )
+    @unittest.mock.patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_an_ab_test_broadcast_starts_its_experiment_only_on_a_one_time_schedule(
+        self, _name, rrule, expected, _flag
+    ):
+        workflow = HogFlow.objects.create(
+            team=self.team,
+            name="Launch",
+            status="active",
+            origin_product="broadcasts",
+            trigger=BATCH_TRIGGER,
+            actions=[
+                {"id": "trigger_node", "type": "trigger", "config": BATCH_TRIGGER},
+                {"id": "ab", "type": "ab_test", "config": {"metric": "clicks", "mode": "pilot"}},
+            ],
+        )
+
+        response = self.client.post(self._schedules_url(workflow.id), {**SCHEDULE_DATA, "rrule": rrule}, format="json")
+
+        assert response.status_code == expected, response.json()
+        if expected == status.HTTP_201_CREATED:
+            ab_test = HogFlowSchedule.objects.get(hog_flow=workflow).ab_test
+            assert ab_test["flag_key"] == f"broadcast-ab-{ab_test['batch_job_id']}"
+            assert ab_test["mode"] == "pilot" and ab_test["experiment_id"]
+        else:
+            assert not HogFlowSchedule.objects.filter(hog_flow=workflow).exists()
+
     @parameterized.expand([("can_view_recordings", "viewer", status.HTTP_201_CREATED), ("cannot", "none", 403)])
     def test_scheduling_a_replay_vision_step_needs_the_callers_recording_access(
         self, _name, recording_access, expected
@@ -406,6 +435,29 @@ class TestProcessDueSchedules(APIBaseTest):
         assert batch_job.status == "queued"
         assert batch_job.variables == {"greeting": "Hello"}
         mock_dispatch.assert_called_once()
+
+    @parameterized.expand([("one_time_with_its_experiment", True), ("recurring_without_one", False)])
+    def test_an_ab_test_broadcast_schedule_dispatches_only_with_its_experiment(
+        self, _name, scheduled_test, mock_dispatch
+    ):
+        hog_flow, schedule = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
+        hog_flow.origin_product = "broadcasts"
+        hog_flow.actions = [{"id": "ab", "type": "ab_test", "config": {"metric": "clicks"}}]
+        hog_flow.save()
+        run_id = uuid.uuid4()
+        ab_test = {"mode": "pilot", "flag_key": f"broadcast-ab-{run_id}", "experiment_id": 1}
+        if scheduled_test:
+            schedule.ab_test = {**ab_test, "batch_job_id": str(run_id)}
+            schedule.save()
+
+        self._post()
+
+        schedule.refresh_from_db()
+        jobs = list(HogFlowBatchJob.objects.filter(hog_flow=hog_flow))
+        if scheduled_test:
+            assert [(job.id, job.ab_test) for job in jobs] == [(run_id, ab_test)]
+        else:
+            assert jobs == [] and schedule.status == "paused"
 
     def test_due_schedule_keeps_the_batch_job_when_dispatch_times_out(self, mock_dispatch):
         mock_dispatch.side_effect = requests.ReadTimeout()
