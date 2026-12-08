@@ -944,6 +944,30 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.definition_author == requester
 
+    def test_a_re_create_whose_check_is_re_pointed_before_the_lock_writes_nothing(self) -> None:
+        check = self._create_check()
+        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
+        editor = self._create_user("concurrent-editor@example.com")
+        self.client.force_login(self._create_user("re-creator@example.com"))
+        re_pointed = False
+
+        def re_point_the_check_once(current: DataQualityCheck, team: "Team") -> bool:
+            nonlocal re_pointed
+            if not re_pointed:
+                DataQualityCheck.objects.for_team(team.id).filter(id=current.id).update(
+                    column_name="total", fingerprint=uuid4().hex, definition_author=editor
+                )
+                re_pointed = True
+            return True
+
+        with patch.object(checks_logic, "_author_cannot_run", side_effect=re_point_the_check_once):
+            response = self.client.post(f"{self.url}/", self._payload(description="re-proposed"))
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "concurrent_edit"
+        check.refresh_from_db()
+        assert (check.column_name, check.definition_author, check.description) == ("total", editor, "")
+
     def test_editing_into_another_active_definition_writes_nothing(self) -> None:
         taken = self._create_check(check_type=CheckType.UNIQUE, name="orders_customer_id_unique")
         check = self._create_check(column_name="total")

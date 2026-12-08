@@ -220,11 +220,9 @@ def upsert_check(
 def _adopt(team: Team, check_id: UUID, fingerprint: str, user: User) -> DataQualityCheck:
     with transaction.atomic():
         locked = DataQualityCheck.objects.for_team(team.id).select_for_update().get(id=check_id)
-        if (
-            locked.fingerprint == fingerprint
-            and locked.definition_author_id != user.id
-            and _author_cannot_run(locked, team)
-        ):
+        if locked.deleted or locked.fingerprint != fingerprint:
+            raise ConcurrentEditError()
+        if locked.definition_author_id != user.id and _author_cannot_run(locked, team):
             locked.definition_author = user
             locked.save(update_fields=["definition_author", "updated_at"])
         return locked

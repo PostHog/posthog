@@ -72,6 +72,7 @@ from .serializers import (
     DataQualitySuiteRunSerializer,
     FailingCheckCountSerializer,
     SubjectHealthSerializer,
+    conflict_as_validation_error,
 )
 
 _RECENT_RUNS_LIMIT = 50
@@ -582,16 +583,19 @@ class DataQualityCheckViewSet(_ProjectQualityViewSet, viewsets.ModelViewSet):
             )
             if key in data
         }
-        check, created = api.upsert_check(
-            team=self.team,
-            user=cast(User, request.user),
-            subject_type=subject.subject_type,
-            subject_uuid=subject.subject_uuid,
-            check_type=data["check_type"],
-            column_name=data.get("column_name", ""),
-            config=data.get("config") or {},
-            **optional,
-        )
+        try:
+            check, created = api.upsert_check(
+                team=self.team,
+                user=cast(User, request.user),
+                subject_type=subject.subject_type,
+                subject_uuid=subject.subject_uuid,
+                check_type=data["check_type"],
+                column_name=data.get("column_name", ""),
+                config=data.get("config") or {},
+                **optional,
+            )
+        except api.CheckEditConflict as conflict:
+            raise conflict_as_validation_error(conflict)
         # A create can land on a check that already exists, whose last run read a subject this
         # caller is denied. Blank that run the way an edit does, or the fingerprint match becomes
         # the one way to read history that list hides, retrieve 403s and runs/ empties.

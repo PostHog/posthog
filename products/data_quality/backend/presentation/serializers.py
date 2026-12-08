@@ -280,10 +280,12 @@ class DataQualityCheckSerializer(serializers.ModelSerializer):
         except api.CheckEditConflict as conflict:
             # Rendered beside the offending fields rather than as a status code, so the editor can
             # keep the draft open and point at what to change.
-            fields = conflict.fields or (api_settings.NON_FIELD_ERRORS_KEY,)
-            raise serializers.ValidationError(
-                {field: ErrorDetail(str(conflict), code=conflict.code) for field in fields}
-            )
+            raise conflict_as_validation_error(conflict)
+
+
+def conflict_as_validation_error(conflict: api.CheckEditConflict) -> serializers.ValidationError:
+    fields = conflict.fields or (api_settings.NON_FIELD_ERRORS_KEY,)
+    return serializers.ValidationError({field: ErrorDetail(str(conflict), code=conflict.code) for field in fields})
 
 
 @extend_schema_serializer(component_name="DataQualityCheckCreate")
