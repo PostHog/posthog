@@ -7,6 +7,9 @@ from unittest.mock import Mock, patch
 
 from parameterized import parameterized
 
+from posthog.hogql.cohort_access import reads_hidden_cohort
+from posthog.hogql.context import HogQLContext
+
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
@@ -112,10 +115,25 @@ class TestCohortReadDetection(APIBaseTest):
             return self._slow_cohort_with_event_filters([leaf])
         if shape == "json_string":
             return self._slow_cohort_with_event_filters(json.dumps([leaf]))
+        if shape == "lowercase_group":
+            return self._slow_cohort_with_event_filters({"type": "and", "values": [leaf]})
+        if shape == "nested_behavioral":
+            return self._slow_cohort_with_event_filters([self._behavioral_leaf(event_filters=[leaf])])
         group = {"type": "AND", "values": [leaf]}
         if shape == "nested_group":
             group = {"type": "OR", "values": [group]}
         return self._slow_cohort_with_event_filters(group, value="performed_event_multiple")
+
+    def _behavioral_leaf(self, **fields: Any) -> dict[str, Any]:
+        return {
+            "key": "$pageview",
+            "type": "behavioral",
+            "value": "performed_event",
+            "event_type": "events",
+            "time_value": 30,
+            "time_interval": "day",
+            **fields,
+        }
 
     def _event_field_reading_hidden(self, via: str) -> str:
         if via == "saved_expression":
@@ -296,7 +314,14 @@ class TestCohortReadDetection(APIBaseTest):
                     ["cohort"],
                 )
                 for leaf in ("hogql_read", "cohort_filter")
-                for shape in ("listed", "json_string", "grouped", "nested_group")
+                for shape in (
+                    "listed",
+                    "json_string",
+                    "lowercase_group",
+                    "grouped",
+                    "nested_group",
+                    "nested_behavioral",
+                )
             ],
             *[
                 (
@@ -306,6 +331,18 @@ class TestCohortReadDetection(APIBaseTest):
                 )
                 for via in ("saved_expression", "lazy_join")
             ],
+            (
+                "too_slow_to_inline_with_a_hidden_cohort_in_a_nested_behavioral_action",
+                lambda t: t._slow_cohort_with_event_filters(
+                    [
+                        t._behavioral_leaf(
+                            key=t._action([{"type": "cohort", "key": "id", "value": t.hidden.pk}]).id,
+                            event_type="actions",
+                        )
+                    ]
+                ),
+                ["cohort"],
+            ),
             (
                 "missing_cohort",
                 lambda t: _hogql("SELECT id FROM persons WHERE id IN COHORT 99999999"),
@@ -434,3 +471,17 @@ class TestCohortReadDetection(APIBaseTest):
 
         with patch(lookup, side_effect=RuntimeError("lookup failed")):
             assert denied_query_resources(self.user, self.team, [query]) == ["cohort"]
+
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_a_hidden_inline_read_is_denied_while_the_inline_flag_is_off(self, _flag):
+        query = _hogql(f"SELECT id FROM persons WHERE id IN COHORT {self._outer_cohort(self.hidden_dynamic).pk}")
+
+        assert denied_query_resources(self.user, self.team, [query]) == ["cohort"]
+
+    def test_a_failed_lookup_while_checking_a_direct_membership_read_counts_as_hidden(self):
+        context = HogQLContext(
+            team_id=self.team.pk, team=self.team, user=self.user, reads_cohort_membership_directly=True
+        )
+
+        with patch("posthog.hogql.cohort_access._list_readable_cohorts", side_effect=RuntimeError("lookup failed")):
+            assert reads_hidden_cohort(context)

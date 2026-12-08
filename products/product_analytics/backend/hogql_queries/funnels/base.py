@@ -18,7 +18,6 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
-from posthog.hogql.cohort_access import mark_cohort_reference_reads
 from posthog.hogql.constants import get_breakdown_limit_for_context
 from posthog.hogql.parser import parse_expr, parse_select
 
@@ -284,10 +283,10 @@ class FunnelBase(ABC):
         cohort_queries: list[ast.SelectQuery] = []
 
         for cohort in self.breakdown_cohorts:
-            query = mark_cohort_reference_reads(
-                parse_select(
-                    f"select person_id as cohort_person_id, {cohort.pk} as value from cohort_people where person_id in cohort {cohort.pk}"
-                )
+            # This scan reads every cohort's membership rows, not only the rows of the referenced cohort, so it stays
+            # unmarked and the access checks count it as a direct membership read.
+            query = parse_select(
+                f"select person_id as cohort_person_id, {cohort.pk} as value from cohort_people where person_id in cohort {cohort.pk}"
             )
             assert isinstance(query, ast.SelectQuery)
             cohort_queries.append(query)

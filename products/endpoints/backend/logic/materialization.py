@@ -49,6 +49,7 @@ from products.endpoints.backend.materialization_transforms import (
     MaterializationNotSupportedError,
     _extract_aggregate_name,
     analyze_variables_for_materialization,
+    assert_insight_reads_no_hidden_cohort,
     build_endpoint_hogql,
     convert_insight_query_to_hogql,
     get_reaggregation,
@@ -387,13 +388,8 @@ class EndpointMaterializationService:
         if version.query.get("kind") == "HogQLQuery":
             assert_user_can_read_saved_query(saved_query, self.user)
         else:
-            # The text printed from an insight reads cohort membership tables without the marks that tell
-            # a generated read from a direct one. The compile as the user keeps them and checks tables too.
-            convert_insight_query_to_hogql(
-                prepare_insight_query_for_endpoint(version.query),
-                self.team,
-                user=self.user,
-                check_hidden_cohort_reads=True,
+            assert_insight_reads_no_hidden_cohort(
+                prepare_insight_query_for_endpoint(version.query), self.team, self.user
             )
 
     def _get_or_build_saved_query(self, version: EndpointVersion) -> DataWarehouseSavedQuery:

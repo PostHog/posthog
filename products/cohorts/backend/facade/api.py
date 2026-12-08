@@ -24,7 +24,6 @@ from posthog.models.team import Team
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
-from products.cohorts.backend.models.leaf_shape import walk_filter_leaves
 from products.cohorts.backend.models.util import (
     get_nested_cohort_ids,
     hidden_reads_in_cohort_query as _hidden_reads_in_cohort_query,
@@ -139,8 +138,7 @@ def cohort_ids_read_inline(
                 f for prop in c.properties.flat if prop.event_filters for f in _leaf_filters(prop.event_filters)
             ]
             action_ids |= _referenced_action_ids(c)
-        if action_ids:
-            leaf_filters += [leaf for step in action_step_filters(action_ids) for leaf in _leaf_filters(step)]
+        leaf_filters = _with_nested_leaves(leaf_filters, action_ids, action_step_filters)
         reads = _filter_reads(leaf_filters, hogql_filter_may_read)
         pending |= reads.expanded
         stored |= reads.stored
@@ -160,14 +158,51 @@ def cohort_ids_read_inline(
 
 def _referenced_action_ids(cohort: Cohort) -> set[int]:
     """The actions that the cohort's behavioral filters match on, as the event or as the sequence's second event."""
-    ids: set[int] = set()
-    for prop in cohort.properties.flat:
-        if prop.type != "behavioral":
+    return {
+        action_id
+        for prop in cohort.properties.flat
+        if prop.type == "behavioral"
+        for action_id in _matched_action_ids(prop.event_type, prop.key, prop.seq_event_type, prop.seq_event)
+    }
+
+
+def _matched_action_ids(event_type: object, key: object, seq_event_type: object, seq_event: object) -> set[int]:
+    return {
+        action_id
+        for kind, value in ((event_type, key), (seq_event_type, seq_event))
+        if kind == "actions" and (action_id := _as_id(value)) is not None
+    }
+
+
+def _with_nested_leaves(
+    leaves: list[Mapping[str, object]],
+    action_ids: set[int],
+    action_step_filters: Callable[[Collection[int]], list[list[Mapping[str, object]]]],
+) -> list[Mapping[str, object]]:
+    """`leaves`, plus the step filters of the actions with `action_ids`, plus the event filters and action step filters
+    of each behavioral filter among them at any depth. property_to_expr compiles a behavioral leaf's event filters and
+    the steps of the action it matches on into the definition."""
+    result: list[Mapping[str, object]] = []
+    pending = list(leaves)
+    pending_actions = set(action_ids)
+    seen_actions: set[int] = set()
+    while pending or pending_actions:
+        if pending_actions:
+            seen_actions |= pending_actions
+            pending += [leaf for step in action_step_filters(pending_actions) for leaf in _leaf_filters(step)]
+            pending_actions = set()
             continue
-        for kind, key in ((prop.event_type, prop.key), (prop.seq_event_type, prop.seq_event)):
-            if kind == "actions" and (action_id := _as_id(key)) is not None:
-                ids.add(action_id)
-    return ids
+        leaf = pending.pop()
+        result.append(leaf)
+        if leaf.get("type") == "behavioral":
+            pending += _leaf_filters(leaf.get("event_filters"))
+            pending_actions = (
+                _matched_action_ids(
+                    leaf.get("event_type"), leaf.get("key"), leaf.get("seq_event_type"), leaf.get("seq_event")
+                )
+                - seen_actions
+            )
+    return result
 
 
 def _as_id(value: object) -> int | None:
@@ -209,7 +244,14 @@ def _leaf_filters(filters: object) -> list[Mapping[str, object]]:
             filters = json.loads(filters)
         except json.JSONDecodeError:
             return []
-    return [leaf for f in (filters if isinstance(filters, list) else [filters]) for leaf in walk_filter_leaves(f)]
+    if isinstance(filters, list):
+        return [leaf for f in filters for leaf in _leaf_filters(f)]
+    if not isinstance(filters, Mapping):
+        return []
+    # parse_property_group accepts a group type in any case.
+    if str(filters.get("type", "")).upper() in ("AND", "OR") and isinstance(filters.get("values"), list):
+        return _leaf_filters(filters["values"])
+    return [filters]
 
 
 @frozen

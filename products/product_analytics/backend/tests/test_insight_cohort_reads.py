@@ -56,7 +56,7 @@ class TestInsightCohortReads(APIBaseTest):
                     },
                     expected,
                 )
-                for reference, expected in (("hidden", ["cohort"]), ("visible", []))
+                for reference, expected in (("hidden", ["cohort"]), ("visible", ["cohort"]))
             ],
         ]
     )

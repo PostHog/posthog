@@ -112,16 +112,16 @@ def inline_cohort_query(
         context.team = Team.objects.get(id=context.team_id)
 
     mode = context.modifiers.inlineCohortCalculation
-    if not _inlining_allowed(mode, context.team):
+    if mode == InlineCohortCalculation.OFF:
         return None
-    # This runs before the speed check. A reader who compiles the query later can find the cohort fast enough, and
-    # that compile inlines the hidden cohorts.
+    # This runs before the flag check and the speed check. The flag can turn on later, and a reader who compiles the
+    # query later can find the cohort fast enough. That compile inlines the hidden cohorts.
     with cohort_lookups_fail_closed(context):
         hidden = _hidden_cohorts_read_inline(cohort_id, context)
     context.hidden_cohort_ids |= hidden.expanded | hidden.stored
     context.inlined_hogql_may_read_cohort_membership |= hidden.hogql_may_read_membership
     # The membership guard can't drop the rows of an expanded cohort.
-    if hidden.expanded:
+    if hidden.expanded or not _inlining_allowed(mode, context.team):
         return None
     if mode != InlineCohortCalculation.ALWAYS and not _is_cohort_fast_enough_to_inline(cohort_id):
         return None

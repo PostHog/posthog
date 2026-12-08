@@ -80,30 +80,41 @@ def _print_materialized_hogql(
     *,
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
-    check_hidden_cohort_reads: bool = False,
 ) -> str:
-    """Like to_printed_hogql, but without the implicit top-level row cap, because a materialized table must hold every row.
-
-    With `check_hidden_cohort_reads`, raise PermissionDenied when the query reads the members of a cohort that `user`
-    can't read. The check compiles the query, not the printed text, because the text drops the marks on generated
-    membership reads, so a check of the text counts a readable cohort as a hidden one. It compiles for ClickHouse, as
-    the materialization run does, because only that compile expands saved expressions and lazy joins."""
-
-    def context() -> HogQLContext:
-        return HogQLContext(
+    """Like to_printed_hogql, but without the implicit top-level row cap — a materialized table must hold every row."""
+    return prepare_and_print_ast(
+        clone_expr(query),
+        dialect="hogql",
+        context=HogQLContext(
             team_id=team.pk,
             user=user,
             enable_select_queries=True,
             limit_top_select=False,
             modifiers=create_default_modifiers_for_team(team, modifiers),
             bypass_warehouse_access_control=bypass_warehouse_access_control,
-        )
+        ),
+        pretty=True,
+    )[0]
 
-    if check_hidden_cohort_reads:
-        compiled = context()
-        prepare_ast_for_printing(clone_expr(query), context=compiled, dialect="clickhouse")
-        assert_reads_no_hidden_cohort(compiled)
-    return prepare_and_print_ast(clone_expr(query), dialect="hogql", context=context(), pretty=True)[0]
+
+def assert_insight_reads_no_hidden_cohort(query: dict[str, Any], team: Team, user: User) -> None:
+    """Raise PermissionDenied when the insight query reads the members of a cohort that `user` can't read. The check
+    compiles the insight's AST, because HogQL printed from it drops the marks on generated membership reads. It
+    compiles for ClickHouse, as the materialization run does, because only that compile expands saved expressions and
+    lazy joins."""
+    query_runner = get_query_runner(
+        query=upgrade(query), team=team, timings=HogQLTimings(), modifiers=HogQLQueryModifiers(), user=user
+    )
+    context = HogQLContext(
+        team_id=team.pk,
+        team=team,
+        user=user,
+        enable_select_queries=True,
+        limit_top_select=False,
+        modifiers=create_default_modifiers_for_team(team, query_runner.modifiers),
+    )
+    prepare_ast_for_printing(query_runner.to_query(), context=context, dialect="clickhouse")
+    assert_reads_no_hidden_cohort(context)
 
 
 def convert_insight_query_to_hogql(
@@ -112,7 +123,6 @@ def convert_insight_query_to_hogql(
     *,
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
-    check_hidden_cohort_reads: bool = False,
 ) -> dict[str, Any]:
     query_kind = query.get("kind")
 
@@ -143,7 +153,6 @@ def convert_insight_query_to_hogql(
         query_runner.modifiers,
         user=user,
         bypass_warehouse_access_control=bypass_warehouse_access_control,
-        check_hidden_cohort_reads=check_hidden_cohort_reads,
     )
 
     result = HogQLQuery(query=hogql_string, modifiers=query_runner.modifiers).model_dump()
