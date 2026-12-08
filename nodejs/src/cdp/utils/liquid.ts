@@ -72,10 +72,48 @@ export const liquidRenderCheckBudgetExceededTotal = new Counter({
     labelNames: ['mode'],
 })
 
+const LIQUID_WARN_WINDOW_MS = 60_000
+const LIQUID_WARN_MAX_KEYS = 1_024
+const warnedInvalidLiquidBudgetModes = new Set<string>()
+const liquidBudgetWarnedAt = new Map<string, number>()
+
+const shouldLogLiquidBudgetWarning = (key: string, now: number = Date.now()): boolean => {
+    const previous = liquidBudgetWarnedAt.get(key)
+    if (previous !== undefined && now - previous < LIQUID_WARN_WINDOW_MS) {
+        return false
+    }
+    if (liquidBudgetWarnedAt.size >= LIQUID_WARN_MAX_KEYS && !liquidBudgetWarnedAt.has(key)) {
+        for (const [entryKey, timestamp] of liquidBudgetWarnedAt) {
+            if (now - timestamp >= LIQUID_WARN_WINDOW_MS) {
+                liquidBudgetWarnedAt.delete(entryKey)
+            }
+        }
+        if (liquidBudgetWarnedAt.size >= LIQUID_WARN_MAX_KEYS) {
+            const oldestKey = liquidBudgetWarnedAt.keys().next().value
+            if (oldestKey !== undefined) {
+                liquidBudgetWarnedAt.delete(oldestKey)
+            }
+        }
+    }
+    liquidBudgetWarnedAt.set(key, now)
+    return true
+}
+
 const resolveLiquidCheckBudgetMode = (override?: LiquidCheckBudgetMode): LiquidCheckBudgetMode => {
     const raw = override ?? process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
-    if (raw === 'off' || raw === 'warn' || raw === 'enforce') {
-        return raw
+    const normalized = raw?.trim().toLowerCase()
+    if (!normalized) {
+        return 'warn'
+    }
+    if (normalized === 'off' || normalized === 'warn' || normalized === 'enforce') {
+        return normalized
+    }
+    if (warnedInvalidLiquidBudgetModes.size < 32 && !warnedInvalidLiquidBudgetModes.has(raw!)) {
+        warnedInvalidLiquidBudgetModes.add(raw!)
+        logger.warn('Unrecognized CDP_LIQUID_RENDER_CHECK_BUDGET_MODE; falling back to warn', {
+            rawValue: raw,
+            fallbackMode: 'warn',
+        })
     }
     return 'warn'
 }
@@ -88,9 +126,9 @@ export class LiquidRenderBudget {
 
     constructor(private readonly deadline?: AbortSignal) {}
 
-    chargeTemplateTags(decoded: string): void {
+    chargeTemplateTags(decoded: string, checkRemainingMs?: () => number): void {
         this.checkBudget ??= new LiquidCheckBudget()
-        this.checkBudget.chargeTags(decoded)
+        this.checkBudget.chargeTags(decoded, checkRemainingMs)
     }
 
     consumeCheckBudgetWarning(): boolean {
@@ -101,8 +139,8 @@ export class LiquidRenderBudget {
         return true
     }
 
-    remainingMs(): number {
-        const ownMs = Math.max(0, LIQUID_RENDER_LIMIT_MS - this.usedMs)
+    remainingMs(elapsedMs: number = 0): number {
+        const ownMs = Math.max(0, LIQUID_RENDER_LIMIT_MS - this.usedMs - elapsedMs)
         const deadlineMs = deadlineRemainingMs(this.deadline)
         return deadlineMs === undefined ? ownMs : Math.min(ownMs, Math.ceil(deadlineMs) + 1)
     }
@@ -391,22 +429,34 @@ export class LiquidRenderer {
         }
 
         const start = performance.now()
-        const remainingAllowanceMs = (): number => Math.max(0, budget.remainingMs() - (performance.now() - start))
+        const remainingAllowanceMs = (): number => budget.remainingMs(performance.now() - start)
         try {
+            if (remainingAllowanceMs() <= 0) {
+                throw new Error('template render limit exceeded')
+            }
             const decoded = decodeLiquidTags(template)
+            if (remainingAllowanceMs() <= 0) {
+                throw new Error('template render limit exceeded')
+            }
             const resolvedBudgetMode = resolveLiquidCheckBudgetMode(checkBudgetMode)
             if (resolvedBudgetMode !== 'off') {
                 try {
-                    budget.chargeTemplateTags(decoded)
+                    budget.chargeTemplateTags(decoded, remainingAllowanceMs)
                 } catch (error) {
                     if (error instanceof LiquidCheckBudgetExceeded) {
                         liquidRenderCheckBudgetExceededTotal.inc({ mode: resolvedBudgetMode })
-                        if (budget.consumeCheckBudgetWarning()) {
-                            logger.warn('Liquid template render exceeded check budget', { mode: resolvedBudgetMode })
+                        const warnKey = `${resolvedBudgetMode}:${globals.project?.id ?? 'unknown'}`
+                        if (budget.consumeCheckBudgetWarning() && shouldLogLiquidBudgetWarning(warnKey)) {
+                            logger.warn('Liquid template render exceeded check budget', {
+                                mode: resolvedBudgetMode,
+                                projectId: globals.project?.id,
+                            })
                         }
                         if (resolvedBudgetMode === 'enforce') {
                             throw error
                         }
+                    } else if (error instanceof Error && error.message === 'template render limit exceeded') {
+                        throw error
                     } else if (resolvedBudgetMode === 'enforce') {
                         throw error
                     }
@@ -527,12 +577,22 @@ export class LiquidCheckBudget {
         pendingTemplates.push(args)
     }
 
-    private chargeLiquidBlock(initialToken: TagToken, options: Liquid['options'], pendingTemplates: string[]): void {
+    private chargeLiquidBlock(
+        initialToken: TagToken,
+        options: Liquid['options'],
+        pendingTemplates: string[],
+        checkRemainingMs?: () => number
+    ): void {
         const pending: TagToken[] = [initialToken]
+        let steps = 0
         while (pending.length > 0) {
             const tokenizer = pending.pop()!.tokenizer
             let skippedBlock: 'comment' | 'raw' | null = null
             while (!tokenizer.end()) {
+                steps += 1
+                if ((steps & 127) === 0 && checkRemainingMs && checkRemainingMs() <= 0) {
+                    throw new Error('template render limit exceeded')
+                }
                 let statement
                 try {
                     statement = tokenizer.readLiquidTagToken(options)
@@ -568,15 +628,20 @@ export class LiquidCheckBudget {
         }
     }
 
-    chargeTags(initialDecoded: string): void {
+    chargeTags(initialDecoded: string, checkRemainingMs?: () => number): void {
         const options = LiquidRenderer.parseOptions()
         const pendingTemplates: string[] = [initialDecoded]
+        let steps = 0
         while (pendingTemplates.length > 0) {
             const decoded = pendingTemplates.pop()!
             const tokenizer = new Tokenizer(decoded, options.operators)
             let inComment = false
             let inRaw = false
             while (!tokenizer.end()) {
+                steps += 1
+                if ((steps & 127) === 0 && checkRemainingMs && checkRemainingMs() <= 0) {
+                    throw new Error('template render limit exceeded')
+                }
                 if (!inRaw) {
                     if (decoded.startsWith(options.outputDelimiterLeft, tokenizer.p)) {
                         const outputEnd = findOutputTagEnd(decoded, tokenizer.p, options.outputDelimiterLeft.length)
@@ -624,7 +689,7 @@ export class LiquidCheckBudget {
                         inComment = false
                     } else if (!inComment) {
                         if (tagToken.name === 'liquid') {
-                            this.chargeLiquidBlock(tagToken, options, pendingTemplates)
+                            this.chargeLiquidBlock(tagToken, options, pendingTemplates, checkRemainingMs)
                         } else if (PARTIAL_FILE_TAGS.has(tagToken.name)) {
                             this.enqueuePartialFile(tagToken, options, pendingTemplates)
                         }
