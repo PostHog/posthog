@@ -20,6 +20,7 @@ import {
     DropdownMenuSubContent,
     DropdownMenuSubTrigger,
     DropdownMenuTrigger,
+    type MenuItemExtras,
 } from './dropdown-menu'
 import { cn } from './lib/utils'
 
@@ -103,7 +104,7 @@ const MenubarItem = React.forwardRef<
 // Explicit Base UI props, not `ComponentProps<typeof ...>`, so inline `onCheckedChange` callbacks keep their parameter type.
 const MenubarCheckboxItem = React.forwardRef<
     React.ComponentRef<typeof DropdownMenuCheckboxItem>,
-    MenuPrimitive.CheckboxItem.Props & { inset?: boolean }
+    MenuPrimitive.CheckboxItem.Props & MenuItemExtras & { inset?: boolean }
 >(function MenubarCheckboxItem({ ...props }, ref) {
     return <DropdownMenuCheckboxItem ref={ref} data-slot="menubar-checkbox-item" {...props} />
 })
@@ -117,7 +118,7 @@ const MenubarRadioGroup = React.forwardRef<
 
 const MenubarRadioItem = React.forwardRef<
     React.ComponentRef<typeof DropdownMenuRadioItem>,
-    MenuPrimitive.RadioItem.Props & { inset?: boolean }
+    MenuPrimitive.RadioItem.Props & MenuItemExtras & { inset?: boolean }
 >(function MenubarRadioItem({ ...props }, ref) {
     return <DropdownMenuRadioItem ref={ref} data-slot="menubar-radio-item" {...props} />
 })

@@ -89,10 +89,21 @@
     }
 
     /* =========================================================================
-       Checkbox indicator — standalone visual (inside Field/Item rows)
+       Checkbox indicator — standalone visual (inside menu, Field and Item rows)
        ========================================================================= */
+
+    /*
+     * Unchecked, it draws the root's border and dark tint, so a visual-only box looks like a real checkbox.
+     * The `:not` keeps the dark tint off the checked fill. The rule cannot share the root's selector,
+     * because a combined `:is()` takes the higher specificity and would override the root's checked border.
+     */
     .quill-checkbox-indicator {
-        border: 1px solid var(--border);
+        border: 1px solid var(--input);
+    }
+
+    :is(.dark, [theme='dark']) .quill-checkbox-indicator:not(.quill-checkbox-indicator--checked) {
+        background-color: color-mix(in oklab, var(--foreground) 4%, transparent);
+        border-color: color-mix(in oklab, var(--foreground) 28%, transparent);
     }
 
     .quill-checkbox-indicator--checked {

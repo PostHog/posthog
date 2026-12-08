@@ -180,4 +180,9 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 )
 Button.displayName = 'Button'
 
-export { Button, buttonVariants }
+/** Whether a `render` element is a `Button` of its own, such as a menu row a caller built before items kept theirs. */
+function isButtonElement(node: unknown): boolean {
+    return React.isValidElement(node) && node.type === Button
+}
+
+export { Button, buttonVariants, isButtonElement }

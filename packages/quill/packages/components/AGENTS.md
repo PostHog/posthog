@@ -7,6 +7,9 @@ Quick-reference for AI agents using `@posthog/quill-components` — composed com
 - `Credenza`, `CredenzaTrigger`, `CredenzaContent`, `CredenzaHeader`, `CredenzaTitle`, `CredenzaDescription`, `CredenzaBody`, `CredenzaFooter`, `CredenzaClose` — a `Dialog` on a wide viewport and a bottom `Drawer` on a phone, from one set of parts
 - `Composer`, `ComposerInput`, `ComposerHeader`, `ComposerContent`, `ComposerToolbar`, `ComposerToolbarEnd`, `ComposerFooter`, `ComposerFooterStart`, `ComposerFooterEnd` — a message composer: an `InputGroup` frame holding a header, a formatting toolbar, the field and an actions toolbar that ends with the send button
 - `DataTable` — TanStack Table wired onto quill `Table` + `Pagination`, with an opt-in `selectable` checkbox variant
+- `EditableText` — a name or description that turns into a field in place when clicked
+- `SearchableMenubar`, `SearchableMenubarMenu`, `SearchableMenubarItem`, `SearchableMenubarCheckboxItem`, `SearchableMenubarRadioGroup`, `SearchableMenubarRadioItem`, `SearchableMenubarSub`, `SearchableMenubarGroup`, `SearchableMenubarSeparator` — a `Menubar` whose every menu opens with a search across all of them, and which folds into one "Menu" when narrow
+- `SwitcherMenu` — a search, groups of items to switch between, and actions at the end, such as a project or dashboard switcher
 - `FilterMenuTrigger`, `FilterRadioSubMenu`, `FilterCheckboxSubMenu`, `FilterSearchSubMenu`, `FilterSubMenu`, `FilterClearItem`, `filterSummary` — the parts of a list's one filter menu
 - `DateTimePicker` — calendar range picker with quick-range presets (`quickRanges`, `CUSTOM_RANGE`)
 - `DatePicker` — single-date picker (one calendar, optional time, no quick ranges)
@@ -91,6 +94,89 @@ Rules:
 - The send button sits last, in `ComposerToolbarEnd`. A send with variants is a split button: `<ToolbarGroup render={<ButtonGroup />}>` holding the `ToolbarButton`, a `ButtonGroupSeparator`, and a `DropdownMenuTrigger` rendering an icon-only `ToolbarButton`. Give both halves the same `disabledReason`, so they disable together.
 - `ComposerFooter` under the frame holds options that are not buttons, such as a private-note checkbox or a draft-mode switch. Leave it out when there are none.
 - The composer holds no state. The caller owns the draft, the send and any expanded view.
+
+## EditableText
+
+Use it for the name or description of the thing a page shows, edited where it is shown. Not for a field in a form or a dialog: use `Field` and `Input`, which look editable and submit with the form. Not for a value that needs a confirm step, because leaving the field saves.
+
+```tsx
+<EditableText aria-label="Name" value={name} onSave={rename} render={<h1 />} />
+<EditableText aria-label="Description" size="sm" value={description} onSave={describe} placeholder="Add a description" />
+```
+
+Rules:
+
+- The text and its field share one box, so opening the field moves nothing. `size="default"` is 28px high and stops at 240px. `size="sm"` is 24px, muted, and stops at 640px. `fluid` lets the text fill the free space first, for names that often run long, such as an error message.
+- Text that is cut shows in full in a tooltip on hover or focus.
+- Enter saves and Escape throws the change away. Leaving the field saves too, unless `saveOnBlur={false}`. The saved value is trimmed, and an unchanged value does not call `onSave`.
+- Enter and Escape close the field and put focus back on the text. Escape closes only the field, not a dialog or popover around it.
+- An empty value with no `placeholder` shows the `aria-label`, muted, so the text never collapses to an empty box.
+- Leave out `onSave` for text nobody can change here. `disabledReason` keeps the field closed and says why in a tooltip on hover or focus.
+- `forceEdit` opens the field and keeps it open after Enter, for an object that has no name yet.
+- `render` sets the element the text renders in, and the field stays in it while open. A page name is `<h1 />`, so it stays the page's heading while it is edited. As the last crumb of a `Breadcrumb`, it is `<h1 aria-current="page" />`, because it does not mark the current page the way `BreadcrumbPage` does.
+
+## SearchableMenubar
+
+Use it for the menus in a `PageHeader`, through `PageHeaderMenus`. Not for one menu of actions: use `DropdownMenu`. Not for a LemonUI scene: that scene's menus are `SceneMenuBar`.
+
+```tsx
+<SearchableMenubar>
+  <SearchableMenubarMenu label="File">
+    <SearchableMenubarSub label="Export">
+      <SearchableMenubarItem onClick={exportPng}>PNG</SearchableMenubarItem>
+    </SearchableMenubarSub>
+    <SearchableMenubarSeparator />
+    <SearchableMenubarItem variant="destructive" onClick={remove}>
+      Delete dashboard
+    </SearchableMenubarItem>
+  </SearchableMenubarMenu>
+  <SearchableMenubarMenu label="Edit">
+    <SearchableMenubarCheckboxItem checked={pinned} onCheckedChange={setPinned}>
+      Pinned
+    </SearchableMenubarCheckboxItem>
+  </SearchableMenubarMenu>
+</SearchableMenubar>
+```
+
+Rules:
+
+- Write every item with the `SearchableMenubar` parts, not the `Menubar` ones. Each menu renders its children twice: once in its popup, and once in a hidden index where the items register their label, state and handler instead of rendering. A plain `MenubarItem` never reaches the search.
+- A search lists matches from every menu, the current menu first, with the submenu and group labels before each item. Picking a result runs the item's own handler.
+- Handlers take no event, because a result picked from a search has none to give. Keep an item's render free of side effects, because the index renders it with the page, before anyone opens the menu.
+- A result keeps its item's `disabledReason`, and an item rendered as a link through `render` is a link in the results too.
+- `searchLabel` sets the text an item is found by, when its children hold more than the label.
+- A menu hides while none of its items render, so gate items, not menus. A `SearchableMenubarSeparator` hides at either end of a menu and after another separator, so a gated item never leaves one stranded.
+- `folded` puts every menu into one "Menu" as submenus. `folded="icon"` keeps only the button's icon, for a very narrow row. `PageHeaderMenus` sets it from the header's width.
+- Menu labels are unique in a bar, because they name the groups of search results.
+- Search finds an item by the text in its children. An item whose text sits inside another component, such as `<DashboardName id={id} />`, passes `searchLabel`, or search cannot find it.
+
+## SwitcherMenu
+
+Use it beside a page's name in a `PageHeader` title, after the name, to move to a sibling page of the same kind, such as another dashboard. Not for choosing a value in a form or a filter: use `Combobox` or `Select`. Not for a list of actions: use `DropdownMenu`.
+
+```tsx
+<SwitcherMenu
+  trigger={
+    <Button size="icon-sm" aria-label="Switch dashboard" tooltip="Switch dashboard">
+      <ChevronsUpDownIcon />
+    </Button>
+  }
+  groups={[{ label: 'Dashboards', items: dashboards }]}
+  actions={[{ value: 'new', label: 'New dashboard', icon: <PlusIcon />, onSelect: create }]}
+  value={current}
+  onSelect={open}
+  searchPlaceholder="Search dashboards"
+  emptyText="No dashboard matches"
+/>
+```
+
+Rules:
+
+- Item values are unique across every group and action.
+- The menu filters the items by label as the user types, and never hides the actions. When no item matches, `emptyText` shows as a status row above them. A list searched on the server passes `onSearchChange`, and the menu then shows `groups` as they come.
+- Picking the current item only closes the menu. Picking an action runs its `onSelect`.
+- The trigger takes an `aria-label` that says what it switches, such as "Switch dashboard". The trigger is a combobox, so its text is the current value and does not name it. An icon-only trigger also takes a `tooltip` with the same string. The popup takes its name from the trigger, and the search takes its name from `searchPlaceholder`.
+- An item takes an `icon` before its label and `trailing` after it, such as a badge.
 
 ## DataTable
 

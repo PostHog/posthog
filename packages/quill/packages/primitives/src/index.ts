@@ -34,6 +34,18 @@ export {
 } from './autocomplete'
 export { Avatar, AvatarImage, AvatarFallback, AvatarGroup } from './avatar'
 export { Badge, badgeVariants } from './badge'
+export {
+    Breadcrumb,
+    BreadcrumbCollapsedProvider,
+    BreadcrumbItem,
+    BreadcrumbLink,
+    BreadcrumbList,
+    BreadcrumbPage,
+    BreadcrumbSeparator,
+    BreadcrumbText,
+    type BreadcrumbLinkProps,
+    type BreadcrumbProps,
+} from './breadcrumb'
 export { Button, buttonVariants, type ButtonProps } from './button'
 export { ChatBubbleGroup, ChatBubble, ChatBubbleContent, ChatBubbleReactions, bubbleVariants } from './chat/chat-bubble'
 export { ChatGlobe } from './chat/chat-globe'
@@ -123,6 +135,7 @@ export { CardGroup } from './card-group'
 export { Checkbox, CheckboxIndicator } from './checkbox'
 export { Chip, ChipClose, ChipGroup } from './chip'
 export { Collapsible, CollapsibleHeader, CollapsibleTrigger, CollapsibleContent } from './collapsible'
+export { MenuEmpty } from './menu-empty'
 export { MenuLabel } from './menu-label'
 export {
     Combobox,
@@ -373,6 +386,7 @@ export {
 } from './table'
 export { MIN_TABLE_COLUMN_WIDTH, TableColumnResizer } from './table-column-resizer'
 export { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
+export { TabsScroller } from './tabs-scroller'
 export { Text, textVariants } from './text'
 export { Textarea } from './textarea'
 export { Toggle, toggleVariants } from './toggle'

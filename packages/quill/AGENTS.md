@@ -1,11 +1,12 @@
-# Quill Primitives — Agent Guide
+# Quill — Agent Guide
 
 ## What is Quill?
 
 Quill is PostHog's design system built on React, TypeScript, Base UI, and Tailwind v4.
 It follows a layered architecture: **tokens > primitives > components > blocks**.
 
-This guide covers the **primitives** layer — the foundational UI components that everything else builds on.
+This guide covers how quill's packages are built, with the primitives layer as the example.
+To use a part, read the guide of the package that holds it: `packages/primitives/AGENTS.md`, `packages/components/AGENTS.md` or `packages/blocks/AGENTS.md`.
 
 ## Package structure
 
@@ -13,9 +14,11 @@ This guide covers the **primitives** layer — the foundational UI components th
 packages/quill/
 ├── packages/
 │   ├── tokens/       @posthog/quill-tokens      — Design tokens (JS + generated CSS)
-│   ├── primitives/   @posthog/quill-primitives   — Base UI components (this guide)
+│   ├── primitives/   @posthog/quill-primitives   — Base UI components
 │   ├── components/   @posthog/quill-components   — Composed primitives
-│   └── blocks/       @posthog/quill-blocks       — Product-level patterns
+│   ├── blocks/       @posthog/quill-blocks       — Product-level patterns
+│   ├── charts/       @posthog/quill-charts       — Charts
+│   └── quill/        @posthog/quill              — Re-exports primitives, components and blocks
 └── apps/
     └── storybook/    — Component documentation
 ```
@@ -176,17 +179,18 @@ function Parent({ children }) {
 
 ## Storybook
 
-- Stories live next to components: `component.stories.tsx`
+- A component's stories live next to it: `component.stories.tsx`
+- A story that composes parts from more than one package, such as a page layout, lives in `apps/storybook/stories` and imports them all from `@posthog/quill`. Each package resolves the others to their built `dist`, so a `src` import loads a second copy, and a context such as the breadcrumb's collapse does not reach it.
 - Use `Meta<typeof Component>` type annotation (not `satisfies Meta<typeof Component>` — avoids strict args issues with Base UI props)
 - Each story should demonstrate a distinct use case
-- Run storybook: `pnpm --filter storybook dev`
+- Run storybook: `pnpm quill:storybook` from the repo root
 
 ## Commands
 
-- Dev storybook: `pnpm --filter storybook dev`
+- Dev storybook: `pnpm quill:storybook` from the repo root
 - Build primitives: `pnpm --filter @posthog/quill-primitives build`
 - Build tokens: `pnpm --filter @posthog/quill-tokens build`
-- Format: use prettier via the quill root config
+- Format: `pnpm exec oxfmt <files>` from the repo root
 
 ## Key dependencies
 

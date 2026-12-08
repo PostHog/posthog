@@ -174,6 +174,61 @@
     }
 
     /* =========================================================================
+       TabsScroller — the arrows float over the ends of the list, so showing one
+       never moves the tabs. The list fades out under each arrow, so the arrow
+       never sits on half a label, and the fade needs no background color.
+       ========================================================================= */
+    .quill-tabs-scroller {
+        --quill-tabs-scroller-ramp: 1rem;
+        --quill-tabs-scroller-fade: calc(1.5rem + var(--quill-tabs-scroller-ramp));
+        --quill-tabs-scroller-direction: to right;
+    }
+
+    .quill-tabs-scroller:dir(rtl) {
+        --quill-tabs-scroller-direction: to left;
+    }
+
+    /*
+     * Each end with tabs past it is clear under its 1.5rem arrow, then fades in over the ramp. An end with nothing
+     * past it keeps 0, so the list shows in full up to that edge. The scroll padding keeps a revealed tab out of the fade.
+     */
+    .quill-tabs-scroller__viewport {
+        --quill-tabs-scroller-start: 0px;
+        --quill-tabs-scroller-end: 0px;
+
+        scroll-padding-inline: var(--quill-tabs-scroller-start) var(--quill-tabs-scroller-end);
+        mask-image: linear-gradient(
+            var(--quill-tabs-scroller-direction),
+            transparent calc(var(--quill-tabs-scroller-start) - var(--quill-tabs-scroller-ramp)),
+            #000 var(--quill-tabs-scroller-start),
+            #000 calc(100% - var(--quill-tabs-scroller-end)),
+            transparent calc(100% - var(--quill-tabs-scroller-end) + var(--quill-tabs-scroller-ramp))
+        );
+    }
+
+    .quill-tabs-scroller[data-overflow-start] .quill-tabs-scroller__viewport {
+        --quill-tabs-scroller-start: var(--quill-tabs-scroller-fade);
+    }
+
+    .quill-tabs-scroller[data-overflow-end] .quill-tabs-scroller__viewport {
+        --quill-tabs-scroller-end: var(--quill-tabs-scroller-fade);
+    }
+
+    .quill-tabs-scroller__arrow {
+        position: absolute;
+        inset-block: 0;
+        margin-block: auto;
+    }
+
+    .quill-tabs-scroller__arrow--start {
+        inset-inline-start: 0;
+    }
+
+    .quill-tabs-scroller__arrow--end {
+        inset-inline-end: 0;
+    }
+
+    /* =========================================================================
        TabsContent (panel)
        ========================================================================= */
     .quill-tabs__panel {

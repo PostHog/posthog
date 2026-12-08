@@ -1,8 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react'
+import { Info } from 'lucide-react'
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
-import { Info } from 'lucide-react'
+import { TabsScroller } from './tabs-scroller'
 
 const meta = {
     title: 'Primitives/Tabs',
@@ -104,7 +105,10 @@ export const Line: Story = {
         return (
             <Tabs defaultValue="overview" className="w-[400px]">
                 <TabsList variant="line">
-                    <TabsTrigger value="overview">Overview<Info /></TabsTrigger>
+                    <TabsTrigger value="overview">
+                        Overview
+                        <Info />
+                    </TabsTrigger>
                     <TabsTrigger value="analytics">Analytics</TabsTrigger>
                     <TabsTrigger value="reports">Reports</TabsTrigger>
                     <TabsTrigger value="settings">Settings</TabsTrigger>
@@ -166,6 +170,29 @@ export const Line: Story = {
                     </Card>
                 </TabsContent>
             </Tabs>
+        )
+    },
+} satisfies Story
+
+const MANY_TABS = ['Overview', 'Usage', 'Variants', 'Projects', 'Schedule', 'Permissions', 'Feedback', 'History']
+
+/** More tabs than fit. It scrolls, shows an arrow at each edge with more tabs, and keeps the selection in view. */
+export const Scrolling = {
+    render: () => {
+        return (
+            <div className="w-80 rounded-md border border-dashed px-2">
+                <Tabs defaultValue="Permissions">
+                    <TabsScroller>
+                        <TabsList variant="line">
+                            {MANY_TABS.map((tab) => (
+                                <TabsTrigger key={tab} value={tab}>
+                                    {tab}
+                                </TabsTrigger>
+                            ))}
+                        </TabsList>
+                    </TabsScroller>
+                </Tabs>
+            </div>
         )
     },
 } satisfies Story
