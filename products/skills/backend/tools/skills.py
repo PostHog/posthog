@@ -296,6 +296,15 @@ async def _check_skill_editor_access(tool: MaxTool, skill_name: str) -> None:
         await tool.check_object_access(skill, "editor", resource="llm_skill", action="edit")
 
 
+async def _check_skill_viewer_access(tool: MaxTool, skill: LLMSkill, version: int | None) -> None:
+    await tool.check_object_access(skill, "viewer", resource="llm_skill", action="read")
+    # Rules sit on one version's row, so a pinned older version must also pass the live version's rule.
+    if version is not None:
+        latest = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill.name)
+        if latest is not None and latest.id != skill.id:
+            await tool.check_object_access(latest, "viewer", resource="llm_skill", action="read")
+
+
 class ListLLMSkillsTool(MaxTool):
     name: str = AssistantTool.LIST_LLM_SKILLS.value
     description: str = LIST_SKILLS_DESCRIPTION
@@ -348,7 +357,7 @@ class GetLLMSkillTool(MaxTool):
                 f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills.",
                 None,
             )
-        await self.check_object_access(skill, "viewer", resource="llm_skill", action="read")
+        await _check_skill_viewer_access(self, skill, version)
         files = await database_sync_to_async(self._fetch_files)(skill)
         return _format_skill_detail(skill, files), None
 
@@ -383,7 +392,7 @@ class GetLLMSkillFileTool(MaxTool):
         skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
         skill_file = None
         if skill is not None:
-            await self.check_object_access(skill, "viewer", resource="llm_skill", action="read")
+            await _check_skill_viewer_access(self, skill, version)
             skill_file = await database_sync_to_async(self._fetch_file)(skill, normalized)
         if skill_file is None:
             return (

@@ -5239,8 +5239,6 @@ model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_h
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	lock	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	write(create)	3
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	write(update)	2
-model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.skill_configs	instance-many(order_by)	1
-model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.skill_configs	instance-single	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.signals.backend.billing	instance-many(filter)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.signals.backend.facade.api	instance-single	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.signals.backend.facade.api	lock	1

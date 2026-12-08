@@ -51,8 +51,7 @@ from products.review_hog.backend.reviewer.skill_loader import (
     register_missing_validation_config,
     visible_skill_names,
 )
-from products.skills.backend.facade import readable_skill_names
-from products.skills.backend.models.skills import LLMSkill
+from products.skills.backend.facade import readable_skills
 
 
 @frozen
@@ -110,10 +109,9 @@ class ReviewSkillMenu:
         seed_canonicals_tolerantly(self.team_id, self.family.sync_canonicals)
 
     def _visible_names(self) -> set[str]:
-        names = visible_skill_names(
+        return visible_skill_names(
             self.team_id, self.user_id, prefix=self.family.prefix, canonical_names=self.family.canonical_names
         )
-        return readable_skill_names(team_id=self.team_id, user_id=self.user_id, names=names)
 
     def _check_name(self, skill_name: str) -> None:
         if not skill_name.startswith(self.family.prefix):
@@ -129,9 +127,7 @@ class ReviewSkillMenu:
             .filter(user_id=self.user_id, skill_name__startswith=self.family.prefix)
             .values_list("skill_name", "enabled")
         )
-        skills = LLMSkill.objects.filter(
-            team_id=self.team_id, name__in=self._visible_names(), is_latest=True, deleted=False
-        ).order_by("name")
+        skills = readable_skills(team_id=self.team_id, user_id=self.user_id, names=self._visible_names())
         return [
             ReviewSkillChoice(
                 skill_name=skill.name,
@@ -146,10 +142,12 @@ class ReviewSkillMenu:
         """The live skill of this kind with this name, when the user can see it."""
         self._check_name(skill_name)
         self._seed_canonical_skills()
-        skill = LLMSkill.objects.filter(team_id=self.team_id, name=skill_name, is_latest=True, deleted=False).first()
         # A teammate's custom, or a skill the user is denied, 404s exactly like a missing skill, since
         # a distinct error would leak that the name exists.
-        if skill is None or skill_name not in self._visible_names():
+        if skill_name not in self._visible_names():
+            raise ReviewSkillNotFoundError(skill_name)
+        skill = next(iter(readable_skills(team_id=self.team_id, user_id=self.user_id, names=[skill_name])), None)
+        if skill is None:
             raise ReviewSkillNotFoundError(skill_name)
         return ReviewSkill(skill_name=skill.name, description=skill.description, body=skill.body)
 

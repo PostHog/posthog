@@ -371,6 +371,28 @@ class TestSkillToolsObjectAccess(BaseTest):
         live = LLMSkill.objects.get(team=self.team, name="restricted-skill", deleted=False)
         assert (live.id, live.body) == (self.restricted.id, "restricted body")
 
+    @parameterized.expand(
+        [
+            ("get", GetLLMSkillTool, {}),
+            ("get_file", GetLLMSkillFileTool, {"file_path": "notes.md"}),
+        ]
+    )
+    def test_denied_skill_older_version_is_not_read(self, _name, tool_class, kwargs):
+        LLMSkill.objects.filter(pk=self.restricted.pk).update(version=2)
+        older = LLMSkill.objects.create(
+            team=self.team,
+            name="restricted-skill",
+            description="d",
+            body="older body",
+            version=1,
+            is_latest=False,
+            created_by=self.user,
+        )
+        LLMSkillFile.objects.create(skill=older, path="notes.md", content="older file")
+
+        with self.assertRaises(MaxToolAccessDeniedError):
+            _run(tool_class(team=self.team, user=self.member), skill_name="restricted-skill", version=1, **kwargs)
+
 
 class TestSkillToolDescriptionCap(TestCase):
     def _create(self, description: str) -> CreateSkillArgs:

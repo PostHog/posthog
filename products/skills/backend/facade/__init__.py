@@ -1,3 +1,3 @@
-from .api import SkillPrompt, get_skill_prompt_for_audit, readable_skill_names
+from .api import ReadableSkill, SkillPrompt, get_skill_prompt_for_audit, readable_skills
 
-__all__ = ["SkillPrompt", "get_skill_prompt_for_audit", "readable_skill_names"]
+__all__ = ["ReadableSkill", "SkillPrompt", "get_skill_prompt_for_audit", "readable_skills"]

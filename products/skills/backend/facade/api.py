@@ -30,7 +30,20 @@ def get_skill_prompt_for_audit(*, team_id: int, skill_name: str) -> SkillPrompt 
     return SkillPrompt(body=skill.body, version=skill.version)
 
 
-def readable_skill_names(*, team_id: int, user_id: int, names: Iterable[str]) -> set[str]:
-    """The names in `names` of live skills in the team that the user may view."""
+@frozen
+class ReadableSkill:
+    name: str
+    description: str
+    body: str
+
+
+def readable_skills(*, team_id: int, user_id: int, names: Iterable[str]) -> list[ReadableSkill]:
+    """The live skills named in `names` that the user may view, by name."""
     team = Team.objects.get(pk=team_id)
-    return set(readable_live_skills(team, user_id).filter(name__in=list(names)).values_list("name", flat=True))
+    rows = (
+        readable_live_skills(team, user_id)
+        .filter(name__in=list(names))
+        .order_by("name")
+        .values_list("name", "description", "body")
+    )
+    return [ReadableSkill(name=name, description=description, body=body) for name, description, body in rows]
