@@ -279,6 +279,24 @@ class TestDestinationEligibility(APIBaseTest):
             ),
             ("test_accounts_filtered", {"filter_test_accounts": True}, {}, (DestinationHoldBack.FILTERS,)),
             (
+                "another_alert_negated",
+                {"properties": [{"key": "alert_id", "value": "other", "operator": "is_not", "type": "event"}]},
+                {},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
+                "the_alert_matched_loosely",
+                {},
+                {"properties": [{"key": "alert_id", "value": ALERT_ID, "operator": "icontains", "type": "event"}]},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
+                "another_alert_named",
+                {"properties": [{"key": "alert_id", "value": "other", "operator": "exact", "type": "event"}]},
+                {},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
                 "an_event_level_property",
                 {},
                 {"properties": [{"key": "insight_name", "value": "Signups", "operator": "exact", "type": "event"}]},
@@ -439,7 +457,7 @@ class TestDestinationEligibility(APIBaseTest):
 
         assert [(d.alert_id, d.eligibility.hog_function_id, bucket_for(d.eligibility)) for d in report[:3]] == [
             (None, team_wide.id, DestinationBucket.CODE),
-            (None, excluding_one_alert.id, DestinationBucket.STOCK),
+            (None, excluding_one_alert.id, DestinationBucket.PORTABLE),
             (ALERT_ID, bound.id, DestinationBucket.STOCK),
         ]
         assert [d.alert_id for d in report] == [None, None, ALERT_ID, other_alert]

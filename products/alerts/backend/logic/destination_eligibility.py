@@ -447,16 +447,18 @@ def _has_template(value: Any) -> bool:
 
 
 def _narrows_past_the_alert(filters: Any) -> bool:
-    """Whether the filters drop some of the alert's events. Native delivery sends every one of them."""
+    """Whether the filters drop some of the alert's events or name another alert. Native delivery sends every event."""
     if not isinstance(filters, dict):
         return False
     if filters.get("filter_test_accounts") or filters.get("actions"):
         return True
     entries = [filters, *(event for event in filters.get("events") or () if isinstance(event, dict))]
-    return any(
-        not isinstance(prop, dict) or prop.get("key") != "alert_id"
-        for entry in entries
-        for prop in entry.get("properties") or ()
+    properties = [prop for entry in entries for prop in entry.get("properties") or ()]
+    if any(not isinstance(prop, dict) or prop.get("key") != "alert_id" for prop in properties):
+        return True
+    # Destinations are found by alert id under any operator, so `is_not B` beside `exact A` would read as bound to B.
+    return any(prop.get("operator", "exact") != "exact" for prop in properties) or (
+        len({str(prop.get("value")) for prop in properties}) > 1
     )
 
 
