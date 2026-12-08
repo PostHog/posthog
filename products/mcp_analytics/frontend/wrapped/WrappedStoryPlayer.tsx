@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { IconPause, IconPlay, IconX } from '@posthog/icons'
 
@@ -28,13 +28,7 @@ const MODAL_RESERVED_HEIGHT_PX = 60 + 32
 const CONTROL_CLASS =
     'flex size-7 items-center justify-center rounded-full bg-black/20 text-current hover:bg-black/30 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-white'
 
-function CurrentCard({
-    cardKey,
-    shareRef,
-}: {
-    cardKey: WrappedCardKey
-    shareRef: RefObject<HTMLDivElement>
-}): JSX.Element | null {
+function CurrentCard({ cardKey }: { cardKey: WrappedCardKey }): JSX.Element | null {
     const { wrapped } = useValues(mcpWrappedLogic)
     const { currentTeam } = useValues(teamLogic)
     if (!wrapped) {
@@ -90,14 +84,13 @@ function CurrentCard({
         case 'archetype':
             return <ArchetypeCard card={cards.archetype} />
         case 'share':
-            return <ShareCard ref={shareRef} cards={cards} projectName={projectName} year={year} />
+            return <ShareCard cards={cards} projectName={projectName} year={year} />
     }
 }
 
 export function WrappedStoryPlayer(): JSX.Element | null {
     const { cardKeys, cardIndex, currentCardKey, paused, pageHidden } = useValues(mcpWrappedLogic)
     const { nextCard, previousCard, setPaused, closeWrapped } = useActions(mcpWrappedLogic)
-    const shareRef = useRef<HTMLDivElement>(null)
     const storyRef = useRef<HTMLDivElement>(null)
     const [storyHeight, setStoryHeight] = useState<number | null>(null)
     const { windowSize } = useWindowSize()
@@ -145,7 +138,7 @@ export function WrappedStoryPlayer(): JSX.Element | null {
             <div ref={storyRef} className="origin-top" style={scale < 1 ? { transform: `scale(${scale})` } : undefined}>
                 <div className="relative" aria-roledescription="story" data-attr="mcp-wrapped-story">
                     <div key={currentCardKey}>
-                        <CurrentCard cardKey={currentCardKey} shareRef={shareRef} />
+                        <CurrentCard cardKey={currentCardKey} />
                     </div>
                     <div className="absolute inset-x-3 top-3 z-10 flex gap-1">
                         {cardKeys.map((key, index) => (
@@ -203,7 +196,7 @@ export function WrappedStoryPlayer(): JSX.Element | null {
                         data-attr="mcp-wrapped-next"
                     />
                 </div>
-                {currentCardKey === 'share' && <ShareActions cardRef={shareRef} />}
+                {currentCardKey === 'share' && <ShareActions />}
             </div>
         </div>
     )
