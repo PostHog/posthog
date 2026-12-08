@@ -6868,7 +6868,7 @@ Re-audited 2026-11-19 against <https://docs.granola.ai/api-reference/openapi.jso
 
 ## Greenhouse — gaps
 
-Today (22): `applications`, `candidate_tags`, `candidates`, `close_reasons`, `custom_field_options`, `custom_fields`, `demographic_answers`, `departments`, `eeoc`, `job_interview_stages`, `job_posts`, `jobs`, `notes`, `offers`, `offices`, `openings`, `rejection_reasons`, `scheduled_interviews`, `scorecards`, `sources`, `user_roles`, `users`
+Today (30): `applications`, `approval_flows`, `approver_groups`, `approvers`, `candidate_tags`, `candidates`, `close_reasons`, `custom_field_options`, `custom_fields`, `demographic_answer_options`, `demographic_answers`, `demographic_question_sets`, `demographic_questions`, `departments`, `eeoc`, `job_interview_stages`, `job_posts`, `jobs`, `notes`, `offers`, `offices`, `openings`, `prospect_pool_stages`, `prospect_pools`, `rejection_reasons`, `scheduled_interviews`, `scorecards`, `sources`, `user_roles`, `users`
 
 Diffed against: <https://developers.greenhouse.io/harvest.html>
 
@@ -6878,12 +6878,12 @@ Diffed against: <https://developers.greenhouse.io/harvest.html>
 - [x] `custom_fields + custom_field_options (GET /v1/custom_fields, /v1/custom_fields/{id}/custom_field_options)` — lookup that decodes the custom-field IDs embedded in synced jobs, candidates and applications (high). Shipped as `custom_fields` and `custom_field_options` from `GET /v3/custom_fields` and `GET /v3/custom_field_options` (Harvest v3 only).
 - [x] `activity_feed (GET /v1/candidates/{id}/activity_feed)` — candidate-level event/state history - the only source of note and email activity timestamps (medium). Shipped as `notes` from the top-level `GET /v3/notes`, which replaces the v1 activity feed (Harvest v3 only).
 - [x] `demographic_answers (GET /v1/demographic/answers, /v1/applications/{id}/demographic/answers)` — DEI breakdown dimension joined to applications (medium). Shipped as `demographic_answers` from `GET /v3/demographic_answers` (Harvest v3 only).
-- [ ] `demographic_questions + question_sets + answer_options (GET /v1/demographic/questions, /question_sets, /answer_options)` — lookup tables that label the demographic answer IDs (medium)
+- [x] `demographic_questions + question_sets + answer_options (GET /v1/demographic/questions, /question_sets, /answer_options)` — lookup tables that label the demographic answer IDs (medium). Shipped as `demographic_question_sets`, `demographic_questions` and `demographic_answer_options` from `GET /v3/demographic_question_sets`, `/v3/demographic_questions` and `/v3/demographic_answer_options` (Harvest v3 only). The questions and answer options take no timestamp filter, so they sync as full refresh.
 - [x] `eeoc (GET /v1/eeoc, /v1/applications/{id}/eeoc)` — compliance reporting dimension per application (medium). Shipped as `eeoc` from `GET /v3/eeoc` (Harvest v3 only).
 - [x] `candidate_tags (GET /v1/tags/candidate, /v1/candidates/{id}/tags)` — segmentation dimension and lookup for tag IDs on candidates (medium). Shipped as `candidate_tags` from `GET /v3/candidate_tags` (Harvest v3 only). The tags on each candidate are already in the `tags` column of `candidates`.
-- [ ] `prospect_pools (GET /v1/prospect_pools)` — lookup resolving prospect_pool_id / stage on prospect candidates (low)
-- [ ] `approvals (GET /v1/jobs/{id}/approval_flows, /v1/users/{id}/pending_approvals)` — job approval state and cycle-time analysis (low)
-- [ ] `degrees / disciplines / schools (GET /v1/degrees, /v1/disciplines, /v1/schools)` — lookup tables for the education records on candidates (low)
+- [x] `prospect_pools (GET /v1/prospect_pools)` — lookup resolving prospect_pool_id / stage on prospect candidates (low). Shipped as `prospect_pools` and `prospect_pool_stages` from `GET /v3/prospect_pools` and `GET /v3/prospect_pool_stages` (Harvest v3 only).
+- [x] `approvals (GET /v1/jobs/{id}/approval_flows, /v1/users/{id}/pending_approvals)` — job approval state and cycle-time analysis (low). Shipped as `approval_flows`, `approver_groups` and `approvers` from the top-level `GET /v3/approval_flows`, `/v3/approver_groups` and `/v3/approvers` (Harvest v3 only). Pending approvals are the `approvers` rows with status `due`.
+- [ ] `degrees / disciplines / schools (GET /v1/degrees, /v1/disciplines, /v1/schools)` — lookup tables for the education records on candidates (low). Skipped: Harvest v3 has no such lists. Greenhouse moved degrees, disciplines and schools to candidate custom-field options, which the `custom_field_options` table already syncs.
 
 Note: Harvest API only; the docs page is a single static HTML reference so the full GET list is reliable. Sub-resource-only endpoints (activity_feed, openings, per-application eeoc/demographics) require iterating parent IDs we already sync.
 
