@@ -467,6 +467,12 @@ describe('the Rust filter shadow', () => {
         ['the addon has no trace binding', undefined, { matched: false }, { trace_unavailable: 1 }],
         ['the trace throws', new Error('rust panic'), { matched: false }, { trace_failed: 1 }],
         [
+            'the Rust trace ran out of time before its first step',
+            { stop: 'timeout', steps: [] },
+            { matched: false },
+            { trace_incomplete: 1 },
+        ],
+        [
             'Rust cannot load the program',
             SAME_PATH_TRACE,
             { matched: false, error: 'invalid program: Invalid bytecode' },

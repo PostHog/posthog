@@ -101,11 +101,42 @@ describe('filter-rust-divergence', () => {
     })
 
     it('says the Node replay ran out of time when its last call finished past the timeout', () => {
-        jest.spyOn(Date, 'now').mockReturnValue(12).mockReturnValueOnce(0)
+        let nowMs = 0
+        jest.spyOn(performance, 'now').mockImplementation(() => nowMs)
+        const callsLength = ['_H', 1, 32, 'abc', 2, 'length', 1, 38]
+        const replay = (tookMs: number) => {
+            nowMs = 0
+            const vmStartedAt = Date.now()
+            const advanceAsTheVmStarts = () => {
+                nowMs = tookMs
+                return vmStartedAt
+            }
+            jest.spyOn(Date, 'now').mockImplementationOnce(advanceAsTheVmStarts)
+            return traceOnNode(callsLength, globals, 5).stop
+        }
         try {
-            expect(traceOnNode(['_H', 1, 29, 38], globals, 5).stop).toBe('timeout')
+            expect([replay(4.9), replay(5.1)]).toEqual(['finished', 'timeout'])
         } finally {
             jest.restoreAllMocks()
+        }
+    })
+
+    it('starts the Rust trace deadline before it converts the globals', () => {
+        const handle = addon.registerProgram!(['_H', 1, 29, 38])
+        const slowGlobals = {
+            ...globals,
+            get slow() {
+                const until = performance.now() + 5
+                while (performance.now() < until) {
+                    continue
+                }
+                return 1
+            },
+        }
+        try {
+            expect(addon.traceFilter!(handle, slowGlobals, { timeoutMs: 1 })).toEqual({ stop: 'timeout', steps: [] })
+        } finally {
+            addon.releaseProgram!(handle)
         }
     })
 

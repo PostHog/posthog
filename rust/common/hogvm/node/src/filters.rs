@@ -150,6 +150,17 @@ pub fn trace_filter(
     let Ok(mut vm) = context.to_vm() else {
         return failed();
     };
+    // Converting the globals can spend the whole deadline, which then holds before the first step.
+    let timed_out = Duration::try_from_secs_f64(timeout_ms.max(0.0) / 1000.0)
+        .ok()
+        .and_then(|timeout| start.checked_add(timeout))
+        .is_some_and(|deadline| Instant::now() > deadline);
+    if timed_out {
+        return FilterTrace {
+            stop: "timeout".to_string(),
+            steps: Vec::new(),
+        };
+    }
     let mut values = Vec::new();
     let outcome = drive(
         &mut vm,
@@ -267,7 +278,6 @@ fn drive(
     };
 
     let mut ops: u64 = 0;
-    within_deadline(ops)?;
     loop {
         let mut operands = Vec::new();
         let step = match vm.step() {

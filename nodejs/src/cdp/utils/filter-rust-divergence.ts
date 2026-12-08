@@ -42,7 +42,7 @@ export function traceOnNode(
     globals: HogFunctionFilterGlobals,
     timeoutMs = TRACE_TIMEOUT_MS
 ): NodeTrace {
-    const startedAt = Date.now()
+    const startedAt = performance.now()
     const { execResult, error } = execHogImmediate(bytecode, { globals, telemetry: true, timeout: timeoutMs })
     const telemetry: Telemetry[] = execResult?.state?.telemetry ?? []
     // The first entry is a START marker, and later entries name their chunk only when it changes.
@@ -52,7 +52,7 @@ export function traceOnNode(
         return { chunk, ip, op, callee: opNameOf(op) === 'CALL_GLOBAL' ? debug : undefined }
     })
     // The VM reads its clock every 32 ops and on calls, so a slow last call can finish past the timeout unchecked.
-    const finishedInTime = Date.now() - startedAt <= timeoutMs
+    const finishedInTime = performance.now() - startedAt <= timeoutMs
     if (execResult?.finished === true && finishedInTime) {
         return { steps, stop: 'finished', resultType: describeValue(execResult.result) }
     }

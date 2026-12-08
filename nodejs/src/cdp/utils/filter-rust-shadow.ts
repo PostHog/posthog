@@ -375,7 +375,7 @@ export class FilterRustShadow {
         try {
             const rustTrace = bindings.traceFilter(handle, filterGlobals, { timeoutMs })
             if (rustTrace.steps.length === 0) {
-                return untraced('program_load')
+                return untraced(rustTrace.stop === 'timeout' ? 'trace_incomplete' : 'program_load')
             }
             const nodeTimeoutMs = Math.min(timeoutMs, remainingMs - (performance.now() - start))
             if (nodeTimeoutMs <= 0) {
