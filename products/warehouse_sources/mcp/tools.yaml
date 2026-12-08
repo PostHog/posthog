@@ -75,9 +75,10 @@ tools:
             name, any authentication selector for the OAuth option, and any other required fields such as the account
             to sync. For Stripe, pass {"auth_method": "oauth", "stripe_integration_id": 123}. For RedditAds, pass
             {"reddit_integration_id": 123, "account_id": "a2_example"}. GoogleAds requires both
-            'google_ads_integration_id' and 'customer_id'. If the account to sync is unknown, use the connect link so
-            the user can select it. Every 400 response carries a 'message' with the fix and, for most causes, a stable
-            'code' such as 'credential_expired', 'credential_not_found', 'invalid_config',
+            'google_ads_integration_id' and 'customer_id'. The example IDs are placeholders. Use 'integrations-list'
+            to verify the integration matches the requested provider and confirm the account to sync with the user.
+            If either ID is unknown, use the connect link. Every 400 response carries a 'message' with the fix and,
+            for most causes, a stable 'code' such as 'credential_expired', 'credential_not_found', 'invalid_config',
             'credential_validation_failed', 'duplicate_source' or 'no_tables_found'. When the code is
             'credential_expired', ask the user to open a new connect link. NOTE: this enables EVERY discovered table —
             ideal for small fixed schemas (Stripe, Zendesk) but on a large production database (a

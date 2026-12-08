@@ -113,6 +113,8 @@ missing required fields).
 
    To reuse an OAuth integration directly, call `external-data-sources-wizard` with the `source_type`.
    Use the source's OAuth field name, select the OAuth option if there is an authentication selector, and include any other required fields.
+   The example IDs are placeholders. Verify the integration belongs to the intended provider with `integrations-list` and confirm the account to sync with the user.
+   If either ID is unknown, use the connect link.
    For Stripe, send `{"auth_method": "oauth", "stripe_integration_id": 123}` in `payload`.
    For RedditAds, send `{"reddit_integration_id": 123, "account_id": "a2_example"}` with the ad account the user wants to sync.
    A failed call returns a 400 with a `message` that says how to fix it and, for most causes, a stable `code`
