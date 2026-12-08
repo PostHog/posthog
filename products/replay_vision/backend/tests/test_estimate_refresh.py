@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -225,14 +226,15 @@ def test_api_key_previews_run_one_query_with_a_longer_budget(
 
 
 @pytest.mark.django_db
-def test_api_key_preview_budget_respects_an_active_kill_switch() -> None:
+def test_api_key_preview_respects_kill_switch_and_project_ceilings() -> None:
     scanner = make_scanner()
     with (
         tags_context(access_method=AccessMethod.PERSONAL_API_KEY),
         patch(
             "products.replay_vision.backend.queries.scanner_volume_estimate.kill_switch_overrides",
-            return_value={"max_execution_time": 15},
+            return_value={"max_execution_time": 15, "max_bytes_to_read": 10**12},
         ),
+        override_settings(CLICKHOUSE_PER_TEAM_QUERY_SETTINGS={str(scanner.team.id): {"max_bytes_to_read": 10**9}}),
         patch(
             "products.replay_vision.backend.queries.execution.execute_hogql_query",
             side_effect=[MagicMock(results=[[5, None]])],
@@ -241,7 +243,8 @@ def test_api_key_preview_budget_respects_an_active_kill_switch() -> None:
         estimate_scanner_session_volume(
             team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=PREVIEW_ESTIMATE_BUDGET
         )
-    assert [call.kwargs["settings"].max_execution_time for call in mock_execute.call_args_list] == [15]
+    (settings,) = [call.kwargs["settings"] for call in mock_execute.call_args_list]
+    assert (settings.max_execution_time, settings.max_bytes_to_read) == (15, 10**9)
 
 
 @pytest.mark.django_db

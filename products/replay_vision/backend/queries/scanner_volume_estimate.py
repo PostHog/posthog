@@ -5,6 +5,8 @@ import datetime as dt
 import dataclasses
 from dataclasses import dataclass
 
+from django.conf import settings
+
 from posthog.schema import FilterLogicalOperator, RecordingsQuery
 
 from posthog.hogql import ast
@@ -288,11 +290,23 @@ def _estimate_scanner_session_volume(
         if sampled_plan.sampled and is_api_key_access_method(get_query_tags().access_method)
         else None
     )
-    extended = api_key_seconds is not None
+    extended_max_bytes: int | None = None
     if api_key_seconds is not None:
-        # The query renders its timeout into SETTINGS, which would override an active kill switch's ceiling.
-        ceiling = kill_switch_overrides(team.id, ch_user).get("max_execution_time", api_key_seconds)
-        budget = dataclasses.replace(budget, max_execution_seconds=min(api_key_seconds, ceiling), sampled_only=True)
+        # The query renders these into SETTINGS, which override the kill switch's and the project's own ceilings.
+        limits = [
+            settings.CLICKHOUSE_PER_TEAM_QUERY_SETTINGS.get(str(team.id), {}),
+            kill_switch_overrides(team.id, ch_user),
+        ]
+        budget = dataclasses.replace(
+            budget,
+            max_execution_seconds=min(
+                [api_key_seconds, *(c["max_execution_time"] for c in limits if c.get("max_execution_time"))]
+            ),
+            sampled_only=True,
+        )
+        extended_max_bytes = min(
+            [EXACT_ESTIMATE_MAX_BYTES, *(c["max_bytes_to_read"] for c in limits if c.get("max_bytes_to_read"))]
+        )
     if (
         not sampled_plan.sampled
         or budget.sampled_only
@@ -313,7 +327,7 @@ def _estimate_scanner_session_volume(
             ch_user=ch_user,
             workload=budget.workload,
             # The longer budget would otherwise let a recording-scoped join read the whole window uncapped.
-            max_bytes_to_read=EXACT_ESTIMATE_MAX_BYTES if extended else None,
+            max_bytes_to_read=extended_max_bytes,
         )
 
     exact_plan = _plan_estimate_query(
