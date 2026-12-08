@@ -4396,18 +4396,15 @@ async fn test_personal_api_key_access_control(
 /// does not hold the flag. A deleted or encrypted flag still refuses, because a payload built
 /// before the flag changed can still hold it.
 #[rstest::rstest]
-#[case::denied(false, false, false, false, false)]
-#[case::created_by_caller(true, false, false, false, true)]
-#[case::deleted(false, true, false, false, false)]
-#[case::encrypted(false, false, true, false, false)]
-#[case::denied_through_child_team(false, false, false, true, false)]
-#[case::created_by_caller_through_child_team(true, false, false, true, true)]
+#[case::denied(false, false, false, false)]
+#[case::created_by_caller(true, false, false, true)]
+#[case::deleted(false, true, false, false)]
+#[case::encrypted(false, false, true, false)]
 #[tokio::test]
 async fn test_personal_api_key_private_flag(
     #[case] created_by_caller: bool,
     #[case] deleted: bool,
     #[case] has_encrypted_payloads: bool,
-    #[case] token_names_child_team: bool,
     #[case] allowed: bool,
 ) {
     use feature_flags::{config::Config, utils::test_utils::TestContext};
@@ -4417,22 +4414,14 @@ async fn test_personal_api_key_private_flag(
     let (team, user_id, _membership_id, api_key) =
         common::member_with_personal_key(&context, &["access_control"], 1).await;
 
-    let mut conn = context.get_non_persons_connection().await.unwrap();
-    let flag_id: i32 = sqlx::query_scalar(
-        "INSERT INTO posthog_featureflag \
-         (team_id, name, key, filters, deleted, active, ensure_experience_continuity, \
-          is_remote_configuration, has_encrypted_payloads, created_by_id, created_at) \
-         VALUES ($1, 'Private', 'private_flag', '{}'::jsonb, $2, true, false, false, $3, $4, NOW()) \
-         RETURNING id",
+    let flag_id = insert_private_flag(
+        &context,
+        team.id,
+        created_by_caller.then_some(user_id),
+        deleted,
+        has_encrypted_payloads,
     )
-    .bind(team.id)
-    .bind(deleted)
-    .bind(has_encrypted_payloads)
-    .bind(created_by_caller.then_some(user_id))
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
-    drop(conn);
+    .await;
     common::insert_access_control(
         &context,
         team.id,
@@ -4444,32 +4433,117 @@ async fn test_personal_api_key_private_flag(
     )
     .await;
 
-    let token_team = if token_names_child_team {
-        let org_id = context.get_organization_id_for_team(&team).await.unwrap();
-        let child = context
-            .insert_new_team_with_org(None, &org_id.to_string())
-            .await
-            .unwrap();
-        let mut conn = context.get_non_persons_connection().await.unwrap();
-        sqlx::query("UPDATE posthog_team SET project_id = $1 WHERE id = $2")
-            .bind(i64::from(team.id))
-            .bind(child.id)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        child
-    } else {
-        team
-    };
-
     context
-        .populate_cache_for_team_with_etag(token_team.id, "private-flag-etag")
+        .populate_cache_for_team_with_etag(team.id, "private-flag-etag")
         .await
         .unwrap();
     let server = common::ServerHandle::for_config(config.clone()).await;
     let url = format!(
         "http://{}/api/feature_flag/local_evaluation?token={}",
-        server.addr, token_team.api_token
+        server.addr, team.api_token
+    );
+    let response = get_definitions(&reqwest::Client::new(), &url, &api_key, None).await;
+    assert_eq!(response.status(), if allowed { 200 } else { 403 });
+}
+
+async fn insert_private_flag(
+    context: &feature_flags::utils::test_utils::TestContext,
+    team_id: i32,
+    created_by_id: Option<i32>,
+    deleted: bool,
+    has_encrypted_payloads: bool,
+) -> i32 {
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO posthog_featureflag \
+         (team_id, name, key, filters, deleted, active, ensure_experience_continuity, \
+          is_remote_configuration, has_encrypted_payloads, created_by_id, created_at) \
+         VALUES ($1, 'Private', 'private_flag', '{}'::jsonb, $2, true, false, false, $3, $4, NOW()) \
+         RETURNING id",
+    )
+    .bind(team_id)
+    .bind(deleted)
+    .bind(has_encrypted_payloads)
+    .bind(created_by_id)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap()
+}
+
+/// The rules and flags of a child team decide a request with its token. The rules of the
+/// project's root team (`id == project_id`) do not apply to it.
+#[rstest::rstest]
+#[case::child_project_rule(true, "project", true, false, false)]
+#[case::root_project_rule(false, "project", true, false, true)]
+#[case::child_flags_resource_rule(true, "feature_flag", true, false, false)]
+#[case::root_flags_resource_rule(false, "feature_flag", true, false, true)]
+#[case::child_flag_rule(true, "one_flag", true, false, false)]
+#[case::child_flag_rule_for_its_creator(true, "one_flag", true, true, true)]
+#[case::root_flag_rule(false, "one_flag", false, false, true)]
+#[case::child_rule_on_root_flag_for_its_creator(true, "one_flag", false, true, false)]
+#[tokio::test]
+async fn test_personal_api_key_child_team_uses_its_own_rules(
+    #[case] rule_on_child: bool,
+    #[case] rule: &str,
+    #[case] flag_on_child: bool,
+    #[case] flag_created_by_caller: bool,
+    #[case] allowed: bool,
+) {
+    use feature_flags::{config::Config, utils::test_utils::TestContext};
+
+    let config = Config::default_test_config();
+    let context = TestContext::new(Some(&config)).await;
+    let (root, user_id, _membership_id, api_key) =
+        common::member_with_personal_key(&context, &["access_control"], 1).await;
+    let org_id = context.get_organization_id_for_team(&root).await.unwrap();
+    let child = context
+        .insert_new_team_with_org(None, &org_id.to_string())
+        .await
+        .unwrap();
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    sqlx::query("UPDATE posthog_team SET project_id = $1 WHERE id = $2")
+        .bind(i64::from(root.id))
+        .bind(child.id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+
+    let rule_team_id = if rule_on_child { child.id } else { root.id };
+    let (resource, resource_id) = match rule {
+        "project" => ("project", Some(rule_team_id.to_string())),
+        "one_flag" => {
+            let flag_id = insert_private_flag(
+                &context,
+                if flag_on_child { child.id } else { root.id },
+                flag_created_by_caller.then_some(user_id),
+                false,
+                false,
+            )
+            .await;
+            ("feature_flag", Some(flag_id.to_string()))
+        }
+        _ => (rule, None),
+    };
+    common::insert_access_control(
+        &context,
+        rule_team_id,
+        resource,
+        resource_id.as_deref(),
+        "none",
+        None,
+        None,
+    )
+    .await;
+
+    context
+        .populate_cache_for_team_with_etag(child.id, "child-team-etag")
+        .await
+        .unwrap();
+    let server = common::ServerHandle::for_config(config.clone()).await;
+    let url = format!(
+        "http://{}/api/feature_flag/local_evaluation?token={}",
+        server.addr, child.api_token
     );
     let response = get_definitions(&reqwest::Client::new(), &url, &api_key, None).await;
     assert_eq!(response.status(), if allowed { 200 } else { 403 });

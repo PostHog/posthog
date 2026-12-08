@@ -356,11 +356,11 @@ impl AccessRules {
     }
 }
 
-/// The flags among `ids` that the user created in any team of the project. A soft-deleted flag
-/// counts, and an id without a row in the project is in nobody's list.
+/// The flags among `ids` that the user created in the team. A soft-deleted flag counts, and an
+/// id without a row in the team is in nobody's list.
 async fn authored_flag_ids(
     state: &State,
-    project_id: i64,
+    team_id: i32,
     user_id: i32,
     ids: &[i32],
     endpoint: &'static str,
@@ -373,11 +373,10 @@ async fn authored_flag_ids(
             FlagError::DatabaseUnavailable
         })?;
     sqlx::query_scalar(
-        "SELECT f.id FROM posthog_featureflag f
-         JOIN posthog_team t ON t.id = f.team_id
-         WHERE t.project_id = $1 AND f.id = ANY($2) AND f.created_by_id = $3",
+        "SELECT id FROM posthog_featureflag
+         WHERE team_id = $1 AND id = ANY($2) AND created_by_id = $3",
     )
-    .bind(project_id)
+    .bind(team_id)
     .bind(ids)
     .bind(user_id)
     .fetch_all(&mut *conn)
@@ -438,8 +437,8 @@ impl FlagDefinitionsAccessCache {
         }
     }
 
-    /// Django's `has_permission` for the user on the team's project. A database failure is not
-    /// cached, so the next request asks again.
+    /// Django's `has_permission` for the user on the team that the token names. A database
+    /// failure is not cached, so the next request asks again.
     pub async fn allows_all_flags(
         &self,
         state: &State,
@@ -449,20 +448,12 @@ impl FlagDefinitionsAccessCache {
         self.entries
             .try_get_with((team.id, user_id), async {
                 const ENDPOINT: &str = "flag_definitions_access";
-                // Django reads the rules of the project's root team (`id == project_id`).
-                let rules_team_id = project_id_for_team(state, team, ENDPOINT)
-                    .await?
-                    .and_then(|project_id| i32::try_from(project_id).ok());
-                let Some(rules_team_id) = rules_team_id else {
-                    return Ok(false);
-                };
-                let access = FlagAccess::load(state, rules_team_id, user_id, ENDPOINT).await?;
+                let access = FlagAccess::load(state, team.id, user_id, ENDPOINT).await?;
                 let ids = access.flag_object_ids();
                 let authored = if ids.is_empty() {
                     Vec::new()
                 } else {
-                    authored_flag_ids(state, i64::from(rules_team_id), user_id, &ids, ENDPOINT)
-                        .await?
+                    authored_flag_ids(state, team.id, user_id, &ids, ENDPOINT).await?
                 };
                 Ok::<_, FlagError>(access.allows_all_flags(&authored))
             })
