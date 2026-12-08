@@ -103,6 +103,7 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             found.update(_GatedTile(product=product, project=project, key=panel_key) for product, project in products)
     ref_products: dict[str, set[tuple[str, int | None]]] = {}
     walked_bytes = 0
+    entries = 0
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -133,6 +134,8 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             memo_key = f"{digest}:{own_json}"
             if memo_key not in ref_products:
                 walked_bytes += size
+                if walked_bytes > _MAX_WALKED_BYTES:
+                    raise _OverBudget
                 ref_products[memo_key] = _panel_products({**shared[ref], **panel})
             products = ref_products[memo_key]
             tile_key = json.dumps(["tile", tile_id, own_json, digest])
@@ -141,7 +144,9 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             tile_key = json.dumps(["tile", tile_id, own_json])
         if products:
             # A cached result can name many projects, and every tile pointing at it adds them all again.
-            if len(found) + len(products) > _MAX_GATED_ENTRIES:
+            # Counted per tile, not per distinct key: identical tiles share keys but each costs an update.
+            entries += len(products)
+            if entries > _MAX_GATED_ENTRIES:
                 raise _OverBudget
             found.update(_GatedTile(product=product, project=project, key=tile_key) for product, project in products)
     return found
