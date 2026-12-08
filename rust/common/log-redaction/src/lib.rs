@@ -350,11 +350,11 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
         .trim_start_matches([' ', '\t'])
         .split_once('=')?;
     let name = percent_decode(name).to_ascii_lowercase();
-    if !value.is_empty()
-        && !(value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
-        && !AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
-        && !matches!(name.as_str(), "authorization" | "proxy-authorization")
-    {
+    let cut_short = value.is_empty()
+        || (value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
+        || AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
+        || matches!(name.as_str(), "authorization" | "proxy-authorization");
+    if !cut_short {
         return None;
     }
     Some(separator.map_or(value_start, |at| {
