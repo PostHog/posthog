@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,9 +37,6 @@ pub fn get_git_info(dir: Option<PathBuf>) -> Result<Option<GitInfo>> {
         get_branch_name(&repository_paths.git_dir).context("Failed to determine current branch")?;
     let commit =
         get_commit_sha(&repository_paths, &branch).context("Failed to determine commit sha")?;
-    if !is_commit_id(&commit) {
-        anyhow::bail!("Failed to determine commit sha: the current branch points to no commit ID");
-    }
 
     Ok(Some(GitInfo {
         remote_url,
@@ -490,22 +487,14 @@ fn get_branch_name(git_dir: &Path) -> Result<String> {
         .with_context(|| format!("Failed to open HEAD file at {head_path:?}"))?
         .read_to_string(&mut head_content)
         .context("Failed to read HEAD file")?;
-    if !stays_in(git_dir, &head_path) {
-        anyhow::bail!("HEAD links outside the git directory")
-    }
 
     // Parse HEAD content
     if head_content.starts_with("ref: refs/heads/") {
-        let branch = head_content.trim_start_matches("ref: refs/heads/").trim();
-        if branch.is_empty()
-            || !Path::new(branch)
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-        {
-            anyhow::bail!("HEAD names an invalid branch")
-        }
-        Ok(branch.to_string())
-    } else if is_commit_id(head_content.trim()) {
+        Ok(head_content
+            .trim_start_matches("ref: refs/heads/")
+            .trim()
+            .to_string())
+    } else if head_content.trim().len() == 40 || head_content.trim().len() == 64 {
         Ok("HEAD-detached".to_string())
     } else {
         anyhow::bail!("Unrecognized HEAD format")
@@ -528,12 +517,9 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
     }
 
     // Try to read the commit from the branch reference (loose ref)
-    for (dir, ref_path) in branch_ref_paths(paths, branch) {
+    for ref_path in branch_ref_paths(paths, branch) {
         if !ref_path.exists() {
             continue;
-        }
-        if !stays_in(dir, &ref_path) {
-            anyhow::bail!("The branch reference links outside the git directory");
         }
 
         let mut commit_id = String::new();
@@ -554,28 +540,11 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
     anyhow::bail!("Could not determine commit ID")
 }
 
-fn stays_in(dir: &Path, path: &Path) -> bool {
-    match (dir.canonicalize(), path.canonicalize()) {
-        (Ok(dir), Ok(path)) => path.starts_with(dir),
-        _ => false,
-    }
-}
-
-fn is_commit_id(value: &str) -> bool {
-    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn branch_ref_paths<'a>(paths: &'a GitRepositoryPaths, branch: &str) -> Vec<(&'a Path, PathBuf)> {
-    let mut ref_paths = vec![(
-        paths.git_dir.as_path(),
-        paths.git_dir.join("refs/heads").join(branch),
-    )];
+fn branch_ref_paths(paths: &GitRepositoryPaths, branch: &str) -> Vec<PathBuf> {
+    let mut ref_paths = vec![paths.git_dir.join("refs/heads").join(branch)];
 
     if paths.common_dir != paths.git_dir {
-        ref_paths.push((
-            paths.common_dir.as_path(),
-            paths.common_dir.join("refs/heads").join(branch),
-        ));
+        ref_paths.push(paths.common_dir.join("refs/heads").join(branch));
     }
 
     ref_paths
@@ -583,19 +552,13 @@ fn branch_ref_paths<'a>(paths: &'a GitRepositoryPaths, branch: &str) -> Vec<(&'a
 
 fn get_packed_ref(paths: &GitRepositoryPaths, branch: &str) -> Option<String> {
     let ref_name = format!("refs/heads/{branch}");
-    let mut packed_ref_paths = vec![(paths.git_dir.as_path(), paths.git_dir.join("packed-refs"))];
+    let mut packed_ref_paths = vec![paths.git_dir.join("packed-refs")];
 
     if paths.common_dir != paths.git_dir {
-        packed_ref_paths.push((
-            paths.common_dir.as_path(),
-            paths.common_dir.join("packed-refs"),
-        ));
+        packed_ref_paths.push(paths.common_dir.join("packed-refs"));
     }
 
-    for (dir, path) in packed_ref_paths {
-        if !stays_in(dir, &path) {
-            continue;
-        }
+    for path in packed_ref_paths {
         let Ok(content) = fs::read_to_string(path) else {
             continue;
         };
