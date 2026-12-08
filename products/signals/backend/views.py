@@ -91,7 +91,6 @@ from posthog.temporal.common.client import sync_connect
 
 from products.alerts.backend.facade.api import list_enabled_alerts
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.data_warehouse.backend.facade.api import trigger_external_data_workflow
@@ -1110,7 +1109,7 @@ class SignalTeamConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not changed:
             return
         user = cast(User, self.request.user)
-        with fresh_authorization():
+        with authorization.authorization_session(fresh=True):
             if not authorization.check(
                 resource=Resource.project(self.team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
             ):

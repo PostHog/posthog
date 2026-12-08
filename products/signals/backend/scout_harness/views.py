@@ -77,7 +77,6 @@ from posthog.temporal.common.client import sync_connect
 from posthog.temporal.oauth import SCOUT_DEFAULT_WRITE_SCOPES, SCOUT_GRANTABLE_WRITE_SCOPES
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.activity_summary.search import (
@@ -3584,7 +3583,7 @@ def _assert_scout_author_or_admin(
     denial: str,
 ) -> None:
     user = cast(User, request.user)
-    with fresh_authorization():
+    with authorization.authorization_session(fresh=True):
         if authorization.check(
             resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
         ):
@@ -3725,7 +3724,7 @@ def _resolve_scout_config_grants(
                 user_id=cast(User, request.user).pk,
                 field="custom_image_id",
             )
-    with fresh_authorization():
+    with authorization.authorization_session(fresh=True):
         _assert_can_change_scout_report_actions(
             request=request, team=team, skill_name=skill_name, config=config, data=data
         )

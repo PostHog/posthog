@@ -25,7 +25,6 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action
 from products.signals.backend.models import SignalScoutConfig
@@ -138,7 +137,7 @@ def resolve_scout_lifecycle_owner_id(team: Team, skill_name: str, config: Signal
 def user_holds_scout_lifecycle_claims(*, team: Team, configs: Sequence[SignalScoutConfig], user: User) -> bool:
     if not configs:
         return True
-    with fresh_authorization():
+    with authorization.authorization_session(fresh=True):
         if authorization.check(
             resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
         ):
@@ -160,7 +159,7 @@ def user_holds_scout_lifecycle_claim(
     editor can rewrite that owner list, so reading it here would let an editor appoint themselves
     and pass the gate.
     """
-    with fresh_authorization():
+    with authorization.authorization_session(fresh=True):
         if authorization.check(
             resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
         ):

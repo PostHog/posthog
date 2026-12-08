@@ -6456,6 +6456,23 @@ class TestScoutCanonicalTeamGuardAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
 
+    @parameterized.expand([("viewer", status.HTTP_200_OK), ("none", status.HTTP_403_FORBIDDEN)])
+    def test_runs_in_child_environment_require_parent_scout_access(
+        self, parent_level: AccessControlLevel, expected_status: int
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        member = User.objects.create_and_join(self.organization, "scout-reader@example.com", None)
+        create_access_control(team_id=self.env.pk, resource="signal_scout", access_level="viewer")
+        create_access_control(team_id=self.team.pk, resource="signal_scout", access_level=parent_level)
+        self.client.force_login(member)
+
+        response = self.client.get(f"/api/projects/{self.env.pk}/signals/scout/runs/")
+
+        assert response.status_code == expected_status, response.content
+
     def test_child_scoped_scout_token_cannot_read_parent_members(self) -> None:
         # The roster is member PII and only a sandbox token reaches it, so the child-scoped case
         # needs that token rather than a PAK — an internal scope is never on a user-grantable key.
