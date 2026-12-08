@@ -182,6 +182,7 @@ _LAZY = {
     "assert_user_can_read_query_properties": "logic.read_access",
     "assert_user_can_read_pending_expression": "logic.read_access",
     "checked_expression_write": "logic.read_access",
+    "checked_join_removal": "logic.read_access",
     "checked_join_write": "logic.read_access",
     "resume_saved_query": "logic.read_access",
     "assert_user_can_read_locked_saved_query": "logic.read_access",

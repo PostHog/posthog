@@ -216,6 +216,19 @@ def checked_join_write(
         )
 
 
+@contextmanager
+def checked_join_removal(team_id: int, user: User) -> Iterator[None]:
+    """Keep the join removal made inside the block only if `user` can read what the scheduled views it changes read."""
+    team = Team.objects.get(pk=team_id)
+    with transaction.atomic():
+        if not _materialized_views(team.pk):
+            yield
+            return
+        previous_worker_database = build_worker_database(team)
+        yield
+        _assert_changed_views_read_nothing_hidden(team, user, previous_worker_database, None, JOIN_DEPENDENT_DENIED)
+
+
 def _assert_join_field_name_is_free(worker_database: Database, source_table_name: str, field_name: str) -> None:
     if not worker_database.has_table(source_table_name):
         return
@@ -291,6 +304,7 @@ def _worker_context(team: Team, database: Database) -> HogQLContext:
         enable_select_queries=True,
         database=database,
         modifiers=create_default_modifiers_for_team(team),
+        restricted_properties=set(),
     )
 
 

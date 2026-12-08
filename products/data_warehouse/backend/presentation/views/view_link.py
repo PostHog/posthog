@@ -176,6 +176,9 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             return DataWarehouseJoin.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
+        if not _changes_the_join(instance, validated_data):
+            instance.refresh_from_db()
+            return instance
         if not validated_data.get("deleted", instance.deleted):
             join = {field: validated_data.get(field, getattr(instance, field)) for field in JOIN_DEFINITION_FIELDS}
             team_id = self.context["team_id"]
@@ -185,7 +188,8 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
                 self._validate_key_uniqueness(join["field_name"], join["source_table_name"], team_id)
             with self._checked_write(join):
                 return super().update(instance, validated_data)
-        return super().update(instance, validated_data)
+        with modeling_api.checked_join_removal(self.context["team_id"], cast(User, self.context["request"].user)):
+            return super().update(instance, validated_data)
 
     def _checked_write(self, join: dict[str, Any]) -> AbstractContextManager[None]:
         return modeling_api.checked_join_write(
@@ -195,6 +199,14 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             field_name=join["field_name"],
             joining_table_key=join["joining_table_key"],
         )
+
+
+def _changes_the_join(instance: DataWarehouseJoin, validated_data: dict[str, Any]) -> bool:
+    return any(
+        validated_data[field] != getattr(instance, field)
+        for field in (*JOIN_DEFINITION_FIELDS, "deleted")
+        if field in validated_data
+    )
 
 
 def _takes_a_new_field(instance: DataWarehouseJoin, join: dict[str, Any]) -> bool:
@@ -332,6 +344,10 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
 
     def safely_get_queryset(self, queryset):
         return queryset.prefetch_related("created_by").order_by(self.ordering)
+
+    def perform_destroy(self, instance):
+        with modeling_api.checked_join_removal(self.team_id, cast(User, self.request.user)):
+            super().perform_destroy(instance)
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset().exclude(deleted=True))

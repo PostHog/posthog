@@ -946,6 +946,12 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 status.HTTP_200_OK,
             ),
             (
+                "no_op_edit_of_a_join_on_the_denied_property",
+                {"source_table_key": SECRET_KEY},
+                {"source_table_key": SECRET_KEY},
+                status.HTTP_200_OK,
+            ),
+            (
                 "rename_onto_an_existing_field",
                 {"source_table_key": "person_id"},
                 {"field_name": "properties"},
@@ -1107,6 +1113,57 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertEqual(response.status_code, expected_status, response.content)
 
+    @parameterized.expand(
+        [
+            ("soft_delete_under_a_view_reading_the_denied_property", "secret_field", True, status.HTTP_403_FORBIDDEN),
+            ("hard_delete_under_a_view_reading_the_denied_property", "secret_field", False, status.HTTP_403_FORBIDDEN),
+            ("soft_delete_under_a_view_reading_another_property", "other_field", True, status.HTTP_200_OK),
+        ]
+    )
+    def test_removing_a_join_that_covers_a_field_checks_the_scheduled_views_that_read_it(
+        self, _name, view_property, soft_delete, expected_status
+    ):
+        self._deny_event_property_to_editor("secret_field")
+        join = DataWarehouseJoin.objects.create(
+            team=self.team,
+            created_by=self.user,
+            source_table_name="events",
+            source_table_key="person_id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="properties",
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="covered_values",
+            query={"kind": "HogQLQuery", "query": f"select properties.{view_property} as value from events"},
+            is_materialized=True,
+            created_by=self.user,
+        )
+        url = f"/api/environments/{self.team.pk}/warehouse_view_links/{join.id}/"
+
+        if soft_delete:
+            response = self.client.patch(url, {"deleted": True}, format="json")
+        else:
+            response = self.client.delete(url)
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.assertEqual(
+            DataWarehouseJoin.objects.filter(pk=join.pk, deleted=False).exists(),
+            expected_status == status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_a_team_wide_property_rule_does_not_refuse_an_expression_that_reads_the_property(self):
+        self._deny_event_property_to_editor("secret_field", team_wide=True)
+
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/warehouse_expressions/",
+            {"table_name": "events", "field_name": "x_secret", "expression": "properties.secret_field"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+
     def test_retargeting_a_persons_join_checks_views_reading_it_through_person_on_events(self):
         self.team.modifiers = {"personsOnEventsMode": PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS}
         self.team.save()
@@ -1182,7 +1239,7 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertNotEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def _deny_event_property_to_editor(self, name: str, team: Team | None = None) -> None:
+    def _deny_event_property_to_editor(self, name: str, team: Team | None = None, team_wide: bool = False) -> None:
         team = team or self.team
         self.organization.available_product_features = [
             *self.organization.available_product_features,
@@ -1194,7 +1251,7 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
             team_id=team.pk,
             property_definition_id=definition.id,
             access_level="none",
-            organization_member_id=OrganizationMembership.objects.get(user=self.editor_user).id,
+            organization_member_id=None if team_wide else OrganizationMembership.objects.get(user=self.editor_user).id,
         )
 
     @parameterized.expand(
