@@ -1085,6 +1085,29 @@ def test_semantic_layer_answer_gives_the_judge_the_ordered_chain() -> None:
     assert prepared["output"]["tool_chain"].splitlines()[1].startswith("2. data-catalog-metric-run(")
 
 
+@parameterized.expand(
+    [
+        ("sql_only", [("execute-sql", {"query": "SELECT 1 FROM events"}, "completed")], True),
+        ("other_metric", [(_DESCRIBE, {"name": "file_uploads_daily"}, "completed")], True),
+        ("failed_run", [(_RUN, {"name": "mrr"}, "failed")], True),
+        ("described", [(_DESCRIBE, {"name": "mrr"}, "completed")], False),
+        ("ran", [(_RUN, {"name": "mrr"}, "completed")], False),
+    ]
+)
+def test_semantic_layer_answer_scores_zero_without_a_required_metric(
+    _name: str, calls: list[tuple[str, dict[str, Any], str]], zeroed: bool
+) -> None:
+    prepared = SemanticLayerAnswer()._prepare(
+        {"raw_log": _tool_log(calls), "prompt": "MRR?", "last_message": "MRR is 100."},
+        {"semantic_layer_answer": {"expected_behavior": "Run mrr.", "required_metrics": ["mrr"]}},
+    )
+
+    if zeroed:
+        assert isinstance(prepared, Score) and prepared.score == 0.0
+    else:
+        assert isinstance(prepared, dict)
+
+
 _WAU_QUERY = "SELECT toStartOfWeek(timestamp) AS week, count(DISTINCT person_id) FROM events GROUP BY week"
 _CAUSE_QUERY = "SELECT properties.$referring_domain, count() FROM events GROUP BY 1"
 _CAUSE_AND_MEASURE = "SELECT properties.utm_source, count(DISTINCT person_id) FROM events GROUP BY 1"

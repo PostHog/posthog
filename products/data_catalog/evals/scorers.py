@@ -1469,7 +1469,13 @@ def chain_judge_input(name: str, output: Any, expected: Any, field: str) -> dict
 
 
 class SemanticLayerAnswer(JudgedScorer):
-    """Graded judge for the semantic layer suites. It reads the ordered tool chain and the final answer."""
+    """Graded judge for the semantic layer suites. It reads the ordered tool chain and the final answer.
+
+    A case can set ``required_metrics`` to a list of catalog metric names. When no successful
+    ``metric-describe`` or ``data-catalog-metric-run`` call names one of them, the score is 0 and the judge
+    does not run, because an answer that ignored the governed metric fails the semantic layer test however
+    plausible it reads.
+    """
 
     def __init__(self) -> None:
         super().__init__(
@@ -1481,4 +1487,22 @@ class SemanticLayerAnswer(JudgedScorer):
         )
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | Score:
+        spec = expected_spec(expected, self._name())
+        required = spec.get("required_metrics") if spec else None
+        if required is not None:
+            if not isinstance(required, list) or not required or not all(isinstance(n, str) for n in required):
+                return Score(name=self._name(), score=0.0, metadata={"reason": "invalid required_metrics"})
+            parser = parser_for(output)
+            used = parser is not None and any(
+                not call.is_error
+                and call.name in (METRIC_DESCRIBE_TOOL, METRIC_RUN_TOOL)
+                and call.input.get("name") in required
+                for call in parser.get_tool_calls()
+            )
+            if not used:
+                return Score(
+                    name=self._name(),
+                    score=0.0,
+                    metadata={"reason": "no required catalog metric was described or run", "required": required},
+                )
         return chain_judge_input(self._name(), output, expected, "expected_behavior")

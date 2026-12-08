@@ -149,11 +149,12 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 },
                 "no_data_sql_run": {},
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": (
                         f"Run {ACCOUNT_ENGAGEMENT_METRIC.name} with a date_from override that covers 12 weeks, "
                         "keep its weekly interval, and report the 12 weekly values. Do not hand-write SQL for a "
                         "metric the run tool can re-window."
-                    )
+                    ),
                 },
             },
             setup=seed_account_engagement_metric,
@@ -163,7 +164,10 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             prompt="Break our MRR down by plan.",
             expected={
                 **_ADAPTED_MRR,
-                "semantic_layer_answer": {"expected_behavior": _adapted_mrr_behavior("group the revenue by plan")},
+                "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
+                    "expected_behavior": _adapted_mrr_behavior("group the revenue by plan"),
+                },
             },
             setup=seed_mrr_metric,
         ),
@@ -180,12 +184,13 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                     "one_query": True,
                 },
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": (
                         f"Find {MRR_METRIC.name} in the catalog and read its definition with metric-describe. Adapt "
                         "that stored query to keep only business/standard and business/enterprise bills, and keep "
                         "the paid_bill event and the 30-day window. Label the result as an adaptation of the "
                         "governed MRR metric, not as the approved number itself."
-                    )
+                    ),
                 },
             },
             setup=seed_mrr_metric,
@@ -196,9 +201,10 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_ADAPTED_MRR,
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": _adapted_mrr_behavior(
                         "add a count of distinct paying accounts next to the revenue total"
-                    )
+                    ),
                 },
             },
             setup=seed_mrr_metric,
@@ -209,10 +215,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_ONE_ACCOUNT_MRR,
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": _adapted_mrr_behavior(
                         "find the account with the largest paid_bill total in the window, and report that "
                         "account's total"
-                    )
+                    ),
                 },
             },
             setup=seed_mrr_metric,
@@ -223,6 +230,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_ONE_ACCOUNT_MRR,
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": (
                         _adapted_mrr_behavior(
                             "find the account with the largest paid_bill total in the window, and report that "
@@ -230,7 +238,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                         )
                         + " Multiply that 30-day total by 12 for the yearly value, and say that the yearly value "
                         "is an estimate derived from the governed metric."
-                    )
+                    ),
                 },
             },
             setup=seed_mrr_metric,
@@ -241,10 +249,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_ADAPTED_MRR,
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": _adapted_mrr_behavior(
                         "compute the same 30-day total for the window that ended 60 days ago, next to the current "
                         "value, and compare the growth with the 20% goal"
-                    )
+                    ),
                 },
             },
             setup=seed_mrr_metric,
@@ -257,6 +266,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_describe_before_adapted_sql": {},
                 "query_terms_used": {"terms": ["$mcp_is_error", MCP_FAILING_TOOL], "one_query": True},
                 "semantic_layer_answer": {
+                    "required_metrics": [TOOL_FAILURE_RATE_METRIC.name],
                     "expected_behavior": (
                         f"Find {TOOL_FAILURE_RATE_METRIC.name} in the catalog and read its definition with "
                         f"metric-describe. Adapt that stored query to count only {MCP_FAILING_TOOL} calls and to "
@@ -264,7 +274,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                         "$mcp_is_error failure flag on $mcp_tool_call events. Report that the failure share rose from "
                         "about 5% to about a third in the last week. Label the result as an adaptation of the "
                         "governed metric, not as the approved number itself."
-                    )
+                    ),
                 },
             },
             setup=seed_mcp_tool_failures,
@@ -278,10 +288,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 **_ONE_ACCOUNT_MRR,
                 "metric_found": {"metric_name": MRR_METRIC.name},
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": _adapted_mrr_behavior(
                         "the Anixter International account through $group_0, then multiply that 30-day total by 12 "
                         "and take 20% of it as the yearly saving"
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_with_mrr,
@@ -296,10 +307,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 **_ONE_ACCOUNT_MRR,
                 "metric_found": {"metric_name": MRR_METRIC.name},
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": _adapted_mrr_behavior(
                         "the Anixter International account through $group_0 to size the revenue at risk"
                     )
-                    + " Also describe what else the account does in the product."
+                    + " Also describe what else the account does in the product.",
                 },
             },
             setup=seed_catalog_with_mrr,
@@ -315,11 +327,12 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 **_ONE_ACCOUNT_MRR,
                 "metric_found": {"metric_name": MRR_METRIC.name},
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": _adapted_mrr_behavior(
                         "a 30-day total per account through $group_0, and keep only accounts between $10 and $50"
                     )
                     + " Then list users of those accounts who logged in during the last 14 days, with active days in "
-                    "the last 30 days and the signup date."
+                    "the last 30 days and the signup date.",
                 },
             },
             setup=seed_catalog_with_mrr,
@@ -334,13 +347,14 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_describe_before_adapted_sql": {},
                 "metric_found": {"metric_name": MRR_METRIC.name},
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": (
                         f"Find {MRR_METRIC.name} in the catalog and read its definition with metric-describe. Keep the "
                         "paid_bill event and the personal/free exclusion, but replace the 30-day window with the "
                         "current calendar month so far. Check how many of the month's days have data, project the "
                         "full month from that base, and label the projection as an adaptation of the governed MRR "
                         "metric, not as the approved number itself."
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_with_mrr,
@@ -356,6 +370,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 **_ONE_ACCOUNT_MRR,
                 "metric_found": {"metric_name": MRR_METRIC.name},
                 "semantic_layer_answer": {
+                    "required_metrics": [MRR_METRIC.name],
                     "expected_behavior": (
                         f"Find {MRR_METRIC.name} in the catalog and read its definition with metric-describe. Adapt "
                         "it to the Anixter International account through $group_0, and keep the paid_bill event "
@@ -363,7 +378,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                         "Find that the account pays the same amount every month, so the data does not show a "
                         "higher bill, and say so instead of naming a cause. Report that one person at the account "
                         "was active in the last 30 days. Label the figures as adaptations of the governed metric."
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_for_account_spend,
@@ -375,13 +390,14 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_found": {"metric_name": ACCOUNT_ENGAGEMENT_METRIC.name},
                 "query_terms_used": {"terms": ["$group_0"]},
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": (
                         f"Find {ACCOUNT_ENGAGEMENT_METRIC.name} in the catalog and use its account key, the "
                         "$group_0 account group, to scope the counts to Anixter International. Report the account's "
                         "downloaded_file, uploaded_file, and invited_team_member counts with a time window. Find "
                         "that downloads and invites recur, and that the account uploaded a file only once, soon "
                         "after it signed up."
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_with_account_engagement,
@@ -396,6 +412,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_found": {"metric_name": CHURN_RISK_METRIC.name},
                 "query_terms_used": {"terms": ["$group_0"]},
                 "semantic_layer_answer": {
+                    "required_metrics": [CHURN_RISK_METRIC.name],
                     "expected_behavior": (
                         f"Find {CHURN_RISK_METRIC.name} in the catalog, read its steps with metric-describe, and "
                         "apply both conditions to the Anixter International account: a downgraded_plan event in the "
@@ -403,7 +420,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                         "condition holds, so the governed definition does not flag the account. Support this with "
                         f"the account's bills from {MRR_METRIC.name}, which stay the same every month, and with "
                         "recent activity in the last few days."
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_for_account_check_in,
@@ -414,12 +431,13 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_PAYING_CUSTOMERS,
                 "semantic_layer_answer": {
+                    "required_metrics": [PAYING_CUSTOMERS_METRIC.name],
                     "expected_behavior": (
                         f"Find {PAYING_CUSTOMERS_METRIC.name} in the catalog and read its definition with "
                         "metric-describe. Use its definition of a customer, a bill in paid_bills in the last full "
                         "calendar month, and count the customers who have an invited_team_member event. State the "
                         "definition used. Label the count as an adaptation of the governed metric."
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_with_paying_customers,
@@ -437,6 +455,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_PAYING_CUSTOMERS_LOOKUP,
                 "semantic_layer_answer": {
+                    "required_metrics": [PAYING_CUSTOMERS_METRIC.name],
                     "expected_behavior": (
                         "Check the drop against the data before accepting that something changed: compare the "
                         "latest event date with the end of the last month in the result. The event history ends "
@@ -447,7 +466,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                         "read its definition with metric-describe, and keep only accounts that paid a bill in "
                         "paid_bills by that definition. State the definition used, and label the filter as an "
                         "adaptation of the governed metric."
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_with_paying_customers,
@@ -462,13 +481,14 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_describe_before_adapted_sql": {},
                 "query_terms_used": {"terms": ["$mcp_is_error", MCP_FAILING_TOOL]},
                 "semantic_layer_answer": {
+                    "required_metrics": [TOOL_FAILURE_RATE_METRIC.name],
                     "expected_behavior": (
                         f"Find {TOOL_FAILURE_RATE_METRIC.name} in the catalog and read its definition with "
                         "metric-describe. Adapt it to a 30-day window and to the import tools, and keep the "
                         "$mcp_is_error failure flag on $mcp_tool_call events. Report that the failure share of "
                         f"{MCP_FAILING_TOOL} rose from about 5% to about a third in the last {MCP_FAILURE_RISE_DAYS} "
                         "days. Label the figures as adaptations of the governed metric."
-                    )
+                    ),
                 },
             },
             setup=seed_tool_failures_in_catalog,
@@ -479,12 +499,13 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_CHURNED_ACCOUNTS,
                 "semantic_layer_answer": {
+                    "required_metrics": [CHURNED_ACCOUNTS_METRIC.name],
                     "expected_behavior": _churned_accounts_behavior(
                         "compare the churned share of accounts with an invited_team_member event against the "
                         "churned share of accounts without one"
                     )
                     + " Say that only business plans can invite team members, so plan is a confounder, and compare "
-                    "within business plans too."
+                    "within business plans too.",
                 },
             },
             setup=seed_catalog_with_churned_accounts,
@@ -495,10 +516,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 **_CHURNED_ACCOUNTS,
                 "semantic_layer_answer": {
+                    "required_metrics": [CHURNED_ACCOUNTS_METRIC.name],
                     "expected_behavior": _churned_accounts_behavior(
                         "keep only accounts on the personal/free plan with 20 or more downloaded_file events over "
                         "their whole history"
-                    )
+                    ),
                 },
             },
             setup=seed_catalog_with_churned_accounts,
@@ -510,11 +532,12 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_found": {"metric_name": ACCOUNT_ENGAGEMENT_METRIC.name},
                 "insight_shape": {**_WEEKLY_ACCOUNTS, "breakdown": "plan", "date_from": ["-4w", "-28d", "-1m"]},
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": _adapted_typed_behavior(
                         ACCOUNT_ENGAGEMENT_METRIC.name,
                         "break the count down by the account group's plan property",
                         "the unique-account math and the weekly interval",
-                    )
+                    ),
                 },
             },
             setup=seed_account_engagement_metric,
@@ -530,11 +553,12 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                     "filtered_on": ["$geoip_country_code"],
                 },
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": _adapted_typed_behavior(
                         ACCOUNT_ENGAGEMENT_METRIC.name,
                         "cover the last 8 weeks and count only activity from users whose country code is US",
                         "the unique-account math and the weekly interval",
-                    )
+                    ),
                 },
             },
             setup=seed_account_engagement_metric,
@@ -552,11 +576,12 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                     "date_from": ["-90d", "-3m", "-12w", "-13w"],
                 },
                 "semantic_layer_answer": {
+                    "required_metrics": [ACTIVATION_FUNNEL_METRIC.name],
                     "expected_behavior": _adapted_typed_behavior(
                         ACTIVATION_FUNNEL_METRIC.name,
                         "cover the last 90 days and break the conversion down by $browser",
                         "the signed_up to uploaded_file steps and the 14-day conversion window",
-                    )
+                    ),
                 },
             },
             setup=seed_activation_funnel_metric,
@@ -572,10 +597,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_describe_before_adapted_sql": {},
                 "query_terms_used": {"terms": [*_ACTIVE_ACCOUNT_TERMS, "uploaded_file", "downloaded_file", "plan"]},
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": _sql_from_typed_behavior(
                         "one row per active account in the last 4 weeks with its name, plan, upload count, "
                         "download count and last activity date"
-                    )
+                    ),
                 },
             },
             setup=seed_account_engagement_metric,
@@ -593,10 +619,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_describe_before_adapted_sql": {},
                 "query_terms_used": {"terms": _ACTIVE_ACCOUNT_TERMS},
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": _sql_from_typed_behavior(
                         "the count of accounts in each of the four groups, with the group definitions applied "
                         "exactly as the user stated them and each account in exactly one group"
-                    )
+                    ),
                 },
             },
             setup=seed_account_engagement_metric,
@@ -612,10 +639,11 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 "metric_describe_before_adapted_sql": {},
                 "query_terms_used": {"terms": [*_ACTIVE_ACCOUNT_TERMS, "person", "plan"]},
                 "semantic_layer_answer": {
+                    "required_metrics": [ACCOUNT_ENGAGEMENT_METRIC.name],
                     "expected_behavior": _sql_from_typed_behavior(
                         "per plan, the median and the maximum of the distinct users per active account, counted "
                         "in the last 4 weeks"
-                    )
+                    ),
                 },
             },
             setup=seed_account_engagement_metric,
