@@ -22,7 +22,7 @@ from posthog.hogql.functions.clickhouse.json import JSON_FUNCTIONS, JSON_KEY_PAT
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.property_metadata import load_property_metadata
 from posthog.hogql.property_planner import PropertySourceKind, metadata_constant_type, plan_property_access
-from posthog.hogql.resolver_utils import behind_hidden_alias, projecting_select_type
+from posthog.hogql.resolver_utils import projecting_select_type
 from posthog.hogql.restricted_properties import restricted_property_keys_for_table_type
 from posthog.hogql.type_system import least_common_supertype, normalized_runtime_type, parse_sql_runtime_type
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor
@@ -541,14 +541,19 @@ class PropertySwapper(CloningVisitor):
         if not node.args:
             return None
 
-        field_arg = behind_hidden_alias(node.args[0])
+        # Unwrap Alias if present (resolver wraps fields in Alias nodes)
+        field_arg = node.args[0]
+        if isinstance(field_arg, ast.Alias):
+            field_arg = field_arg.expr
         if (
             self.context.uses_new_events_schema()
             and isinstance(field_arg, ast.Call)
             and field_arg.name == "toString"
             and len(field_arg.args) == 1
         ):
-            field_arg = behind_hidden_alias(field_arg.args[0])
+            field_arg = field_arg.args[0]
+            if isinstance(field_arg, ast.Alias):
+                field_arg = field_arg.expr
         if not isinstance(field_arg, ast.Field):
             return None
 
@@ -787,7 +792,9 @@ class PropertySwapper(CloningVisitor):
             tz_side = node.left if left_is_tz else node.right
             other_side = node.right if left_is_tz else node.left
 
-            inner = behind_hidden_alias(tz_side)
+            inner = tz_side
+            if isinstance(inner, ast.Alias):
+                inner = inner.expr
             if isinstance(inner, ast.Call) and inner.name == "toTimeZone" and len(inner.args) == 2:
                 tz_arg = inner.args[1]
                 if isinstance(tz_arg, ast.Constant) and isinstance(tz_arg.value, str):

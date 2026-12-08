@@ -7,7 +7,6 @@ from posthog.hogql import ast
 from posthog.hogql.base import AST
 from posthog.hogql.errors import QueryError
 from posthog.hogql.functions.clickhouse.json import JSON_KEY_PATH_FUNCTIONS, JSON_TYPED_PATH_FUNCTIONS
-from posthog.hogql.resolver_utils import behind_hidden_alias
 from posthog.hogql.transforms.grouped_clauses import reads_events_json_document, source_select_type
 from posthog.hogql.visitor import TraversingVisitor
 
@@ -101,12 +100,12 @@ def _reads_one_key_of_a_field(call: ast.Call) -> bool:
     path_args = call.args[1:-1] if call.name in JSON_TYPED_PATH_FUNCTIONS else call.args[1:]
     if not (path_args and isinstance(path_args[0], ast.Constant) and isinstance(path_args[0].value, str)):
         return False
-    # An alias written on the document holds the whole document for the rest of the query, so the call is not
-    # rewritten to a read of the key and reads the whole document as well.
-    document = behind_hidden_alias(call.args[0])
+    document = call.args[0]
     # On the legacy table `toString(properties)` is the stored document, so queries pass it to JSON functions.
     if isinstance(document, ast.Call) and document.name == "toString" and len(document.args) == 1:
-        document = behind_hidden_alias(document.args[0])
+        document = document.args[0]
+    while isinstance(document, ast.Alias):
+        document = document.expr
     return isinstance(document, ast.Field)
 
 

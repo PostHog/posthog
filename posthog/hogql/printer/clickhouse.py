@@ -57,7 +57,6 @@ from posthog.hogql.printer.events_json_document import (
     wildcard_needs_json_text,
 )
 from posthog.hogql.printer.hogql import HogQLPrinter
-from posthog.hogql.resolver_utils import behind_hidden_alias
 from posthog.hogql.restricted_properties import (
     RESTRICTABLE_JSON_BLOB_COLUMNS,
     key_read_overlaps_restriction,
@@ -972,10 +971,6 @@ class ClickHousePrinter(BasePrinter):
             ast.CompareOperationOp.NotIn: "notIn",
         }.get(node.op)
         if op_name is None:
-            return None
-        # The comparison is printed from the table and the constants, so an alias written on either side would lose
-        # its definition while other parts of the query still read it.
-        if any(isinstance(behind_hidden_alias(side), ast.Alias) for side in (node.left, node.right)):
             return None
 
         session_id_table: ast.BaseTableType | None = None
