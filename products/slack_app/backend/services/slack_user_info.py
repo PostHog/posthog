@@ -59,6 +59,7 @@ def _format_slack_user_info_payload(
     is_owner: bool,
     is_bot: bool,
     tz: str,
+    is_email_confirmed: bool | None,
 ) -> dict[str, Any]:
     return {
         "user": {
@@ -66,6 +67,7 @@ def _format_slack_user_info_payload(
             "is_owner": is_owner,
             "is_bot": is_bot,
             "tz": tz,
+            "is_email_confirmed": is_email_confirmed,
             "profile": {
                 "email": email,
                 "display_name": display_name,
@@ -105,12 +107,14 @@ def _get_slack_user_info_from_db(integration: IntegrationRecord, slack_user_id: 
         is_owner=profile.is_owner,
         is_bot=profile.is_bot,
         tz=profile.tz,
+        is_email_confirmed=profile.is_email_confirmed,
     )
 
 
 def persist_slack_user_info(integration: IntegrationRecord, slack_user_id: str, user_info: dict[str, Any]) -> None:
     user = user_info.get("user", {})
     profile = user.get("profile", {})
+    email_confirmed = user.get("is_email_confirmed")
     try:
         SlackUserProfileCache.objects.update_or_create(
             integration_id=integration.id,
@@ -123,6 +127,7 @@ def persist_slack_user_info(integration: IntegrationRecord, slack_user_id: str, 
                 "is_owner": bool(user.get("is_owner")),
                 "is_bot": bool(user.get("is_bot")),
                 "tz": str(user.get("tz") or "")[:64],
+                "is_email_confirmed": email_confirmed if isinstance(email_confirmed, bool) else None,
                 "refreshed_at": timezone.now(),
             },
         )
