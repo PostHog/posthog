@@ -403,22 +403,33 @@ def _read_sandbox_changes(run_id: uuid.UUID, team_id: int, repository: str) -> t
     return _parse_sandbox_changes(result.stdout)
 
 
-_SANDBOX_DIFF_BASE = (
-    "base=$(git merge-base HEAD refs/remotes/origin/HEAD 2>/dev/null"
-    " || git merge-base HEAD '@{upstream}' 2>/dev/null"
-    " || git rev-parse HEAD)"
+SANDBOX_GIT_ENVIRONMENT = "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0"
+SANDBOX_GIT_OPTIONS = (
+    "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null"
+    " -c core.pager=cat -c diff.external= -c diff.submodule=short"
 )
+SANDBOX_DIFF_OPTIONS = "--no-ext-diff --no-textconv --ignore-submodules"
 
 
 def _sandbox_changes_command(repository: str) -> str:
-    return (
-        f"cd {shlex.quote(sandbox_repo_path(repository))}"
-        " && git add --all --intent-to-add"
-        f" && {_SANDBOX_DIFF_BASE}"
-        f' && git diff --name-only "$base"'
-        f" | head -n {SANDBOX_FILES_CHANGED_LIMIT + 1} | head -c {SANDBOX_FILES_CHANGED_BYTE_LIMIT}"
-        f" && echo {_SANDBOX_DIFF_MARKER}"
-        f' && git diff "$base" | head -n {SANDBOX_DIFF_LINE_LIMIT + 1} | head -c {SANDBOX_DIFF_BYTE_LIMIT}'
+    return "\n".join(
+        [
+            f"cd {shlex.quote(sandbox_repo_path(repository))} || exit 1",
+            SANDBOX_GIT_ENVIRONMENT,
+            f"set -- {SANDBOX_GIT_OPTIONS}",
+            'while IFS= read -r key; do if [ -n "$key" ]; then set -- "$@" -c "$key="; fi; done <<__EVAL_GIT_FILTERS__',
+            "$(git config --name-only --get-regexp '^filter\\.' 2>/dev/null)",
+            "__EVAL_GIT_FILTERS__",
+            'git "$@" add --all --intent-to-add || exit 1',
+            'base=$(git "$@" merge-base HEAD refs/remotes/origin/HEAD 2>/dev/null'
+            " || git \"$@\" merge-base HEAD '@{upstream}' 2>/dev/null"
+            ' || git "$@" rev-parse HEAD) || exit 1',
+            f'git "$@" diff {SANDBOX_DIFF_OPTIONS} --name-only "$base"'
+            f" | head -n {SANDBOX_FILES_CHANGED_LIMIT + 1} | head -c {SANDBOX_FILES_CHANGED_BYTE_LIMIT}",
+            f"echo {_SANDBOX_DIFF_MARKER}",
+            f'git "$@" diff {SANDBOX_DIFF_OPTIONS} "$base"'
+            f" | head -n {SANDBOX_DIFF_LINE_LIMIT + 1} | head -c {SANDBOX_DIFF_BYTE_LIMIT}",
+        ]
     )
 
 

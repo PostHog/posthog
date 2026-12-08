@@ -611,7 +611,7 @@ class TestSandboxChanges:
         read.assert_called_once_with(_RUN_ID, team_id=1)
         resolve.assert_called_once_with("sb-1")
         command = sandbox.execute_in_task_filesystem.call_args.args[0]
-        assert command.startswith("cd /tmp/workspace/repos/posthog/hedgebox && git add --all --intent-to-add")
+        assert command.startswith("cd /tmp/workspace/repos/posthog/hedgebox || exit 1\n")
         assert (
             sandbox.execute_in_task_filesystem.call_args.kwargs["max_output_bytes"] == runner.SANDBOX_OUTPUT_BYTE_LIMIT
         )
@@ -710,6 +710,73 @@ class TestSandboxChanges:
         assert (
             runner.SANDBOX_FILES_CHANGED_BYTE_LIMIT + runner.SANDBOX_DIFF_BYTE_LIMIT < runner.SANDBOX_OUTPUT_BYTE_LIMIT
         )
+
+    def test_the_command_runs_git_without_repository_config(self) -> None:
+        command = runner._sandbox_changes_command("posthog/hedgebox")
+
+        assert "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null" in command
+        for option in (
+            "core.hooksPath=/dev/null",
+            "core.fsmonitor=false",
+            "core.attributesFile=/dev/null",
+            "core.pager=cat",
+            "diff.external=",
+            "diff.submodule=short",
+        ):
+            assert f"-c {option}" in command
+        assert command.count("diff --no-ext-diff --no-textconv --ignore-submodules") == 2
+        assert "--get-regexp '^filter\\.'" in command
+        assert 'set -- "$@" -c "$key="' in command
+        assert command.count('git "$@"') == 6
+
+    def test_the_command_runs_no_code_the_agent_planted(self) -> None:
+        def git(cwd: Path, *args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.email=agent@example.com", "-c", "user.name=agent", *args],
+                cwd=cwd,
+                check=True,
+                capture_output=True,
+            )
+
+        def script(path: Path, body: str) -> str:
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+            return str(path)
+
+        with tempfile.TemporaryDirectory() as root:
+            marks = Path(root) / "marks"
+            marks.mkdir()
+            repo = Path(root) / "repo"
+            repo.mkdir()
+            git(repo, "init", "-q", "-b", "main")
+            (repo / "tracked.txt").write_text("a\n")
+            git(repo, "add", "tracked.txt")
+            git(repo, "commit", "-q", "-m", "start")
+            planted = {
+                "filter.evil.clean": script(Path(root) / "clean.sh", f"touch {marks}/clean; cat"),
+                "filter.evil.smudge": script(Path(root) / "smudge.sh", f"touch {marks}/smudge; cat"),
+                "filter.evil.process": script(Path(root) / "process.sh", f"touch {marks}/process; exit 1"),
+                "core.fsmonitor": script(Path(root) / "fsmonitor.sh", f"touch {marks}/fsmonitor"),
+                "diff.external": script(Path(root) / "external.sh", f"touch {marks}/external"),
+                "diff.evil.textconv": script(Path(root) / "textconv.sh", f'touch {marks}/textconv; cat "$1"'),
+            }
+            for key, value in planted.items():
+                git(repo, "config", key, value)
+            script(repo / ".git" / "hooks" / "post-index-change", f"touch {marks}/hook")
+            (repo / ".git" / "info" / "attributes").write_text("*.txt filter=evil diff=evil\n")
+            (repo / "tracked.txt").write_text("a\nb\n")
+            (repo / "untracked.txt").write_text("new\n")
+
+            with patch.object(runner, "sandbox_repo_path", return_value=str(repo)):
+                command = runner._sandbox_changes_command("posthog/hedgebox")
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True)
+            ran = sorted(path.name for path in marks.iterdir())
+
+        files_changed, git_diff = runner._parse_sandbox_changes(result.stdout)
+        assert ran == []
+        assert files_changed == ["tracked.txt", "untracked.txt"]
+        assert "+b" in git_diff
+        assert "+new" in git_diff
 
     def test_output_over_the_byte_limit_keeps_the_log_parsed_artifacts(self) -> None:
         artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"], git_diff="log diff")
