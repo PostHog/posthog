@@ -19,13 +19,13 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models import Organization
+from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team import Team
 from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
-from products.access_control.backend.facade.testing import create_property_access_control
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
 from products.event_definitions.backend.facade.testing import create_property_definition
@@ -199,12 +199,14 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         [
             ("deleted_cohort", "unrecoverable", "has been deleted"),
             ("disabled_dependency", "recoverable", "depends on disabled flags"),
+            ("added_hidden_cohort", "unrecoverable", "don't have access to cohort"),
             ("restricted_property", "unrecoverable", "don't have access to (salary)"),
         ]
     )
     def test_scheduled_enable_rejected_by_the_flag_api(
         self, rejection: str, classification: str, expected_error: str
     ) -> None:
+        payload: dict[str, Any] = {"operation": "update_status", "value": True}
         if rejection == "restricted_property":
             self.organization.available_product_features = [
                 {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
@@ -219,10 +221,27 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             create_property_access_control(
                 team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
             )
-            prop = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
+            prop: dict[str, Any] = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
         elif rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
+        elif rejection == "added_hidden_cohort":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            ]
+            self.organization.save()
+            owner = User.objects.create_and_join(self.organization, "cohort-owner@example.com", None)
+            hidden = Cohort.objects.create(team=self.team, name="Private cohort", deleted=True, created_by=owner)
+            create_access_control(
+                team_id=self.team.id,
+                resource="cohort",
+                resource_id=str(hidden.pk),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+            prop = {"key": "$browser", "type": "person", "value": ["Chrome"], "operator": "exact"}
+            hidden_condition = {"properties": [{"key": "id", "type": "cohort", "value": hidden.pk}]}
+            payload = {"operation": "add_release_condition", "value": {"groups": [hidden_condition]}}
         else:
             dependency = FeatureFlag.objects.create(
                 key="dependency", active=False, filters={"groups": []}, team=self.team, created_by=self.user
@@ -240,7 +259,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             team=self.team,
             record_id=feature_flag.id,
             model_name="FeatureFlag",
-            payload={"operation": "update_status", "value": True},
+            payload=payload,
             scheduled_at=(datetime.now(UTC) - timedelta(seconds=30)),
             created_by=self.user,
         )
@@ -250,6 +269,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         feature_flag.refresh_from_db()
         scheduled_change.refresh_from_db()
         assert feature_flag.active is False
+        assert len(feature_flag.filters["groups"]) == 1
         assert (scheduled_change.executed_at is not None) is (classification == "unrecoverable")
         assert scheduled_change.failure_reason is not None
         failure_data = json.loads(scheduled_change.failure_reason)

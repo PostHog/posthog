@@ -48,6 +48,7 @@ const snappyExpandedLength = (block: Uint8Array): number => {
 }
 
 export const isRawExportedSessionRecording = (bytes: Uint8Array): boolean =>
+    // oxlint-disable-next-line react-doctor/js-length-check-first
     bytes.byteLength >= RAW_EXPORT_MAGIC.byteLength && RAW_EXPORT_MAGIC.every((byte, i) => bytes[i] === byte)
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)

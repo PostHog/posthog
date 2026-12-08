@@ -2642,6 +2642,103 @@ describe('CI workflow run plans', () => {
         expect(gate.status, gate.stdout).toBe(integrationRuns ? 1 : 0)
     })
 
+    it.each([
+        ['PR with no workflow change', pullRequest(), false, 2, false, true, 0],
+        ['PR with a workflow change', pullRequest(), true, 2, true, true, 0],
+        ['PR with a workflow change that fails the lint', pullRequest(), true, 2, true, true, 1],
+        ['PR at the file list cap', pullRequest(), false, 3000, true, false, 0],
+        ['fork PR with a workflow change', pullRequest({ fork: true }), true, 2, true, false, 0],
+        ['merge queue with no workflow change', mergeQueue(), false, 2, false, true, 0],
+    ] as const)(
+        'workflow lint on a %s',
+        (name, github, workflowsChanged, changedFiles, lintRuns, appToken, gateStatus) => {
+            const wf = workflow('ci-lint-workflows.yml')
+            const event = github.event as Record<string, JsonValue>
+            const plan = planWorkflow(wf, {
+                name,
+                github: {
+                    ...github,
+                    event: {
+                        ...event,
+                        pull_request: { ...(event.pull_request as object), changed_files: changedFiles },
+                    },
+                },
+                steps: {
+                    changes: {
+                        oversized: { outputs: { force: 'true' } },
+                        filter: pathsFilter({ workflows: workflowsChanged }),
+                    },
+                },
+            })
+            expect(plan.errors).toEqual([])
+            expect(plan.jobs.changes?.steps.find((step) => step.id === 'app-token')?.runs).toBe(appToken)
+            for (const job of ['lint-workflows', 'workflow-run-plans']) {
+                expect(plan.jobs[job]?.result, job).toBe(lintRuns ? 'success' : 'skipped')
+            }
+            expect(plan.jobs['lint-workflows-pass']?.result).toBe('success')
+            const needs = Object.fromEntries(
+                ['changes', 'lint-workflows', 'workflow-run-plans'].map((job) => [
+                    job,
+                    {
+                        result: job === 'lint-workflows' && gateStatus ? 'failure' : plan.jobs[job]?.result,
+                        outputs: plan.jobs[job]?.outputs ?? {},
+                    },
+                ])
+            )
+            const step = wf.jobs['lint-workflows-pass']?.steps?.[0]
+            const functions = planFunctions({
+                dependenciesSucceeded: !gateStatus,
+                dependenciesFailed: !!gateStatus,
+                cancelled: false,
+            })
+            const env = Object.fromEntries(
+                Object.entries(step?.env ?? {}).map(([key, value]) => [
+                    key,
+                    String(evaluateValue(value, { needs: needs as JsonValue }, functions)),
+                ])
+            )
+            const gate = spawnSync('bash', ['-eu', '-c', String(step?.run)], {
+                encoding: 'utf8',
+                env: { ...process.env, ...env },
+            })
+            expect(gate.status, gate.stdout).toBe(gateStatus)
+        }
+    )
+
+    it('workflow lint gate fails when change detection reports no verdict', () => {
+        const step = workflow('ci-lint-workflows.yml').jobs['lint-workflows-pass']?.steps?.[0]
+        const gate = spawnSync('bash', ['-eu', '-c', String(step?.run)], {
+            encoding: 'utf8',
+            env: {
+                ...process.env,
+                CHANGES_RESULT: 'success',
+                WORKFLOWS_CHANGED: '',
+                LINT_RESULT: 'skipped',
+                RUN_PLANS_RESULT: 'skipped',
+            },
+        })
+        expect(gate.status, gate.stdout).toBe(1)
+    })
+
+    it.each([
+        ['opened', undefined, true],
+        ['synchronize', undefined, true],
+        ['reopened', undefined, true],
+        ['edited', undefined, false],
+        ['edited', { base: { ref: { from: 'feat/below' } } }, true],
+        ['ready_for_review', undefined, false],
+    ] as const)('PR housekeeping calls the workflow lint on %s (base change: %o)', (action, changes, runs) => {
+        const github = pullRequest()
+        const event = { ...(github.event as Record<string, JsonValue>), action, ...(changes ? { changes } : {}) }
+        expect(
+            evaluateCondition(
+                workflow('pr-housekeeping.yml').jobs['lint-workflows']!.if,
+                { github: { ...github, event } },
+                planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+            )
+        ).toBe(runs)
+    })
+
     it('MCP CI reuses a result only when the backend the integration tests boot is unchanged', () => {
         const filterStep = workflow('ci-mcp.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')
         const scope = String(filterStep?.with?.['reuse-filters']).trim().split('\n')

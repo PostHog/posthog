@@ -50,6 +50,7 @@ from products.signals.backend.report_metrics import (
 )
 from products.signals.backend.report_prompts import MAX_SUGGESTED_PROMPTS, suggested_prompts_guidance
 from products.signals.backend.report_tags import coerce_report_tags
+from products.signals.backend.scout_experiments import ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.supersession import NO_IMPLEMENTATION_CONTEXT, ImplementationResearchContext
 from products.signals.backend.task_profiles import RESEARCH, RESEARCH_WITHOUT_REPORT
 
@@ -58,6 +59,7 @@ from products.signals.backend.task_profiles import RESEARCH, RESEARCH_WITHOUT_RE
 # SignalData is annotation-only (this module uses `from __future__ import annotations`); the one
 # runtime helper is imported locally in _render_signal_for_research.
 if TYPE_CHECKING:
+    from products.signals.backend.scout_experiments import ScoutExperimentResolution
     from products.signals.backend.temporal.types import SignalData
 
 if TYPE_CHECKING:
@@ -1125,7 +1127,13 @@ def _render_signal_for_research(signal: SignalData, index: int, total: int) -> s
     return "\n".join(lines)
 
 
-def _research_preamble(code_available: bool) -> str:
+_RESEARCH_WRITING_STYLE = (
+    "Write everything you produce in Simplified Technical English, following the "
+    "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.\n"
+)
+
+
+def _research_preamble(code_available: bool, *, writing_style: str) -> str:
     investigation_tools = (
         """You have two investigation tools:
 1. **The codebase** – the full PostHog repository is available on disk. Use file search, grep, and code reading."""
@@ -1149,8 +1157,7 @@ If the true subject is a repo you genuinely cannot reach, say so in the finding 
 Your findings will be passed downstream to a coding agent that will act on this report — thorough, evidence-based research here directly improves the quality of the coding agent's work.
 
 <writing_guide>
-Write everything you produce in Simplified Technical English, following the `writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.
-We use American English.
+{writing_style}We use American English.
 We use the Oxford comma.
 We always use sentence case rather than title case, including in titles, headings, subheadings, or bold text. However if quoting provided text, we keep the original case.
 When writing numbers in the thousands to the billions, it's acceptable to abbreviate them (like 10M or 100B - capital letter, no space). If you write out the full number, use commas (like 15,000,000).
@@ -1306,6 +1313,7 @@ def build_initial_research_prompt(
     steering_section: str = "",
     code_available: bool = True,
     source_issue_urls: Sequence[str] = (),
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> str:
     """Build the opening prompt for the first signal in a multi-turn research session."""
     signal_block = _render_signal_for_research(first_signal, 1, total_signals)
@@ -1340,8 +1348,15 @@ def build_initial_research_prompt(
     # Rendered by `report_steering.load_research_steering`, which reads the notes the team left the
     # scout fleet. Empty for a team that left none, so a quiet project pays nothing for the section.
     steering_block = f"\n{steering_section}\n" if steering_section else ""
+    writing_style = experiment_prompt_text(
+        scout_experiments, ScoutPromptSection.RESEARCH_WRITING_STYLE, default=_RESEARCH_WRITING_STYLE.rstrip("\n")
+    )
+    preamble = _research_preamble(
+        code_available, writing_style=_RESEARCH_WRITING_STYLE if writing_style is None else ""
+    )
+    variant_style_block = f"\n\n{writing_style}" if writing_style else ""
 
-    return f"""{_research_preamble(code_available)}
+    return f"""{preamble}
 
 {investigation_instruction.format(total_signals=total_signals)}
 {report_context}
@@ -1369,7 +1384,7 @@ Investigate this signal, then respond with a JSON object matching this schema:
 
 <jsonschema>
 {finding_schema}
-</jsonschema>"""
+</jsonschema>{variant_style_block}"""
 
 
 def build_signal_investigation_prompt(
@@ -1953,6 +1968,7 @@ async def run_multi_turn_research(
     team_tags: Sequence[str] = (),
     current_suggested_prompts: Sequence[str] = (),
     source_issues: Sequence[SourceIssue] = (),
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> ReportResearchOutput:
     """Orchestrate a multi-turn sandbox session that investigates each signal individually.
 
@@ -1997,6 +2013,7 @@ async def run_multi_turn_research(
         steering_section=steering_section,
         code_available=code_available,
         source_issue_urls=own_source_issue_urls,
+        scout_experiments=scout_experiments,
     )
     session, first_response = await MultiTurnSession.start(
         prompt=initial_prompt,

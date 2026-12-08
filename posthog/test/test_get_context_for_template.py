@@ -101,6 +101,7 @@ STABLE_CHUNKS = StableChunks(
     imports={"@c/eAAAA": "static/index-S0000000000.js"},
     preload_js_urls=("static/index-S0000000000.js",),
     authenticated_preload_js_urls=("static/shell-S1111111111.js",),
+    logged_out_preload_js_urls=("static/Auth-S2222222222.js",),
 )
 
 
@@ -407,7 +408,7 @@ class TestGetContextForTemplate(APIBaseTest):
     @parameterized.expand(
         [
             ("logged in", "", True, ("static/index-S0000000000.js", "static/shell-S1111111111.js")),
-            ("anonymous", "", False, ("static/index-S0000000000.js",)),
+            ("anonymous", "", False, ("static/index-S0000000000.js", "static/Auth-S2222222222.js")),
             ("fell back after a failed chunk", "?stable_chunks=fallback", True, ()),
         ]
     )

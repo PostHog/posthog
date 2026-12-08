@@ -29,6 +29,7 @@ from products.mcp_store.backend.facade.contracts import UnmountedInstallation
 from products.tasks.backend.agent_run_policy import task_agent_run_policy
 from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME, SUBSCRIPTION_PLAN_NAMES
 from products.tasks.backend.exceptions import (
+    AgentStartupActionRequiredError,
     OAuthTokenError,
     ProcessTaskError,
     ProcessTaskFatalError,
@@ -52,7 +53,10 @@ from products.tasks.backend.logic.services.sandbox import (
     get_sandbox_class_for_sandbox_id,
     sandbox_repo_path,
 )
-from products.tasks.backend.logic.services.startup_failure import AgentServerStartupError
+from products.tasks.backend.logic.services.startup_failure import (
+    AgentServerStartupError,
+    startup_failure_needs_user_action,
+)
 from products.tasks.backend.logic.stream.redis_stream import release_task_run_milestone_claims
 from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
@@ -862,12 +866,12 @@ def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, e
                 if error.startup_failure.provider == "codex"
                 else CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE
             )
-        raise ProcessTaskFatalError(
-            message,
-            {"run_id": ctx.run_id, "sandbox_id": sandbox_id},
-            error,
-            capture=False,
-        ) from error
+        context = {"run_id": ctx.run_id, "sandbox_id": sandbox_id}
+        if startup_failure_needs_user_action(
+            error.startup_failure, claude_own_subscription=ctx.claude_model_access == "own-subscription"
+        ):
+            raise AgentStartupActionRequiredError(message, context, error) from error
+        raise ProcessTaskFatalError(message, context, error, capture=False) from error
 
 
 @activity.defn

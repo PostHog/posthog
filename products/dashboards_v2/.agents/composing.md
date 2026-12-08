@@ -6,12 +6,13 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 
 ## The parts a host supplies
 
-| Part                | What it is                                                         | Where it comes from                                          |
-| ------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------ |
-| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL             |
-| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content` |
-| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`     |
-| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                   |
+| Part                | What it is                                                         | Where it comes from                                                           |
+| ------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                              |
+| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content`                  |
+| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`                      |
+| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                                    |
+| PostHog setup       | The app's chart theme, the project's color themes and annotations  | Wrap the page in `<PostHogBoardProviders>` (`host/PostHogBoardProviders.tsx`) |
 
 Keep `dashboard`, `panels` and `filters` the same between renders, such as module constants or `useMemo` values.
 A new one re-renders every tile.
@@ -240,7 +241,12 @@ const APM_PANELS = [
 - An extra kind with the `type` of a built-in kind replaces it.
 - An option gets a control in the tile's Edit panel from its type: a switch for a boolean, a dropdown for an enum, and a field for a number or a string. A boolean or enum option also gets an entry in the chart options menu. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
 - An option of another type, such as a list of thresholds, needs its own form. Name the form in the kind's `optionEditors`, by option, and it shows in the menu and the Edit panel.
-- An object option holds options of its own, saved as `yAxis: { max: 10 }`. `.meta({ group: 'Y-axis' })` on an option, or on the object around several, gives them their own section in the Edit panel.
+- An object option holds options of its own, saved as `yAxis: { max: 10 }`. `.meta({ group: 'Y-axis' })` on an option, or on the object around several, puts them in a row of their own under Display options in the Edit panel.
+- The chart options menu lists only the options without a group, so it stays short. Grouped options are set in the Edit panel.
+- `.meta({ default })` says what the chart draws while the option is unset, so its control shows that and not "off". `.meta({ labels: { log: 'Logarithmic' } })` names an enum's choices.
+- `panels/chart/options/timeSeriesOptions.ts` has the options the built-in time series kinds share, in pieces such as `legendOptions` and `lineAxisOptions`. Spread the pieces your chart draws with into its schema, and `timeSeriesConfig` gives the matching quill-charts config. Their names follow quill-charts' own, so add an option there only when the chart component takes that setting.
+- Set `unusedOptions(options)` to name the options your chart does not draw with while the others are as given, such as a legend on horizontal bars. The menu and the Edit panel leave them out.
+- A switch of kind keeps the options the new kind also has, such as the legend's position, and drops the rest.
 - A document that names a kind the host did not pass still loads, and its tile says the kind is unknown.
 
 ### Color a tile from its data
@@ -277,4 +283,5 @@ Use `setConfig` from the second argument for an entry that changes the chart. It
 ## Charts outside the app theme
 
 Charts take their theme from the nearest quill `ChartThemeProvider`, or else from the quill CSS variables.
-Wrap your page in `ChartThemeProvider` with the app theme (`useChartTheme` from `lib/charts/hooks`) to get the app's tooltip z-index above overlays.
+`PostHogBoardProviders` sets it to the app theme, which puts tooltips above app overlays.
+A page that skips the wrapper wraps itself in `ChartThemeProvider` with `useChartTheme` from `lib/charts/hooks`.

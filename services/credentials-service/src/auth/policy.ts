@@ -224,7 +224,6 @@ const TABLE: Record<string, DeploymentPolicy> = {
     // (nodejs/src/servers/ingestion-general-server.ts, error-tracking-server.ts).
     'ingestion-ai-main': RESOLVE_ANY_KIND,
     'ingestion-ai-overflow': RESOLVE_ANY_KIND,
-    'ingestion-analytics-async': RESOLVE_ANY_KIND,
     'ingestion-analytics-historical': RESOLVE_ANY_KIND,
     'ingestion-analytics-main': RESOLVE_ANY_KIND,
     'ingestion-analytics-overflow': RESOLVE_ANY_KIND,
