@@ -1886,6 +1886,27 @@ class TestManifestDataOrigins(SimpleTestCase):
         assert _manifest_data_origins(manifest) == sorted({"https://api.example.com", f"https://{expected_host}"})
 
 
+class TestCustomSourceCredentialsToReenter(SimpleTestCase):
+    def test_param_type_change_counts_as_a_manifest_change(self):
+        # `1 == True` in Python, yet the path binds them to different hosts.
+        def manifest(shard: Any) -> str:
+            return json.dumps(
+                {
+                    "client": {"base_url": "https://api.example.com", "auth": {"type": "bearer"}},
+                    "resources": [
+                        {
+                            "name": "r",
+                            "endpoint": {"path": "https://api{shard}.example.com/x", "params": {"shard": shard}},
+                        }
+                    ],
+                }
+            )
+
+        assert CustomSource().job_inputs_credentials_to_reenter(
+            {"manifest_json": manifest(True)}, {"manifest_json": manifest(1), "auth_token": "tok"}
+        ) == {"auth_token"}
+
+
 class TestCustomSourceSyncRequestHosts(SimpleTestCase):
     @parameterized.expand(
         [

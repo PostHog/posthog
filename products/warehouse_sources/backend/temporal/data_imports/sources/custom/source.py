@@ -832,6 +832,11 @@ _AUTH_SECRET_FIELDS: dict[str, frozenset[str]] = {
 _OAUTH2_SECRET_FIELDS = frozenset({"auth_oauth2_client_secret", "auth_oauth2_refresh_token"})
 
 
+def _same_json(a: Any, b: Any) -> bool:
+    # `1 == True` in Python, but a path template renders them differently, so compare JSON text.
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
 def _manifest_auth(manifest: dict[str, Any] | None) -> dict[str, Any] | None:
     client = manifest.get("client") if manifest is not None else None
     auth = client.get("auth") if isinstance(client, dict) else None
@@ -845,7 +850,7 @@ def _secrets_to_reenter(new_manifest: dict[str, Any] | None, old_manifest: dict[
     if auth is not None and auth_type == "oauth2":
         # The refresh token only reaches the token endpoint, so only an auth change has to re-send it.
         # The default client_credentials grant sends none.
-        if auth.get("grant_type") == "refresh_token" and auth != _manifest_auth(old_manifest):
+        if auth.get("grant_type") == "refresh_token" and not _same_json(auth, _manifest_auth(old_manifest)):
             return _OAUTH2_SECRET_FIELDS
         return frozenset({"auth_oauth2_client_secret"})
     return _AUTH_SECRET_FIELDS.get(auth_type, frozenset()) if isinstance(auth_type, str) else frozenset()
@@ -1061,9 +1066,13 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             return frozenset()
         new_manifest = _parsed_manifest(incoming_job_inputs.get("manifest_json"))
         old_manifest = _parsed_manifest(existing_job_inputs.get("manifest_json"))
-        if new_manifest == old_manifest:
+        if _same_json(new_manifest, old_manifest):
             return frozenset()
-        return _secrets_to_reenter(new_manifest, old_manifest)
+        fields = _secrets_to_reenter(new_manifest, old_manifest)
+        if fields == {"auth_oauth2_client_secret"} and not existing_job_inputs.get("auth_oauth2_client_secret"):
+            # A client without a secret proves itself with the refresh token instead.
+            return _OAUTH2_SECRET_FIELDS
+        return fields
 
     def has_preserved_row_backed_credentials(
         self, source_model: "ExternalDataSource", incoming_job_inputs: dict[str, Any]
@@ -1098,6 +1107,11 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 ("refresh_token", "auth_oauth2_refresh_token"),
             )
             if bound_integration.sensitive_config.get(row_key) and incoming_field in required_fields
+        ] or [
+            # A client without a secret proves itself with the refresh token instead.
+            incoming_field
+            for row_key, incoming_field in (("refresh_token", "auth_oauth2_refresh_token"),)
+            if bound_integration.sensitive_config.get(row_key)
         ]
         reentered_oauth2_secrets = bool(held_secret_fields) and all(
             bool(incoming_job_inputs.get(field)) for field in held_secret_fields

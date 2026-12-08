@@ -8779,6 +8779,43 @@ class TestExternalDataSource(APIBaseTest):
         assert ("re-entering your credentials" in str(response.json())) == (expected_status == 400)
         assert mock_validate_credentials.called == (expected_status == 200)
 
+    @parameterized.expand(
+        [("without_refresh_token", {}, 400), ("with_refresh_token", {"auth_oauth2_refresh_token": "rt_new"}, 200)]
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_custom_oauth2_row_backed_source_without_client_secret_needs_refresh_token(
+        self, _name, extra_inputs, expected_status, mock_validate_credentials
+    ):
+        source = self._custom_oauth2_integration_source(grant_type="refresh_token")
+        CustomOAuth2Integration.objects.for_team(self.team.pk).create(
+            team=self.team,
+            external_data_source=source,
+            config={"client_id": "cid", "token_url": "https://auth.example.com/token"},
+            sensitive_config={"refresh_token": "rt"},
+        )
+        new_manifest = {
+            "client": {
+                "base_url": "https://other.example.net",
+                "auth": {
+                    "type": "oauth2",
+                    "client_id": "cid",
+                    "token_url": "https://auth.example.com/token",
+                    "grant_type": "refresh_token",
+                },
+            },
+            "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
+        }
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={"job_inputs": {"manifest_json": json.dumps(new_manifest), **extra_inputs}},
+        )
+
+        assert response.status_code == expected_status, response.json()
+
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
         return_value=(True, None),

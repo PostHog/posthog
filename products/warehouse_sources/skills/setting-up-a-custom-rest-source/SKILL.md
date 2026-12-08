@@ -188,5 +188,5 @@ After creation, call `external-data-schemas-list` to show the user the initial s
   `auth_oauth2_refresh_token`. See the OAuth2 section of the manifest reference for the auth block fields.
 - **Updating a saved source's manifest needs its secret again.** An update whose `manifest_json` differs from the stored
   one is rejected unless it re-sends the `auth_*` secret its auth type uses (for OAuth2, the client secret, plus the
-  refresh token when the `client.auth` block changes on the `refresh_token` grant). Ask the user for it before you
-  send the update.
+  refresh token when the `client.auth` block changes on the `refresh_token` grant). Don't collect secrets in chat: ask
+  the user to make the change and re-enter the credentials in the source's settings page.
