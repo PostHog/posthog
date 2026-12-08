@@ -33,6 +33,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer.hogql import HogQLPrinter
+from posthog.hogql.variables import ReplaceVariables
 from posthog.hogql.visitor import CloningVisitor
 
 from posthog.clickhouse.query_tagging import Product
@@ -48,6 +49,7 @@ from products.endpoints.backend.materialization_transforms import (
     MaterializableVariable,
     analyze_variables_for_materialization,
     prepare_insight_query_for_endpoint,
+    read_predicate,
     transform_select_for_materialized_table,
 )
 from products.endpoints.backend.models import Endpoint, EndpointVersion, iter_breakdowns
@@ -137,6 +139,33 @@ def apply_where_filter(
         right=right_expr,
     )
     add_where_condition(select_query, condition)
+
+
+def apply_materialized_variable_filter(
+    select_query: ast.SelectQuery,
+    var: MaterializableVariable,
+    value: object,
+    *,
+    column_type: str | None = None,
+    template_value: ast.Expr | None = None,
+) -> None:
+    """Filter a materialized read to one variable value.
+
+    A template variable substitutes `template_value`, which a request builds with ReplaceVariables.
+    Without it, the value becomes a plain constant, which is enough for the query preview.
+    """
+    if var.predicate_template is not None:
+        add_where_condition(select_query, read_predicate(var, template_value or ast.Constant(value=value)))
+        return
+    apply_where_filter(
+        select_query,
+        var.code_name,
+        value,
+        op=var.operator,
+        value_wrapper_fns=var.value_wrapper_fns,
+        bucket_fn=var.bucket_fn,
+        column_type=column_type,
+    )
 
 
 class PlaceholderPreservingPrinter(HogQLPrinter):
@@ -553,7 +582,14 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
         if mat_vars and original_select:
             has_range_vars = any(v.bucket_fn is not None for v in mat_vars)
             all_aggregates = all(col.is_aggregate and col.reaggregate_fn for col in original_select)
-            needs_reaggregation = has_range_vars or (not has_group_by and all_aggregates)
+            # A template filter keeps every stored row it matches, so rows of one original group come back
+            # split by the stored variable column. Rows of a query that neither groups nor aggregates
+            # stay one per row and need no re-aggregation.
+            has_template_vars = any(v.predicate_template is not None for v in mat_vars)
+            groups_rows = has_group_by or any(col.is_aggregate for col in original_select)
+            needs_reaggregation = (
+                has_range_vars or (has_template_vars and groups_rows) or (not has_group_by and all_aggregates)
+            )
 
             if needs_reaggregation:
                 reagg_select: list[ast.Expr] = []
@@ -601,6 +637,7 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
     ) -> dict[str, str] | None:
         if not data.variables:
             return None
+        template_values = self._resolved_template_values(data.variables)
         for mat_var in self.materialized_variables:
             var_value = data.variables.get(mat_var.code_name)
             if var_value is not None:
@@ -609,14 +646,9 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
                     if self.version.saved_query
                     else None
                 )
-                apply_where_filter(
-                    select_query,
-                    mat_var.code_name,
-                    var_value,
-                    op=mat_var.operator,
-                    value_wrapper_fns=mat_var.value_wrapper_fns,
-                    bucket_fn=mat_var.bucket_fn,
-                    column_type=column_type,
+                template_value = template_values.get(mat_var.code_name)
+                apply_materialized_variable_filter(
+                    select_query, mat_var, var_value, column_type=column_type, template_value=template_value
                 )
         return None
 
@@ -625,7 +657,23 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
             return InlineExecutionPlan()
         return InlineExecutionPlan(variables_override=self._parse_variables(query, data.variables))
 
-    def _parse_variables(self, query: dict, variables: dict[str, str]) -> list[HogQLVariable] | None:
+    def _resolved_template_values(self, values: dict[str, object]) -> dict[str, ast.Expr]:
+        """The value expression an inline run puts in place of each template variable's placeholder."""
+        template_values = {
+            var.code_name: values[var.code_name]
+            for var in self.materialized_variables
+            if var.predicate_template is not None and values.get(var.code_name) is not None
+        }
+        if not template_values:
+            return {}
+        # One ReplaceVariables, because its constructor loads the variable definitions from Postgres.
+        replacer = ReplaceVariables(self._parse_variables(self.query, template_values) or [], self.team)
+        return {
+            code_name: replacer.visit(ast.Placeholder(expr=ast.Field(chain=["variables", code_name])))
+            for code_name in template_values
+        }
+
+    def _parse_variables(self, query: dict, variables: dict[str, object]) -> list[HogQLVariable] | None:
         query_variables = query.get("variables", None)
         if not query_variables:
             return None
