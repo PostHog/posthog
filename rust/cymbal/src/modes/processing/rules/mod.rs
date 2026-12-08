@@ -23,8 +23,6 @@ use uuid::Uuid;
 
 use crate::metric_consts::RULE_PANICS;
 
-/// A rule that panics on every event would otherwise write one log line per event. The counter
-/// still records every panic.
 static RECENTLY_LOGGED_PANICS: LazyLock<Cache<Uuid, ()>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(10_000)
