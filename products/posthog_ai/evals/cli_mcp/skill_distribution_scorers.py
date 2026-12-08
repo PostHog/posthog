@@ -364,17 +364,17 @@ class ExpectedSkillLoaded(Scorer):
                     "call_id": load.call_id,
                 },
             )
+        if skill_spec.delivery == "bundled":
+            reason = "Expected bundled skill was not loaded"
+        elif require_search:
+            reason = "Expected skill was not loaded by exact qualified name after discovery"
+        else:
+            reason = "Expected skill was not loaded by exact qualified name"
         return Score(
             name=self._name(),
             score=0.0,
             metadata={
-                "reason": (
-                    "Expected bundled skill was not loaded"
-                    if skill_spec.delivery == "bundled"
-                    else "Expected skill was not loaded by exact qualified name after discovery"
-                    if require_search
-                    else "Expected skill was not loaded by exact qualified name"
-                ),
+                "reason": reason,
                 "skill": skill,
                 "delivery": skill_spec.delivery,
             },
