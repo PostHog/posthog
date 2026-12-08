@@ -17,7 +17,8 @@ A captured pair therefore authenticates any body until the replay window closes,
 `verify` reads `request.POST`, never `request.body`.
 A multipart body is consumed by the form parser, which leaves no raw bytes for a later read.
 `parse` then reads the same cached form again, so the second read costs nothing.
-Before it reads the form, `verify` refuses a request whose `Content-Length` is missing or above `MAX_DELIVERY_BYTES` (50 MiB), because the form parser reads and spools the whole body before the signature fields are available.
+Before it parses the form, `verify` refuses a request whose `Content-Length` is missing or above `MAX_DELIVERY_BYTES` (50 MiB), because the form parser writes every file part out before the signature fields are available.
+This bounds the parse, not the read: under ASGI, Django buffers the whole raw body before any PostHog code runs, so a cap on the read belongs in front of the app.
 A refused delivery gets the same 403 as a bad signature, so Mailgun retries it for a while and then drops it. The provider logs `mailgun_delivery_length_refused` with the app and the declared length, which tells this refusal apart from a wrong signing key.
 
 ## Delivery id and event type

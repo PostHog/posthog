@@ -55,7 +55,9 @@ MAX_FILES = 20
 
 # Mailgun refuses a message over 25 MB, and a route posts the text parts a second time beside the
 # attachments (body-plain, body-html, stripped-text), so twice that limit holds any real delivery.
-# A body over it is refused before the form parser reads and spools it to disk.
+# A body over it is refused before the form parser runs, so it is never parsed into upload files.
+# The server may already have buffered the raw body by then: under ASGI, Django reads it in full
+# before any middleware, so this limit bounds the parse, not the read.
 MAX_DELIVERY_BYTES = 50 * 1024 * 1024
 
 
