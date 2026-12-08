@@ -49,6 +49,8 @@ EMAIL_DOMAIN_STATUS_CACHE_SECONDS = 10
 EMAIL_DOMAIN_RECORDED_STATUS_SECONDS = 24 * 60 * 60
 # Every live status check reads SES and DNS. The setup page polls each sender about every 10 seconds.
 EMAIL_DOMAIN_STATUS_CHECK_BUDGET = Budget(burst=60, per_hour=720)
+# Charged first, so a person who can read one sender can't use up the project's checks for the others.
+EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET = Budget(burst=20, per_hour=400)
 # Each worker's own limit while Redis is down: domain checks keep working, a few a minute.
 EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET = Budget(burst=3, per_hour=180)
 
@@ -487,15 +489,19 @@ class EmailIntegration:
             and timezone.now() - recorded.checked_at < timedelta(seconds=EMAIL_DOMAIN_STATUS_CACHE_SECONDS)
         ):
             return recorded
-        decision = consume_or_local(
-            f"email_domain_status_check_rate:{self.integration.team_id}",
-            EMAIL_DOMAIN_STATUS_CHECK_BUDGET,
-            fallback=EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET,
-        )
-        if not decision.allowed:
-            if recorded is not None:
-                return recorded
-            raise EmailDomainCheckThrottled(decision.retry_after)
+        team_id = self.integration.team_id
+        for key, budget in (
+            (
+                f"email_domain_status_check_sender_rate:{team_id}:{self.integration.id}",
+                EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET,
+            ),
+            (f"email_domain_status_check_rate:{team_id}", EMAIL_DOMAIN_STATUS_CHECK_BUDGET),
+        ):
+            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET)
+            if not decision.allowed:
+                if recorded is not None:
+                    return recorded
+                raise EmailDomainCheckThrottled(decision.retry_after)
 
         check = self._check_domain()
         if self._requires_organization_proof(self.integration):

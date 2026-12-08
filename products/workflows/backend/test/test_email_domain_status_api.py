@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import UTC, datetime
 from itertools import product
 from typing import Any
 
@@ -159,20 +160,24 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert self.status_body(sender, refresh=False)["status"] == "pending"
         assert self.status_body(sender, refresh=True)["status"] == "verified"
 
-    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_BUDGET", Budget(burst=1, per_hour=1))
+    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET", Budget(burst=1, per_hour=1))
     def test_out_of_status_checks_a_poll_answers_from_the_recorded_status_without_asking_ses(self) -> None:
         with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
             sender = self.create_sender(f"hello@{DOMAIN}")
-            never_checked = self.create_sender(f"hello@send.{ROOT_DOMAIN}")
+            second = self.create_sender(f"hello@send.{ROOT_DOMAIN}")
+            never_checked = self.create_sender(f"hello@news.{ROOT_DOMAIN}")
             self.publish(self.records_to_publish(sender), *ALL_KINDS)
             clock.shift(60)
 
             poll = self.status_body(sender, refresh=False)
             refresh = self.status_body(sender, refresh=True)
+            other_sender = self.status_body(second, refresh=False)
             unrecorded = self.get_status(never_checked, refresh=False)
 
         assert (poll["status"], refresh["status"]) == ("pending", "pending")
         assert poll["checked_at"] == refresh["checked_at"] == "2026-12-08T00:00:00Z"
+        assert other_sender["checked_at"] == "2026-12-08T00:01:00Z"
         assert unrecorded.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert int(unrecorded.headers["Retry-After"]) > 0
 
@@ -217,16 +222,17 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         body = {"kind": "email", "config": {"email": f"hello@send.{ROOT_DOMAIN}", "name": "Example", "provider": "ses"}}
 
         with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
+            self.enterContext(patch("products.workflows.backend.providers.ses.sleep", side_effect=clock.shift))
             sender = self.create_sender(f"hello@{DOMAIN}")
-            paced = self.client.post(url, body, format="json")
-            identity_calls = self.world.ses.writes.count("verify_domain_identity")
-            clock.shift(1)
-            allowed = self.verify(sender)
+            waited = self.client.post(url, body, format="json")
+            waited_until = datetime.now(UTC)
+            with patch("products.workflows.backend.providers.ses.SES_DOMAIN_VERIFY_MAX_WAIT_SECONDS", 0):
+                paced = self.verify(sender)
 
+        assert waited.status_code == status.HTTP_201_CREATED, waited.json()
+        assert waited_until == datetime(2026, 12, 8, 0, 0, 1, tzinfo=UTC)
         assert paced.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert paced.json()["detail"] == "Our email provider is busy checking other domains. Try again in 1 second."
-        assert identity_calls == 1
-        assert allowed.status_code == status.HTTP_200_OK
         assert self.world.ses.writes.count("verify_domain_identity") == 2
 
     @parameterized.expand(

@@ -219,6 +219,9 @@ def peek(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
     )
 
 
+_LOCAL_OVERFLOW_KEY = "__local_overflow__"
+
+
 class LocalBuckets:
     """Token buckets held in this process, for when Redis can't answer.
 
@@ -235,13 +238,16 @@ class LocalBuckets:
     def consume(self, key: str, budget: Budget) -> BucketDecision:
         now = time.time()
         with self._lock:
+            if key not in self._buckets and len(self._buckets) >= self._max_keys:
+                self._evict_full(budget, now)
+                if len(self._buckets) >= self._max_keys:
+                    # Nothing is safe to drop, so new keys share one bucket rather than resetting anyone's limit.
+                    key = _LOCAL_OVERFLOW_KEY
             tokens, updated_at = self._buckets.get(key, (float(budget.burst), now))
             tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
             allowed = tokens >= 1
             if allowed:
                 tokens -= 1
-            if key not in self._buckets and len(self._buckets) >= self._max_keys:
-                self._buckets.clear()
             self._buckets[key] = (tokens, now)
         return BucketDecision(
             allowed=allowed,
@@ -250,6 +256,12 @@ class LocalBuckets:
             retry_after=0 if allowed else math.ceil((1 - tokens) / budget.refill_per_second),
             reset=math.ceil((budget.burst - tokens) / budget.refill_per_second),
         )
+
+    def _evict_full(self, budget: Budget, now: float) -> None:
+        refill_seconds = budget.burst / budget.refill_per_second
+        for key, (_tokens, updated_at) in list(self._buckets.items()):
+            if now - updated_at >= refill_seconds:
+                del self._buckets[key]
 
     def clear(self) -> None:
         with self._lock:

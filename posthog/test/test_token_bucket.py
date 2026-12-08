@@ -12,6 +12,7 @@ from posthog.token_bucket import (
     BucketDecision,
     BucketUnavailable,
     Budget,
+    LocalBuckets,
     TEST_reset_scripts,
     consume,
     consume_or_local,
@@ -123,6 +124,19 @@ class TestTokenBucket(SimpleTestCase):
         assert [(d.allowed, d.retry_after) for d in decisions] == [(True, 0), (True, 0), (False, 1)]
         assert other_key.allowed
         assert refilled.allowed
+
+    def test_a_full_local_store_never_resets_a_spent_bucket(self) -> None:
+        buckets = LocalBuckets(max_keys=2)
+        one = Budget(burst=1, per_hour=1)
+        with time_machine.travel("2026-01-01 00:00:00", tick=False):
+            spent = buckets.consume("bucket:spent", one)
+            buckets.consume("bucket:other", one)
+            newcomers = [buckets.consume(f"bucket:new-{i}", one) for i in range(2)]
+            again = buckets.consume("bucket:spent", one)
+
+        assert spent.allowed
+        assert [d.allowed for d in newcomers] == [True, False]
+        assert not again.allowed
 
     @parameterized.expand(
         [
