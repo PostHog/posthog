@@ -55,6 +55,7 @@ TRANSIENT_ATTEMPTS = 3
 TRANSIENT_BACKOFF_SECONDS = 10
 MAX_EXECUTION_TIME_SECONDS = 300
 MAX_QUERIES_PER_CHUNK = 15
+MAX_QUERY_SECONDS_PER_BUILD = 20 * 60
 
 _QUERY_SETTINGS = HogQLGlobalSettings(
     max_execution_time=MAX_EXECUTION_TIME_SECONDS,
@@ -399,6 +400,7 @@ def _query_chunk(window: _Window, team_ids: list[int]) -> _ChunkRows:
 @frozen(frozen=False)
 class _QueryBudget:
     queries_left: int
+    deadline: float
 
 
 def _query_with_recovery(
@@ -411,6 +413,9 @@ def _query_with_recovery(
     for attempt in range(1, TRANSIENT_ATTEMPTS + 1):
         if query_budget.queries_left <= 0:
             logger.warning("WA digest batch is out of query attempts for its chunk", teams=len(teams))
+            return [], teams
+        if time.monotonic() >= query_budget.deadline:
+            logger.warning("WA digest batch is out of query time", teams=len(teams))
             return [], teams
         query_budget.queries_left -= 1
         try:
@@ -501,10 +506,14 @@ def build_team_digests_batched(
             continue
         teams_by_window[_window(team, days)].append(team)
 
+    deadline = time.monotonic() + MAX_QUERY_SECONDS_PER_BUILD
     for window, window_teams in teams_by_window.items():
         for chunk in batched(window_teams, BATCH_MAX_TEAMS, strict=False):
             queried, chunk_fallback = _query_with_recovery(
-                window, list(chunk), retry_budget, _QueryBudget(queries_left=MAX_QUERIES_PER_CHUNK)
+                window,
+                list(chunk),
+                retry_budget,
+                _QueryBudget(queries_left=MAX_QUERIES_PER_CHUNK, deadline=deadline),
             )
             fallback_teams.extend(chunk_fallback)
             for team, rows in queried:

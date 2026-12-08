@@ -3348,7 +3348,7 @@
               },
               "brand_sentiment": {
                   "chain": null,
-                  "description": "Sentiment of the sentences that name the brand: 'positive', 'neutral' or 'negative'. Null until scored, and when the answer never names the brand.",
+                  "description": "Sentiment of the sentences about the brand: 'positive', 'neutral' or 'negative'. An answer that both praises and criticizes the brand is 'positive'. Null until scored, and when the answer never names the brand.",
                   "fields": null,
                   "hogql_value": "brand_sentiment",
                   "id": null,
@@ -3359,7 +3359,7 @@
               },
               "brand_sentiment_score": {
                   "chain": null,
-                  "description": "Classifier confidence (0-1) in brand_sentiment.",
+                  "description": "Model confidence (0-1) behind brand_sentiment: the strongest positive or negative sentence, or the mean neutral probability.",
                   "fields": null,
                   "hogql_value": "brand_sentiment_score",
                   "id": null,
@@ -16819,11 +16819,11 @@
       },
       "system.task_runs": {
           "certification": null,
-          "description": "Execution runs of the tasks in system.tasks.",
+          "description": "Execution runs of the tasks in system.tasks. Runs of internal tasks are excluded, because system.tasks excludes them.",
           "fields": {
               "id": {
                   "chain": null,
-                  "description": "Task run UUID.",
+                  "description": "Task run UUID; matches the run_id property on task run analytics events.",
                   "fields": null,
                   "hogql_value": "id",
                   "id": null,
@@ -21275,7 +21275,7 @@
               },
               "brand_sentiment": {
                   "chain": null,
-                  "description": "Sentiment of the sentences that name the brand: 'positive', 'neutral' or 'negative'. Null until scored, and when the answer never names the brand.",
+                  "description": "Sentiment of the sentences about the brand: 'positive', 'neutral' or 'negative'. An answer that both praises and criticizes the brand is 'positive'. Null until scored, and when the answer never names the brand.",
                   "fields": null,
                   "hogql_value": "brand_sentiment",
                   "id": null,
@@ -21286,7 +21286,7 @@
               },
               "brand_sentiment_score": {
                   "chain": null,
-                  "description": "Classifier confidence (0-1) in brand_sentiment.",
+                  "description": "Model confidence (0-1) behind brand_sentiment: the strongest positive or negative sentence, or the mean neutral probability.",
                   "fields": null,
                   "hogql_value": "brand_sentiment_score",
                   "id": null,
@@ -34746,11 +34746,11 @@
       },
       "system.task_runs": {
           "certification": null,
-          "description": "Execution runs of the tasks in system.tasks.",
+          "description": "Execution runs of the tasks in system.tasks. Runs of internal tasks are excluded, because system.tasks excludes them.",
           "fields": {
               "id": {
                   "chain": null,
-                  "description": "Task run UUID.",
+                  "description": "Task run UUID; matches the run_id property on task run analytics events.",
                   "fields": null,
                   "hogql_value": "id",
                   "id": null,

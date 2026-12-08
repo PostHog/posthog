@@ -219,6 +219,16 @@ export interface stepWaitUntilTimeWindowLogicActions {
                   max_delay_duration?: string | undefined
               }
             | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
+              }
+            | {
                   inputs: {
                       email: {
                           templating?: 'hog' | 'liquid' | undefined
@@ -544,6 +554,16 @@ export interface stepWaitUntilTimeWindowLogicActions {
                   ]
                   goal?: any
                   metric: 'clicks' | 'conversion'
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   cohort_id: number | null

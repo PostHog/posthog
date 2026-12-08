@@ -1613,6 +1613,15 @@ class Experiment:
 
 
 @frozen
+class ExperimentDefinition:
+    """The split and primary metric of one experiment, which a copy of the test it came from starts from."""
+
+    variant_rollouts: dict[str, int]
+    primary_metric: dict[str, Any] | None
+    created_by_id: int | None
+
+
+@frozen
 class ExperimentRef:
     """The fields that an object access check reads from one experiment."""
 

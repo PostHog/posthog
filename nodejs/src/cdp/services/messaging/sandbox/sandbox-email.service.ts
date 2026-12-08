@@ -23,7 +23,7 @@ import {
     canonicalRecipient,
     checkSandboxRecipient,
 } from './sandbox-recipient-checks'
-import { SES_TAG_ID, SandboxSesClient } from './sandbox-ses-client'
+import { SES_TAG_ID, SandboxSesClient, SandboxSesResult } from './sandbox-ses-client'
 import { admitTenant } from './sandbox-tenant-admission'
 
 export const SANDBOX_INTEGRATION_ID = 'posthog-managed-sandbox'
@@ -71,6 +71,12 @@ const RETRYABLE_REFUSALS = new Set([
     'pause_state_unavailable',
     'cap_storage_unavailable',
 ])
+const RETURNS_ALLOWANCE = {
+    ses_throttled: true,
+    ses_transient: true,
+    ses_rejected: true,
+    ses_outcome_unknown: false,
+} satisfies Record<Exclude<SandboxSesResult, { status: 'accepted' }>['reason'], boolean>
 const MAX_ADDRESS_LENGTH = 254
 const SINGLE_ADDRESS = /^[^\s@"<>,;:()[\]\\]+@[^\s@"<>,;:()[\]\\]+\.[^\s@"<>,;:()[\]\\]+$/
 const LINE_BREAK = /[\r\n]/
@@ -188,7 +194,7 @@ export class SandboxEmailService {
             isTest,
             ...(parentRunId ? { parentRunId } : {}),
         })
-        if (sent.status === 'failed' || (sent.status === 'retry' && sent.reason === 'ses_throttled')) {
+        if (sent.status !== 'accepted' && RETURNS_ALLOWANCE[sent.reason]) {
             await (request.isTest ? caps.refundUnsent() : caps.releaseUnsent())
         }
         return sent

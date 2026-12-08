@@ -165,12 +165,26 @@ MIN_CONVERSION_MISMATCH_GOOGLE_CONVERSIONS = 20
 MIN_CONVERSION_MISMATCH_SPEND_SHARE = 0.05
 CONVERSION_MISMATCH_CAMPAIGNS_SHOWN = 3
 GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
+# Below this share of a Search campaign's spend, the search partners or Display share costs too little to switch off.
+MIN_NETWORK_SPEND_SHARE = 0.05
+NETWORK_CPA_MULTIPLE = 1.5
+AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
+RATED_AD_STRENGTHS = tuple(sorted(AD_STRENGTH_ORDER, key=AD_STRENGTH_ORDER.__getitem__))
+RESPONSIVE_SEARCH_ADS_TO_TEST = 2
+MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
     BenchmarkSource.CAMPAIGN: "the campaign's non-brand CPA",
     BenchmarkSource.ACCOUNT: "the account's non-brand CPA",
 }
+
+
+@frozen
+class NetworkSpend:
+    cost: float
+    # As Google Ads counts them, so networks are compared on the same count whatever the campaign CPA uses.
+    conversions: float
 
 
 @frozen
@@ -194,6 +208,11 @@ class CampaignStats:
     conversions_measured: bool = True
     # Set only when `conversions` counts PostHog goals, to compare with what Google Ads bids on.
     google_conversions: float | None = None
+    targets_search_partners: bool | None = None
+    targets_display: bool | None = None
+    google_search_spend: NetworkSpend | None = None
+    search_partners_spend: NetworkSpend | None = None
+    display_spend: NetworkSpend | None = None
 
 
 @frozen
@@ -280,6 +299,18 @@ class FlaggedAd:
 
 
 @frozen
+class AdGroupAds:
+    campaign_id: str
+    ad_group_id: str
+    name: str
+    cost: float
+    impressions: float
+    responsive_search_ads: int
+    # None when Google has not rated any of them yet.
+    best_ad_strength: str | None
+
+
+@frozen
 class PolicyAds:
     campaign_id: str
     disapproved: int
@@ -305,6 +336,7 @@ class RecommendationInputs:
     # None when the ad table was not read, so only Google's campaign status says which campaigns have policy issues.
     policy_ads: tuple[PolicyAds, ...] | None = None
     flagged_ads: tuple[FlaggedAd, ...] = ()
+    ad_groups: tuple[AdGroupAds, ...] = ()
     # False when campaign conversions come from PostHog goals: search terms then carry Google Ads conversions,
     # which cannot be compared with or subtracted from the campaign's.
     search_term_conversions: bool = True
@@ -744,7 +776,82 @@ class _Recommender:
 
     def run(self) -> list[MarketingAnalyticsRecommendation]:
         campaign_rules = sorted(self._campaign_rules(), key=lambda rec: -(rec.impact or 0))
-        return campaign_rules + self._account_rules() + self._search_term_rules()
+        return campaign_rules + self._account_rules() + self._ad_group_rules() + self._search_term_rules()
+
+    # Ad group rules
+
+    def _ad_group_rules(self) -> list[MarketingAnalyticsRecommendation]:
+        floor = MINOR_IMPACT_SHARE * sum(campaign.cost for campaign in self.campaigns.values())
+        return [
+            recommendation
+            for ad_group in sorted(self.inputs.ad_groups, key=lambda ad_group: -ad_group.cost)
+            if ad_group.cost >= floor and (recommendation := self._ad_copy(ad_group))
+        ]
+
+    def _ad_copy(self, ad_group: AdGroupAds) -> MarketingAnalyticsRecommendation | None:
+        campaign = self.campaigns.get(ad_group.campaign_id)
+        if not campaign or campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
+            return None
+        best = ad_group.best_ad_strength
+        strong = best is not None and AD_STRENGTH_ORDER[best] >= AD_STRENGTH_ORDER["GOOD"]
+        steps = [
+            Step(
+                text="Open Ads in Google Ads and filter by Ad group for this ad group.",
+                copyValue=ad_group.name,
+                url=ADS_ADS_URL,
+                linkText="Ads",
+            )
+        ]
+        actions: list[str] = []
+        findings: list[str] = []
+        if not ad_group.responsive_search_ads:
+            actions.append("add a responsive search ad")
+            findings.append("It has no enabled responsive search ad.")
+            steps.append(Step(text="Add a responsive search ad and save."))
+        # Two ads split the impressions, so a test needs volume before either ad learns anything.
+        elif ad_group.impressions * self.per_month < MIN_AD_TEST_MONTHLY_IMPRESSIONS:
+            return None
+        else:
+            if ad_group.responsive_search_ads < RESPONSIVE_SEARCH_ADS_TO_TEST:
+                actions.append("add a second responsive search ad")
+                findings.append(
+                    "It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed "
+                    "or proof, tests which message works better."
+                )
+                steps.append(
+                    Step(text="Add a responsive search ad with a different angle from the current one, and save.")
+                )
+            # Ad strength does not predict results, so an ad group that already has a Good ad keeps its ads as they are.
+            if not strong and best is not None:
+                actions.append("improve ad strength")
+                findings.append(
+                    f"Its best ad strength is {best.capitalize()}. Google recommends at least one responsive search "
+                    "ad rated Good or Excellent in each ad group."
+                )
+                steps.append(
+                    Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
+                )
+            if not actions:
+                return None
+        action = " and ".join(actions)
+        return self._recommendation(
+            MarketingAnalyticsRecommendationRule.AD_COPY,
+            "ad_group",
+            ad_group.name,
+            action[0].upper() + action[1:],
+            f"It spent {self._money(ad_group.cost)} in the selected dates. {' '.join(findings)}",
+            None,
+            "gain",
+            "measured",
+            recommendation_identity(
+                MarketingAnalyticsRecommendationRule.AD_COPY,
+                self.inputs.customer_id,
+                campaign_id=ad_group.campaign_id,
+                subject=ad_group.ad_group_id,
+            ),
+            campaign.name,
+            steps=tuple(steps),
+        )
 
     # Account rules
 
@@ -926,7 +1033,70 @@ class _Recommender:
                     )
                 )
         recommendations.extend(self._search_brand_leaks(search_leaks, has_brand_campaign))
+        recommendations.extend(
+            recommendation
+            for campaign in self.campaigns.values()
+            if (recommendation := self._search_settings(campaign))
+        )
         return recommendations
+
+    def _search_settings(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation | None:
+        if campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
+            return None
+        search = campaign.google_search_spend
+        search_cpa = (
+            search.cost / search.conversions
+            if search and search.conversions >= MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
+            else None
+        )
+        actions: list[str] = []
+        findings: list[str] = []
+        checkboxes: list[str] = []
+        savings, estimated = 0.0, False
+        for targeted, spend, label, checkbox in (
+            (
+                campaign.targets_search_partners,
+                campaign.search_partners_spend,
+                "search partners",
+                "Include Google search partners",
+            ),
+            (campaign.targets_display, campaign.display_spend, "the Display Network", "Include Google Display Network"),
+        ):
+            if not targeted or not spend or not search_cpa or spend.cost < MIN_NETWORK_SPEND_SHARE * campaign.cost:
+                continue
+            # Even one conversion would leave the network's CPA at or above the multiple.
+            if spend.cost < NETWORK_CPA_MULTIPLE * search_cpa * max(spend.conversions, 1):
+                continue
+            actions.append(f"turn off {label}")
+            conversions = f"{spend.conversions:,.2f}".rstrip("0").rstrip(".")
+            findings.append(
+                f"Its ads on {label} cost {self._money(spend.cost / spend.conversions)} per Google Ads conversion "
+                f"({self._money(spend.cost)} for {conversions} conversion{'' if conversions == '1' else 's'}), "
+                f"against {self._money(search_cpa)} on Google Search."
+                if spend.conversions
+                else f"Its ads on {label} cost {self._money(spend.cost)} with no Google Ads conversions, against "
+                f"{self._money(search_cpa)} per Google Ads conversion on Google Search."
+            )
+            checkboxes.append(checkbox)
+            savings += spend.cost - spend.conversions * search_cpa
+            estimated = estimated or spend.conversions > 0
+        if not findings:
+            return None
+        action = " and ".join(actions)
+        steps = (
+            self._open_campaign(campaign.name),
+            Step(text=f"Open its settings, expand Networks, clear {' and '.join(checkboxes)}, and save."),
+        )
+        return self._campaign_recommendation(
+            MarketingAnalyticsRecommendationRule.SEARCH_SETTINGS,
+            campaign,
+            action[0].upper() + action[1:],
+            " ".join(findings),
+            savings * self.per_month,
+            "save",
+            "estimated" if estimated else "measured",
+            steps=steps,
+        )
 
     def _budget_constrained(
         self, campaign: CampaignStats, benchmark: _Benchmark | None
@@ -2149,7 +2319,7 @@ class _Recommender:
     def _recommendation(
         self,
         rule: MarketingAnalyticsRecommendationRule,
-        level: Literal["account", "campaign", "search_term"],
+        level: Literal["account", "campaign", "search_term", "ad_group"],
         subject: str,
         action: str,
         reason: str,

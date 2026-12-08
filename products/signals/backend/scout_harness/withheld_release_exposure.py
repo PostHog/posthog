@@ -1,7 +1,7 @@
-"""Experiment exposures for the percentage release of a fleet-withheld scout.
+"""Experiment exposures for a release experiment on a fleet-withheld scout.
 
-The coordinator resolves each project's arm on every tick (`team_limits.withheld_release_arms`) and
-hands the eligible ones here. One `$experiment_exposure` goes out per project, flag key and variant.
+The coordinator resolves each enrolled project's arm on every tick (`team_limits.withheld_release_arms`)
+and hands the eligible ones here. One `$experiment_exposure` goes out per project, flag key and variant.
 A cache marker stops the next tick from sending it again. A lost marker only repeats an exposure,
 which the Experiments product reads as the same first exposure, so the marker does not need to be
 durable.
@@ -37,9 +37,8 @@ class WithheldReleaseExposure:
 
 
 def exposure_marker_key(team_id: int, arm: WithheldReleaseArm) -> str:
-    # The variant is in the key, so a project that a wider percent moves from control to test sends
-    # a second exposure. The Experiments product then handles it as a project seen in two variants,
-    # and `rollout_percent` on both events shows when the move happened.
+    # A project keeps one variant for the life of the flag key, so this key sends it one exposure per
+    # experiment however often the enrollment percent changes.
     return f"signals_scout:withheld_release_exposure:{arm.flag_key}:{arm.variant}:{team_id}"
 
 
@@ -74,8 +73,8 @@ def capture_withheld_release_exposures(exposures: Sequence[WithheldReleaseExposu
                     "$feature_flag_response": arm.variant,
                     f"$feature/{arm.flag_key}": arm.variant,
                     "skill_name": arm.skill_name,
-                    "rollout_bucket": arm.bucket,
-                    "rollout_percent": arm.percent,
+                    "enrollment_bucket": arm.enrollment_bucket,
+                    "enrollment_percent": arm.enrollment_percent,
                     "region": region,
                 },
             )

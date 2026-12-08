@@ -65,7 +65,6 @@ NATIVE_DRIVER_MODULES = (
     "modal",
     "psycopg",
     "pymongo",
-    "pymssql",
     "snowflake",
     "temporalio.client",
     "temporalio.service",

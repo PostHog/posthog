@@ -30,6 +30,7 @@ from posthog.sync import database_sync_to_async
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
 from products.session_replay.backend import empty_result_diagnosis as diagnosis
 from products.session_replay.backend.empty_result_diagnosis import EventSessionLinkage
+from products.session_replay.backend.facade.contracts import SessionRecordingQueryResult
 from products.session_replay.backend.prompts import (
     DATE_FIELDS_PROMPT,
     EVENT_NEGATION_SUPPORTED_PROMPT,
@@ -42,7 +43,7 @@ from products.session_replay.backend.prompts import (
 )
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
-from products.session_replay.backend.queries.utils import SessionRecordingQueryResult, expand_test_account_filters
+from products.session_replay.backend.queries.utils import expand_test_account_filters
 from products.session_replay.backend.temporal.count_playlist_items import convert_filters_to_recordings_query
 
 from ee.hogai.chat_agent.taxonomy.agent import TaxonomyAgent

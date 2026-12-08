@@ -304,15 +304,24 @@ def test_grouped_citations(config: PromptWatchSourceConfig) -> None:
     assert [state.page for state in result.saved_states] == [2, 0]
 
 
-def test_grouped_citations_resume_keeps_the_saved_window(config: PromptWatchSourceConfig) -> None:
+@pytest.mark.parametrize(
+    "endpoint,body",
+    [
+        ("grouped_citations", {"data": [citation("b")], "pagination": {"totalPages": 2}}),
+        ("tracked_pages", {"pages": [{"id": "b"}], "totalPages": 2}),
+    ],
+)
+def test_citation_window_resume_keeps_the_saved_window(
+    config: PromptWatchSourceConfig, endpoint: str, body: dict[str, Any]
+) -> None:
     result = run(
         config,
-        "grouped_citations",
-        [ScriptedResponse(json={"data": [citation("b")], "pagination": {"totalPages": 2}})],
+        endpoint,
+        [ScriptedResponse(json=body)],
         resume_state=PromptWatchResumeConfig(page=2, from_date="2026-01-01", until="2026-04-01"),
     )
 
-    assert [row["urlId"] for row in result.rows] == ["b"]
+    assert len(result.rows) == 1
     assert result.params("page") == ["2"]
     assert result.params("startDate") == ["2026-01-01"]
     assert result.params("endDate") == ["2026-04-01"]
@@ -325,6 +334,11 @@ def test_grouped_citations_resume_keeps_the_saved_window(config: PromptWatchSour
         ("brands", {"brands": [{"id": "brand"}], "total": 2000, "totalPages": MAX_PAGES + 1}, "PROMPTWATCH_ROW_LIMIT"),
         ("grouped_citations", {"data": [citation("a")], "pagination": {}}, "invalid pagination metadata"),
         ("grouped_citations", {"data": [citation("a")], "pagination": None}, "invalid pagination metadata"),
+        ("query_fanouts", {"items": [{"id": "prompt"}], "totalPages": MAX_PAGES + 1}, "PROMPTWATCH_ROW_LIMIT"),
+        ("tracked_pages", {"pages": [{"id": "page"}], "totalPages": MAX_PAGES + 1}, "PROMPTWATCH_ROW_LIMIT"),
+        ("actions", {"actions": [{"id": "action"}], "totalPages": MAX_PAGES + 1}, "PROMPTWATCH_ROW_LIMIT"),
+        ("query_fanouts", {"items": [{"id": "prompt"}]}, "invalid pagination metadata"),
+        ("tracked_pages", {"pages": [{"id": "page"}], "totalPages": None}, "invalid pagination metadata"),
     ],
 )
 def test_page_limits_for_new_tables(
@@ -343,6 +357,41 @@ def test_page_limits_for_new_tables(
         logger.warning.assert_called_once_with(
             "promptwatch.page_cap_reached", maximum_page=MAX_PAGES, total_pages=MAX_PAGES + 1
         )
+
+
+@time_machine.travel(datetime(2026, 5, 10, 15, tzinfo=UTC), tick=False)
+@pytest.mark.parametrize(
+    "endpoint,path,data_key,params",
+    [
+        ("query_fanouts", "query-fanouts", "items", {"sortBy": "createdAt", "sortOrder": "asc", "startDate": None}),
+        ("tracked_pages", "page-tracker", "pages", {"startDate": "2026-02-08", "endDate": "2026-05-10"}),
+        ("actions", "actions", "actions", {"status": None, "startDate": None, "sortBy": None}),
+    ],
+)
+def test_paginated_project_tables(
+    config: PromptWatchSourceConfig, endpoint: str, path: str, data_key: str, params: dict[str, str | None]
+) -> None:
+    result = run(
+        config,
+        endpoint,
+        [
+            ScriptedResponse(json={data_key: [{"id": "first"}], "total": 2, "totalPages": 2}),
+            ScriptedResponse(json={data_key: [{"id": "last"}], "total": 2, "totalPages": 2}),
+        ],
+    )
+
+    assert result.raised is None
+    assert result.rows == [{"id": "first"}, {"id": "last"}]
+    assert result.response is not None
+    assert result.response.primary_keys == ["id"]
+    assert result.response.sort_mode is None
+    assert result.paths == [f"/api/v2/{path}"] * 2
+    assert result.params("page") == ["1", "2"]
+    assert result.params("size") == ["50", "50"]
+    for name, value in params.items():
+        assert result.params(name) == [value, value]
+    assert "from" not in result.requests[0].query
+    assert [state.page for state in result.saved_states] == [2, 0]
 
 
 def visitor_body(dates: list[str], series: dict[str, list[int]]) -> dict[str, Any]:
