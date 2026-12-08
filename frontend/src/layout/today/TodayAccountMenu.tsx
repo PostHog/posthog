@@ -1,31 +1,25 @@
-import { Menu } from '@base-ui/react/menu'
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { IconExternal, IconGear, IconLeave, IconPlus, IconSort } from '@posthog/icons'
+import { IconExternal, IconGear, IconLeave } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
     DropdownMenuCheckboxItem,
     DropdownMenuContent,
-    DropdownMenuGroup,
     DropdownMenuItem,
-    DropdownMenuLabel,
     DropdownMenuSeparator,
-    DropdownMenuSub,
-    DropdownMenuSubContent,
     DropdownMenuTrigger,
     cn,
 } from '@posthog/quill'
 
 import { newAccountMenuLogic } from 'lib/components/Account/newAccountMenuLogic'
-import { signedInAccountsLogic } from 'lib/components/Account/signedInAccountsLogic'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture/ProfilePicture'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { newEventsTableLogic } from '~/layout/navigation/newEventsTableLogic'
 
+import { TodayAccountSwitchMenu } from './TodayAccountSwitchMenu'
 import { TodayHelpMenuItems } from './TodayHelpMenuItems'
 import { todayHelpMenuRedirectLogic } from './todayHelpMenuRedirectLogic'
 import { todayMenuLinkItem } from './todayMenuLinkItem'
@@ -43,9 +37,6 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
     useMountedLogic(todayHelpMenuRedirectLogic)
     const { user } = useValues(userLogic)
     const { logout } = useActions(userLogic)
-    const accountSwitchingEnabled = useFeatureFlag('ACCOUNT_SWITCHING')
-    const { otherAccounts, accountLimitReason } = useValues(signedInAccountsLogic)
-    const { switchAccount, addAccount } = useActions(signedInAccountsLogic)
     const { isAccountMenuOpen } = useValues(newAccountMenuLogic)
     const { setAccountMenuOpen } = useActions(newAccountMenuLogic)
     const { newEventsTableAvailable, newEventsTableEnabled } = useValues(newEventsTableLogic)
@@ -86,70 +77,7 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
                             <span className="truncate text-xs text-secondary">{user?.email}</span>
                         </span>
                     </DropdownMenuItem>
-                    {otherAccounts.length > 0 ? (
-                        <DropdownMenuSub>
-                            <Menu.SubmenuTrigger
-                                openOnHover={false}
-                                aria-label="Switch account"
-                                title="Switch account"
-                                data-attr="today-rail-switch-account"
-                                render={<Button size="icon-sm" />}
-                            >
-                                <IconSort />
-                            </Menu.SubmenuTrigger>
-                            <DropdownMenuSubContent className="w-64">
-                                <DropdownMenuGroup>
-                                    <DropdownMenuLabel>Switch to</DropdownMenuLabel>
-                                    {otherAccounts.map((account) => (
-                                        <DropdownMenuItem
-                                            key={account.id}
-                                            onClick={() => switchAccount(account, urls.default())}
-                                            className="h-auto py-1.5 ph-no-capture"
-                                            data-attr="today-rail-switch-to-account"
-                                        >
-                                            <ProfilePicture user={account} size="xs" />
-                                            <span className="flex flex-col items-start min-w-0 text-left">
-                                                <span className="truncate">{account.first_name || account.email}</span>
-                                                {account.first_name && (
-                                                    <span className="truncate text-xs text-secondary">
-                                                        {account.email}
-                                                    </span>
-                                                )}
-                                            </span>
-                                        </DropdownMenuItem>
-                                    ))}
-                                </DropdownMenuGroup>
-                                {accountSwitchingEnabled && (
-                                    <>
-                                        <DropdownMenuSeparator />
-                                        <DropdownMenuItem
-                                            onClick={() => addAccount()}
-                                            disabled={!!accountLimitReason}
-                                            description={
-                                                accountLimitReason ? 'Log out of an account to add another' : undefined
-                                            }
-                                            data-attr="new-account-menu-add-account-button"
-                                        >
-                                            <IconPlus />
-                                            Add another account
-                                        </DropdownMenuItem>
-                                    </>
-                                )}
-                            </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                    ) : (
-                        accountSwitchingEnabled && (
-                            <DropdownMenuItem
-                                onClick={() => addAccount()}
-                                aria-label="Add another account"
-                                tooltip="Add another account"
-                                render={<Button size="icon-sm" />}
-                                data-attr="new-account-menu-add-account-button"
-                            >
-                                <IconPlus />
-                            </DropdownMenuItem>
-                        )
-                    )}
+                    <TodayAccountSwitchMenu />
                 </div>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
