@@ -100,7 +100,7 @@ class _Tag:
 
     @property
     def keyword(self) -> str:
-        return _statement_parts(self.statement or "")[0]
+        return _statement_parts(self.statement or "").keyword
 
 
 @frozen
@@ -401,7 +401,8 @@ class _Converter:
         for tag in tags:
             if tag.statement is None or tag.block:
                 continue
-            keyword, argument = _statement_parts(tag.statement)
+            parts = _statement_parts(tag.statement)
+            keyword, argument = parts.keyword, parts.argument
             if keyword not in ("if", "elif", "else", "endif"):
                 continue
             shown = _tag_name(tag.source)
@@ -446,10 +447,10 @@ class _Converter:
             tags[position] = _ConditionTag(liquid=hidden, branch=keyword, hidden=True)
 
     def _test(self, argument: str, recorded: list[_Value]) -> str | None:
-        first, rest = _statement_parts(argument)
-        negate = first == "not"
+        parts = _statement_parts(argument)
+        negate = parts.keyword == "not"
         if negate:
-            argument = rest
+            argument = parts.argument
         comparison = _comparison(argument)
         value = self._value(comparison.path)
         if value is None or (comparison.operator and negate):
@@ -582,15 +583,22 @@ def _tags(text: str) -> list[_Tag] | None:
     return blocks
 
 
-def _statement_parts(statement: str) -> tuple[str, str]:
+@frozen
+class _Statement:
+    keyword: str
+    argument: str
+
+
+def _statement_parts(statement: str) -> _Statement:
     """The keyword and the rest, split at any whitespace, since Brevo also accepts a tab or a line break there."""
     parts = statement.split(maxsplit=1)
-    return (parts[0] if parts else "", parts[1].strip() if len(parts) > 1 else "")
+    return _Statement(keyword=parts[0] if parts else "", argument=parts[1].strip() if len(parts) > 1 else "")
 
 
 def _rebinds_a_value(tag: _Tag) -> bool:
     """A `{% set %}` that replaces `params` or `contact` changes what every later tag reads, which PostHog can't follow."""
-    keyword, argument = _statement_parts(tag.statement or "")
+    statement = _statement_parts(tag.statement or "")
+    keyword, argument = statement.keyword, statement.argument
     target = argument.partition("=")[0].strip()
     return keyword in ("set", "assign") and target.split(".")[0] in ("params", "contact")
 
@@ -673,7 +681,7 @@ def _tag_name(source: str) -> str:
     """The tag for a note: a value's path and its filter names, or a statement's keyword. A note is kept in the run and
     the template's description, so no argument, comparison or literal from the template goes into it."""
     if source.startswith("{%") and source.endswith("%}") and len(source) >= 4:
-        return f"{{% {_statement_parts(source[2:-2].removeprefix('-').removesuffix('-'))[0]} %}}"
+        return f"{{% {_statement_parts(source[2:-2].removeprefix('-').removesuffix('-')).keyword} %}}"
     shown = _without_arguments(source)
     if shown.startswith("{{") and not _PLAIN_PATH.fullmatch(_split_filters(source[2:-2])[0].strip()):
         return "{{ … }}"
