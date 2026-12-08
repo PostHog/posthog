@@ -96,7 +96,6 @@
                 height: auto;
             }
 
-            // Not keyed on the fullscreen class, which is also set when the browser refuses to go full screen.
             &:not(:fullscreen, [popover]) {
                 .SessionRecordingPlayer {
                     height: auto;

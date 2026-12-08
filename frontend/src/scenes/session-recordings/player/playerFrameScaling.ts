@@ -25,6 +25,9 @@ export function getPlayerFrameScale(
     recorded: PlayerFrameDimensions,
     maxScale: number = MAX_PLAYER_FRAME_SCALE
 ): PlayerFrameScale {
+    if (!(recorded.width > 0 && recorded.height > 0)) {
+        return { scale: 1, transform: null }
+    }
     const scale = Math.min(parent.width / recorded.width, parent.height / recorded.height, maxScale)
 
     // Chrome clips wrongly under an identity transform.

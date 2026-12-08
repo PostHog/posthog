@@ -74,6 +74,13 @@ describe('getPlayerFrameScale', () => {
             undefined,
         ],
         [
+            'leaves a recording that reports no size unscaled, instead of dividing by zero',
+            { width: 1920, height: 1080 },
+            { width: 0, height: 0 },
+            { scale: 1, transform: null },
+            undefined,
+        ],
+        [
             'respects a lower cap, which exports use to render at the recorded size',
             { width: 1920, height: 1080 },
             { width: 1000, height: 500 },
