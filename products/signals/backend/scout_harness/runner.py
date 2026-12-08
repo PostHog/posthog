@@ -42,10 +42,12 @@ from products.signals.backend.first_report_completion import complete_first_repo
 from products.signals.backend.first_report_experiment import FirstReportExperiment, dispatched_first_report_experiment
 from products.signals.backend.first_report_scout import FirstReportRunInProgress, lock_first_report_start
 from products.signals.backend.first_report_scout_types import FirstReportScoutResult
+from products.signals.backend.github_disconnect import pending_github_disconnect
 from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.report_content_gates import team_research_reviewer_selection_enabled
 from products.signals.backend.report_search import search_enabled as report_search_enabled
+from products.signals.backend.research_telemetry import capture_research_access_event
 from products.signals.backend.scout_experiments import (
     SPEND_AWARE_VARIANT,
     SPEND_AWARENESS_EXPERIMENT,
@@ -359,6 +361,17 @@ async def _arun_signals_scout(
     if skill_name == FIRST_REPORT_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
         raise ValueError("The first-report scout only accepts onboarding dispatches.")
     team = await database_sync_to_async(_get_team, thread_sensitive=False)(team_id)
+    if await database_sync_to_async(pending_github_disconnect, thread_sensitive=False)(team.parent_team_id or team.id):
+        return RunResult(
+            run_id=None,
+            task_run_id=None,
+            status=None,
+            last_message=None,
+            runtime_s=0.0,
+            skill_name=skill_name,
+            skill_version=skill_version or 0,
+            skip_reason="Awaiting a project decision about continuing without GitHub",
+        )
     if skill_name == FIRST_REPORT_SCOUT and first_report_run_id is not None:
         prior = await database_sync_to_async(_existing_first_report_result, thread_sensitive=False)(
             team.parent_team_id or team.id, first_report_run_id
@@ -1311,6 +1324,17 @@ async def _spawn_and_run(
     # provisioning layer enforces. Trusted (default) shares the research env; full gets its own
     # env name so its unrestricted policy can't be reasserted onto the shared one.
     github_optional = await database_sync_to_async(ResearchAccessPolicy.enabled, thread_sensitive=False)(team.id)
+    if (
+        github_optional
+        and not repositories
+        and not await database_sync_to_async(tasks_facade.can_mint_readonly_github_token, thread_sensitive=False)(
+            team.id
+        )
+    ):
+        await database_sync_to_async(capture_research_access_event, thread_sensitive=False)(
+            team_id=team.id, scout_config_id=str(config.id), origin="scout", reason="github_unavailable", fallback=True
+        )
+
     full_network = config.network_access == SignalScoutConfig.NetworkAccess.FULL
     profile = scout_profile(first_report=skill.name == FIRST_REPORT_SCOUT, full_network=full_network)
     sandbox_env_name = SIGNALS_SCOUT_FULL_NETWORK_ENV_NAME if full_network else SIGNALS_SCOUT_SANDBOX_ENV_NAME

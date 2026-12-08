@@ -48,10 +48,11 @@ def _datetime_incremental_field(name: str) -> IncrementalField:
 # Core Greenhouse Harvest (recruiting) objects. The major streams expose documented
 # `updated_after` / `created_after` server-side filters and ship incremental; the small
 # reference endpoints (departments, offices, sources, rejection/close reasons) have no
-# timestamp filter and ship full refresh. The v3-only collections (stages, openings, roles,
-# custom fields, tags, demographic and EEOC answers, notes) filter on `updated_at` /
-# `created_at` server-side and ship incremental. v3 replaced the per-candidate v1
-# activity feed with the top-level `notes` list.
+# timestamp filter and ship full refresh. Most v3-only collections filter on `updated_at` /
+# `created_at` server-side and ship incremental; `demographic_questions` and
+# `demographic_answer_options` take no timestamp filter and ship full refresh. v3 replaced the
+# per-candidate v1 activity feed with the top-level `notes` list, and the per-job v1 approval
+# flows with the top-level `approval_flows`, `approver_groups` and `approvers` lists.
 GREENHOUSE_ENDPOINTS: dict[str, GreenhouseEndpointConfig] = {
     "candidates": GreenhouseEndpointConfig(
         name="candidates",
@@ -286,6 +287,86 @@ GREENHOUSE_ENDPOINTS: dict[str, GreenhouseEndpointConfig] = {
     "notes": GreenhouseEndpointConfig(
         name="notes",
         path="/notes",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "demographic_question_sets": GreenhouseEndpointConfig(
+        name="demographic_question_sets",
+        path="/demographic_question_sets",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "demographic_questions": GreenhouseEndpointConfig(
+        name="demographic_questions",
+        path="/demographic_questions",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+    ),
+    "demographic_answer_options": GreenhouseEndpointConfig(
+        name="demographic_answer_options",
+        path="/demographic_answer_options",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+    ),
+    "prospect_pools": GreenhouseEndpointConfig(
+        name="prospect_pools",
+        path="/prospect_pools",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "prospect_pool_stages": GreenhouseEndpointConfig(
+        name="prospect_pool_stages",
+        path="/prospect_pool_stages",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "approval_flows": GreenhouseEndpointConfig(
+        name="approval_flows",
+        path="/approval_flows",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "approver_groups": GreenhouseEndpointConfig(
+        name="approver_groups",
+        path="/approver_groups",
+        v3_only=True,
+        primary_keys=["id"],
+        partition_key="created_at",
+        incremental_fields=[
+            _datetime_incremental_field("updated_at"),
+            _datetime_incremental_field("created_at"),
+        ],
+    ),
+    "approvers": GreenhouseEndpointConfig(
+        name="approvers",
+        path="/approvers",
         v3_only=True,
         primary_keys=["id"],
         partition_key="created_at",

@@ -19,7 +19,7 @@ from posthog.models.user import User
 from posthog.models.utils import uuid7
 
 from products.access_control.backend.facade.testing import create_access_control
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.product_analytics.backend.facade.models import Insight
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording
@@ -133,13 +133,13 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
         if shared == "recording":
             token = self._enable_sharing(self.session_id)
         else:
-            shared_object = (
-                Dashboard.objects.create(team=self.team)
+            shared_object_id = (
+                create_dashboard(team_id=self.team.id)
                 if shared == "dashboard"
-                else Insight.objects.create(team=self.team)
+                else Insight.objects.create(team=self.team).id
             )
             token = SharingConfiguration.objects.create(
-                team=self.team, enabled=True, **{shared: shared_object}
+                team=self.team, enabled=True, **{f"{shared}_id": shared_object_id}
             ).access_token
 
         self.client.logout()
