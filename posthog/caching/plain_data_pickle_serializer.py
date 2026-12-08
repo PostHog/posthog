@@ -33,17 +33,16 @@ class _DenyAllUnpickler(pickle.Unpickler):
         raise ValueError("cache value must not reference any class")
 
 
-class RestrictedUnpickleRefused(ValueError):
-    def __init__(self, class_path: str) -> None:
-        super().__init__("cache value references a class outside the allowlist")
-        self.class_path = class_path
+class _ShadowAllowlistUnpickler(pickle.Unpickler):
+    first_refused_class_path: str | None = None
 
-
-class _AllowlistUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> Any:
-        if (module, name) not in RESTRICTED_UNPICKLE_ALLOWED_CLASSES:
-            raise RestrictedUnpickleRefused(f"{module}.{name}")
-        return super().find_class(module, name)
+        found = super().find_class(module, name)
+        # Recorded only after the class resolves, so a planted value cannot mint metric labels for names that
+        # do not exist.
+        if self.first_refused_class_path is None and (module, name) not in RESTRICTED_UNPICKLE_ALLOWED_CLASSES:
+            self.first_refused_class_path = f"{module}.{name}"
+        return found
 
 
 class PlainDataPickleSerializer(PickleSerializer):
@@ -56,13 +55,13 @@ class PlainDataPickleSerializer(PickleSerializer):
 
 
 class RestrictedPickleShadowSerializer(PickleSerializer):
-    """Loads every value as the default serializer does, and counts each value the allowlist unpickler would
-    refuse, by the first class it refused. When the count stays at zero, the default cache can enforce the
-    allowlist without breaking a read."""
+    """Loads every value as the default serializer does, in a single pass, and counts each value the allowlist
+    unpickler would refuse, by the first class it would refuse. When the count stays at zero, the default cache
+    can enforce the allowlist without breaking a read."""
 
     def loads(self, value: bytes) -> Any:
-        try:
-            return _AllowlistUnpickler(io.BytesIO(value)).load()
-        except RestrictedUnpickleRefused as refused:
-            DEFAULT_CACHE_UNPICKLE_REFUSED_COUNTER.labels(class_path=refused.class_path).inc()
-        return super().loads(value)
+        unpickler = _ShadowAllowlistUnpickler(io.BytesIO(value))
+        loaded = unpickler.load()
+        if unpickler.first_refused_class_path is not None:
+            DEFAULT_CACHE_UNPICKLE_REFUSED_COUNTER.labels(class_path=unpickler.first_refused_class_path).inc()
+        return loaded

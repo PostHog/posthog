@@ -1,6 +1,7 @@
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -30,8 +31,14 @@ class _CachedRow:
     team_id: int
 
 
-def _refused_count(class_path: str) -> float:
-    return REGISTRY.get_sample_value("posthog_default_cache_unpickle_refused_total", {"class_path": class_path}) or 0.0
+def _refused_counts() -> dict[str, float]:
+    return {
+        sample.labels["class_path"]: sample.value
+        for metric in REGISTRY.collect()
+        if metric.name == "posthog_default_cache_unpickle_refused"
+        for sample in metric.samples
+        if sample.name == "posthog_default_cache_unpickle_refused_total"
+    }
 
 
 class TestRestrictedPickleShadowSerializer(SimpleTestCase):
@@ -40,7 +47,16 @@ class TestRestrictedPickleShadowSerializer(SimpleTestCase):
             ("plain_data", {"ids": [1, 2], "name": "insight"}, None),
             (
                 "allowlisted_values",
-                [datetime(2026, 12, 8, tzinfo=UTC), uuid.UUID(int=7), Decimal("1.50")],
+                [
+                    datetime(2026, 12, 8, tzinfo=UTC),
+                    date(2026, 12, 8),
+                    time(9, 30),
+                    timedelta(hours=1),
+                    timezone(timedelta(hours=2)),
+                    uuid.UUID(int=7),
+                    Decimal("1.50"),
+                    OrderedDict(a=1),
+                ],
                 None,
             ),
             ("zoneinfo_datetime", datetime(2026, 12, 8, tzinfo=ZoneInfo("Europe/Paris")), "builtins.getattr"),
@@ -51,11 +67,21 @@ class TestRestrictedPickleShadowSerializer(SimpleTestCase):
         self, _name: str, value: Any, refused_class_path: str | None
     ) -> None:
         written = PickleSerializer({}).dumps(value)
-        before = _refused_count(refused_class_path) if refused_class_path else 0.0
+        before = _refused_counts()
 
         self.assertEqual(RestrictedPickleShadowSerializer({}).loads(written), value)
+        expected = dict(before)
         if refused_class_path:
-            self.assertEqual(_refused_count(refused_class_path), before + 1)
+            expected[refused_class_path] = before.get(refused_class_path, 0.0) + 1
+        self.assertEqual(_refused_counts(), expected)
+
+    def test_a_class_that_does_not_resolve_adds_no_label(self) -> None:
+        planted = b"\x80\x04cposthog.caching.plain_data_pickle_serializer\nnot_a_real_name\n."
+        before = _refused_counts()
+
+        with self.assertRaises(AttributeError):
+            RestrictedPickleShadowSerializer({}).loads(planted)
+        self.assertEqual(_refused_counts(), before)
 
 
 class TestPlainDataPickleSerializer(SimpleTestCase):
