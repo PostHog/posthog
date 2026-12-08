@@ -634,6 +634,28 @@ describe('SourceWebhooksConsumer', () => {
                 expect(getLogs()).toEqual(['[Action:trigger] Run canceled: the organization is deactivated'])
             })
 
+            it('starts no run for a deactivated organization whose trigger uses a warehouse source template', async () => {
+                const template = await insertHogFunctionTemplate(hub.postgres, {
+                    ...incomingWebhookTemplate,
+                    id: `${incomingWebhookTemplateId}-warehouse`,
+                    type: 'warehouse_source_webhook',
+                })
+                const warehouseHogFlow = await insertHogFlow(hub.postgres, {
+                    ...hogFlow,
+                    id: new UUIDT().toString(),
+                    trigger: { ...hogFlow.trigger, template_id: template.template_id } as HogFlow['trigger'],
+                })
+                await deactivateInEnforceMode()
+
+                const res = await doPostRequest({
+                    webhookId: warehouseHogFlow.id,
+                    body: { event: 'my-event', distinct_id: 'test-distinct-id' },
+                })
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(producedRuns()).toEqual([])
+            })
+
             it('should add logs and metrics', async () => {
                 const res = await doPostRequest({
                     webhookId: hogFlow.id,

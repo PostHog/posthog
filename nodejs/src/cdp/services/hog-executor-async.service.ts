@@ -255,7 +255,7 @@ export class HogExecutorAsyncService {
         // run at most one async step per execute() call already, so a no-op budget is safe there.
         consumeInlineAsyncBudget: () => void = () => {}
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        const canceled = this.organizationAdmission?.canceledStart(invocation)
         if (canceled) {
             return canceled
         }

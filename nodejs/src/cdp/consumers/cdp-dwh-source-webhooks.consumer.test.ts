@@ -10,7 +10,8 @@ import express from 'ultimate-express'
 
 import { insertHogFunction, insertHogFunctionTemplate } from '~/cdp/_tests/fixtures'
 import { CdpApi } from '~/cdp/cdp-api'
-import { HogFunctionType } from '~/cdp/types'
+import { JobQueue } from '~/cdp/services/job-queue/job-queue.interface'
+import { CyclotronJobInvocationHogFunction, HogFunctionType } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_WAREHOUSE_SOURCE_WEBHOOKS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -331,7 +332,7 @@ describe('DWH source webhooks', () => {
             })
         })
 
-        it('still produces the webhook of a deactivated organization to the warehouse in enforce mode', async () => {
+        const deactivateInEnforceMode = async (): Promise<void> => {
             const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
             api['cdpSourceWebhooksConsumer']['organizationAdmission'] = admission
             api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].organizationAdmission = admission
@@ -342,6 +343,10 @@ describe('DWH source webhooks', () => {
                 'setOrganizationActive'
             )
             await admission.refreshSnapshot()
+        }
+
+        it('still produces the webhook of a deactivated organization to the warehouse in enforce mode', async () => {
+            await deactivateInEnforceMode()
             const webhookReq = createStripeWebhookRequest(signingSecret)
 
             const res = await doDwhPostRequest({ headers: webhookReq.headers, body: webhookReq.body })
@@ -349,6 +354,36 @@ describe('DWH source webhooks', () => {
 
             expect([res.status, res.body]).toEqual([201, { status: 'queued' }])
             expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([`${team.id}:${invoiceSchemaId}`])
+        })
+
+        it('cancels the fetch of the warehouse webhook of a deactivated organization and still produces to the warehouse', async () => {
+            await deactivateInEnforceMode()
+            const egressTemplateId = `template-warehouse-source-egress-${team.id}`
+            await insertHogFunctionTemplate(hub.postgres, {
+                id: egressTemplateId,
+                name: 'Warehouse source webhook that fetches',
+                type: 'warehouse_source_webhook',
+                code: "produceToWarehouseWebhooks(request.body, 'egress-schema')\nfetch('https://example.com/egress')",
+                inputs_schema: [],
+            })
+            const egressFunction = await insertHogFunction(hub.postgres, team.id, {
+                type: 'warehouse_source_webhook',
+                template_id: egressTemplateId,
+                bytecode: [],
+                inputs: {},
+            })
+            const hogQueue = api['cdpSourceWebhooksConsumer']['hogQueue'] as jest.Mocked<JobQueue>
+
+            await doDwhPostRequest({ webhookId: egressFunction.id, body: { id: 'evt_egress' } })
+            await waitForBackgroundTasks()
+            const [[[queuedFetch]]] = hogQueue.queueInvocationResults.mock.calls
+            const workerRun = await api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].executeWithAsyncFunctions(
+                queuedFetch.invocation as CyclotronJobInvocationHogFunction
+            )
+
+            expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([`${team.id}:egress-schema`])
+            expect(workerRun.canceled).toBe(true)
+            expect(mockFetch).not.toHaveBeenCalled()
         })
 
         it('should return 400 for invalid Stripe signature', async () => {

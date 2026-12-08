@@ -740,7 +740,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         hogFunction: HogFunctionType,
         stage: AdmissionStage
     ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
-        const canceled = this.organizationAdmission.canceledRun(createInvocation({} as any, hogFunction), stage)
+        const canceled = this.organizationAdmission.canceledStart(createInvocation({} as any, hogFunction), stage)
         return canceled && answerSkipped(canceled)
     }
 
