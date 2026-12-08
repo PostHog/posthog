@@ -27,12 +27,29 @@ class TestMetricsTimeBucketBounds(BaseTest):
         assert expected in sql
         assert "toStartOfHour(toTimeZone(" in sql
 
-    def test_adds_both_bounds_with_table_alias(self):
-        sql = self._print(
-            "SELECT count() FROM posthog.metrics AS m WHERE m.timestamp >= now() - INTERVAL 1 HOUR AND m.timestamp < now()"
-        )
-        assert "greaterOrEquals(m.time_bucket" in sql
-        assert "lessOrEquals(m.time_bucket" in sql
+    @parameterized.expand(
+        [
+            (
+                "table_alias",
+                "SELECT count() FROM posthog.metrics AS m WHERE m.timestamp >= now() - INTERVAL 1 HOUR AND m.timestamp < now()",
+                "m.time_bucket",
+            ),
+            (
+                "column_alias",
+                "SELECT timestamp AS t FROM posthog.metrics WHERE t >= now() - INTERVAL 1 HOUR AND t < now()",
+                "metrics4_view.time_bucket",
+            ),
+            (
+                "column_and_table_alias",
+                "SELECT m.timestamp AS t FROM posthog.metrics AS m WHERE t >= now() - INTERVAL 1 HOUR AND t < now()",
+                "m.time_bucket",
+            ),
+        ]
+    )
+    def test_adds_both_bounds_with_alias(self, _name: str, query: str, time_bucket: str):
+        sql = self._print(query)
+        assert f"greaterOrEquals({time_bucket}" in sql
+        assert f"lessOrEquals({time_bucket}" in sql
 
     @parameterized.expand(
         [
