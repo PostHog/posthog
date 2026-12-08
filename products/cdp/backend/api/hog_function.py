@@ -1386,6 +1386,7 @@ class HogFunctionViewSet(
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
+        self._typed_secret_inputs = self._submitted_secret_inputs(request)
         for alert_scope in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
             if not authorization.check(
                 resource=Resource(type=ResourceType(alert_scope), project_id=self.team_id),
@@ -1823,16 +1824,23 @@ class HogFunctionViewSet(
     def _is_agent_request(request: Request) -> bool:
         return get_event_source(request) in AGENT_EVENT_SOURCES
 
+    def _submitted_secret_inputs(self, request: Request) -> Optional[dict]:
+        # A copy taken before validation, which can write into the request's own input dicts. Also
+        # read before the write transaction, so a flag lookup never holds the row lock.
+        inputs = request.data.get("inputs") if self.action in ("create", "update", "partial_update") else None
+        if not isinstance(inputs, dict) or not binds_secret_origins(self.team):
+            return None
+        return deepcopy(inputs)
+
     def _binds_typed_secrets(self) -> bool:
-        # Read before the write transaction, so a flag lookup never holds the row lock.
-        return "inputs" in self.request.data and binds_secret_origins(self.team)
+        return self._typed_secret_inputs is not None
 
     def _authorize_typed_secrets(self, instance: HogFunction) -> None:
         # Only the live write path calls this: a staged draft, its publish and a restore carry no
         # value the person typed into the config they put live.
         authorize_typed_secrets(
             instance.team_id,
-            typed_secret_values(self.request.data.get("inputs"), instance.encrypted_inputs),
+            typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs),
             config_version("hog_function", instance.id, instance.version),
         )
 

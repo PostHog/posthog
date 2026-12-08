@@ -6814,7 +6814,7 @@ class HogFlowViewSet(
             user_id=self._actor_id(),
             validated_data=serializer.validated_data,
             before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
-            typed_inputs_by_action=self._typed_inputs_by_action(),
+            typed_inputs_by_action=self._typed_inputs_by_action,
         )
         serializer.instance = self._written_workflow(result)
         if not serializer.context.get(SANDBOX_SENDER_SET_UP_IN_WRITE):
@@ -6890,7 +6890,7 @@ class HogFlowViewSet(
                 validated_disabled_from_active=serializer.instance.disabled_from_active,
                 requested_exit_condition=serializer.initial_data.get("exit_condition"),
                 before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
-                typed_inputs_by_action=None if route_to_draft else self._typed_inputs_by_action(),
+                typed_inputs_by_action=None if route_to_draft else self._typed_inputs_by_action,
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
@@ -6985,14 +6985,18 @@ class HogFlowViewSet(
     def _actor_id(self) -> Optional[int]:
         return self.request.user.id if self.request.user.is_authenticated else None
 
-    def _typed_inputs_by_action(self) -> Optional[dict[str, Any]]:
-        # The raw request body, because validation fills recovered secrets into the validated steps.
-        # Read before the write transaction, so a flag lookup never holds the row lock.
-        actions = self.request.data.get("actions")
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        self._typed_inputs_by_action = self._submitted_step_inputs(request)
+
+    def _submitted_step_inputs(self, request: Request) -> Optional[dict[str, Any]]:
+        # A copy taken before validation, which writes recovered secrets into the request's own step
+        # dicts. Also read before the write transaction, so a flag lookup never holds the row lock.
+        actions = request.data.get("actions") if self.action in ("create", "update", "partial_update") else None
         if not isinstance(actions, list) or not cdp_facade.binds_secret_origins(self.team):
             return None
         return {
-            str(action["id"]): (action.get("config") or {}).get("inputs")
+            str(action["id"]): deepcopy((action.get("config") or {}).get("inputs"))
             for action in actions
             if isinstance(action, dict) and "id" in action and isinstance(action.get("config"), dict)
         }
