@@ -340,20 +340,20 @@ class NotionClient:
         self._last_request_at = self._clock()
 
     def _patience(self, *, max_attempts: int) -> PatiencePolicy:
-        # A 429 and a 5xx count apart, so a run of either one alone stops after max_attempts sends.
         return PatiencePolicy(
             transient=TransientRetries(
                 max_retries=max_attempts - 1,
                 backoff_base_seconds=2.0,
                 backoff_cap_seconds=NOTION_MAX_BACKOFF_SECONDS,
                 # Every call here reads, so a send that may have reached Notion cannot repeat a write.
-                retry_ambiguous_failures=True,
+                safe_to_resend=True,
             ),
             rate_limit=RateLimitWaits(
                 max_waits=max_attempts - 1,
                 max_wait_seconds=NOTION_MAX_RETRY_AFTER_SECONDS,
             ),
             budget=BudgetWaits(max_waits=NOTION_MAX_BUDGET_WAITS, wait_seconds=lambda: NOTION_BUDGET_WAIT_SECONDS),
+            max_sends=max_attempts,
         )
 
     def _request(

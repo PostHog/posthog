@@ -9,9 +9,10 @@ One :meth:`PatientCaller.send` wraps one ``<domain>_request`` call and does what
 client used to hand-roll:
 
 - it waits and sends again when the domain's budget sheds the call;
-- it retries a connection that never opened, a transient status (5xx by default), and, when the
-  caller allows it, a failure after the request may have reached the vendor, with a capped
-  exponential backoff and full jitter, so workers that failed together do not retry together;
+- it retries a connection that never opened and, when the caller marks its calls safe to resend, a
+  transient status (5xx by default) or another failure after the request may have reached the
+  vendor, with a capped exponential backoff and full jitter, so workers that failed together do not
+  retry together;
 - it waits for the vendor's 429, for the time the vendor asks for. When the vendor asks for more
   than the cap, it raises :class:`RequestedWaitTooLong` at once, so the caller or its task retries
   later instead of sending again inside the vendor's window;
@@ -48,17 +49,17 @@ class TransientRetries:
     """Retries for a failure that a later attempt can fix.
 
     A connect timeout or a connection that could not open is always retried, because the request
-    never left. Any other request error, such as a read timeout or a connection dropped before the
-    response, can come after the vendor ran the call, and a retry then repeats a write or spends a
-    paid call twice. Such an error is retried only when ``retry_ambiguous_failures`` is True. Set it
-    for a caller whose calls are reads.
+    never left. A status in ``statuses``, a read timeout, or a connection dropped before the response
+    can come after the vendor ran the call, and a retry then repeats a write or spends a paid call
+    twice. These are retried only when ``safe_to_resend`` is True. Set it for a caller whose calls are
+    reads or carry the vendor's idempotency key.
     """
 
     max_retries: int = 3
     backoff_base_seconds: float = 1.0
     backoff_cap_seconds: float = 30.0
     statuses: frozenset[int] = SERVER_ERROR_STATUSES
-    retry_ambiguous_failures: bool = False
+    safe_to_resend: bool = False
 
 
 @frozen
@@ -89,12 +90,17 @@ class PatiencePolicy:
     ``deadline_seconds`` counts from the start of :meth:`PatientCaller.send` or
     :meth:`PatientCaller.admit`. A backoff, a rate-limit wait or a shed wait that would end past it
     is not taken, and the call raises :class:`WaitPastDeadline`. None means no deadline.
+
+    ``max_sends`` caps the sends of one :meth:`PatientCaller.send` across transient retries and
+    rate-limit waits together, so a mix of 5xx and 429 answers cannot add the two counts up. None
+    lets each count stop on its own.
     """
 
     transient: TransientRetries = TransientRetries()
     rate_limit: RateLimitWaits = RateLimitWaits()
     budget: BudgetWaits | None = None
     deadline_seconds: float | None = None
+    max_sends: int | None = None
 
 
 def _describe_failure(error_type: type[Exception] | None, status_code: int | None) -> str:
@@ -218,12 +224,12 @@ class PatientCaller:
         error_type: type[Exception] | None = None,
         status_code: int | None = None,
     ) -> None:
-        if seconds <= 0:
-            return
+        # The deadline is checked even for a zero wait, so a call that used up its time in the last
+        # send does not start another one.
         if deadline_at is not None and self._monotonic_clock() + seconds > deadline_at:
-            # from None, because this can run while the original request error is being handled.
-            raise WaitPastDeadline(wait_seconds=seconds, error_type=error_type, status_code=status_code) from None
-        self._sleep(seconds)
+            raise WaitPastDeadline(wait_seconds=seconds, error_type=error_type, status_code=status_code)
+        if seconds > 0:
+            self._sleep(seconds)
 
     # object, not a type variable: hoglint's orm-independent rule cannot judge a type variable or Any here.
     def admit(self, call: Callable[[], object]) -> object:
@@ -240,6 +246,9 @@ class PatientCaller:
         while True:
             if self._before_send is not None:
                 self._before_send()
+                # Pacing can take time, so the deadline is checked again before the call goes out.
+                if deadline_at is not None and self._monotonic_clock() > deadline_at:
+                    raise WaitPastDeadline(wait_seconds=0.0)
             try:
                 return call()
             except EgressBudgetExhausted:
@@ -253,7 +262,7 @@ class PatientCaller:
         if _was_never_sent(error):
             return True
         if isinstance(error, (requests.Timeout, requests.ConnectionError)):
-            return self._policy.transient.retry_ambiguous_failures
+            return self._policy.transient.safe_to_resend
         return False
 
     def _backoff_seconds(self, retry: int) -> float:
@@ -281,9 +290,15 @@ class PatientCaller:
         deadline_at = self._deadline_at()
         transient = self._policy.transient
         rate_limit = self._policy.rate_limit
+        max_sends = self._policy.max_sends
         retries = 0
         rate_limit_waits = 0
+        sends = 0
         while True:
+            # Sheds are retried inside _admit, so each pass of this loop sends exactly once.
+            sends += 1
+            out_of_sends = max_sends is not None and sends >= max_sends
+            error_type: type[Exception] | None = None
             try:
                 response = cast(requests.Response, self._admit(request, deadline_at=deadline_at))
             except PatientCallFailed:
@@ -291,21 +306,26 @@ class PatientCaller:
                 # the caller can catch it and read its wait.
                 raise
             except requests.RequestException as error:
+                error_type = type(error)
                 status_code = error.response.status_code if error.response is not None else None
-                if not self._is_transient_error(error) or retries >= transient.max_retries:
-                    raise PatientCallFailed(error_type=type(error), status_code=status_code) from None
+                if not self._is_transient_error(error) or retries >= transient.max_retries or out_of_sends:
+                    raise PatientCallFailed(error_type=error_type, status_code=status_code) from None
+
+            # The backoff waits outside the except block. An exception that the caller's sleep raises
+            # would otherwise chain the request error, which can hold the URL.
+            if error_type is not None:
                 retries += 1
                 self._wait(
                     self._backoff_seconds(retries),
                     deadline_at=deadline_at,
-                    error_type=type(error),
+                    error_type=error_type,
                     status_code=status_code,
                 )
                 continue
 
             if response.status_code == 429:
                 response.close()
-                if rate_limit_waits >= rate_limit.max_waits:
+                if rate_limit_waits >= rate_limit.max_waits or out_of_sends:
                     raise PatientCallFailed(status_code=429)
                 rate_limit_waits += 1
                 self._wait(
@@ -317,7 +337,7 @@ class PatientCaller:
 
             if response.status_code in transient.statuses:
                 response.close()
-                if retries >= transient.max_retries:
+                if not transient.safe_to_resend or retries >= transient.max_retries or out_of_sends:
                     raise PatientCallFailed(status_code=response.status_code)
                 retries += 1
                 self._wait(

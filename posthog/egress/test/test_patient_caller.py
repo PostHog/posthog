@@ -30,6 +30,7 @@ _NOW = 1_772_798_400.0
 _NEVER_OPENED = requests.ConnectionError(MaxRetryError(None, _URL, NewConnectionError(None, "connection refused")))  # type: ignore[arg-type]
 _DROPPED_AFTER_SEND = requests.ConnectionError(ProtocolError("Connection aborted.", ConnectionResetError()))
 _BODY_READ_TIMEOUT = requests.ConnectionError(ReadTimeoutError(None, _URL, "Read timed out."))  # type: ignore[arg-type]
+_RESEND = TransientRetries(safe_to_resend=True)
 # A backoff is scaled by a random fraction. A fixed one keeps the waits exact, and one under 1 shows
 # which waits are jittered.
 _JITTER = 0.5
@@ -74,18 +75,18 @@ class TestPatientCaller(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("server_error", {"status": 503}, TransientRetries()),
+            ("server_error", {"status": 503}, _RESEND),
             ("connection_never_opened", {"body": _NEVER_OPENED}, TransientRetries()),
             ("connect_timeout", {"body": requests.ConnectTimeout(_URL)}, TransientRetries()),
             (
                 "read_timeout_when_opted_in",
                 {"body": requests.ReadTimeout(_URL)},
-                TransientRetries(retry_ambiguous_failures=True),
+                _RESEND,
             ),
             (
                 "dropped_after_send_when_opted_in",
                 {"body": _DROPPED_AFTER_SEND},
-                TransientRetries(retry_ambiguous_failures=True),
+                _RESEND,
             ),
         ]
     )
@@ -114,7 +115,11 @@ class TestPatientCaller(SimpleTestCase):
     ) -> None:
         responses.add(responses.GET, _URL, **failure)  # type: ignore[arg-type]
         caller = self._caller(
-            PatiencePolicy(transient=TransientRetries(max_retries=3, backoff_base_seconds=1.0, backoff_cap_seconds=3.0))
+            PatiencePolicy(
+                transient=TransientRetries(
+                    max_retries=3, backoff_base_seconds=1.0, backoff_cap_seconds=3.0, safe_to_resend=True
+                )
+            )
         )
 
         with self.assertRaises(PatientCallFailed) as raised:
@@ -168,7 +173,7 @@ class TestPatientCaller(SimpleTestCase):
         self, _name: str, status: int, headers: dict[str, str], requested_seconds: float
     ) -> None:
         responses.add(responses.GET, _URL, status=status, headers=headers)
-        caller = self._caller(PatiencePolicy(rate_limit=RateLimitWaits(max_wait_seconds=60.0)))
+        caller = self._caller(PatiencePolicy(transient=_RESEND, rate_limit=RateLimitWaits(max_wait_seconds=60.0)))
 
         with self.assertRaises(RequestedWaitTooLong) as raised:
             caller.send(_get)
@@ -196,7 +201,7 @@ class TestPatientCaller(SimpleTestCase):
         error_name: str | None,
     ) -> None:
         responses.add(responses.GET, _URL, **failure)  # type: ignore[arg-type]
-        caller = self._caller(PatiencePolicy(deadline_seconds=deadline_seconds))
+        caller = self._caller(PatiencePolicy(transient=_RESEND, deadline_seconds=deadline_seconds))
 
         with self.assertRaises(WaitPastDeadline) as raised:
             caller.send(_get)
@@ -214,7 +219,7 @@ class TestPatientCaller(SimpleTestCase):
     @responses.activate
     def test_deadline_counts_the_waits_already_taken(self) -> None:
         responses.add(responses.GET, _URL, status=503)
-        caller = self._caller(PatiencePolicy(deadline_seconds=2.0))
+        caller = self._caller(PatiencePolicy(transient=_RESEND, deadline_seconds=2.0))
 
         with self.assertRaises(WaitPastDeadline) as raised:
             caller.send(_get)
@@ -224,12 +229,42 @@ class TestPatientCaller(SimpleTestCase):
         assert len(responses.calls) == 3
 
     @responses.activate
+    def test_zero_wait_after_the_deadline_sends_no_more(self) -> None:
+        def slow_rate_limit(_request: object) -> tuple[int, dict[str, str], str]:
+            self.monotonic_now += 5.0
+            return 429, {"Retry-After": "0"}, ""
+
+        responses.add_callback(responses.GET, _URL, callback=slow_rate_limit)
+        caller = self._caller(PatiencePolicy(deadline_seconds=3.0))
+
+        with self.assertRaises(WaitPastDeadline):
+            caller.send(_get)
+
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_sleep_that_raises_during_a_backoff_carries_no_request_detail(self) -> None:
+        responses.add(responses.GET, _URL, body=_NEVER_OPENED)
+
+        def stop(_seconds: float) -> None:
+            raise RuntimeError("deadline reached")
+
+        caller = PatientCaller(PatiencePolicy(), sleep=stop, random_fraction=lambda: _JITTER)
+
+        with self.assertRaises(RuntimeError) as raised:
+            caller.send(_get)
+
+        logged = "".join(traceback.format_exception(raised.exception))
+        assert _SECRET not in logged
+        assert "example.com" not in logged
+
+    @responses.activate
     def test_wait_ending_at_the_deadline_is_taken_in_every_call(self) -> None:
         responses.add(responses.GET, _URL, status=503)
         responses.add(responses.GET, _URL, json={"ok": True})
         responses.add(responses.GET, _URL, status=503)
         responses.add(responses.GET, _URL, json={"ok": True})
-        caller = self._caller(PatiencePolicy(deadline_seconds=0.5))
+        caller = self._caller(PatiencePolicy(transient=_RESEND, deadline_seconds=0.5))
 
         assert caller.send(_get).status_code == 200
         assert caller.send(_get).status_code == 200
@@ -262,7 +297,7 @@ class TestPatientCaller(SimpleTestCase):
             return response
 
         caller = PatientCaller(
-            PatiencePolicy(),
+            PatiencePolicy(transient=_RESEND),
             sleep=lambda _seconds: closed_while_waiting.append(sent[0].closed),
             random_fraction=lambda: _JITTER,
         )
@@ -306,6 +341,37 @@ class TestPatientCaller(SimpleTestCase):
                 caller.admit(shed_then_succeed)
         assert self.sleeps == [3.5, 3.5]
 
+    @responses.activate
+    def test_max_sends_caps_rate_limits_and_server_errors_together(self) -> None:
+        for status in (429, 503, 429, 503):
+            responses.add(responses.GET, _URL, status=status)
+        caller = self._caller(PatiencePolicy(transient=_RESEND, max_sends=3))
+
+        with self.assertRaises(PatientCallFailed) as raised:
+            caller.send(_get)
+
+        assert raised.exception.status_code == 429
+        assert len(responses.calls) == 3
+
+    @responses.activate
+    def test_pacing_past_the_deadline_sends_nothing(self) -> None:
+        responses.add(responses.GET, _URL, json={"ok": True})
+
+        def slow_pacing() -> None:
+            self.monotonic_now += 5.0
+
+        caller = PatientCaller(
+            PatiencePolicy(deadline_seconds=3.0),
+            sleep=self._sleep,
+            before_send=slow_pacing,
+            monotonic_clock=lambda: self.monotonic_now,
+        )
+
+        with self.assertRaises(WaitPastDeadline):
+            caller.send(_get)
+
+        assert len(responses.calls) == 0
+
     def test_shed_without_budget_waits_is_raised_at_once(self) -> None:
         def shed() -> requests.Response:
             raise EgressBudgetExhausted("budget spent")
@@ -339,6 +405,7 @@ class TestPatientCaller(SimpleTestCase):
             ("read_timeout_by_default", {"body": requests.ReadTimeout(_URL)}, None),
             ("dropped_after_send_by_default", {"body": _DROPPED_AFTER_SEND}, None),
             ("body_read_timeout_by_default", {"body": _BODY_READ_TIMEOUT}, None),
+            ("server_error_by_default", {"status": 503}, None),
             ("not_found", {"status": 404}, 404),
             ("bad_request", {"status": 400}, 400),
         ]
