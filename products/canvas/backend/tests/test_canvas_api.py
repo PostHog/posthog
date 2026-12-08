@@ -898,7 +898,7 @@ class TestCanvasObjectAccessControl(CanvasAPIBaseTest):
 
     def test_view_only_canvas_stays_usable_for_members_and_editable_for_its_creator(self):
         capabilities = {
-            "posthog": {"insights": [], "inlineQueries": False, "captureEvents": [], "state": ["user"]},
+            "posthog": {"insights": [], "inlineQueries": True, "captureEvents": [], "state": ["user"]},
             "network": {"origins": []},
         }
         assert self._publish(self.canvas_id, project=self._project(capabilities=capabilities)).status_code == 200
@@ -911,6 +911,10 @@ class TestCanvasObjectAccessControl(CanvasAPIBaseTest):
             f"{self.base}/state/set/", {"scope": "user", "key": "draft", "value": "mine"}, format="json"
         )
         assert set_state.status_code == status.HTTP_200_OK, set_state.json()
+        read = self.client.post(
+            f"{self.base}/read_access/", {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}}, format="json"
+        )
+        assert read.status_code == status.HTTP_204_NO_CONTENT, read.content
 
         self.client.force_login(self.user)
         assert self.client.get(f"{self.base}/").json()["user_access_level"] == "manager"
@@ -2620,10 +2624,22 @@ class TestCanvasReadAccess(CanvasAPIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         self.client.force_login(self.user)
 
-    def _check(self, read: dict[str, Any]):
+    def _check(self, read: dict[str, Any], canvas_id: str | None = None):
         return self.client.post(
-            f"/api/projects/{self.team.id}/canvases/{self.canvas_id}/read_access/", read, format="json"
+            f"/api/projects/{self.team.id}/canvases/{canvas_id or self.canvas_id}/read_access/", read, format="json"
         )
+
+    def _published_without_declarations(self) -> str:
+        self.client.force_login(self.publisher)
+        canvas_id = self._create_canvas()
+        capabilities = {
+            "posthog": {"insights": [], "inlineQueries": False, "captureEvents": [], "state": []},
+            "network": {"origins": []},
+        }
+        response = self._publish(canvas_id, project=self._project(capabilities=capabilities))
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        self.client.force_login(self.user)
+        return canvas_id
 
     @parameterized.expand(
         [
@@ -2654,7 +2670,62 @@ class TestCanvasReadAccess(CanvasAPIBaseTest):
 
         refused = self._check(read)
         assert refused.status_code == status.HTTP_403_FORBIDDEN
-        assert "Publish it again" in refused.json()["detail"]
+        assert "no longer in the organization" in refused.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("no_runner", {"kind": "DatabaseSchemaQuery"}),
+            ("does_not_compile", {"kind": "HogQLQuery", "query": "SELECT FROM WHERE"}),
+            ("hosted_trino", {"kind": "HogQLQuery", "query": "SELECT 1", "executionTarget": "managed_trino"}),
+            ("unusable_connection", {"kind": "HogQLQuery", "query": "SELECT 1", "connectionId": str(uuid4())}),
+        ]
+    )
+    def test_refuses_queries_it_cannot_check(self, _name: str, query: dict[str, Any]):
+        refused = self._check({"query": query})
+        assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.content
+
+    def test_refuses_an_insight_the_publisher_cannot_view(self):
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(self.insight.id), access_level="none"
+        )
+        refused = self._check({"insight_short_id": self.insight.short_id})
+        assert refused.status_code == status.HTTP_403_FORBIDDEN
+        assert "can't view it" in refused.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("undeclared_insight", {"insight_short_id": "undeclared"}, status.HTTP_403_FORBIDDEN),
+            (
+                "inline_query_not_declared",
+                {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "query_and_insight",
+                {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}, "insight_short_id": "abc"},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            ("neither", {}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_checks_reads_against_the_versions_declarations(self, _name: str, read: dict[str, Any], expected: int):
+        assert self._check(read, self._published_without_declarations()).status_code == expected
+
+    def test_the_editors_draft_may_read_what_it_declares_before_publishing(self):
+        canvas_id = self._published_without_declarations()
+        read = {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}}
+        assert self._check({**read, "draft": True}, canvas_id).status_code == status.HTTP_204_NO_CONTENT
+
+        AccessControl.objects.create(team=self.team, resource="warehouse_objects", access_level="none")
+        governed = {"query": {"kind": "HogQLQuery", "query": "SELECT id FROM governed_view"}, "draft": True}
+        assert self._check(governed, canvas_id).status_code == status.HTTP_403_FORBIDDEN
+
+    def test_refuses_a_version_of_another_canvas(self):
+        other_version = (
+            Canvas.objects.unscoped().get(id=self._published_without_declarations()).current_source_version_id
+        )
+        read = {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}, "source_version_id": str(other_version)}
+        assert self._check(read).status_code == status.HTTP_404_NOT_FOUND
 
 
 class TestCanvasErrorReports(CanvasAPIBaseTest):

@@ -7,13 +7,13 @@ import {
     canvasesReadAccessCheck,
     canvasesToolsInvoke,
 } from '../generated/api'
-import { CanvasDataBridge } from './canvasDataBridge'
+import { CanvasDataBridge, CanvasDataBridgeContext } from './canvasDataBridge'
 
 jest.mock('../generated/api')
 jest.mock('lib/api')
 
 describe('CanvasDataBridge query routing', () => {
-    const bridge = (): CanvasDataBridge =>
+    const bridge = (context: () => Partial<CanvasDataBridgeContext> = () => ({})): CanvasDataBridge =>
         new CanvasDataBridge(
             () => ({
                 projectId: '1',
@@ -21,6 +21,7 @@ describe('CanvasDataBridge query routing', () => {
                 sourceVersionId: 'v1',
                 captureToken: null,
                 distinctId: null,
+                ...context(),
             }),
             {
                 confirmAction: jest.fn(),
@@ -32,6 +33,10 @@ describe('CanvasDataBridge query routing', () => {
 
     beforeEach(() => {
         jest.mocked(api.query).mockReset().mockResolvedValue({ results: [], columns: [] })
+        jest.mocked(api.insights.loadInsight)
+            .mockReset()
+            .mockResolvedValue({ results: [{ query: null, result: [] }] } as any)
+        jest.mocked(canvasesReadAccessCheck).mockReset()
     })
 
     test.each([
@@ -44,11 +49,53 @@ describe('CanvasDataBridge query routing', () => {
         expect(api.query).not.toHaveBeenCalled()
     })
 
-    test('does not run a query the read access check refuses', async () => {
+    test.each([
+        { method: 'query', payload: { hogql: 'SELECT 1' }, run: () => api.query },
+        { method: 'loadInsight', payload: { shortId: 'abc123' }, run: () => api.insights.loadInsight },
+    ])('does not run a $method the read access check refuses', async ({ method, payload, run }) => {
         jest.mocked(canvasesReadAccessCheck).mockRejectedValueOnce(new Error('refused'))
-        await expect(bridge().handle('query', { hogql: 'SELECT 1' })).rejects.toThrow('refused')
-        expect(api.query).not.toHaveBeenCalled()
+        await expect(bridge().handle(method, payload)).rejects.toThrow('refused')
+        expect(run()).not.toHaveBeenCalled()
     })
+
+    test('passes an insight only the date range from the canvas', async () => {
+        await bridge().handle('loadInsight', {
+            shortId: 'abc123',
+            dateRange: {
+                date_from: '-7d',
+                properties: [{ type: 'hogql', key: '1 IN (SELECT 1 FROM restricted)' }],
+                breakdown_filter: { breakdown_type: 'hogql', breakdown: '(SELECT 1 FROM restricted)' },
+            },
+        })
+        expect(api.insights.loadInsight).toHaveBeenCalledWith(
+            'abc123',
+            false,
+            'blocking',
+            { date_from: '-7d' },
+            undefined
+        )
+    })
+
+    test.each([{ sourceVersionId: 'v2' }, { draft: true }])(
+        'checks a cached read again under a new context: %j',
+        async (next) => {
+            let context: Partial<CanvasDataBridgeContext> = {}
+            const canvas = bridge(() => context)
+            await canvas.handle('query', { hogql: 'SELECT 1' })
+            context = next
+            await canvas.handle('query', { hogql: 'SELECT 1' })
+
+            expect(canvasesReadAccessCheck).toHaveBeenCalledTimes(2)
+            expect(canvasesReadAccessCheck).toHaveBeenLastCalledWith(
+                '1',
+                'canvas-1',
+                expect.objectContaining({
+                    source_version_id: next.sourceVersionId ?? 'v1',
+                    ...(next.draft ? { draft: true } : {}),
+                })
+            )
+        }
+    )
 
     const tags = { productKey: 'canvas', scene: 'Canvas' }
 

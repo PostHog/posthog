@@ -49,8 +49,9 @@ calls at runtime, and validation fails on undeclared literals.
 
 `ph.query` and `ph.loadInsight` run as the viewer, but only for data that the person who published
 the rendered version can also read. A read of a table or insight that person cannot access fails,
-even for a viewer who can. When the publisher leaves the organization, the canvas's reads fail
-until someone publishes it again.
+even for a viewer who can, and so does a query whose reads the host cannot check, such as a schema
+listing or a hosted Trino query. `ph.loadInsight` applies only `date_from` and `date_to` from
+`dateRange`. When the publisher leaves the organization, the canvas's reads fail.
 
 ## Verifiability — every claim must be checkable in PostHog
 

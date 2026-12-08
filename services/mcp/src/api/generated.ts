@@ -28603,6 +28603,8 @@ export namespace Schemas {
          * @maxLength 12
          */
       insight_short_id?: string;
+      /** Set by the source editor, which checks the edited draft's declared capabilities itself. Skips the declaration check against the version; the publisher's access is still checked. */
+      draft?: boolean;
     }
 
     /**

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleFreeformDataRequest } from "./freeformDataBridge";
 
 const loadInsight = vi.fn();
+const runQuery = vi.fn();
 const setState = vi.fn();
 const listState = vi.fn();
 const invokeAction = vi.fn();
@@ -12,7 +13,10 @@ const callConnector = vi.fn();
 const checkReadAccess = vi.fn();
 vi.mock("../hostClient", () => ({
   hostClient: () => ({
-    canvasData: { loadInsight: { mutate: loadInsight } },
+    canvasData: {
+      loadInsight: { mutate: loadInsight },
+      query: { mutate: runQuery },
+    },
     dashboards: {
       setState: { mutate: setState },
       listState: { query: listState },
@@ -101,26 +105,59 @@ describe("assertCanvasCapability", () => {
   });
 });
 
-describe("handleFreeformDataRequest", () => {
-  it("does not load an insight the read access check refuses", async () => {
-    checkReadAccess.mockReset().mockRejectedValueOnce(new Error("refused"));
-    loadInsight.mockReset();
+const canvasContext = { dashboardId: "canvas-1", sourceVersionId: "version-1" };
 
-    await expect(
-      handleFreeformDataRequest(
-        "loadInsight",
-        { shortId: "abc123" },
-        new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-        { dashboardId: "canvas-1", sourceVersionId: "version-1" },
-      ),
-    ).rejects.toThrow("refused");
-    expect(checkReadAccess).toHaveBeenCalledWith({
-      id: "canvas-1",
-      sourceVersionId: "version-1",
-      insightShortId: "abc123",
-    });
-    expect(loadInsight).not.toHaveBeenCalled();
-  });
+describe("handleFreeformDataRequest", () => {
+  it.each([
+    [
+      "loadInsight",
+      { shortId: "abc123" },
+      { insightShortId: "abc123" },
+      loadInsight,
+    ],
+    [
+      "query",
+      { hogql: "select 1" },
+      { query: { kind: "HogQLQuery", query: "select 1" } },
+      runQuery,
+    ],
+  ])(
+    "does not run a %s the read access check refuses",
+    async (method, payload, checked, run) => {
+      checkReadAccess.mockReset().mockRejectedValueOnce(new Error("refused"));
+      run.mockReset();
+
+      await expect(
+        handleFreeformDataRequest(
+          method,
+          payload,
+          new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+          canvasContext,
+        ),
+      ).rejects.toThrow("refused");
+      expect(checkReadAccess).toHaveBeenCalledWith({
+        id: "canvas-1",
+        sourceVersionId: "version-1",
+        ...checked,
+      });
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["loadInsight", { shortId: "abc123" }, loadInsight],
+    ["query", { hogql: "select 1" }, runQuery],
+  ])(
+    "refuses a %s without a canvas to check it against",
+    async (method, payload, run) => {
+      run.mockReset();
+
+      await expect(
+        handleFreeformDataRequest(method, payload, new QueryClient()),
+      ).rejects.toThrow("requires a canvas context");
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([true, false])(
     "asks before retrying an MCP tool (allowed: %s)",
@@ -384,6 +421,7 @@ describe("handleFreeformDataRequest", () => {
         "loadInsight",
         { shortId: "abc123", variables: { product } },
         queryClient,
+        canvasContext,
       );
 
     expect(await read("surveys")).toEqual({ columns: ["mrr"], results: [[1]] });
@@ -411,6 +449,7 @@ describe("handleFreeformDataRequest", () => {
         "loadInsight",
         { shortId: "abc123", refresh: 30 },
         queryClient,
+        canvasContext,
       );
 
     expect(await read()).toEqual({ columns: ["value"], results: [[1]] });
@@ -426,6 +465,7 @@ describe("handleFreeformDataRequest", () => {
         "loadInsight",
         { shortId: "abc123", refresh: 29 },
         new QueryClient(),
+        canvasContext,
       ),
     ).rejects.toThrow("between 30 and 86400 seconds");
   });

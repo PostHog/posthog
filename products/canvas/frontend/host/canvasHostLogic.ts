@@ -34,6 +34,8 @@ export interface CanvasHostLogicProps {
     spaceId: string | null
     /** The source version the running code came from. */
     sourceVersionId: string | null
+    /** The source editor's unpublished draft, which declares its own capabilities. */
+    draft?: boolean
     /** Where the canvas is rendered. Defaults to the canvas scene. */
     surface?: CanvasSurface
     /** Gives each render of the same canvas its own prompts and bridge state, for example two dashboard tiles. */
@@ -269,6 +271,7 @@ export const canvasHostLogic = kea<canvasHostLogicType>([
                 // Read through the logic so a new source version is picked up without a remount.
                 canvasId: logic.props.canvasId,
                 sourceVersionId: logic.props.sourceVersionId,
+                draft: logic.props.draft,
                 captureToken: values.currentTeam?.api_token ?? null,
                 distinctId: values.user?.distinct_id ?? null,
             }),

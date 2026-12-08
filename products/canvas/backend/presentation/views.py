@@ -2291,9 +2291,10 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         request=CanvasReadAccessSerializer,
         responses={
             204: OpenApiResponse(description="The canvas may make this read."),
+            400: OpenApiResponse(description="The request did not send exactly one of query or insight_short_id."),
             403: OpenApiResponse(
-                description="The read is not declared in the version's capabilities, or the person who "
-                "published that version cannot read the same data."
+                description="The read is not declared in the version's capabilities, the person who "
+                "published that version cannot read the same data, or what the query reads can't be checked."
             ),
             404: OpenApiResponse(description="The canvas version does not exist."),
         },
@@ -2315,6 +2316,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
                 payload.validated_data.get("source_version_id") or canvas.current_source_version_id,
                 query=payload.validated_data.get("query"),
                 insight_short_id=payload.validated_data.get("insight_short_id"),
+                draft=payload.validated_data["draft"],
             )
         except CanvasRequestRejected as rejection:
             return Response(rejection.body, status=rejection.status_code)

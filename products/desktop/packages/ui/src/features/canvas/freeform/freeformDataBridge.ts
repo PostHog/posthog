@@ -180,6 +180,7 @@ export async function handleFreeformDataRequest(
           "ph.query requires a typed query node or a HogQL string",
         );
       }
+      const dashboardId = requireDashboardId();
       const refresh = refreshSeconds(input.refresh);
       // `refresh` stays out of the cache key (same data, different lifetime)
       // but rides the host call: it is the staleness window the host serves
@@ -196,17 +197,15 @@ export async function handleFreeformDataRequest(
         // served a result another canvas or version was checked for.
         {
           ...args,
-          canvas: context?.dashboardId,
+          canvas: dashboardId,
           version: context?.sourceVersionId,
         },
         async () => {
-          if (context?.dashboardId) {
-            await hostClient().dashboards.checkReadAccess.mutate({
-              id: context.dashboardId,
-              sourceVersionId: context.sourceVersionId,
-              query: input.query ?? { kind: "HogQLQuery", query: input.hogql },
-            });
-          }
+          await hostClient().dashboards.checkReadAccess.mutate({
+            id: dashboardId,
+            sourceVersionId: context?.sourceVersionId,
+            query: input.query ?? { kind: "HogQLQuery", query: input.hogql },
+          });
           return hostClient().canvasData.query.mutate({ ...args, refresh });
         },
         refresh,
@@ -223,6 +222,7 @@ export async function handleFreeformDataRequest(
       if (!input?.shortId || typeof input.shortId !== "string") {
         throw new Error("ph.loadInsight(shortId) requires an insight short id");
       }
+      const dashboardId = requireDashboardId();
       // `variables` is part of the cache key, not just the request: the same insight
       // loaded for two different products is two different results, and omitting it
       // here would serve the first product's numbers for every one of them.
@@ -236,17 +236,15 @@ export async function handleFreeformDataRequest(
         "loadInsight",
         {
           ...args,
-          canvas: context?.dashboardId,
+          canvas: dashboardId,
           version: context?.sourceVersionId,
         },
         async () => {
-          if (context?.dashboardId) {
-            await hostClient().dashboards.checkReadAccess.mutate({
-              id: context.dashboardId,
-              sourceVersionId: context.sourceVersionId,
-              insightShortId: input.shortId,
-            });
-          }
+          await hostClient().dashboards.checkReadAccess.mutate({
+            id: dashboardId,
+            sourceVersionId: context?.sourceVersionId,
+            insightShortId: input.shortId,
+          });
           return hostClient().canvasData.loadInsight.mutate(args);
         },
         refreshSeconds(input.refresh),

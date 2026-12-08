@@ -1246,6 +1246,8 @@ export const CanvasesPublishCurrentVersionCreateBody = /* @__PURE__ */ zod.objec
  */
 export const canvasesReadAccessCheckBodyInsightShortIdMax = 12
 
+export const canvasesReadAccessCheckBodyDraftDefault = false
+
 export const CanvasesReadAccessCheckBody = /* @__PURE__ */ zod
     .object({
         query: zod
@@ -1264,6 +1266,12 @@ export const CanvasesReadAccessCheckBody = /* @__PURE__ */ zod
             .optional()
             .describe(
                 'Short id of the insight ph.loadInsight is about to load. Must be in capabilities.posthog.insights.'
+            ),
+        draft: zod
+            .boolean()
+            .default(canvasesReadAccessCheckBodyDraftDefault)
+            .describe(
+                "Set by the source editor, which checks the edited draft's declared capabilities itself. Skips the declaration check against the version; the publisher's access is still checked."
             ),
     })
     .describe("One read a canvas is about to make with the viewer's access: an inline query or a declared insight.")

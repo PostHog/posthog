@@ -1533,6 +1533,12 @@ class CanvasReadAccessSerializer(serializers.Serializer):
         max_length=12,
         help_text="Short id of the insight ph.loadInsight is about to load. Must be in capabilities.posthog.insights.",
     )
+    draft = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Set by the source editor, which checks the edited draft's declared capabilities itself. "
+        "Skips the declaration check against the version; the publisher's access is still checked.",
+    )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         if ("query" in attrs) == ("insight_short_id" in attrs):

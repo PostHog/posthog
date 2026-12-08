@@ -3,7 +3,7 @@ import { z } from 'zod'
 import api from 'lib/api'
 import { apiHostOrigin } from 'lib/utils/apiHost'
 
-import { DashboardFilter, HogQLVariable, NodeKind } from '~/queries/schema/schema-general'
+import { HogQLVariable, NodeKind } from '~/queries/schema/schema-general'
 import { InsightShortId } from '~/types'
 
 import {
@@ -35,6 +35,11 @@ const DEFAULT_READ_TTL_SECONDS = 5 * 60
 const CONNECTOR_READ_TTL_SECONDS = 60
 const MAX_STATE_PAGES = 20
 const canvasQuerySchema = z.object({ kind: z.nativeEnum(NodeKind) }).passthrough()
+// Only the date range reaches the insight. Other dashboard filters (properties, breakdowns) change what the
+// insight reads, and the read check only sees the insight's saved query.
+const canvasInsightDateRangeSchema = z
+    .object({ date_from: z.string().nullish(), date_to: z.string().nullish() })
+    .nullish()
 const CANVAS_QUERY_TAGS = { productKey: 'canvas', scene: 'Canvas' }
 // pinned: `$lib` value on events a canvas captures, shared with PostHog Desktop
 const CANVAS_CAPTURE_LIB = 'posthog-canvas'
@@ -52,6 +57,8 @@ export interface CanvasDataBridgeContext {
     canvasId: string
     /** The source version the running code came from. Connector consent is scoped to it. */
     sourceVersionId: string | null
+    /** The source editor's draft, whose declared capabilities the editor checks itself. */
+    draft?: boolean
     /** The current project's public capture token. */
     captureToken: string | null
     distinctId: string | null
@@ -221,7 +228,7 @@ export class CanvasDataBridge {
         return this.cache.read(
             'query',
             // A republished version gets its own check, so it must not read results cached under the last one.
-            { node, params: input.params, version: this.context().sourceVersionId },
+            { node, params: input.params, version: this.context().sourceVersionId, draft: this.context().draft },
             refresh ?? DEFAULT_READ_TTL_SECONDS,
             async () => {
                 await this.checkReadAccess({ query: node as unknown as Record<string, unknown> })
@@ -243,10 +250,11 @@ export class CanvasDataBridge {
     private async checkReadAccess(
         read: { query: Record<string, unknown> } | { insight_short_id: string }
     ): Promise<void> {
-        const { projectId, canvasId, sourceVersionId } = this.context()
+        const { projectId, canvasId, sourceVersionId, draft } = this.context()
         await canvasesReadAccessCheck(projectId, canvasId, {
             ...read,
             source_version_id: sourceVersionId ?? undefined,
+            ...(draft ? { draft: true } : {}),
         })
     }
 
@@ -255,11 +263,11 @@ export class CanvasDataBridge {
         if (typeof shortId !== 'string' || !shortId) {
             throw new Error('ph.loadInsight(shortId) requires an insight short id')
         }
-        const dateRange = input.dateRange as DashboardFilter | undefined
+        const dateRange = canvasInsightDateRangeSchema.parse(input.dateRange) ?? undefined
         const variables = input.variables as Record<string, unknown> | undefined
         return this.cache.read(
             'loadInsight',
-            { shortId, dateRange, variables, version: this.context().sourceVersionId },
+            { shortId, dateRange, variables, version: this.context().sourceVersionId, draft: this.context().draft },
             refreshSeconds(input.refresh) ?? DEFAULT_READ_TTL_SECONDS,
             async () => {
                 await this.checkReadAccess({ insight_short_id: shortId })

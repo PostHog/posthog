@@ -59,6 +59,7 @@ export function CanvasEditorRenderer(): JSX.Element | null {
         canvasName: canvas.name,
         spaceId: canvas.channel,
         sourceVersionId: entry.baseVersionId,
+        draft: true,
     }
     return (
         <BindLogic logic={canvasHostLogic} props={hostProps}>
