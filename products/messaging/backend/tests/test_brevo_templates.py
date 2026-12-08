@@ -130,6 +130,11 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert "secret" not in notes
         assert "{{ … }}" in notes and "{% if %}" in notes and "{{ params.K | aes_256 }}" in notes
 
+    def test_html_comments_each_end_at_the_first_terminator(self) -> None:
+        html = "<!-- a -->" * 3 + '<!-- b --!><img alt="{{ contact.N }}">'
+
+        assert convert_email("Subject", html).html.endswith('<img alt="{{ person.properties.N }}">')
+
     def test_comment_openings_that_never_close_read_the_text_once(self) -> None:
         searches: list[int] = []
         real = brevo_templates._BLOCK_END

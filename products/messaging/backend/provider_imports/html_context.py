@@ -32,6 +32,7 @@ _RAW_ELEMENTS = frozenset(
 _HTML_SPACE = frozenset("\t\n\f\r ")
 # Long enough to hold the longest closing tag or comment end that a search could split.
 _SEARCH_OVERLAP = 16
+_COMMENT_END = re.compile(r"--!?>")
 
 
 class HtmlContext:
@@ -132,15 +133,13 @@ class HtmlContext:
                         self.position = i + (1 if start[:1] == ">" else 2)
                         self.state = "text"
                         continue
-                # A browser also ends a comment at `--!>`.
-                found, length = min(
-                    ((index, len(end)) for end in ("-->", "--!>") if (index := text.find(end, i)) >= 0),
-                    default=(-1, 0),
-                )
-                if found < 0:
+                # A browser also ends a comment at `--!>`. One search finds whichever comes first, so a template full of
+                # comments isn't read again for each one.
+                comment_end = _COMMENT_END.search(text, i)
+                if comment_end is None:
                     self.position = max(i, target - _SEARCH_OVERLAP)
                     break
-                self.position = found + length
+                self.position = comment_end.end()
                 self.state = "text"
             elif state == "bogus":
                 found = text.find(">", i)
