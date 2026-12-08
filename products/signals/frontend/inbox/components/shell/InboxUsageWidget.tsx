@@ -9,13 +9,14 @@ import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { billingProductLogic } from 'scenes/billing/billingProductLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
 
 import { BillingProductV2Type } from '~/types'
 
 import { InboxUsageStatus, inboxUsageLogic } from '../../logics/inboxUsageLogic'
 import { selfDrivingTrialLogic } from '../../logics/selfDrivingTrialLogic'
 import { formatCredits, usdToCredits } from '../../utils/credits'
+import { InboxSpendUsageCard } from './InboxSpendUsageCard'
+import { MonthlyLimitRow } from './MonthlyLimitRow'
 import { SelfDrivingTrialUsage } from './SelfDrivingTrialUsage'
 
 // Usage-bar fill colour by status. Main-app semantic Tailwind classes (not quill `--*` tokens —
@@ -93,6 +94,7 @@ function EditLimitModal(): JSX.Element {
         estimatedPrs,
         usageBasedProduct,
         usageBasedStartDate,
+        spendProduct,
         isLimitFormSubmitting,
     } = useValues(inboxUsageLogic)
     const { closeModal, submitLimitForm } = useActions(inboxUsageLogic)
@@ -128,33 +130,36 @@ function EditLimitModal(): JSX.Element {
                 <LemonField name="usd" label="Monthly limit">
                     <LemonInput type="number" min={0} step={1} prefix={<b>$</b>} autoFocus />
                 </LemonField>
-                <div className="flex flex-col gap-2 text-xs">
-                    {pricePerPr != null && (
-                        <span className="text-secondary">
-                            {freePrs > 0
-                                ? `The first ${freePrs} PRs each month are free, then ${pricePerPr} per PR.`
-                                : `${pricePerPr} per PR.`}
-                        </span>
-                    )}
-                    {estimatedPrs != null && (
-                        <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
-                            <div className="flex items-center justify-between">
-                                <span className="text-default">PRs before agents pause</span>
-                                <span className="font-semibold text-default tabular-nums">
-                                    {estimatedPrs.toLocaleString()}
-                                </span>
+                {/* Per-PR pricing no longer applies once usage-based pricing has replaced it. */}
+                {!spendProduct && (
+                    <div className="flex flex-col gap-2 text-xs">
+                        {pricePerPr != null && (
+                            <span className="text-secondary">
+                                {freePrs > 0
+                                    ? `The first ${freePrs} PRs each month are free, then ${pricePerPr} per PR.`
+                                    : `${pricePerPr} per PR.`}
+                            </span>
+                        )}
+                        {estimatedPrs != null && (
+                            <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-default">PRs before agents pause</span>
+                                    <span className="font-semibold text-default tabular-nums">
+                                        {estimatedPrs.toLocaleString()}
+                                    </span>
+                                </div>
+                                <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
                             </div>
-                            <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
-                        </div>
-                    )}
-                    {usageBasedProduct && (
-                        <span className="text-secondary">
-                            {usageBasedStartDate
-                                ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
-                                : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
-                        </span>
-                    )}
-                </div>
+                        )}
+                        {usageBasedProduct && (
+                            <span className="text-secondary">
+                                {usageBasedStartDate
+                                    ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
+                                    : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
+                            </span>
+                        )}
+                    </div>
+                )}
             </Form>
         </LemonModal>
     )
@@ -176,7 +181,6 @@ export function InboxUsageWidget(): JSX.Element | null {
     const {
         product,
         spendProduct,
-        spendCredits,
         isLoading,
         isSubscribed,
         canAccessBilling,
@@ -190,6 +194,7 @@ export function InboxUsageWidget(): JSX.Element | null {
         resetDate,
         spentUsd,
         percentage,
+        customLimitUsd,
     } = useValues(inboxUsageLogic)
     const { openModal } = useActions(inboxUsageLogic)
 
@@ -209,28 +214,8 @@ export function InboxUsageWidget(): JSX.Element | null {
         return (
             <>
                 {trialEnabled && trial?.enabled && paidContinuation && <SelfDrivingTrialUsage />}
-                <div className="flex flex-col items-start gap-2">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                        <span className="text-[13px] font-semibold">AI credits used</span>
-                        {quotaLimited && <LemonTag type="warning">Spending limit reached</LemonTag>}
-                    </div>
-                    {spendCredits != null && (
-                        <span className="text-xs tabular-nums" translate="no">
-                            {formatCredits(spendCredits)}
-                        </span>
-                    )}
-                    {quotaLimited && (
-                        <span className="text-xs text-secondary">
-                            New work is paused. Work already underway will finish.
-                            {!canAccessBilling && ' Ask an organization admin to change the limit.'}
-                        </span>
-                    )}
-                    {canAccessBilling && (
-                        <LemonButton size="small" type="secondary" to={urls.organizationBilling()}>
-                            View usage and limits
-                        </LemonButton>
-                    )}
-                </div>
+                <InboxSpendUsageCard spendProduct={spendProduct} />
+                {canAccessBilling && <EditLimitModal />}
             </>
         )
     }
@@ -244,20 +229,11 @@ export function InboxUsageWidget(): JSX.Element | null {
             <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-1.5">
                     <span className="text-[13px] font-semibold text-default">Pull requests</span>
-                    {!isSubscribed ? (
+                    {!isSubscribed && (
                         <LemonTag type="muted" size="small">
                             Free plan
                         </LemonTag>
-                    ) : canAccessBilling && !atLimit ? (
-                        <button
-                            type="button"
-                            onClick={openModal}
-                            className="text-xs text-link hover:underline cursor-pointer bg-transparent border-0 p-0"
-                            data-attr="inbox-usage-edit-limit"
-                        >
-                            Edit
-                        </button>
-                    ) : null}
+                    )}
                 </div>
                 <div className="flex items-center gap-2">
                     <Tooltip title={freePrs > 0 ? `The first ${freePrs} PRs each month are free` : undefined}>
@@ -284,6 +260,13 @@ export function InboxUsageWidget(): JSX.Element | null {
                         <span className="text-tertiary tabular-nums">Resets {resetDate.format('MMM D')}</span>
                     )}
                 </div>
+                {isSubscribed && (
+                    <MonthlyLimitRow
+                        limitUsd={customLimitUsd}
+                        limitPrs={limitPrs}
+                        editable={canAccessBilling && !atLimit}
+                    />
+                )}
                 {/* Your billing page counts every created PR, so this line explains why it shows more. */}
                 {refundedPrs > 0 && (
                     <span className="text-xs text-tertiary tabular-nums">
