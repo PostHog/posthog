@@ -6299,6 +6299,7 @@ removed:public-surface	demo	products.session_replay.backend.facade.testing.produ
 removed:public-surface	error_tracking	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	error_tracking	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	experiments	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	experiments	products.authorization.backend.presentation.resources.resource_for_object	1
 removed:public-surface	experiments	products.session_replay.backend.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.logic.data_retention.retention_period_in_days	1
@@ -6599,7 +6600,6 @@ temporal-placement	billing_active_sync	posthog.temporal.billing_active_sync.test
 temporal-placement	billing_active_sync	posthog.temporal.billing_active_sync.tests.test_sync_organization_active_state	1
 temporal-placement	cimd_provisioning_review	posthog.temporal.cimd_provisioning_review	1
 temporal-placement	cimd_provisioning_review	posthog.temporal.cimd_provisioning_review.activities	1
-temporal-placement	cimd_provisioning_review	posthog.temporal.cimd_provisioning_review.judgment	1
 temporal-placement	cimd_provisioning_review	posthog.temporal.cimd_provisioning_review.research	1
 temporal-placement	cimd_provisioning_review	posthog.temporal.cimd_provisioning_review.test_cimd_provisioning_review	1
 temporal-placement	cimd_provisioning_review	posthog.temporal.cimd_provisioning_review.types	1
