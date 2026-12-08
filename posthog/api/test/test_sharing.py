@@ -3229,11 +3229,11 @@ class TestCohortPublishGate(APIBaseTest):
                 team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
             )
 
-    def _outer_cohort(self, nested: Cohort) -> Cohort:
+    def _outer_cohort(self, nested: Cohort, reference_type: str = "cohort") -> Cohort:
         return Cohort.objects.create(
             team=self.team,
             name=f"Includes {nested.name}",
-            groups=[{"properties": [{"key": "id", "value": nested.pk, "type": "cohort"}]}],
+            groups=[{"properties": [{"key": "id", "value": nested.pk, "type": reference_type}]}],
         )
 
     def _read_through_membership_view(self) -> dict[str, Any]:
@@ -3304,6 +3304,21 @@ class TestCohortPublishGate(APIBaseTest):
                 ),
                 ["cohort"],
             ),
+            *[
+                (
+                    f"inlined_with_{nested}_nested_by_{reference_type}",
+                    lambda t, nested=nested, reference_type=reference_type: _hogql(
+                        f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(getattr(t, nested), reference_type).pk}",
+                        inlineCohortCalculation="always",
+                    ),
+                    ["cohort"],
+                )
+                for nested, reference_type in (
+                    ("hidden_dynamic", "precalculated-cohort"),
+                    ("hidden_dynamic", "dynamic-cohort"),
+                    ("hidden", "static-cohort"),
+                )
+            ],
             (
                 "too_slow_to_inline_with_hidden_static_nested",
                 lambda t: t._slow_outer_cohort_query(t.hidden),
@@ -3364,12 +3379,16 @@ class TestCohortPublishGate(APIBaseTest):
     def _cohort_filters(self, kind: str, cohort: Cohort) -> dict[str, Any]:
         if kind == "property":
             return {"properties": [{"type": "cohort", "key": "id", "value": cohort.pk}]}
+        if kind == "test_accounts":
+            self.team.test_account_filters = [{"type": "cohort", "key": "id", "value": cohort.pk}]
+            self.team.save()
+            return {"filterTestAccounts": True}
         return {"breakdown_filter": {"breakdown_type": "cohort", "breakdown": [cohort.pk, "all"]}}
 
     @parameterized.expand(
         [
             (f"{kind}_{reference}_{location}_{path}", kind, reference, location, path)
-            for kind in ("property", "breakdown")
+            for kind in ("property", "breakdown", "test_accounts")
             for location in ("dashboard_filters", "tile_overrides")
             for path in ("save", "share")
             for reference in ("hidden", "visible")

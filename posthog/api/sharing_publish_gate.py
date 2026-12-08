@@ -144,9 +144,9 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     # A dashboard's own filters and tile overrides run inside every tile, and they could have
     # been saved before the dashboard was shared, when the save-time check did not apply.
     if config.dashboard is not None:
-        leaves = dashboard_filter_leaves(config.dashboard.filters)
+        leaves = dashboard_filter_leaves(config.dashboard.filters, team.test_account_filters)
         for overrides in config.dashboard.tiles.values_list("filters_overrides", flat=True):
-            leaves += dashboard_filter_leaves(overrides)
+            leaves += dashboard_filter_leaves(overrides, team.test_account_filters)
         if (
             table := table_blocking_property_filters(user, team, leaves, check_cohorts=True)
         ) and table not in denied_resources:
@@ -154,18 +154,18 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     return denied_resources
 
 
-def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
+def dashboard_filter_leaves(filters: Any, test_account_filters: Any = None) -> list[dict[str, Any]]:
     """The property filters of a dashboard filter set, plus its breakdowns as HogQL or cohort filters, in
-    the shape `table_blocking_property_filters` checks. A leaf without a string type is skipped,
+    the shape `table_blocking_property_filters` checks. When the set turns on `filterTestAccounts`, the
+    team's `test_account_filters` are leaves too. A leaf without a string type is skipped,
     since the check cannot classify it."""
     if not isinstance(filters, dict):
         return []
     properties = filters.get("properties")
-    leaves = [
-        leaf
-        for leaf in (properties if isinstance(properties, list) else [])
-        if isinstance(leaf, dict) and isinstance(leaf.get("type"), str)
-    ]
+    candidates = list(properties) if isinstance(properties, list) else []
+    if filters.get("filterTestAccounts") is True and isinstance(test_account_filters, list):
+        candidates += test_account_filters
+    leaves = [leaf for leaf in candidates if isinstance(leaf, dict) and isinstance(leaf.get("type"), str)]
     breakdown_filter = filters.get("breakdown_filter")
     if not isinstance(breakdown_filter, dict):
         return leaves

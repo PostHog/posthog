@@ -2642,7 +2642,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
             leaf
             for filters in filter_sets
             if isinstance(filters, dict)
-            for leaf in dashboard_filter_leaves(DashboardSerializer._validated_filters(filters))
+            for leaf in dashboard_filter_leaves(
+                DashboardSerializer._validated_filters(filters), dashboard.team.test_account_filters
+            )
         ]
         if not properties:
             return

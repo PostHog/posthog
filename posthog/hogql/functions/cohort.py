@@ -105,7 +105,7 @@ def inline_cohort_query(
     # This runs before the speed check. A reader who compiles the query later can find the cohort fast enough, and
     # that compile inlines the hidden cohorts.
     hidden = _hidden_cohorts_read_inline(cohort_id, context)
-    context.hidden_cohort_ids |= hidden.expanded | hidden.static
+    context.hidden_cohort_ids |= hidden.expanded | hidden.stored
     # The membership guard can't drop the rows of an expanded cohort.
     if hidden.expanded:
         return None
@@ -123,15 +123,15 @@ def inline_cohort_query(
 
 def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "InlineCohortReads":
     """The cohorts the user can't read that the cohort's inlined definition reads. A reader who can read every cohort
-    inlines the definition, and a hidden static cohort's members then reach that reader unguarded."""
+    inlines the definition, and the stored members of a hidden cohort then reach that reader unguarded."""
     from products.cohorts.backend.facade.api import InlineCohortReads, cohort_ids_read_inline
 
     if not readable_cohorts(context).restricts:
-        return InlineCohortReads(expanded=frozenset(), static=frozenset())
+        return InlineCohortReads(expanded=frozenset(), stored=frozenset())
     reads = cohort_ids_read_inline(project_id=context.project_id, cohort_id=cohort_id)
     return InlineCohortReads(
         expanded=frozenset(i for i in reads.expanded if not can_read_cohort(context, i)),
-        static=frozenset(i for i in reads.static if not can_read_cohort(context, i)),
+        stored=frozenset(i for i in reads.stored if not can_read_cohort(context, i)),
     )
 
 
