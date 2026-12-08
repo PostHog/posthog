@@ -244,17 +244,39 @@ class TestDeliveryUsage:
             for day in expected_days
         ]
 
-    @parameterized.expand([("full_refresh", False, None), ("incremental_without_watermark", True, None)])
-    @time_machine.travel("2024-06-15T13:00:00+00:00", tick=False)
-    def test_without_watermark_reads_whole_lookback_in_days(
-        self, _name: str, should_use_incremental_field: bool, watermark: Any
+    @parameterized.expand(
+        [
+            # Mux rejects a delivery-usage window that starts before its 90-day history with a 400, so
+            # the first day is the first whole UTC day inside that history.
+            ("full_refresh", "2024-06-15T13:00:00+00:00", False, None, "2024-03-18"),
+            ("incremental_without_watermark", "2024-06-15T13:00:00+00:00", True, None, "2024-03-18"),
+            ("just_after_midnight", "2024-06-15T00:30:00+00:00", False, None, "2024-03-18"),
+            ("boundary_on_midnight", "2024-06-15T00:00:00+00:00", False, None, "2024-03-18"),
+            (
+                "watermark_older_than_history",
+                "2024-06-15T13:00:00+00:00",
+                True,
+                "2024-01-01T00:00:00+00:00",
+                "2024-03-18",
+            ),
+        ]
+    )
+    def test_windows_start_inside_mux_delivery_usage_history(
+        self, _name: str, now: str, should_use_incremental_field: bool, watermark: Any, first_day: str
     ) -> None:
-        windows = _day_windows(MUX_ENDPOINTS["delivery_usage"], should_use_incremental_field, watermark)
+        with time_machine.travel(now, tick=False):
+            windows = _day_windows(
+                MUX_ENDPOINTS["delivery_usage"],
+                should_use_incremental_field,
+                _epoch(watermark) if watermark else None,
+            )
 
-        assert len(windows) == AGGREGATE_LOOKBACK.days
-        assert windows[0]["timeframe_start"] == _epoch("2024-06-15T00:00:00+00:00") - AGGREGATE_LOOKBACK.days * 86400
-        assert windows[-1]["timeframe_end"] == _epoch("2024-06-15T00:00:00+00:00")
+        settled_end = _epoch((datetime.fromisoformat(now) - timedelta(hours=12)).strftime("%Y-%m-%dT00:00:00+00:00"))
+        assert windows[0]["timeframe_start"] == _epoch(f"{first_day}T00:00:00+00:00")
+        assert windows[0]["timeframe_start"] > _epoch(now) - 90 * 86400
+        assert windows[-1]["timeframe_end"] == settled_end
         assert all(w["timeframe_end"] - w["timeframe_start"] == 86400 for w in windows)
+        assert all(a["timeframe_end"] == b["timeframe_start"] for a, b in zip(windows, windows[1:]))
 
     @time_machine.travel("2024-01-10T13:00:00+00:00", tick=False)
     def test_walks_pages_per_day_and_keys_rows_by_day(self) -> None:
@@ -418,6 +440,42 @@ class TestMuxDataFanOut:
                 "aggregation": None,
             },
         ]
+
+    @parameterized.expand(
+        [("metric_overall", "overall", {"data": {"value": 5}}), ("metric_timeseries", "timeseries", {"data": []})]
+    )
+    @mock.patch.object(mux, "DATA_METRICS", ("views", "max_request_latency", "rebuffer_percentage"))
+    def test_metric_rejected_with_bad_request_is_skipped(self, endpoint: str, suffix: str, ok_body: dict) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json=ok_body),
+                ScriptedResponse(status=400, json={"error": {"type": "bad_request", "messages": ["Bad request"]}}),
+                ScriptedResponse(json=ok_body),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            f"/data/v1/metrics/views/{suffix}",
+            f"/data/v1/metrics/max_request_latency/{suffix}",
+            f"/data/v1/metrics/rebuffer_percentage/{suffix}",
+        ]
+        if endpoint == "metric_overall":
+            assert [row["metric"] for row in result.rows] == ["views", "rebuffer_percentage"]
+
+    @parameterized.expand(
+        [
+            ("invalid_timeframe", 400, {"error": {"type": "invalid_timeframe", "messages": ["Out of range"]}}),
+            ("forbidden", 403, {"error": {"type": "forbidden", "messages": ["Forbidden"]}}),
+        ]
+    )
+    @mock.patch.object(mux, "DATA_METRICS", ("views", "rebuffer_percentage"))
+    def test_other_metric_errors_still_fail_the_sync(self, _name: str, status: int, body: dict) -> None:
+        result = _driver().run("metric_overall", [ScriptedResponse(status=status, json=body)])
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.paths == ["/data/v1/metrics/views/overall"]
 
     def test_dimension_values_fan_out_routes_trace_dimensions_to_elements(self) -> None:
         result = _driver().run(

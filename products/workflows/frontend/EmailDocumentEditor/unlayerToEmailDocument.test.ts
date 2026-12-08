@@ -885,6 +885,66 @@ describe('unlayerToEmailDocument', () => {
         expect(kept.attrs?.html).toContain('border-top: 1px solid red')
     })
 
+    it.each([
+        {
+            name: 'a smaller heading, as a bold paragraph at its own size',
+            block: content('text', { text: '<h4>Small heading</h4>' }),
+            type: 'paragraph',
+            style: {
+                fontWeight: 700,
+                fontSize: 14,
+                lineHeight: 140,
+                padding: { top: 28.62, right: 10, bottom: 28.62, left: 10 },
+            },
+            text: [{ type: 'text', text: 'Small heading' }],
+        },
+        {
+            name: 'a paragraph weight, letter spacing in ems and line height in pixels',
+            block: content('text', {
+                text: '<p style="font-weight: 600; letter-spacing: 0.1em; line-height: 21px">Spaced</p>',
+            }),
+            type: 'paragraph',
+            style: {
+                fontWeight: 600,
+                fontSize: 14,
+                lineHeight: 150,
+                letterSpacing: 1.4,
+                padding: { top: 10, right: 10, bottom: 10, left: 10 },
+            },
+            text: [{ type: 'text', text: 'Spaced' }],
+        },
+        {
+            name: 'the styling of the one paragraph a heading wraps its text in',
+            block: content('heading', { text: '<p style="color:#ff0000;text-align:center">Red title</p>' }),
+            type: 'heading',
+            style: {
+                fontWeight: 400,
+                color: '#ff0000',
+                fontSize: 22,
+                lineHeight: 140,
+                textAlign: 'center',
+                padding: { top: 10, right: 10, bottom: 10, left: 10 },
+            },
+            text: [{ type: 'text', text: 'Red title' }],
+        },
+        {
+            name: 'a heading of two paragraphs, as lines of one heading',
+            block: content('heading', { text: '<p>First</p><p>Second</p>' }),
+            type: 'heading',
+            style: {
+                fontWeight: 400,
+                fontSize: 22,
+                lineHeight: 140,
+                padding: { top: 10, right: 10, bottom: 10, left: 10 },
+            },
+            text: [{ type: 'text', text: 'First' }, { type: 'hardBreak' }, { type: 'text', text: 'Second' }],
+        },
+    ])('keeps $name', ({ block, type, style, text }) => {
+        const nodes = unlayerToEmailDocument(design([block])).document?.doc.content as JSONContent[]
+
+        expect(nodes.map((node) => [node.type, node.attrs?.emailStyle, node.content])).toEqual([[type, style, text]])
+    })
+
     it("gives an image at its own size the old editor's automatic width, so it still fills a phone", () => {
         const image = (width: number): Record<string, any> => ({
             type: 'emailImage',
