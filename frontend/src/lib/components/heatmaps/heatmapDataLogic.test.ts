@@ -10,6 +10,7 @@ import { CommonFilters, HeatmapBoundsFilter } from 'lib/components/heatmaps/type
 
 import { initKeaTests } from '~/test/init'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 import { AppContext } from '~/types'
 
 describe('heatmapDataLogic window resize', () => {
@@ -21,7 +22,9 @@ describe('heatmapDataLogic window resize', () => {
         )
         initKeaTests()
         toolbarConfigLogic
-            .build({ apiURL: 'http://localhost', accessToken: 'test-token', teamId: 2, projectId: 1 })
+            .build(
+                withStoredSession({ apiURL: 'http://localhost', accessToken: 'test-token', teamId: 2, projectId: 1 })
+            )
             .mount()
     })
 
@@ -98,7 +101,7 @@ describe('heatmapApiPath', () => {
         ['in-app', null, 'events/', '/api/heatmap/events/'],
     ] as const)('context %s with team %s and endpoint %s resolves %s', (context, teamId, endpoint, expected) => {
         initKeaTests()
-        toolbarConfigLogic.build({ accessToken: 'token', teamId: 7, projectId: 3 }).mount()
+        toolbarConfigLogic.build(withStoredSession({ accessToken: 'token', teamId: 7, projectId: 3 })).mount()
         window.POSTHOG_APP_CONTEXT = (teamId === null
             ? undefined
             : { current_team: { id: teamId } }) as unknown as AppContext

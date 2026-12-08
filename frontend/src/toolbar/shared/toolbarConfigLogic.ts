@@ -419,7 +419,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
                 actions.setAuthStatus('idle')
                 return
             }
-            const pkcePayload = JSON.stringify({ verifier, ts: Date.now() })
+            const pkcePayload = JSON.stringify({ verifier, ts: Date.now(), uiHost: values.uiHost })
             localStorage.setItem(PKCE_STORAGE_KEY, pkcePayload)
 
             // Strip __posthog hash params before building the redirect URL.
@@ -469,9 +469,10 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
             // Most params we don't change, only those that we may have modified during the session
             const toolbarParams: ToolbarProps = {
                 ...values.props,
-                accessToken: values.accessToken ?? undefined,
-                refreshToken: values.refreshToken ?? undefined,
-                clientId: values.clientId ?? undefined,
+                // Credentials live only in the uiHost-bound OAuth storage.
+                accessToken: undefined,
+                refreshToken: undefined,
+                clientId: undefined,
                 teamId: values.project?.teamId,
                 projectId: values.project?.projectId,
                 actionId: values.actionId ?? undefined,
@@ -926,6 +927,8 @@ function verifyUiHostReachability(
             })
 
             if (authParams) {
+                // The code is never exchanged, so the stored session is the only one left.
+                restoreOAuthTokens(false, { accessToken: null, uiHost: checkBaseProps.ui_host }, actions)
                 actions.openUiHostConfigModal()
             }
         })
@@ -962,7 +965,7 @@ async function exchangeCodeForTokens(
     }
     actions.setAuthStatus('authenticating')
 
-    let pkceData: { verifier?: string; ts?: number } = {}
+    let pkceData: { verifier?: string; ts?: number; uiHost?: string } = {}
     try {
         const raw = localStorage.getItem(PKCE_STORAGE_KEY)
         pkceData = JSON.parse(raw || '{}')
@@ -978,6 +981,13 @@ async function exchangeCodeForTokens(
     }
     if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
         toolbarLogger.warn('auth', 'PKCE verifier expired')
+        actions.setAuthStatus('idle')
+        return false
+    }
+    // The callback's launch params pick uiHost again, so the verifier only goes to the host sign-in started on.
+    if (canonicalizeUiHost(pkceData.uiHost) !== uiHost) {
+        toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'uihost_mismatch' })
+        toolbarLogger.warn('auth', 'PKCE verifier was issued for a different uiHost, cannot exchange code')
         actions.setAuthStatus('idle')
         return false
     }

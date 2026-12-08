@@ -16,7 +16,8 @@ import { ToolbarParams } from '~/types'
 import { MenuState, toolbarLogic } from '../../shared/bar/toolbarLogic'
 import { toolbarConfigLogic } from '../../shared/toolbarConfigLogic'
 import { toolbarPosthogJS } from '../../shared/toolbarPosthogJS'
-import { TOOLBAR_ID } from '../../shared/utils'
+import { withStoredSession } from '../../shared/toolbarTestSession'
+import { OAUTH_LOCALSTORAGE_KEY, TOOLBAR_ID } from '../../shared/utils'
 import { listActionsAPIResponse } from './__mocks__/list-actions-response'
 import { listHeatmapStatsAPIResponse } from './__mocks__/list-heatmap-stats-response'
 import { listMyFlagsAPIResponse } from './__mocks__/list-my-flags-response'
@@ -79,8 +80,7 @@ const meta: Meta<StoryArgs> = {
         viewMode: 'story',
     },
     render: (props, { parameters }) => {
-        const toolbarParams: ToolbarParams = {
-            accessToken: props.unauthenticated ? undefined : 'UExb1dCsoqBtrhrZYxzmxXQ7XdjVH5Ea_zbQjTFuJqk',
+        const baseParams: ToolbarParams = {
             teamId: props.unauthenticated ? undefined : MOCK_TEAM_ID,
             projectId: props.unauthenticated ? undefined : MOCK_TEAM_ID,
             actionId: undefined,
@@ -89,6 +89,16 @@ const meta: Meta<StoryArgs> = {
             apiURL: '/',
             userEmail: 'foobar@posthog.com',
         }
+        if (props.unauthenticated) {
+            localStorage.removeItem(OAUTH_LOCALSTORAGE_KEY)
+        }
+        const toolbarParams = props.unauthenticated
+            ? baseParams
+            : withStoredSession({
+                  ...baseParams,
+                  accessToken: 'UExb1dCsoqBtrhrZYxzmxXQ7XdjVH5Ea_zbQjTFuJqk',
+                  uiHost: window.location.origin,
+              })
         useToolbarStyles()
 
         useStorybookMocks({
