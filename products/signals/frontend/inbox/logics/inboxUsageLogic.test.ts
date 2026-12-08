@@ -375,6 +375,14 @@ describe('inboxUsageLogic', () => {
             ['loadRefundSummary'],
             { inbox: 75, inbox_usage: 75 },
         ],
+        [
+            'sets only the usage-based limit once usage-based pricing has started',
+            200,
+            '2020-01-01',
+            false,
+            ['loadRefundSummary'],
+            { inbox_usage: 75 },
+        ],
     ])('%s', async (_case, saveStatus, usageBasedStartDate, expectedModalOpen, expectedFollowUps, expectedLimits) => {
         const savedBodies: Record<string, any>[] = []
         logic = await mountPriced({ saveStatus, usageBasedStartDate, onSave: (body) => savedBodies.push(body) })

@@ -393,13 +393,14 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
                             : undefined,
             }),
             submit: async ({ usd }) => {
-                const { product, usageBasedProduct } = values
+                const { product, usageBasedProduct, spendProduct } = values
                 if ((!product && !usageBasedProduct) || usd == null) {
                     return
                 }
-                // Billing rejects the usage-based key for an organization without a usage-based plan.
+                // Billing rejects the usage-based key for an organization without a usage-based plan. After
+                // the cutover only the usage-based limit applies, so the ended per-PR plan is left alone.
                 await billingLogic.asyncActions.updateBillingLimits({
-                    ...(product ? { [product.type]: usd } : {}),
+                    ...(product && !spendProduct ? { [product.type]: usd } : {}),
                     ...(usageBasedProduct ? { [usageBasedProduct.type]: usd } : {}),
                 })
             },

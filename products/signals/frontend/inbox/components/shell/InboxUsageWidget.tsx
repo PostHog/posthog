@@ -9,13 +9,14 @@ import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { billingProductLogic } from 'scenes/billing/billingProductLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
 
 import { BillingProductV2Type } from '~/types'
 
 import { InboxUsageStatus, inboxUsageLogic } from '../../logics/inboxUsageLogic'
 import { selfDrivingTrialLogic } from '../../logics/selfDrivingTrialLogic'
 import { formatCredits, usdToCredits } from '../../utils/credits'
+import { InboxSpendUsageCard } from './InboxSpendUsageCard'
+import { MonthlyLimitRow } from './MonthlyLimitRow'
 import { SelfDrivingTrialUsage } from './SelfDrivingTrialUsage'
 
 // Usage-bar fill colour by status. Main-app semantic Tailwind classes (not quill `--*` tokens —
@@ -164,26 +165,6 @@ function EditLimitModal(): JSX.Element {
     )
 }
 
-function MonthlyLimitRow({ limit, editable }: { limit: string; editable: boolean }): JSX.Element {
-    const { openModal } = useActions(inboxUsageLogic)
-    return (
-        <div className="flex items-center gap-2 text-xs">
-            <span className="text-secondary">Monthly limit</span>
-            <span className="font-medium text-default tabular-nums">{limit}</span>
-            {editable && (
-                <button
-                    type="button"
-                    onClick={openModal}
-                    className="text-xs text-link hover:underline cursor-pointer bg-transparent border-0 p-0"
-                    data-attr="inbox-usage-edit-limit"
-                >
-                    Edit
-                </button>
-            )}
-        </div>
-    )
-}
-
 /**
  * Compact PR-usage meter for the inbox agents rail: a status-coloured usage bar with credits used so far
  * alongside it, then `X / Y PRs used across your organization` on the left and `Resets <date>` on
@@ -200,7 +181,6 @@ export function InboxUsageWidget(): JSX.Element | null {
     const {
         product,
         spendProduct,
-        spendCredits,
         isLoading,
         isSubscribed,
         canAccessBilling,
@@ -234,47 +214,8 @@ export function InboxUsageWidget(): JSX.Element | null {
         return (
             <>
                 {trialEnabled && trial?.enabled && paidContinuation && <SelfDrivingTrialUsage />}
-                <div className="flex flex-col items-start gap-2">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                        <span className="text-[13px] font-semibold">AI credits used</span>
-                        {quotaLimited && <LemonTag type="warning">Spending limit reached</LemonTag>}
-                    </div>
-                    {spendCredits != null && (
-                        <span className="text-xs tabular-nums" translate="no">
-                            {formatCredits(spendCredits)}
-                        </span>
-                    )}
-                    {quotaLimited && (
-                        <span className="text-xs text-secondary">
-                            New work is paused. Work already underway will finish.
-                            {!canAccessBilling && ' Ask an organization admin to change the limit.'}
-                        </span>
-                    )}
-                    {spendProduct.subscribed && (
-                        <MonthlyLimitRow
-                            limit={customLimitUsd != null ? humanFriendlyCurrency(customLimitUsd, 0) : 'No limit'}
-                            editable={canAccessBilling && !quotaLimited}
-                        />
-                    )}
-                    {canAccessBilling && (
-                        <div className="flex flex-wrap gap-2">
-                            {spendProduct.subscribed && quotaLimited && (
-                                <LemonButton
-                                    type="primary"
-                                    size="small"
-                                    onClick={openModal}
-                                    data-attr="inbox-usage-increase-limit"
-                                >
-                                    Increase limit
-                                </LemonButton>
-                            )}
-                            <LemonButton size="small" type="secondary" to={urls.organizationBilling()}>
-                                View usage and limits
-                            </LemonButton>
-                        </div>
-                    )}
-                </div>
-                {canAccessBilling && spendProduct.subscribed && <EditLimitModal />}
+                <InboxSpendUsageCard spendProduct={spendProduct} />
+                {canAccessBilling && <EditLimitModal />}
             </>
         )
     }
@@ -319,16 +260,10 @@ export function InboxUsageWidget(): JSX.Element | null {
                         <span className="text-tertiary tabular-nums">Resets {resetDate.format('MMM D')}</span>
                     )}
                 </div>
-                {/* In dollars, because the PR count above needs a per-PR price that not every plan has. */}
                 {isSubscribed && (
                     <MonthlyLimitRow
-                        limit={
-                            customLimitUsd != null
-                                ? humanFriendlyCurrency(customLimitUsd, 0)
-                                : limitPrs != null
-                                  ? `${limitPrs} PRs`
-                                  : 'No limit'
-                        }
+                        limitUsd={customLimitUsd}
+                        limitPrs={limitPrs}
                         editable={canAccessBilling && !atLimit}
                     />
                 )}
