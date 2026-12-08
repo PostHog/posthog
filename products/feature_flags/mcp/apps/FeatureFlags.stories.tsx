@@ -357,11 +357,6 @@ export const RemoteConfigNoValue: Story = {
     name: 'Remote config with no value',
 }
 
-export const KeyNotFound: Story = {
-    render: () => <FeatureFlagView flag={{ found: false, key: 'new-checkout' } as FeatureFlagData} />,
-    name: 'Lookup by key that finds no flag',
-}
-
 const sampleListData: FeatureFlagListData = {
     count: 5,
     next: null,
