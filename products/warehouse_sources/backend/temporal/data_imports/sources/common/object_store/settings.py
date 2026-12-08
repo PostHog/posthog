@@ -38,7 +38,8 @@ DELTA_BATCH_ROWS = 16_384
 # so one batch decodes to about this many bytes. With only a row cap, a table of long text rows gives
 # batches of hundreds of MB, and a few of them in flight can OOM-kill the worker.
 DELTA_BATCH_BYTES = 64 * 1024 * 1024
-DELTA_MIN_BATCH_ROWS = 64
+# Rows decoded from the first data file of a read to measure the decoded row width.
+DELTA_SAMPLE_ROWS = 100
 DELTA_MISSING_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0)
 
 # Arrow batches from wide files can be large, so the pipeline's batcher flushes before this many bytes.

@@ -25,8 +25,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.settings import (
     DELTA_BATCH_BYTES,
     DELTA_BATCH_ROWS,
-    DELTA_MIN_BATCH_ROWS,
     DELTA_MISSING_RETRY_DELAYS_SECONDS,
+    DELTA_SAMPLE_ROWS,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 
@@ -78,13 +78,10 @@ def _delta_errors(table_name: str) -> Iterator[None]:
         raise
 
 
-def _file_batch_rows(fragment: ds.FileFragment, max_rows: int) -> int:
-    """Rows per batch for one data file, so a batch of its widest row group decodes to about DELTA_BATCH_BYTES.
-
-    The row group sizes come from the Parquet footer, which the scan reads and caches anyway.
-    """
+def _footer_row_bytes(fragment: ds.FileFragment) -> float:
+    """The widest row group's bytes per row, from the Parquet footer that the scan reads and caches anyway."""
     if not isinstance(fragment, ds.ParquetFileFragment):
-        return max_rows
+        return 0.0
     fragment.ensure_complete_metadata()
     metadata = fragment.metadata
     widest_row_bytes = 0.0
@@ -92,9 +89,18 @@ def _file_batch_rows(fragment: ds.FileFragment, max_rows: int) -> int:
         row_group = metadata.row_group(index)
         if row_group.num_rows:
             widest_row_bytes = max(widest_row_bytes, row_group.total_byte_size / row_group.num_rows)
-    if widest_row_bytes <= 0:
+    return widest_row_bytes
+
+
+def _sampled_row_bytes(fragment: ds.FileFragment) -> float:
+    sample = fragment.head(DELTA_SAMPLE_ROWS)
+    return sample.nbytes / sample.num_rows if sample.num_rows else 0.0
+
+
+def _batch_rows(row_bytes: float, max_rows: int) -> int:
+    if row_bytes <= 0:
         return max_rows
-    return max(DELTA_MIN_BATCH_ROWS, min(max_rows, int(DELTA_BATCH_BYTES // widest_row_bytes)))
+    return max(1, min(max_rows, int(DELTA_BATCH_BYTES // row_bytes)))
 
 
 @frozen
@@ -122,21 +128,28 @@ class DeltaRead:
     ) -> Iterator[pa.Table]:
         """Stream the planned rows. The scan reads one data file at a time on one thread to bound memory.
 
-        `batch_rows` caps the rows of a batch. A file with wide rows gets fewer, see `_file_batch_rows`.
+        `batch_rows` caps the rows of a batch. Wide rows get fewer, so a batch decodes to about DELTA_BATCH_BYTES.
         `with_file_names` adds the path of each row's data file, which a replace scope names rows by.
         """
         fragments = list(self.added_files) if self.added_files is not None else None
         if fragments is not None and not fragments:
             return
         yielded = False
+        # The Parquet footer counts a dictionary-encoded value once, but each row decodes to the
+        # whole value. So the widest decoded row seen so far also sizes the batches, and the first
+        # file is sampled before its scan starts.
+        decoded_row_bytes = 0.0
         try:
             # One scan per file, so each file gets a batch size for its own row width, and a batch
             # can name the file it came from.
             for fragment in fragments if fragments is not None else self.dataset.get_fragments():
                 file_name = fragment.path if with_file_names else None
-                rows = _file_batch_rows(fragment, batch_rows)
+                if not decoded_row_bytes:
+                    decoded_row_bytes = _sampled_row_bytes(fragment)
+                rows = _batch_rows(max(decoded_row_bytes, _footer_row_bytes(fragment)), batch_rows)
                 for batch in self._scanner([fragment], rows).to_batches():
                     if batch.num_rows:
+                        decoded_row_bytes = max(decoded_row_bytes, batch.nbytes / batch.num_rows)
                         yielded = True
                         yield self._tagged(pa.Table.from_batches([batch]), with_version, with_file_names, file_name)
         except pa.ArrowInvalid as e:
