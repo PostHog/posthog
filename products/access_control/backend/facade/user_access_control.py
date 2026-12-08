@@ -1131,7 +1131,7 @@ class UserAccessControl:
         return AccessSource.DEFAULT
 
     # ------------------------------------------------------------
-    # Object level (specific) - checking conditions for specific items with a member or role
+    # Object level (specific) - checking conditions set on the item itself: member, role or its own default
     # ------------------------------------------------------------
 
     def specific_access_level_for_object(self, obj: Model, explicit: bool = False) -> Optional[AccessControlLevel]:
