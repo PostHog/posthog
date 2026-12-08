@@ -28,13 +28,11 @@ class TestLoopsImport(BaseTest):
         self.fake = FakeLoops()
         server = start_server(self.fake)
         self.addCleanup(server.shutdown)
-        settings = override_settings(
-            MESSAGING_LOOPS_API_URL=f"http://127.0.0.1:{server.server_address[1]}/api",
-            # Every test sends the same key, and the shared test Redis keeps its budget between tests.
-            LOOPS_EGRESS_PER_MINUTE_BUDGET=100_000,
-        )
+        # Every test sends the same key, and the shared test Redis keeps its budget between tests.
+        settings = override_settings(LOOPS_EGRESS_PER_MINUTE_BUDGET=100_000)
         settings.enable()
         self.addCleanup(settings.disable)
+        self._patch("posthog.egress.loops.transport._API_URL", f"http://127.0.0.1:{server.server_address[1]}/api")
         client = "products.messaging.backend.services.loops_client"
         self.sleep = self._patch(f"{client}.time.sleep")
         self._patch(f"{client}.REQUESTS_PER_SECOND", 100000)
