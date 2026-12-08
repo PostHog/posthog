@@ -2286,6 +2286,11 @@ class AccountViewSet(
         serializer = AccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        matching_properties = data.properties or {}
+        if any(matching_properties.get(name) for name in ("known_emails", "email_domains")) and not authorization.check(
+            resource=Resource.project(self.team_id), action=Action.EDIT
+        ):
+            raise PermissionDenied()
         try:
             account = api.create_account_for_view(
                 team=self.team,

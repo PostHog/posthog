@@ -500,6 +500,35 @@ class TestAccountViewSet(APIBaseTest):
         self.assertIsNone(data["churned_at"])
         self.assertIsNone(data["ignored_at"])
 
+    @parameterized.expand(
+        [
+            ("member_known_emails", OrganizationMembership.Level.MEMBER, "known_emails", status.HTTP_403_FORBIDDEN),
+            ("member_email_domains", OrganizationMembership.Level.MEMBER, "email_domains", status.HTTP_403_FORBIDDEN),
+            ("admin_known_emails", OrganizationMembership.Level.ADMIN, "known_emails", status.HTTP_201_CREATED),
+            ("admin_email_domains", OrganizationMembership.Level.ADMIN, "email_domains", status.HTTP_201_CREATED),
+        ]
+    )
+    def test_create_email_matching_properties_require_project_admin(
+        self, _name: str, membership_level: OrganizationMembership.Level, property_name: str, expected_status: int
+    ) -> None:
+        self.organization_membership.level = membership_level
+        self.organization_membership.save(update_fields=["level"])
+        value = "person@example.com" if property_name == "known_emails" else "example.com"
+        accounts_url = f"/api/projects/{self.team.id}/accounts/"
+
+        response = self.client.post(
+            accounts_url,
+            {"name": "Matching Account", "properties": {property_name: [value]}},
+            format="json",
+        )
+
+        self.assertEqual(expected_status, response.status_code, response.json())
+        if expected_status == status.HTTP_201_CREATED:
+            account = Account.objects.for_team(self.team.id).get(id=response.json()["id"])
+            self.assertEqual([value], getattr(account.properties, property_name))
+        else:
+            self.assertFalse(Account.objects.for_team(self.team.id).filter(name="Matching Account").exists())
+
     @parameterized.expand([("churned_at",), ("ignored_at",)])
     def test_create_with_status_date(self, field: str) -> None:
         response = self.client.post(
