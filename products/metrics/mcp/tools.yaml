@@ -38,6 +38,11 @@ tools:
         description: >
             List the values of one attribute key of a metric, from the most frequent value to the least frequent. Use it
             to find the exact value for a filter, for example the service.name of a service.
+        param_overrides:
+            key:
+                aliases:
+                    - attribute
+                    - attribute_key
         response:
             include:
                 - results
