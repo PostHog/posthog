@@ -38,14 +38,14 @@ class TestOAuthApplicationsTool(BaseTest):
 
     def test_the_review_page_shows_what_the_run_did(self) -> None:
         review = self._review(ProvisioningReviewStatus.PENDING)
-        review.research_judgment = {"model": "jev-test", "legitimate": 0.61, "malicious": 0.02}
+        review.research_evidence = {"homepage": {"url": "https://example.com/", "title": "Example homepage"}}
         review.save()
-        append_run_log(str(self.app.pk), "research", "Jev: legitimate 0.61, malicious 0.02. Next: needs_human")
+        append_run_log(str(self.app.pk), "research", "Homepage https://example.com/ reachable")
 
         content = self.client.get(f"{TOOL_URL}?review={review.pk}").content.decode()
 
-        assert "Jev: legitimate 0.61, malicious 0.02. Next: needs_human" in content
-        assert "jev-test" in content
+        assert "Homepage https://example.com/ reachable" in content
+        assert "Example homepage" in content
         assert f"cimd-provisioning-review-{self.app.pk}" in content
         assert f"/admin/console/oauth-applications/{self.app.pk}/" in content
 

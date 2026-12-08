@@ -22,15 +22,16 @@ class ProvisioningReviewStatus(models.TextChoices):
     CHANGES_REQUESTED = "changes_requested", "Changes requested"
     # Blocked by staff with the kill switch. The stored and API value stays "rejected", so readers of it keep working.
     REJECTED = "rejected", "Blocked"
-    # The pipeline could not settle it, or the partner's organization asked for another review. The
+    # The pipeline collected its evidence, or the partner's organization asked for another review. The
     # partner stays inactive until staff decide.
     NEEDS_HUMAN = "needs_human", "Needs staff review"
 
 
 class ProvisioningReviewStage(models.TextChoices):
-    # Jev could not settle it, but another client on the same host was already accepted.
+    # Kept for reviews settled before staff decided every review: an automated accept because another
+    # client on the same host was already accepted.
     HOST_ALREADY_ACCEPTED = "host_already_accepted", "Host already accepted"
-    # Jev judged the client with its homepage and web search results.
+    # The pipeline collected homepage and web search evidence for staff.
     RESEARCH = "research", "Research"
     # The pipeline failed, so the review went to staff without a verdict.
     PIPELINE_FAILED = "pipeline_failed", "Pipeline failed"
@@ -95,6 +96,7 @@ class CIMDProvisioningReview(UUIDModel):
     # fields, and the rest (client_uri, policy links, contacts) is evidence for the review.
     metadata_document = models.JSONField(null=True, blank=True)
     research_evidence = models.JSONField(null=True, blank=True)
+    # The automated judgment of reviews settled before staff decided every review. Nothing writes it now.
     research_judgment = models.JSONField(null=True, blank=True)
     # What each workflow step did, in order, for staff to read in the console without Temporal.
     run_log = models.JSONField(default=list, blank=True)

@@ -1,6 +1,5 @@
 import uuid
 from datetime import timedelta
-from typing import Any
 
 import pytest
 import time_machine
@@ -19,7 +18,6 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from posthog.api.oauth.provisioning_review import send_partner_review_email, settle_review
 from posthog.egress.firecrawl import FirecrawlNotConfigured, FirecrawlScrape, FirecrawlScrapeFailed, FirecrawlSearch
 from posthog.email import WORKFLOWS_TEMPLATE_ID_MAP
-from posthog.llm.system_one import NoulAnswer, RefusalAnswer, SystemOneResult
 from posthog.models import Organization, OrganizationMembership, User
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.oauth_provisioning import ProvisioningConfig
@@ -29,13 +27,7 @@ from posthog.models.oauth_provisioning_review import (
     ProvisioningReviewStatus,
 )
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.temporal.cimd_provisioning_review.activities import _research, _settle
-from posthog.temporal.cimd_provisioning_review.judgment import (
-    THRESHOLDS,
-    PartnerJudgment,
-    PartnerRegistration,
-    outcome_for,
-)
+from posthog.temporal.cimd_provisioning_review.activities import RESEARCH_DONE_REASON, _research, _settle, homepage_url
 from posthog.temporal.cimd_provisioning_review.research import research_domain
 from posthog.temporal.cimd_provisioning_review.types import (
     CIMDProvisioningReviewInputs,
@@ -44,47 +36,6 @@ from posthog.temporal.cimd_provisioning_review.types import (
     StageResult,
 )
 from posthog.temporal.cimd_provisioning_review.workflow import CIMDProvisioningReviewWorkflow
-
-
-class TestOutcomeFor(SimpleTestCase):
-    @parameterized.expand(
-        [
-            ("clearly_legitimate", 0.95, 0.01, 0.9, ReviewOutcome.ACCEPT),
-            ("clearly_malicious", 0.1, 0.97, 0.9, ReviewOutcome.REJECT),
-            # A lookalike of a real brand reads as both, and must not get in.
-            ("legitimate_and_malicious", 0.95, 0.97, 0.9, ReviewOutcome.REJECT),
-            ("legitimate_on_a_shared_host", 0.95, 0.01, 0.2, ReviewOutcome.NEEDS_HUMAN),
-            ("unsure", 0.6, 0.3, 0.9, ReviewOutcome.NEEDS_HUMAN),
-            ("legitimate_with_some_doubt", 0.95, 0.2, 0.9, ReviewOutcome.NEEDS_HUMAN),
-            ("legitimacy_refused", None, 0.01, 0.9, ReviewOutcome.NEEDS_HUMAN),
-            ("abuse_refused", 0.95, None, 0.9, ReviewOutcome.NEEDS_HUMAN),
-            ("own_site_refused", 0.95, 0.01, None, ReviewOutcome.NEEDS_HUMAN),
-        ]
-    )
-    def test_thresholds(self, _name, legitimate, malicious, own_site, expected):
-        judgment = PartnerJudgment(model="jev", legitimate=legitimate, malicious=malicious, own_site=own_site)
-
-        assert outcome_for(judgment, THRESHOLDS, unsettled=ReviewOutcome.NEEDS_HUMAN) == expected
-
-
-def _registration(client_uri: str | None) -> PartnerRegistration:
-    return PartnerRegistration(
-        client_id="https://app.example.com/client.json",
-        domain="example.com",
-        client_name="Example",
-        redirect_uris=(),
-        logo_uri=None,
-        jwks_uri=None,
-        requested_scopes=(),
-        optional_scopes=(),
-        client_type="public",
-        token_endpoint_auth_method="none",
-        partner_tier="public",
-        attested_by_posthog_organization=None,
-        registered_at=None,
-        document={"client_uri": client_uri},
-        contact_domains=(),
-    )
 
 
 class TestHomepageUrl(SimpleTestCase):
@@ -98,7 +49,7 @@ class TestHomepageUrl(SimpleTestCase):
         ]
     )
     def test_research_scrapes_only_the_clients_own_domain(self, _name, client_uri, expected):
-        assert _registration(client_uri).homepage_url() == expected
+        assert homepage_url("example.com", {"client_uri": client_uri}) == expected
 
 
 def _search(query: str, **_: object) -> FirecrawlSearch:
@@ -122,7 +73,7 @@ class TestResearchDomain(SimpleTestCase):
                 None,
                 None,
             ),
-            # Another company's site says nothing about this client, so its content never reaches Jev.
+            # Another company's site says nothing about this client, so its content never reaches staff as evidence.
             (
                 "redirect_elsewhere",
                 FirecrawlScrape(url="u", final_url="https://stripe.com/", title="Stripe", status_code=200),
@@ -177,39 +128,13 @@ def _make_app(client_id: str = "https://app.example.com/client.json", **provisio
 
 
 class TestSettleReview(APIBaseTest):
+    # Runs started by an earlier release can still carry an accept or a reject, and staff decide those too.
     @parameterized.expand(
-        [
-            # Jev reads the partner's own homepage, so its accept waits for staff and leaves provisioning off.
-            ("accept", ReviewOutcome.ACCEPT, ProvisioningReviewStatus.NEEDS_HUMAN, False, False, False),
-            # The host shortcut runs after Jev did not accept, so staff must not read it as Jev's recommendation.
-            (
-                "host_shortcut_accept",
-                ReviewOutcome.ACCEPT,
-                ProvisioningReviewStatus.NEEDS_HUMAN,
-                False,
-                False,
-                False,
-                ProvisioningReviewStage.HOST_ALREADY_ACCEPTED,
-                "The host shortcut suggests accepting. test",
-            ),
-            # Only staff block, so the pipeline's rejection leaves the partner a way to ask again.
-            ("reject", ReviewOutcome.REJECT, ProvisioningReviewStatus.DECLINED, False, False, False),
-            ("needs_human", ReviewOutcome.NEEDS_HUMAN, ProvisioningReviewStatus.NEEDS_HUMAN, False, False, False),
-        ]
+        [(outcome,) for outcome in (ReviewOutcome.ACCEPT, ReviewOutcome.REJECT, ReviewOutcome.NEEDS_HUMAN)]
     )
     @time_machine.travel("2026-11-16T12:00:00Z", tick=False)
-    def test_verdict_applies_to_the_partner(
-        self,
-        _name,
-        outcome,
-        status,
-        disabled_before,
-        expected_active,
-        expected_disabled,
-        stage=ProvisioningReviewStage.RESEARCH,
-        expected_reason=None,
-    ):
-        app = _make_app(disabled=disabled_before)
+    def test_every_outcome_waits_for_staff_with_provisioning_off(self, outcome):
+        app = _make_app()
         CIMDProvisioningReview.objects.create(application=app, domain="example.com")
         OAuthAccessToken.objects.create(
             application=app, user=self.user, token="pha_review_token", expires=timezone.now() + timedelta(hours=1)
@@ -220,21 +145,17 @@ class TestSettleReview(APIBaseTest):
             self.captureOnCommitCallbacks(execute=True),
         ):
             settled = _settle(
-                SettleReviewInputs(application_id=str(app.pk), outcome=outcome, stage=stage, reason="test")
+                SettleReviewInputs(
+                    application_id=str(app.pk), outcome=outcome, stage=ProvisioningReviewStage.RESEARCH, reason="test"
+                )
             )
 
         assert settled is True
-        send_email.delay.assert_called_once_with(str(app.provisioning_review.pk), status)
+        send_email.delay.assert_called_once_with(str(app.provisioning_review.pk), ProvisioningReviewStatus.NEEDS_HUMAN)
         app.refresh_from_db()
-        assert app.provisioning.active is expected_active
-        assert app.provisioning.disabled is expected_disabled
-        # The pipeline declines the apps it judges malicious, so a decline signs them out.
-        token_survives = status != ProvisioningReviewStatus.DECLINED
-        assert OAuthAccessToken.objects.filter(application=app).exists() is token_survives
-        review = CIMDProvisioningReview.objects.get(application=app)
-        assert review.status == status
-        if expected_reason is not None:
-            assert review.reason == expected_reason
+        assert app.provisioning.active is False
+        assert OAuthAccessToken.objects.filter(application=app).exists()
+        assert CIMDProvisioningReview.objects.get(application=app).status == ProvisioningReviewStatus.NEEDS_HUMAN
 
     def test_a_decision_staff_made_is_kept(self):
         app = _make_app()
@@ -244,14 +165,12 @@ class TestSettleReview(APIBaseTest):
 
         settled = settle_review(
             str(app.pk),
-            status=ProvisioningReviewStatus.DECLINED,
+            status=ProvisioningReviewStatus.NEEDS_HUMAN,
             stage=ProvisioningReviewStage.RESEARCH,
             reason="late run",
         )
 
         assert settled is False
-        app.refresh_from_db()
-        assert app.provisioning.disabled is False
         assert CIMDProvisioningReview.objects.get(application=app).status == ProvisioningReviewStatus.ACCEPTED
 
 
@@ -344,83 +263,22 @@ class TestSendPartnerReviewEmail(APIBaseTest):
         assert sent == []
 
 
-class _FakeSystemOne:
-    def __init__(self, legitimate: float | None, malicious: float | None, own_site: float | None = 0.9) -> None:
-        self.answers = {
-            "legitimate": RefusalAnswer() if legitimate is None else NoulAnswer(probability=legitimate),
-            "malicious": RefusalAnswer() if malicious is None else NoulAnswer(probability=malicious),
-            "own_site": RefusalAnswer() if own_site is None else NoulAnswer(probability=own_site),
-        }
-        self.states: list[Any] = []
-
-    def decide(self, *, state, questions) -> SystemOneResult:
-        self.states.append(state)
-        return SystemOneResult(model="jev-test", answers=self.answers, input_tokens=None)
-
-
 class TestReviewStages(APIBaseTest):
-    def _patch_jev(self, fake: _FakeSystemOne):
-        return patch("posthog.temporal.cimd_provisioning_review.judgment.build_system_one_client", return_value=fake)
-
-    @parameterized.expand(
-        [
-            ("same_host", "example.com", "app.example.com", False, 0.9, True),
-            ("same_host_shared_service", "example.com", "app.example.com", False, 0.2, False),
-            # A hosting platform missing from the public suffix list gives each user a subdomain of one domain.
-            ("another_subdomain", "example.com", "tenant.example.com", False, 0.9, False),
-            # Blocking the accepted partner withdraws its vouching for the host.
-            ("accepted_partner_disabled", "example.com", "app.example.com", True, 0.9, False),
-            # IP hosts have no registrable domain, and one accepted IP client must not vouch for the rest.
-            ("no_registrable_domain", "", "app.example.com", False, 0.9, False),
-            # PostHog serves customer-controlled documents under its own domain.
-            ("posthog_domain", "posthog.com", "app.example.com", False, 0.9, False),
-        ]
-    )
-    def test_research_reuses_an_accepted_host(
-        self, _name, domain, second_host, accepted_disabled, own_site, expected_shortcut
-    ):
-        accepted = _make_app(client_id="https://app.example.com/client.json", active=True, disabled=accepted_disabled)
-        CIMDProvisioningReview.objects.create(
-            application=accepted, domain=domain, status=ProvisioningReviewStatus.ACCEPTED
-        )
-        second = _make_app(client_id=f"https://{second_host}/staging-client.json")
-        CIMDProvisioningReview.objects.create(
-            application=second, domain=domain, research_evidence={"homepage": {"reachable": True}}
-        )
-        jev = _FakeSystemOne(legitimate=0.5, malicious=0.02, own_site=own_site)
-
-        with self._patch_jev(jev):
-            result = _research(str(second.pk))
-
-        expected = ReviewOutcome.ACCEPT if expected_shortcut else ReviewOutcome.NEEDS_HUMAN
-        assert result.outcome == expected
-        assert (result.stage == ProvisioningReviewStage.HOST_ALREADY_ACCEPTED) is expected_shortcut
-
-    def test_research_retry_judges_the_saved_evidence_without_searching_again(self):
+    def test_research_retry_reuses_the_saved_evidence_without_searching_again(self):
         app = _make_app()
         saved = {"homepage": {"url": "https://example.com/", "reachable": True}}
         CIMDProvisioningReview.objects.create(application=app, domain="example.com", research_evidence=saved)
-        jev = _FakeSystemOne(legitimate=0.95, malicious=0.01)
 
-        with (
-            self._patch_jev(jev),
-            patch(
-                "posthog.temporal.cimd_provisioning_review.research.scrape",
-                side_effect=FirecrawlNotConfigured("must not be called"),
-            ),
+        with patch(
+            "posthog.temporal.cimd_provisioning_review.research.scrape",
+            side_effect=FirecrawlNotConfigured("must not be called"),
         ):
             result = _research(str(app.pk))
 
-        assert result.outcome == ReviewOutcome.ACCEPT
-        assert jev.states[0]["evidence"] == saved
-        assert jev.states[0]["client"]["domain"] == "example.com"
-        review = CIMDProvisioningReview.objects.get(application=app)
-        assert review.research_judgment == {
-            "model": "jev-test",
-            "legitimate": 0.95,
-            "malicious": 0.01,
-            "own_site": 0.9,
-        }
+        assert result == StageResult(
+            outcome=ReviewOutcome.NEEDS_HUMAN, stage=ProvisioningReviewStage.RESEARCH, reason=RESEARCH_DONE_REASON
+        )
+        assert CIMDProvisioningReview.objects.get(application=app).research_evidence == saved
 
     def test_research_without_firecrawl_hands_the_review_to_staff(self):
         app = _make_app()
