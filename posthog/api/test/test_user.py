@@ -1942,7 +1942,7 @@ class TestUserAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(
             response.json(),
-            self.permission_denied_response("You are not a staff user, contact your instance admin."),
+            self.permission_denied_response("Manage staff access in Django admin."),
         )
 
         self.user.refresh_from_db()
@@ -3813,38 +3813,22 @@ class TestStaffUserAPI(APIBaseTest):
         self.assertEqual(response.json()["count"], 1)
         self.assertEqual(response.json()["results"][0]["uuid"], str(self.user.uuid))
 
-    def test_update_staff_user(self):
-        user = self._create_user("newuser@posthog.com", password="12345678")
-        self.assertEqual(user.is_staff, False)
+    @parameterized.expand([("grant", False, False), ("revoke", True, False), ("grant_with_api_key", False, True)])
+    def test_staff_cannot_change_staff_status_via_api(self, _name: str, is_staff: bool, use_api_key: bool) -> None:
+        user = self._create_user("newuser@posthog.com", is_staff=is_staff)
+        if use_api_key:
+            key = self.create_personal_api_key_with_scopes(["user:write"])
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
-        # User becomes staff
-        response = self.client.patch(f"/api/users/{user.uuid}/", {"is_staff": True})
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        response_data = response.json()
-        self.assertEqual(response_data["is_staff"], True)
+        response = self.client.patch(f"/api/users/{user.uuid}/", {"is_staff": not is_staff})
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json() == self.permission_denied_response("Manage staff access in Django admin.")
         user.refresh_from_db()
-        self.assertEqual(user.is_staff, True)
+        assert user.is_staff == is_staff
 
-        # User is no longer staff
-        response = self.client.patch(f"/api/users/{user.uuid}/", {"is_staff": False})
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        response_data = response.json()
-        self.assertEqual(response_data["is_staff"], False)
-        user.refresh_from_db()
-        self.assertEqual(user.is_staff, False)
-
-    @override_settings(CLOUD_DEPLOYMENT="US")
-    def test_cannot_make_a_user_without_a_posthog_email_staff(self) -> None:
-        user = self._create_user("newuser@example.com", password="12345678")
-
-        response = self.client.patch(f"/api/users/{user.uuid}/", {"is_staff": True})
-
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], "is_staff")
-        user.refresh_from_db()
-        self.assertEqual(user.is_staff, False)
-
-    def test_only_staff_user_can_update_staff_prop(self):
+    def test_non_staff_cannot_update_another_user(self):
         user = self._create_user("newuser@posthog.com", password="12345678")
 
         self.user.is_staff = False

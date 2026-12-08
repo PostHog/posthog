@@ -443,6 +443,7 @@ class UserSerializer(serializers.ModelSerializer):
         ]
 
         read_only_fields = [
+            "is_staff",
             "date_joined",
             "uuid",
             "distinct_id",
@@ -812,10 +813,10 @@ class UserSerializer(serializers.ModelSerializer):
 
         return password
 
-    def validate_is_staff(self, value: bool) -> bool:
-        if not self.context["request"].user.is_staff:
-            raise exceptions.PermissionDenied("You are not a staff user, contact your instance admin.")
-        return value
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if "is_staff" in self.initial_data:
+            raise exceptions.PermissionDenied("Manage staff access in Django admin.")
+        return super().validate(attrs)
 
     def validate_role_at_organization(self, value):
         if value and value not in dict(ROLE_CHOICES):

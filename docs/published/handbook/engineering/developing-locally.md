@@ -493,6 +493,9 @@ To connect to ClickHouse using a tool like DataGrip or PyCharm, use these connec
 
 ## Extra: Accessing the Django Admin
 
+To grant or revoke staff access, open **System status → Staff Users → Manage staff access in Django admin**, select the user, and change **Staff status** under **Permissions**.
+The users API exposes staff status as a read-only field.
+
 If you cannot access the Django admin <http://localhost:8000/admin/>, it could be that your local user is not set up as a staff user. You can connect to the database, find your `posthog_user` and set `is_staff` to `true`. This should make the admin page accessible.
 
 Only a user with an `@posthog.com` email address can be staff. On a local instance, saving a staff user with another email address fails, and so does logging in as that user.

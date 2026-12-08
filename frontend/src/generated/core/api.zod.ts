@@ -1703,7 +1703,6 @@ export const UsersUpdateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersUpdateBodyPasswordMax),
@@ -1794,7 +1793,6 @@ export const UsersPartialUpdateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersPartialUpdateBodyPasswordMax).optional(),
@@ -1882,7 +1880,6 @@ export const UsersHedgehogConfigPartialUpdateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersHedgehogConfigPartialUpdateBodyPasswordMax).optional(),
@@ -2176,7 +2173,6 @@ export const UsersScenePersonalisationCreateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersScenePersonalisationCreateBodyPasswordMax),
@@ -2267,7 +2263,6 @@ export const UsersTwoFactorBackupCodesCreateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersTwoFactorBackupCodesCreateBodyPasswordMax),
@@ -2358,7 +2353,6 @@ export const UsersTwoFactorDisableCreateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersTwoFactorDisableCreateBodyPasswordMax),
@@ -2446,7 +2440,6 @@ export const UsersTwoFactorValidateCreateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersTwoFactorValidateCreateBodyPasswordMax),
@@ -2534,7 +2527,6 @@ export const UsersValidate2faCreateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersValidate2faCreateBodyPasswordMax),
@@ -2622,7 +2614,6 @@ export const UsersCancelEmailChangeRequestPartialUpdateBody = /* @__PURE__ */ zo
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersCancelEmailChangeRequestPartialUpdateBodyPasswordMax).optional(),
@@ -2710,7 +2701,6 @@ export const UsersRequestEmailVerificationCreateBody = /* @__PURE__ */ zod.objec
             zod.null(),
         ])
         .optional(),
-    is_staff: zod.boolean().optional().describe('Designates whether the user can log into this admin site.'),
     set_current_organization: zod.string().optional(),
     set_current_team: zod.string().optional(),
     password: zod.string().max(usersRequestEmailVerificationCreateBodyPasswordMax),

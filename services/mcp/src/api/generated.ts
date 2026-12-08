@@ -93559,7 +93559,7 @@ export namespace Schemas {
       readonly has_password: boolean;
       readonly id: number;
       /** Designates whether the user can log into this admin site. */
-      is_staff?: boolean;
+      readonly is_staff: boolean;
       /** @nullable */
       readonly is_impersonated: boolean | null;
       /** @nullable */
@@ -106759,7 +106759,7 @@ export namespace Schemas {
       readonly has_password?: boolean;
       readonly id?: number;
       /** Designates whether the user can log into this admin site. */
-      is_staff?: boolean;
+      readonly is_staff?: boolean;
       /** @nullable */
       readonly is_impersonated?: boolean | null;
       /** @nullable */
