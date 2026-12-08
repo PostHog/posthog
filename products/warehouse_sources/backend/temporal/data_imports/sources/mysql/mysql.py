@@ -1118,9 +1118,9 @@ def _is_transient_no_available_tidb_instances(e: BaseException) -> bool:
 
 # Some MySQL proxies accept our connection, then fail to reach their own backend. They pass
 # the backend's client error back to us as a 2013 error packet: "Lost connection to server at
-# 'handshake: reading initial communication packet', system error: 111" (111 is ECONNREFUSED).
-# This is a proxy whose backend is briefly down, so a fresh attempt recovers. Match the stable
-# phrase, not the system error number.
+# 'handshake: reading initial communication packet', system error: <errno>". A timeout or a reset
+# there is a backend that is briefly unreachable, so a fresh attempt recovers. The refused variant
+# (`_PROXY_BACKEND_CONNECTION_REFUSED_ERROR`, errno 111) is deterministic and stays non-retryable.
 _PROXY_BACKEND_HANDSHAKE_TOKEN = "reading initial communication packet"
 
 
@@ -1136,7 +1136,8 @@ def _is_transient_metadata_query_reset(e: BaseException) -> bool:
     bad-plan filesort-timeout symptom `_is_bad_plan_error` also keys on this code for — that one
     only applies to the streaming data query, which has its own FORCE INDEX fallback. A proxy that
     relays its own failed backend handshake (`_PROXY_BACKEND_HANDSHAKE_TOKEN`) is the same
-    transient class. Match the stable phrases, not the volatile host.
+    transient class, except the refused variant, which is non-retryable. Match the stable phrases,
+    not the volatile host.
     """
     if not isinstance(e, pymysql.err.OperationalError):
         return False
@@ -1144,6 +1145,8 @@ def _is_transient_metadata_query_reset(e: BaseException) -> bool:
     if code != _LOST_CONNECTION_DURING_QUERY_CODE:
         return False
     args_text = " ".join(str(arg) for arg in e.args)
+    if _PROXY_BACKEND_CONNECTION_REFUSED_ERROR in args_text:
+        return False
     return _CONNECTION_RESET_TOKEN in args_text or _PROXY_BACKEND_HANDSHAKE_TOKEN in args_text
 
 

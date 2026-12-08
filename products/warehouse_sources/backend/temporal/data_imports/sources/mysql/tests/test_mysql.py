@@ -2189,10 +2189,10 @@ class TestIsTransientMetadataQueryReset:
             # `get_table_metadata`'s information_schema lookup) was in flight — an overloaded
             # server or a proxy/load-balancer cycling its backend, not a bad query plan.
             "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)",
-            # A proxy whose backend refused its connection relays that handshake failure.
-            "Lost connection to server at 'handshake: reading initial communication packet', system error: 111",
+            # A proxy whose backend timed out relays that handshake failure.
+            "Lost connection to server at 'handshake: reading initial communication packet', system error: 110",
         ],
-        ids=["connection_reset", "proxy_backend_handshake_refused"],
+        ids=["connection_reset", "proxy_backend_handshake_timeout"],
     )
     def test_matches_transient_mid_query_drop(self, message):
         assert _is_transient_metadata_query_reset(pymysql.err.OperationalError(2013, message))
@@ -2204,6 +2204,8 @@ class TestIsTransientMetadataQueryReset:
             # symptom `_is_bad_plan_error` handles instead — must not be absorbed here.
             (2013, "Lost connection to MySQL server during query"),
             (1045, "Access denied for user"),
+            # A proxy whose backend refused the connection is non-retryable, so no in-process retry.
+            (2013, _PROXY_BACKEND_CONNECTION_REFUSED_ERROR),
         ],
     )
     def test_does_not_match_other_errors(self, code, message):
@@ -2258,9 +2260,9 @@ class TestRetryOnTransientTabletUnavailable:
         "message",
         [
             "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)",
-            "Lost connection to server at 'handshake: reading initial communication packet', system error: 111",
+            "Lost connection to server at 'handshake: reading initial communication packet', system error: 110",
         ],
-        ids=["connection_reset", "proxy_backend_handshake_refused"],
+        ids=["connection_reset", "proxy_backend_handshake_timeout"],
     )
     def test_retries_metadata_query_connection_drop_then_succeeds(self, mocker, message):
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql.time.sleep")
@@ -2967,9 +2969,9 @@ class TestMySQLSourceNonRetryableErrors:
             # A genuine transient connection drop (no SSL signature) must stay retryable.
             "OperationalError: (2013, 'Lost connection to MySQL server during query')",
             "Lost connection to MySQL server during query",
-            # A proxy relays its own failed backend handshake (ECONNREFUSED) as a 2013.
+            # A proxy relays its own failed backend handshake (ETIMEDOUT) as a 2013.
             "OperationalError: (2013, \"Lost connection to server at 'handshake: reading initial "
-            "communication packet', system error: 111\")",
+            "communication packet', system error: 110\")",
         ],
     )
     def test_transient_lost_connection_stays_retryable(self, source, error_msg):
@@ -2982,9 +2984,9 @@ class TestMySQLSourceNonRetryableErrors:
         [
             "OperationalError: (2013, 'Lost connection to MySQL server during query')",
             "Lost connection to MySQL server during query",
-            # A proxy relays its own failed backend handshake (ECONNREFUSED) as a 2013.
+            # A proxy relays its own failed backend handshake (ETIMEDOUT) as a 2013.
             "OperationalError: (2013, \"Lost connection to server at 'handshake: reading initial "
-            "communication packet', system error: 111\")",
+            "communication packet', system error: 110\")",
         ],
     )
     def test_transient_lost_connection_is_classified_retryable(self, source, error_msg):
