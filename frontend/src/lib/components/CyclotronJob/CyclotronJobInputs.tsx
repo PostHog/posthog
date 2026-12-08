@@ -546,8 +546,11 @@ function SecretDictionaryField({
     onChange?: (value: CyclotronJobInputType) => void
 }): JSX.Element {
     const [rows, setRows] = useState<SecretDictionaryRow[]>(() => secretRowsFromInput(input))
-    const [initialValue] = useState<unknown>(() => secretRowsToValue(rows))
-    const lastValue = useRef<unknown>(initialValue)
+    // Seeded in the ref rather than in state, so no copy of unsaved plaintext outlives a save.
+    const lastValue = useRef<unknown>(null)
+    if (lastValue.current === null) {
+        lastValue.current = secretRowsToValue(rows)
+    }
 
     // A save response or a row made secret in the plain field replaces the stored entries.
     useEffect(() => {
