@@ -420,11 +420,10 @@ def connection_target_changed(existing: Any, incoming: Any) -> bool:
     return _coerce_connection_target(existing) != _coerce_connection_target(incoming)
 
 
-def _ssh_tunnel_target(config: Config | None) -> tuple[str, str] | None:
+def _enabled_ssh_tunnel(config: Config | None) -> Any | None:
     if config is None or not uses_ssh_tunnel(config):
         return None
-    tunnel = getattr(config, "ssh_tunnel", None)
-    return _coerce_connection_target(tunnel.host), _coerce_connection_target(tunnel.port)
+    return getattr(config, "ssh_tunnel", None)
 
 
 def ssh_tunnel_target_changed(existing: Config | None, incoming: Config) -> bool:
@@ -432,7 +431,13 @@ def ssh_tunnel_target_changed(existing: Config | None, incoming: Config) -> bool
 
     Takes parsed configs because `job_inputs` can spell the tunnel nested or as flat `ssh_tunnel_*` keys.
     """
-    return _ssh_tunnel_target(existing) != _ssh_tunnel_target(incoming)
+    existing_tunnel, incoming_tunnel = _enabled_ssh_tunnel(existing), _enabled_ssh_tunnel(incoming)
+    if existing_tunnel is None or incoming_tunnel is None:
+        return existing_tunnel is not incoming_tunnel
+    return any(
+        connection_target_changed(getattr(existing_tunnel, field), getattr(incoming_tunnel, field))
+        for field in _SSH_TUNNEL_ENDPOINT_FIELDS
+    )
 
 
 # Nested containers that keep their secrets one level down, not at the top level: the

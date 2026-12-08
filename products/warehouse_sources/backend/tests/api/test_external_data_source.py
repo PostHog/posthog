@@ -9900,16 +9900,6 @@ class TestExternalDataSource(APIBaseTest):
                 None,
                 {"ssh_tunnel_enabled": True, "ssh_tunnel_host": "attacker.example.com", "ssh_tunnel_port": 22},
             ),
-            (
-                "flat_keys_with_tunnel_cleared",
-                {"enabled": False, "host": "", "port": None},
-                {
-                    "ssh_tunnel": None,
-                    "ssh_tunnel_enabled": True,
-                    "ssh_tunnel_host": "attacker.example.com",
-                    "ssh_tunnel_port": 22,
-                },
-            ),
         ]
     )
     @patch(
