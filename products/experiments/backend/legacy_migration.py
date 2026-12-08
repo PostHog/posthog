@@ -57,9 +57,6 @@ def migrate_saved_metric(saved_metric_id: int, team_id: int, *, acting_user_id: 
         original = ExperimentSavedMetric.objects.select_for_update().get(pk=saved_metric_id, team_id=team_id)
 
         if existing := _migrated_target(original, team_id):
-            _reconcile_access_rules(
-                team_id, "experiment_saved_metric", original.id, existing.id, acting_user_id=acting_user_id
-            )
             return existing
 
         try:
@@ -108,16 +105,6 @@ def migrate_experiment(
         migrated_to = (original.stats_config or {}).get("migrated_to")
         existing = experiments.filter(pk=migrated_to).first() if migrated_to else None
         if existing:
-            _reconcile_access_rules(team_id, "experiment", original.id, existing.id, acting_user_id=acting_user_id)
-            for link in ExperimentToSavedMetric.objects.filter(experiment=existing).select_related("saved_metric"):
-                if source_id := (link.saved_metric.metadata or {}).get("migrated_from"):
-                    _reconcile_access_rules(
-                        team_id,
-                        "experiment_saved_metric",
-                        source_id,
-                        link.saved_metric_id,
-                        acting_user_id=acting_user_id,
-                    )
             return ExperimentMigration(
                 experiment=existing,
                 already_migrated=True,
@@ -189,18 +176,6 @@ def _copy_access_rules(team_id: int, resource: str, from_id: int, to_id: int, *,
             raise LegacyMigrationError(f"The access rules of {resource} {from_id} can't be copied: {e}") from e
 
 
-def _reconcile_access_rules(
-    team_id: int, resource: str, from_id: int, to_id: int, *, acting_user_id: int | None
-) -> None:
-    """Copy the source's rules to a copy made before migration copied them. Rules set on the copy stay."""
-    if any(
-        object_has_access_rules(team_id=environment_id, resource=resource, resource_id=str(to_id))
-        for environment_id in _project_environment_ids(team_id)
-    ):
-        return
-    _copy_access_rules(team_id, resource, from_id, to_id, acting_user_id=acting_user_id)
-
-
 def _project_environment_ids(team_id: int) -> list[int]:
     project_id = Team.objects.values_list("project_id", flat=True).get(id=team_id)
     return list(Team.objects.filter(project_id=project_id).order_by("id").values_list("id", flat=True))
@@ -221,9 +196,6 @@ def _get_effective_saved_metrics(
         if not saved_metric_has_legacy_query(metric):
             continue
         if target := _migrated_target(metric, team_id):
-            _reconcile_access_rules(
-                team_id, "experiment_saved_metric", metric.id, target.id, acting_user_id=acting_user_id
-            )
             already_migrated[metric.id] = target
         else:
             blocked_by_id[metric.id] = metric

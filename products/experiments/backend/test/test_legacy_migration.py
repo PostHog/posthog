@@ -126,29 +126,6 @@ class TestExperimentMigrateEndpoint(APILicensedTest):
         assert not Experiment.objects.filter(stats_config__migrated_from=self.experiment.id).exists()
         assert not ExperimentSavedMetric.objects.filter(metadata__migrated_from=self.shared_metric.id).exists()
 
-    def test_migrating_again_gives_an_earlier_copy_the_access_rules_of_its_source(self) -> None:
-        copy_id = self._migrate().json()["id"]
-        metric_copy_id = ExperimentToSavedMetric.objects.get(experiment_id=copy_id).saved_metric_id
-        AccessControl.objects.create(
-            team=self.team, resource="experiment", resource_id=str(self.experiment.id), access_level="none"
-        )
-        AccessControl.objects.create(
-            team=self.team,
-            resource="experiment_saved_metric",
-            resource_id=str(self.shared_metric.id),
-            access_level="none",
-        )
-
-        response = self._migrate()
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert response.json()["id"] == copy_id
-        copied_rules = set(
-            AccessControl.objects.filter(team=self.team).values_list("resource", "resource_id", "access_level")
-        )
-        assert ("experiment", str(copy_id), "none") in copied_rules
-        assert ("experiment_saved_metric", str(metric_copy_id), "none") in copied_rules
-
     def test_refuses_an_earlier_copy_the_user_cannot_view(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
