@@ -19,15 +19,16 @@ function WrappedTeaser(): JSX.Element | null {
     }
     const Hoggie = CARD_THEMES.intro.hoggie
     return (
-        <div className="MCPWrapped__teaser relative overflow-hidden rounded-xl bg-surface-primary p-8 pr-52 text-primary">
+        <div className="MCPWrapped__teaser relative overflow-hidden rounded-xl bg-surface-primary p-8 pr-64 text-primary">
             <div className="MCPWrapped__rise flex flex-col gap-2">
-                <span className="font-mono text-xs uppercase tracking-wider text-secondary">MCP analytics recap</span>
+                <span className="font-mono text-xs uppercase tracking-wider text-secondary">MCP recap</span>
                 <h2 className="m-0 text-2xl font-semibold leading-tight">Your MCP recap is ready</h2>
                 <p className="m-0 text-sm text-balance">
                     <span className="MCPWrapped__highlight rounded px-1 font-semibold">
                         {wrapped.cards.tool_calls.total_calls.toLocaleString('en-US')} tool calls
                     </span>
-                    , your most-called tools, and the AI apps and models behind them. It takes about a minute.
+                    , your&nbsp;most&#8209;called&nbsp;tools, and the AI apps and models behind them. It takes about a
+                    minute.
                 </p>
                 <div className="mt-4 flex gap-3.5">
                     <Button
@@ -48,9 +49,10 @@ function WrappedTeaser(): JSX.Element | null {
                     </Button>
                 </div>
             </div>
-            {/* Sized from the card's height and run off its bottom edge, so it fills the space beside the text at any
-                text length and the card crops its feet and shadow. */}
-            <div className="MCPWrapped__pop absolute -bottom-[58%] -right-10 h-[155%]">
+            {/* A fixed size, run off the card's bottom edge so the card crops its feet and shadow. A size taken from
+                the card's height would grow with a long call count and cover the text that the right padding keeps
+                clear of it. */}
+            <div className="MCPWrapped__pop absolute -bottom-32 -right-10 h-86">
                 <Hoggie className="relative h-full w-auto" loading="eager" />
             </div>
         </div>
