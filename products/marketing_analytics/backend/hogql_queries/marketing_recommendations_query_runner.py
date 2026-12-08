@@ -102,6 +102,8 @@ class GoogleAdsCustomer:
 
 
 ROW_LIMIT = 50000
+# Google Ads caps campaign and ad group names at 255 characters, but a custom view can return longer ones.
+NAME_MAX_CHARACTERS = 255
 # Steps name a few flagged ads per campaign. The rest only add rows, and some carry no finding worth naming.
 FLAGGED_ADS_PER_CAMPAIGN = 20
 PLAIN_AD_TEXT_FIELDS = (
@@ -523,7 +525,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             row[0]: row
             for row in self._select(
                 """
-                SELECT toString(campaign_id), any(campaign_name), any(campaign_advertising_channel_type),
+                SELECT toString(campaign_id), left(any(campaign_name), {name_max}), any(campaign_advertising_channel_type),
                     any({primary_status}), any(toString({status_reasons})),
                     any(campaign_budget_amount_micros) / 1000000, any({recommended_budget}) / 1000000,
                     any(toString({budget_id})), any(toString({serving_status})), any({target_cpa}) / 1000000,
@@ -532,6 +534,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 FROM {table} GROUP BY campaign_id
                 """,
                 source.campaignTable,
+                name_max=ast.Constant(value=NAME_MAX_CHARACTERS),
                 primary_status=self._field(source.campaignTable, "campaign_primary_status"),
                 status_reasons=self._field(source.campaignTable, "campaign_primary_status_reasons"),
                 recommended_budget=self._field(
@@ -1045,7 +1048,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             SELECT ad_group.campaign_id, ad_group.id, ad_group.name, spend.cost, spend.impressions, ads.count,
                 ads.best_rank
             FROM (
-                SELECT toString(campaign_id) AS campaign_id, toString(ad_group_id) AS id, any(ad_group_name) AS name
+                SELECT toString(campaign_id) AS campaign_id, toString(ad_group_id) AS id,
+                    left(any(ad_group_name), {{name_max}}) AS name
                 FROM {{table}}
                 WHERE ad_group_status = 'ENABLED' AND toString(ad_group_type) = 'SEARCH_STANDARD'
                 GROUP BY campaign_id, ad_group_id
@@ -1072,6 +1076,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             stats=ast.Field(chain=list[str | int](stats_table.split("."))),
             ads=ast.Field(chain=list[str | int](ad_table.split("."))),
             strengths=ast.Array(exprs=[ast.Constant(value=strength) for strength in RATED_AD_STRENGTHS]),
+            name_max=ast.Constant(value=NAME_MAX_CHARACTERS),
         )
         return [
             AdGroupAds(

@@ -42,6 +42,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     PolicyTopic,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations_query_runner import (
+    NAME_MAX_CHARACTERS,
     ROW_LIMIT,
     MarketingAnalyticsRecommendationsQueryRunner,
     _asset_texts,
@@ -756,10 +757,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
 
     @parameterized.expand([("under_the_row_limit", ROW_LIMIT), ("at_the_row_limit", 1)])
     def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self, _name: str, row_limit: int) -> None:
+        # A custom view can return names longer than Google Ads allows.
+        campaign_name = "Search" + " campaign" * 40
+        ad_group_name = "Pricing" + " ad group" * 40
         campaigns = self._table(
             "campaign",
             CAMPAIGN_COLUMNS,
-            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n",
+            ",".join(CAMPAIGN_COLUMNS) + f"\n1,{campaign_name},SEARCH,100000000,0\n",
         )
         stats = self._table(
             "campaign_stats",
@@ -803,7 +807,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "ad_group",
             ad_group_columns,
             ",".join(ad_group_columns) + "\n"
-            "11,1,Pricing,ENABLED,SEARCH_STANDARD\n"
+            f"11,1,{ad_group_name},ENABLED,SEARCH_STANDARD\n"
             "12,1,Features,ENABLED,SEARCH_STANDARD\n"
             "13,1,Old copy,PAUSED,SEARCH_STANDARD\n",
         )
@@ -848,8 +852,8 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             if rec.rule == "ad_copy"
         ] == [
             (
-                "Pricing",
-                "Search",
+                ad_group_name[:NAME_MAX_CHARACTERS],
+                campaign_name[:NAME_MAX_CHARACTERS],
                 "Add a second responsive search ad and improve ad strength",
                 "It spent $300 in the selected dates",
             )
