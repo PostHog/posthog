@@ -1,5 +1,6 @@
 import csv
 import json
+import contextlib
 from typing import Any
 
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
@@ -7,10 +8,12 @@ from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
 
+import requests
 from parameterized import parameterized
 
 from posthog.api.capture import CaptureInternalResult
 from posthog.api.integration_push_tokens import _TokenCipher, device_subscription_key
+from posthog.egress.customerio import transport as customerio_transport
 from posthog.models.integration import Integration
 
 from products.access_control.backend.facade.testing import set_member_property_access
@@ -27,7 +30,6 @@ from products.messaging.backend.provider_imports import runs
 from products.messaging.backend.provider_imports.base import (
     ImportCredentialsInvalid,
     ImportProviderUnavailable,
-    ImportStepBlocked,
     ImportStepError,
     ImportTooLarge,
 )
@@ -54,6 +56,7 @@ class _CustomerIOTestCase(BaseTest):
             (f"{EXPORTS}.POLL_FIRST_DELAY_SECONDS", 0),
         ):
             self.enterContext(patch(target, value))
+        self.enterContext(patch.dict(customerio_transport._API_URLS, {"eu": fake.url, "us": f"{fake.url}/us"}))
         self.enterContext(patch(f"{EXPORTS}.time.sleep"))
         self.enterContext(patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow"))
 
@@ -505,8 +508,9 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         self.enterContext(
             patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=self._capture)
         )
-        for name in ("REQUEST_INTERVAL_SECONDS", "RATE_LIMIT_BACKOFF_SECONDS"):
-            self.enterContext(patch(f"products.messaging.backend.provider_imports.customerio_push_devices.{name}", 0))
+        devices = "products.messaging.backend.provider_imports.customerio_push_devices"
+        self.enterContext(patch(f"{devices}.customerio_pace_seconds", return_value=0))
+        self.enterContext(patch(f"{devices}.RATE_LIMIT_BACKOFF_SECONDS", 0))
 
     def _capture(self, *, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
         self.captured.extend(events)
@@ -547,8 +551,19 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             team=self.team, distinct_ids=["left-id", "left-old-id"], properties={"email": "left@example.com"}
         )
         _create_person(team=self.team, distinct_ids=["push-off-id"], properties={"email": "push-off@example.com"})
+        _create_person(
+            team=self.team, distinct_ids=["topics-id", "topics-app-id"], properties={"email": "topics@example.com"}
+        )
+        _create_person(
+            team=self.team, distinct_ids=["+15550100123"], properties={"email": "push-off-phone@example.com"}
+        )
         flush_persons_and_events()
+        self.workspace.topics = [
+            {"id": 1, "identifier": "news", "name": "News", "subscribed_by_default": True},
+            {"id": 2, "identifier": "ofertas", "name": "Ofertas ✨ 🎉", "subscribed_by_default": True},
+        ]
         push_off = {"cio_subscription_preferences": json.dumps({"channels": {"push": False}})}
+        left_both = {"cio_subscription_preferences": json.dumps({"topics": {"topic_1": False, "topic_2": "false"}})}
         self.workspace.people = [
             person(
                 1,
@@ -570,6 +585,9 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             person(9, "push-off@example.com", **push_off, devices=[device(FCM_TOKEN + "-9")]),
             # Their PostHog ID is their email, so an opt-out from push alone would stop marketing email too.
             person(10, "push-off-new@example.com", **push_off, devices=[device(FCM_TOKEN + "-10")]),
+            person(11, "topics@example.com", **left_both, devices=[device(FCM_TOKEN + "-11")]),
+            # Their PostHog ID is a phone number, so an opt-out from push alone would stop marketing SMS too.
+            person(12, "push-off-phone@example.com", **push_off, devices=[device(FCM_TOKEN + "-12")]),
         ]
         self.customerio.failures = [(r"POST /customers/attributes", 429, {})]
 
@@ -581,6 +599,8 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         # Contacts matches the person by email and may pick either of their IDs.
         left = stored.pop("left-id", set()) | stored.pop("left-old-id", set())
         assert left == {(device_subscription_key("example-project", FCM_TOKEN + "-6"), FCM_TOKEN + "-6")}
+        topics = stored.pop("topics-id", set()) | stored.pop("topics-app-id", set())
+        assert topics == {(device_subscription_key("example-project", FCM_TOKEN + "-11"), FCM_TOKEN + "-11")}
         assert stored == {
             "app-id": {(device_subscription_key("com.example.app", APNS_TOKEN), APNS_TOKEN)},
             "new@example.com": {(device_subscription_key("example-project", FCM_TOKEN), FCM_TOKEN)},
@@ -589,25 +609,44 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             "push-off-id": {(device_subscription_key("example-project", FCM_TOKEN + "-9"), FCM_TOKEN + "-9")},
         }
         assert progress["counts"] == {
-            "imported": 6,
-            "people_checked": 10,
+            "imported": 7,
+            "people_checked": 12,
             "fid": 1,
             "other_app": 1,
             "no_person": 1,
             "disabled": 1,
             "marketing_opt_outs": 2,
-            "push_off_email_id": 1,
+            "topic_opt_outs": 1,
+            "push_off_email_id": 2,
         }
         assert "com.other.app" in " ".join(progress["warnings"])
         preferences = self._preferences()
+        left_topics = {
+            str(category_id): "OPTED_OUT"
+            for category_id in MessageCategory.objects.filter(team_id=self.team.id).values_list("id", flat=True)
+        }
+        assert len(left_topics) == 2
         assert {
             identifier: preferences.get(identifier)
-            for identifier in ("left-id", "left-old-id", "push-off-id", "push-off-new@example.com")
+            for identifier in (
+                "left-id",
+                "left-old-id",
+                "push-off-id",
+                "push-off-new@example.com",
+                "+15550100123",
+                "topics-id",
+                "topics-app-id",
+                "app-id",
+            )
         } == {
             "left-id": {"$all": "OPTED_OUT"},
             "left-old-id": {"$all": "OPTED_OUT"},
             "push-off-id": {"$all": "OPTED_OUT"},
             "push-off-new@example.com": None,
+            "+15550100123": None,
+            "topics-id": left_topics,
+            "topics-app-id": left_topics,
+            "app-id": None,
         }
 
         stored = self._stored()
@@ -616,8 +655,44 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         rerun = self._run()
 
         assert self._stored() == stored
-        assert "marketing_opt_outs" not in rerun.progress["push_devices"]["counts"]
+        assert not {"marketing_opt_outs", "topic_opt_outs"} & rerun.progress["push_devices"]["counts"].keys()
         assert self._preferences() == preferences
+
+    def test_a_part_capture_doesnt_store_keeps_its_opt_outs_and_resends_the_same_events(self) -> None:
+        Integration.objects.create(team=self.team, kind="firebase", config={"project_id": "example-project"})
+        _create_person(
+            team=self.team, distinct_ids=["left-id", "left-app-id"], properties={"email": "left@example.com"}
+        )
+        flush_persons_and_events()
+        self.workspace.people = [person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")])]
+        outage = 3
+
+        def capture(*, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
+            nonlocal outage
+            self.captured.extend(events)
+            uuids = [event["event_uuid"] for event in events]
+            if outage:
+                outage -= 1
+                return CaptureInternalResult(status_code=503, retried=uuids)
+            return CaptureInternalResult(status_code=200, ok=uuids)
+
+        self.enterContext(patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=capture))
+
+        with self.assertRaisesMessage(ImportStepError, "1 device didn't reach PostHog"):
+            self._run()
+
+        run = ProviderImportRun.objects.for_team(self.team.id).get()
+        assert run.progress["push_devices"]["checkpoint"] == {"part": 0}
+        preferences = self._preferences()
+        assert preferences.get("left-id") == preferences.get("left-app-id") == {"$all": "OPTED_OUT"}
+
+        runs.run_step(self.team.id, run.id, "push_devices", attempt=2)
+
+        run.refresh_from_db()
+        assert run.progress["push_devices"]["status"] == "completed"
+        assert run.progress["push_devices"]["imported"] == 1
+        assert len(self.captured) == 4
+        assert len({(event["event_uuid"], event["timestamp"]) for event in self.captured}) == 1
 
     def test_without_a_push_channel_the_step_is_skipped_and_asks_for_one(self) -> None:
         self.workspace.people = [person(1, devices=[device(APNS_TOKEN)])]
@@ -691,10 +766,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
 
     def _import(self, api_key: str | None = "app-key") -> dict[str, Any]:
         run = runs.start_run(self.team.id, "customerio", ["transactional"], api_key, self.user.id)
-        try:
-            runs.run_step(self.team.id, run.id, "transactional", attempt=1)
-        except ImportStepBlocked:
-            pass
+        runs.run_step(self.team.id, run.id, "transactional", attempt=1)
         runs.finish_run(self.team.id, run.id)
         run.refresh_from_db()
         return run.progress["transactional"]
@@ -738,10 +810,44 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert MessageTemplate.objects.get(id=reset.id).name == "Edited by the team"
         assert progress["counts"] == {"already_present": 2, "empty": 1, "failed": 1}
 
-    def test_no_verified_sender_fails_the_step_and_creates_nothing(self) -> None:
-        progress = self._import()
+    @parameterized.expand(
+        [
+            ("messages_skip_the_step", 200, TRANSACTIONAL_MESSAGES, "completed", True, None),
+            ("no_messages_complete_the_step", 200, [], "completed", False, None),
+            ("an_api_error_fails_the_step", 500, [], "failed", False, "Customer.io returned HTTP 500."),
+        ]
+    )
+    def test_without_a_verified_sender(
+        self,
+        _name: str,
+        status: int,
+        messages: list[dict[str, Any]],
+        outcome: str,
+        skipped: bool,
+        error: str | None,
+    ) -> None:
+        def answer(method: str, url: str, **kwargs: Any) -> MagicMock:
+            if not url.endswith("/v1/transactional"):
+                return _customerio_answer(method, url, **kwargs)
+            response = MagicMock(status_code=status)
+            response.json.return_value = {"messages": messages}
+            if status >= 400:
+                response.raise_for_status.side_effect = requests.HTTPError(response=response)
+            return response
 
-        assert progress["status"] == "failed"
+        with patch(
+            "products.messaging.backend.services.customerio_client.requests.Session.request", side_effect=answer
+        ):
+            run = runs.start_run(self.team.id, "customerio", ["transactional"], "app-key", self.user.id)
+            with contextlib.suppress(ImportStepError):
+                runs.run_step(self.team.id, run.id, "transactional", attempt=1)
+            runs.finish_run(self.team.id, run.id)
+
+        run.refresh_from_db()
+        progress = run.progress["transactional"]
+        assert (run.status, progress["status"], progress.get("skipped", False)) == (outcome, outcome, skipped)
+        assert progress["last_error"] == error
+        assert ("Add and verify a sending domain" in " ".join(progress["warnings"])) == skipped
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
     def test_restricted_property_access_refuses_the_step(self) -> None:

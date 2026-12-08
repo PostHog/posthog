@@ -131,6 +131,7 @@ def _iter_pages(
     logger: FilteringBoundLogger,
     start_page: int | None,
     start_token: str | None,
+    resumable_source_manager: ResumableSourceManager[ScalewayResumeConfig] | None = None,
     # nosemgrep: tuple-return-prefer-dataclass -- pre-existing, file moved
 ) -> Iterator[tuple[list[dict], bool, dict[str, Any]]]:
     """Page through one scope, yielding ``(items, has_more, next_cursor)`` per response.
@@ -140,6 +141,7 @@ def _iter_pages(
     """
     if config.pagination == "token":
         token = start_token
+        resuming = token is not None
         while True:
             # Audit Trail requires organization_id on every request, so a follow-up page sends the full
             # query plus the token, as Scaleway's SDKs do. A token-only request is rejected with 400.
@@ -147,18 +149,18 @@ def _iter_pages(
             try:
                 data = _fetch(session, url, params, logger)
             except requests.HTTPError as e:
-                # A token saved by an earlier attempt can expire or no longer match the recomputed time
-                # window. Nothing from this region has been yielded yet, so restart it from the first page.
-                if (
-                    token is not None
-                    and token == start_token
-                    and e.response is not None
-                    and e.response.status_code == 400
-                ):
-                    logger.warning("Scaleway rejected the saved page token, restarting the region from its first page")
-                    token = start_token = None
-                    continue
+                if resuming and e.response is not None and e.response.status_code == 400:
+                    # A saved page_token can go stale between runs (Audit Trail cursors expire
+                    # server-side). Pages before this token can already be in the destination
+                    # table, and a resumed full refresh appends instead of merging on the primary
+                    # key, so retrying here in place would store them twice. Clear the saved
+                    # cursor instead: the next attempt is not a resume, and a full refresh
+                    # overwrites the whole table cleanly.
+                    logger.warning(f"Scaleway: saved page_token for {url} was rejected, clearing resume state")
+                    if resumable_source_manager is not None:
+                        resumable_source_manager.clear_state()
                 raise
+            resuming = False
             items = data.get(config.data_key) or []
             next_token = data.get("next_page_token") or None
             has_more = next_token is not None
@@ -254,7 +256,7 @@ def get_rows(
 
         try:
             for items, has_more, next_cursor in _iter_pages(
-                session, url, scope_params, config, logger, start_page, start_token
+                session, url, scope_params, config, logger, start_page, start_token, resumable_source_manager
             ):
                 if items:
                     yield _shape_rows(config, scope, items)

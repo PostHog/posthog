@@ -2015,6 +2015,11 @@ export interface ScoutSuggestionItemApi {
     title: string
     /** Project-specific evidence for this suggestion, in prose. */
     why_here: string
+    /**
+     * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+     * @maxLength 200
+     */
+    goal?: string
     /** Custom only: the one-line description the scout would be created with. */
     description: string
     /** Custom only: the complete skill body the scout would be created with. */
@@ -3134,6 +3139,178 @@ export interface ReportPlanApi {
 }
 
 /**
+ * * `metric_threshold` - Metric Threshold
+ * * `agent` - Agent
+ */
+export type SignalReportCheckKindEnumApi =
+    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
+
+export const SignalReportCheckKindEnumApi = {
+    MetricThreshold: 'metric_threshold',
+    Agent: 'agent',
+} as const
+
+/**
+ * * `pending` - Pending
+ * * `active` - Active
+ * * `passed` - Passed
+ * * `failed` - Failed
+ * * `errored` - Errored
+ * * `inconclusive` - Inconclusive
+ * * `expired` - Expired
+ * * `cancelled` - Cancelled
+ */
+export type SignalReportCheckStatusEnumApi =
+    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
+
+export const SignalReportCheckStatusEnumApi = {
+    Pending: 'pending',
+    Active: 'active',
+    Passed: 'passed',
+    Failed: 'failed',
+    Errored: 'errored',
+    Inconclusive: 'inconclusive',
+    Expired: 'expired',
+    Cancelled: 'cancelled',
+} as const
+
+export interface ReportOpenCheckApi {
+    /** The follow-up check's ID. */
+    id: string
+    /** Short label for what the check expects after the fix ships. */
+    title: string
+    /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+     *
+     * * `metric_threshold` - Metric Threshold
+     * * `agent` - Agent */
+    kind: SignalReportCheckKindEnumApi
+    /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+     *
+     * * `pending` - Pending
+     * * `active` - Active
+     * * `passed` - Passed
+     * * `failed` - Failed
+     * * `errored` - Errored
+     * * `inconclusive` - Inconclusive
+     * * `expired` - Expired
+     * * `cancelled` - Cancelled */
+    status: SignalReportCheckStatusEnumApi
+}
+
+/**
+ * * `depends_on` - Depends on
+ * * `part_of` - Part of
+ * * `follow_up_of` - Follow-up of
+ * * `duplicate_of` - Duplicate of
+ * * `recurrence_of` - Recurrence of
+ */
+export type ReportLinkKindEnumApi = (typeof ReportLinkKindEnumApi)[keyof typeof ReportLinkKindEnumApi]
+
+export const ReportLinkKindEnumApi = {
+    DependsOn: 'depends_on',
+    PartOf: 'part_of',
+    FollowUpOf: 'follow_up_of',
+    DuplicateOf: 'duplicate_of',
+    RecurrenceOf: 'recurrence_of',
+} as const
+
+/**
+ * * `outgoing` - Outgoing
+ * * `incoming` - Incoming
+ */
+export type RelationshipDirectionEnumApi =
+    (typeof RelationshipDirectionEnumApi)[keyof typeof RelationshipDirectionEnumApi]
+
+export const RelationshipDirectionEnumApi = {
+    Outgoing: 'outgoing',
+    Incoming: 'incoming',
+} as const
+
+export interface RelationshipCountApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** How many visible links of this kind and direction the report has. */
+    count: number
+}
+
+export interface RelatedReportRefApi {
+    /** The other report's id. Read it in full with inbox-reports-retrieve. */
+    id: string
+    /**
+     * The other report's title.
+     * @nullable
+     */
+    title: string | null
+    /** The other report's status. Monitoring reads as resolved when its rollout is disabled.
+     *
+     * * `potential` - Potential
+     * * `candidate` - Candidate
+     * * `in_progress` - In Progress
+     * * `pending_input` - Pending Input
+     * * `ready` - Ready
+     * * `monitoring` - Monitoring
+     * * `resolved` - Resolved
+     * * `closed` - Closed
+     * * `failed` - Failed
+     * * `deleted` - Deleted
+     * * `suppressed` - Suppressed */
+    status: SignalReportStatusEnumApi
+}
+
+export interface ReportRelationshipApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** The report at the other end of the link. */
+    report: RelatedReportRefApi
+    /**
+     * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+     * @nullable
+     */
+    step_position: number | null
+    /**
+     * The one-line note the link was written with, if any.
+     * @nullable
+     */
+    reason: string | null
+}
+
+export interface ReportRelationshipPageApi {
+    /** Visible direct links of the report, in both directions. 0 when none. */
+    total: number
+    /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+    counts: RelationshipCountApi[]
+    /** One page of the report's visible direct links, in the same order as the list's preview: by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+    relationships: ReportRelationshipApi[]
+    /**
+     * Pass as `relationships_offset` to read the next page. Null on the last page.
+     * @nullable
+     */
+    next_offset: number | null
+}
+
+/**
  * * `not_on_track` - Not on track
  * * `on_track` - On track
  * * `awaiting_reading` - Awaiting first reading
@@ -3287,18 +3464,6 @@ export interface MonitoringLeadCheckApi {
     /** Interim readings in this Monitoring period, oldest first. */
     readings: MonitoringReadingApi[]
 }
-
-/**
- * * `metric_threshold` - Metric Threshold
- * * `agent` - Agent
- */
-export type SignalReportCheckKindEnumApi =
-    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
-
-export const SignalReportCheckKindEnumApi = {
-    MetricThreshold: 'metric_threshold',
-    Agent: 'agent',
-} as const
 
 /**
  * * `passed` - Passed
@@ -3527,23 +3692,6 @@ export interface LinkPlanSummaryApi {
     lead_step_id: string
 }
 
-/**
- * * `depends_on` - Depends on
- * * `part_of` - Part of
- * * `follow_up_of` - Follow-up of
- * * `duplicate_of` - Duplicate of
- * * `recurrence_of` - Recurrence of
- */
-export type ReportLinkKindEnumApi = (typeof ReportLinkKindEnumApi)[keyof typeof ReportLinkKindEnumApi]
-
-export const ReportLinkKindEnumApi = {
-    DependsOn: 'depends_on',
-    PartOf: 'part_of',
-    FollowUpOf: 'follow_up_of',
-    DuplicateOf: 'duplicate_of',
-    RecurrenceOf: 'recurrence_of',
-} as const
-
 export interface OtherReportLinkApi {
     /** How this report relates to the other.
      *
@@ -3575,6 +3723,40 @@ export interface ReportLinkSummaryApi {
     other_links: OtherReportLinkApi[]
 }
 
+export interface ReportRelationshipPreviewApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** The report at the other end of the link. */
+    report: RelatedReportRefApi
+    /**
+     * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+     * @nullable
+     */
+    step_position: number | null
+}
+
+export interface ReportRelationshipSummaryApi {
+    /** Visible direct links of the report, in both directions. 0 when none. */
+    total: number
+    /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+    counts: RelationshipCountApi[]
+    /** Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+    preview: ReportRelationshipPreviewApi[]
+    /** True when `total` exceeds the preview. Read every link with inbox-reports-retrieve. */
+    has_more: boolean
+}
+
 export interface SignalReportListApi {
     readonly id: string
     /** @nullable */
@@ -3583,6 +3765,11 @@ export interface SignalReportListApi {
     readonly summary: string | null
     /** The opening of `summary` as plain text on one line: the text before its first section heading, with chart links removed and other links reduced to their text. At most 450 characters. */
     readonly summary_lead: string
+    /**
+     * One or two plain sentences a scout wrote to say what the report found and what it needs from a person. Plain text on one line. Null when the report has none, which is the case for every report the pipeline or a project member authored.
+     * @nullable
+     */
+    readonly brief: string | null
     /** Reviewer control and state token for preparing an automatic proposal. */
     readonly reviewer_assignment: ReviewerControlResponseApi | null
     /** Current report status. Monitoring reads as resolved when its rollout is disabled. */
@@ -3722,6 +3909,13 @@ export interface SignalReportListApi {
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
     /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+    readonly relationships: ReportRelationshipPageApi | null
+    /**
      * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
      * @nullable
      */
@@ -3736,12 +3930,16 @@ export interface SignalReportListApi {
      * @nullable
      */
     readonly personal_reason: string | null
+    /** How many reviewers the report's newest reviewer suggestion names. */
+    readonly suggested_reviewer_count: number
     /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
     readonly monitoring_summary: ReportMonitoringSummaryApi | null
     /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
     readonly monitoring_outcome: ReportMonitoringOutcomeApi | null
     /** The one link the inbox row shows, read for the whole page at once. Null when the report links to no live report, is no plan, or the inbox card links rollout is off for the organization. */
     readonly link_summary: ReportLinkSummaryApi | null
+    /** The report's visible direct links to other reports, in both directions: counts by kind and direction, a preview of up to 5 links that covers every kind present, and `has_more`. `total` 0 means no links. Null only when the links could not be read. inbox-reports-retrieve returns every link in `relationships`. */
+    readonly relationship_summary: ReportRelationshipSummaryApi | null
 }
 
 export interface PaginatedSignalReportListListApi {
@@ -4046,6 +4244,7 @@ export const ReportQualityHintSeverityEnumApi = {
  * * `title` - title
  * * `summary` - summary
  * * `suggested_prompts` - suggested_prompts
+ * * `brief` - brief
  */
 export type ReportQualityHintFieldEnumApi =
     (typeof ReportQualityHintFieldEnumApi)[keyof typeof ReportQualityHintFieldEnumApi]
@@ -4054,6 +4253,7 @@ export const ReportQualityHintFieldEnumApi = {
     Title: 'title',
     Summary: 'summary',
     SuggestedPrompts: 'suggested_prompts',
+    Brief: 'brief',
 } as const
 
 export interface ReportQualityHintApi {
@@ -4068,7 +4268,8 @@ export interface ReportQualityHintApi {
      *
      * * `title` - title
      * * `summary` - summary
-     * * `suggested_prompts` - suggested_prompts */
+     * * `suggested_prompts` - suggested_prompts
+     * * `brief` - brief */
     field: ReportQualityHintFieldEnumApi
     /** What the check found and what to do next time. */
     message: string
@@ -4104,7 +4305,7 @@ export interface EmitReportResponseApi {
     remediation: string | null
     /** True when this call authored nothing because the emission had already landed — the fields above describe that first report. Expected on a retry; treat the report as filed and don't send it again. */
     idempotent_replay: boolean
-    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep the brief and suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
 }
 
@@ -4223,6 +4424,11 @@ export interface SignalReportApi {
     readonly summary: string | null
     /** The opening of `summary` as plain text on one line: the text before its first section heading, with chart links removed and other links reduced to their text. At most 450 characters. */
     readonly summary_lead: string
+    /**
+     * One or two plain sentences a scout wrote to say what the report found and what it needs from a person. Plain text on one line. Null when the report has none, which is the case for every report the pipeline or a project member authored.
+     * @nullable
+     */
+    readonly brief: string | null
     /** Reviewer control and state token for preparing an automatic proposal. */
     readonly reviewer_assignment: ReviewerControlResponseApi | null
     /** Current report status. Monitoring reads as resolved when its rollout is disabled. */
@@ -4361,6 +4567,13 @@ export interface SignalReportApi {
     readonly ranking: ReportRankingApi
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
+    /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+    readonly relationships: ReportRelationshipPageApi | null
 }
 
 /**
@@ -7871,30 +8084,6 @@ export interface CommitDiffResponseApi {
 }
 
 /**
- * * `pending` - Pending
- * * `active` - Active
- * * `passed` - Passed
- * * `failed` - Failed
- * * `errored` - Errored
- * * `inconclusive` - Inconclusive
- * * `expired` - Expired
- * * `cancelled` - Cancelled
- */
-export type SignalReportCheckStatusEnumApi =
-    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
-
-export const SignalReportCheckStatusEnumApi = {
-    Pending: 'pending',
-    Active: 'active',
-    Passed: 'passed',
-    Failed: 'failed',
-    Errored: 'errored',
-    Inconclusive: 'inconclusive',
-    Expired: 'expired',
-    Cancelled: 'cancelled',
-} as const
-
-/**
  * How to draw this measurement; copied from a referenced metric.
  */
 export type MetricThresholdConfigApiMetricKind =
@@ -9080,6 +9269,11 @@ export interface SignalScoutConfigOptionsApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9549,6 +9743,11 @@ export interface SignalScoutConfigApi {
      * @nullable
      */
     readonly max_messages_per_day: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    readonly combine_messages: boolean | null
     /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
     readonly message_cap: number
     /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -9556,7 +9755,7 @@ export interface SignalScoutConfigApi {
     /** The highest `max_messages_per_day` this project allows. */
     readonly message_cap_ceiling: number
     /**
-     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
      * @minimum 0.01
      * @exclusiveMaximum 100000000
      * @nullable
@@ -9798,6 +9997,11 @@ export interface SignalScoutConfigCreateApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9992,7 +10196,12 @@ export interface PatchedSignalScoutConfigUpdateApi {
      */
     max_messages_per_day?: number | null
     /**
-     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
+    /**
+     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
      * @minimum 0.01
      * @exclusiveMaximum 100000000
      * @nullable
@@ -12684,6 +12893,12 @@ export interface EditReportRequestApi {
      */
     summary?: string | null
     /**
+     * Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to clear it. When you rewrite the summary of a report that has a brief, check that the brief still matches and send a new one if it does not. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.
+     * @maxLength 2000
+     * @nullable
+     */
+    brief?: string | null
+    /**
      * Optional free-form note to append to the report's work log, attributed to this scout. Prefer it over rewriting a report you did not author: a note is additive and keeps the audit trail.
      * @maxLength 10000
      * @nullable
@@ -12791,7 +13006,7 @@ export interface EditReportWarningApi {
 export interface EditReportResponseApi {
     /** Id of the edited report. */
     report_id: string
-    /** Which presentation fields changed (e.g. `title`, `summary`); empty if only a note was appended. */
+    /** Which presentation fields changed (`title`, `summary`, `brief`); empty if only a note was appended. */
     updated_fields: string[]
     /** Whether the edit included a note. True for a collapsed corroboration too, where the report's count moves and no work-log entry is written. Read `corroboration_collapsed` to tell the two apart. */
     note_appended: boolean
@@ -12842,7 +13057,7 @@ export interface EditReportResponseApi {
     decision_fields_set: string[]
     /** Request fields the edit did not apply, each with the reason. Empty when every field applied. */
     warnings: EditReportWarningApi[]
-    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep the brief and suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
     /** Whether your note raised the report's corroboration count instead of landing as its own entry. Only notes marked corroboration_only can collapse; free-form notes remain in the work log. */
     corroboration_collapsed: boolean
@@ -12908,6 +13123,101 @@ export interface ScoutEmissionReportLinkApi {
     source_id: string
     /** The inbox report this finding linked to, or null if none could be resolved. */
     report: LinkedSignalReportApi | null
+}
+
+/**
+ * Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox
+ * report `create` action takes the base body without it.
+ */
+export interface ScoutEmitReportRequestApi {
+    /**
+     * One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type/scope styling.
+     * @maxLength 300
+     */
+    title: string
+    /** The report body the inbox shows. Markdown is supported (headings, lists, code, links; images are not rendered). Lead with one plain declarative sentence — the inbox card uses your first line verbatim as the headline (~140 chars, emphasis stripped), then renders the full markdown in the detail view. A heading, or a bold label on a line of its own with a blank line above it, marks a section that a threaded Slack delivery splits into its own reply. */
+    summary: string
+    /**
+     * The observations backing the report — each becomes a bound signal. At least one.
+     * @minItems 1
+     */
+    evidence: ReportEvidenceApi[]
+    /** 2-3 sentence evidence-grounded justification for the actionability call below. */
+    actionability_explanation: string
+    /** The scout's actionability call: `immediately_actionable` -> the report surfaces READY; `requires_human_input` -> PENDING_INPUT; `not_actionable` -> suppressed. A safety-judge failure suppresses the report regardless. A root cause you have not found is not human input: a report that names the evidence, the code surface, or a reproducible failure path is `immediately_actionable`, because investigating it is the action. Reserve `requires_human_input` for a report blocked on a decision only a person can make.
+     *
+     * * `immediately_actionable` - immediately_actionable
+     * * `requires_human_input` - requires_human_input
+     * * `not_actionable` - not_actionable */
+    actionability: ActionabilityEnumApi
+    /** Whether the issue is already being handled — fixed in recent changes, or with a fix in flight (an open PR, a recently active branch, an assigned / in-progress issue or agent task). Gates autostart of a scout report, so a wrong `false` opens a duplicate PR. Tracked separately. */
+    already_addressed?: boolean
+    /**
+     * Optional repo for opening a draft PR, by autostart of a scout report or by a person from the inbox. Pass `owner/repo` whenever you can say where a fix would land. Nothing selects a repository for you: omit the field when you can't tell, and the report records no repository unless its text links exactly one connected repo, so it cannot autostart a draft PR. Keep the `NO_REPO` sentinel for the rare report where nothing under version control could change, since a skill body, a config file, or a doc still lives in a repo.
+     * @nullable
+     */
+    repository?: string | null
+    /** Optional priority (`P0`-`P4`). Required for autostart; pair with `priority_explanation`.
+     *
+     * * `P0` - P0
+     * * `P1` - P1
+     * * `P2` - P2
+     * * `P3` - P3
+     * * `P4` - P4 */
+    priority?: AutonomyPriorityEnumApi | null
+    /**
+     * 2-3 sentence justification for `priority`. Required when `priority` is set.
+     * @nullable
+     */
+    priority_explanation?: string | null
+    /**
+     * Optional reviewers to route the report to (each a `github_login` and/or `user_uuid`). This is the primary way a report reaches a human — the inbox floats a reviewer's own reports to the top of their inbox even when no PR is involved — so set it whenever you can name a plausible owner. On a scout report it also gates autostart: a PR opens only if at least one reviewer clears their autonomy threshold. A report a person files never autostarts.
+     * @maxItems 10
+     */
+    suggested_reviewers?: SuggestedReviewerApi[]
+    /**
+     * Optional charts to attach to the report — the inbox renders them inline, so a metric move is something the reader sees rather than a number they take on trust. Attach one whenever the finding rests on a trend, a spike, or a comparison you already queried. Reference a chart from `summary` as `[label](chart:<chart_id>)` to place it in the body; an unreferenced chart renders below the summary.
+     * @maxItems 20
+     */
+    charts?: ReportChartApi[]
+    /**
+     * Optional typed impact measurements, at most 6. Mark one metric `primary` for the key observation and the rest `supporting`, for users, sessions, occurrences, conversion, latency, or revenue. Every metric needs a live `query`: an InsightVizNode wrapping one bounded TrendsQuery built only from EventsNode or ActionsNode sources, with at most 1000 estimated longitudinal points. An affected-users metric counts distinct people through one series with `math: dau`; never sum its buckets. A `value`/`value_at` snapshot is only an optional cached fallback, and a metric without a query is invalid.
+     * @maxItems 6
+     */
+    metrics?: ReportMetricWriteApi[]
+    /**
+     * Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out.
+     * @maxItems 10
+     * @items.maxLength 2000
+     */
+    suggested_prompts?: string[]
+    /**
+     * Typed, directed links from the new report to reports that already exist. Send them here, not in a later `edit-report` call, because autostart reads them when the report is created: a `duplicate_of` link to a report that already has a pull request, or a `depends_on` link to a report with no pull request yet, stops a second draft PR. Only the new report gets a row, so link from the side the sentence starts at. Links of the same kind must stay acyclic and every report must be in this project.
+     * @maxItems 10
+     */
+    links?: ReportLinkWriteApi[]
+    /**
+     * The GitHub issues this report is about, when the finding came from an issue tracker. Pass the issue whenever the report is about one, so the report links back to it: a GitHub issue signal for the same issue then joins this report instead of opening a second one. When the project turned on GitHub issue comments, the issue gets one comment that links the report once its GitHub source ingests the issue. At most 5 per call.
+     * @maxItems 5
+     */
+    source_issues?: SourceIssueWriteApi[]
+    /**
+     * Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected.
+     * @maxItems 10
+     */
+    tags?: string[]
+    /**
+     * Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report.
+     * @maxLength 200
+     * @nullable
+     */
+    idempotency_key?: string | null
+    /**
+     * Optional. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.
+     * @maxLength 2000
+     * @nullable
+     */
+    brief?: string | null
 }
 
 /**
@@ -14760,6 +15070,10 @@ export type SignalsReportsListParams = {
      */
     exclude?: string[]
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean
@@ -14889,6 +15203,20 @@ export const SignalsReportsListAssignee = {
     Me: 'me',
     Mine: 'mine',
 } as const
+
+export type SignalsReportsRetrieveParams = {
+    /**
+     * How many links one page of `relationships` holds. Defaults to 50, at most 200.
+     * @minimum 1
+     * @maximum 200
+     */
+    relationships_limit?: number
+    /**
+     * Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.
+     * @minimum 0
+     */
+    relationships_offset?: number
+}
 
 export type SignalsReportsPlanStepsDestroyParams = {
     /**
@@ -15035,7 +15363,7 @@ export type SignalsReportsPrCiStatusesParams = {
 
 export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string
     /**

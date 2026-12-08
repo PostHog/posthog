@@ -3,6 +3,7 @@ import ipaddress
 import urllib.parse as urlparse
 from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import replace
 from threading import BoundedSemaphore
 
 from django.conf import settings
@@ -24,6 +25,17 @@ class PinnedUrlVerdict:
     allowed: bool
     reason: str | None
     pinned_ips: ResolvedIPs
+    # Set with UNRESOLVED_HOST_REASON when DNS answered that the host does not exist or has no
+    # address, which a retry does not change. A timeout or a server failure leaves it False.
+    host_not_found: bool = False
+
+
+class NoSuchHost(set[ipaddress.IPv4Address | ipaddress.IPv6Address]):
+    """The empty result of a lookup that DNS answered with no such name or no address.
+
+    An empty set to every caller of `resolve_host_ips`, so code and test doubles that expect a
+    plain set still work, and `_validate_url_with_ips` can tell it from a failed lookup.
+    """
 
 
 UNRESOLVED_HOST_REASON = "Could not resolve host"
@@ -74,6 +86,9 @@ def resolve_host_ips(host: str) -> ResolvedIPs:
 
     try:
         answers = dns.resolver.Resolver().resolve_name(host, lifetime=DNS_RESOLUTION_LIFETIME_SECONDS)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer) as error:
+        logger.warning("url_validation.dns_resolution_failed", host=host, error=str(error))
+        return NoSuchHost()
     except dns.exception.DNSException as error:
         logger.warning("url_validation.dns_resolution_failed", host=host, error=str(error))
         return set()
@@ -518,7 +533,8 @@ def _validate_url_with_ips(
 
     ips = resolve_host_ips(host) if resolved_ips_by_host is None else resolved_ips_by_host.get(host, empty)
     if not ips:
-        return _blocked(UNRESOLVED_HOST_REASON, host=host)
+        verdict = _blocked(UNRESOLVED_HOST_REASON, host=host)
+        return replace(verdict, host_not_found=isinstance(ips, NoSuchHost))
     for ip in ips:
         if _is_internal_ip(ip):
             return _blocked(f"Disallowed target IP: {ip}", host=host, ip=str(ip))

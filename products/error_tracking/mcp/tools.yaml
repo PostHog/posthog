@@ -578,14 +578,22 @@ tools:
             idempotent: false
         title: Create error tracking tag rule
         description: >
-            Create a tag rule for the current project. Provide a `label` and at least one event property filter in
-            `filters`. Set `color` to one of the named colors to color the tag, or omit it to get a color picked from
-            the label. When the first event of a new issue matches the filters, the issue gets the tag. Once a day, the
-            rule also tags other issues that had a matching event in the past day, unless its filters use
-            `$exception_list`. The daily check never removes a tag, and never applies a tag that a person removed. Every
-            matching rule applies its own tag. Filters can use event properties only. The call fails with "Issue tags
-            are off for this project." when the project does not have issue tags. A project can have at most 100 tag
-            rules.
+            Create a tag rule for the current project. Provide a `label`. Set `color` to one of the named colors to
+            color the tag, or omit it to get a color picked from the label. A rule has one of two kinds, set in `kind`.
+            A `property` rule, the default, takes at least one event property filter in `filters`. When the first event
+            of a new issue matches the filters, the issue gets the tag. Once a day, the rule also tags other issues that
+            had a matching event in the past day, unless its filters use `$exception_list`. The daily check never
+            removes a tag, and never applies a tag that a person removed. Filters can use event properties only. A
+            `decision_model` rule takes a yes/no `question` and no filters. The decision model is an AI model that reads
+            the first exception of each new issue, and the issue gets the tag when its answer to the question is yes. It
+            does not check existing issues. The decision model reads the error type and message, the stack trace, the
+            error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not
+            read custom properties or the person. To tag by those, use a `property` rule. Ask what caused the error. The
+            decision model is rarely confident about how an error affects a person, so those questions tag few issues.
+            Every matching rule applies its own tag. The call fails with "Issue tags are off for this project." when the
+            project does not have issue tags. A `decision_model` rule also fails when the project cannot use decision
+            model rules, or when the organization has not approved AI data processing. A project can have at most 100
+            tag rules, and at most 10 of them can be `decision_model` rules.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-delete:
         operation: error_tracking_tag_rules_destroy
@@ -598,8 +606,8 @@ tools:
             idempotent: true
         title: Delete error tracking tag rule
         description: >
-            Delete a tag rule by ID. This also removes the rule's tag from every issue that has it. Confirm with the
-            user before you delete a rule.
+            Delete a tag rule of either kind by ID. This also removes the rule's tag from every issue that has it.
+            Confirm with the user before you delete a rule.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-list:
         operation: error_tracking_tag_rules_list
@@ -612,10 +620,12 @@ tools:
             idempotent: true
         title: List error tracking tag rules
         description: >
-            List the tag rules of the current project, with the label, color, filters, key, version and disabled state
-            of each. Use a rule's `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on
-            one issue. The call fails with "Issue tags are off for this project." when the project does not have issue
-            tags.
+            List the tag rules of the current project, with the label, color, kind, key, version and disabled state of
+            each. A `property` rule has event property `filters`. A `decision_model` rule has a yes/no `question` that
+            the decision model, an AI model, answers about the first exception of each new issue.
+            `decision_model_rule_availability` says whether the project can create `decision_model` rules. Use a rule's
+            `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on one issue. The call
+            fails with "Issue tags are off for this project." when the project does not have issue tags.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-update:
         operation: error_tracking_tag_rules_partial_update
@@ -628,12 +638,16 @@ tools:
             idempotent: true
         title: Update error tracking tag rule
         description: >
-            Update a tag rule by ID. Include `label`, `description`, `color`, `filters`, or a combination. Omitted
-            fields keep their existing values. Set `color` to null for a color picked from the label. A new `label` or
-            `color` shows at once on every issue that has the rule's tag. New filters apply to new issues, and once a
-            day to other issues that had a matching event in the past day. When the new filters read the same event
-            properties, issues that already have the tag keep it. When they read different properties, the rule gets a
-            new `key` and loses its existing tags, so list the rules again to get the new key.
+            Update a tag rule by ID. Include `label`, `description`, `color`, `filters`, `question`, or a combination.
+            Omitted fields keep their existing values. A rule's kind cannot change. Set `color` to null for a color
+            picked from the label. A new `label` or `color` shows at once on every issue that has the rule's tag. A
+            `property` rule takes `filters` and no `question`. New filters apply to new issues, and once a day to other
+            issues that had a matching event in the past day. When the new filters read the same event properties,
+            issues that already have the tag keep it. When they read different properties, the rule gets a new `key` and
+            loses its existing tags, so list the rules again to get the new key. A `decision_model` rule takes a
+            `question` and no `filters`. A new question applies to new issues. Issues that already have the tag keep it,
+            and the rule keeps its `key`. The `question` parameter says what the decision model reads and which
+            questions work.
         feature_flag: error-tracking-issue-tags
     query-error-tracking-issue:
         operation: error_tracking_query_issue_create

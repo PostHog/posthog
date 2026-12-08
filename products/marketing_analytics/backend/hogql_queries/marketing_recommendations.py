@@ -165,12 +165,22 @@ MIN_CONVERSION_MISMATCH_GOOGLE_CONVERSIONS = 20
 MIN_CONVERSION_MISMATCH_SPEND_SHARE = 0.05
 CONVERSION_MISMATCH_CAMPAIGNS_SHOWN = 3
 GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
+# Below this share of a Search campaign's spend, the search partners or Display share costs too little to switch off.
+MIN_NETWORK_SPEND_SHARE = 0.05
+NETWORK_CPA_MULTIPLE = 1.5
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
     BenchmarkSource.CAMPAIGN: "the campaign's non-brand CPA",
     BenchmarkSource.ACCOUNT: "the account's non-brand CPA",
 }
+
+
+@frozen
+class NetworkSpend:
+    cost: float
+    # As Google Ads counts them, so networks are compared on the same count whatever the campaign CPA uses.
+    conversions: float
 
 
 @frozen
@@ -194,6 +204,11 @@ class CampaignStats:
     conversions_measured: bool = True
     # Set only when `conversions` counts PostHog goals, to compare with what Google Ads bids on.
     google_conversions: float | None = None
+    targets_search_partners: bool | None = None
+    targets_display: bool | None = None
+    google_search_spend: NetworkSpend | None = None
+    search_partners_spend: NetworkSpend | None = None
+    display_spend: NetworkSpend | None = None
 
 
 @frozen
@@ -302,7 +317,8 @@ class RecommendationInputs:
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
     excluded_searches: frozenset[ExcludedSearch] = frozenset()
-    policy_ads: tuple[PolicyAds, ...] = ()
+    # None when the ad table was not read, so only Google's campaign status says which campaigns have policy issues.
+    policy_ads: tuple[PolicyAds, ...] | None = None
     flagged_ads: tuple[FlaggedAd, ...] = ()
     # False when campaign conversions come from PostHog goals: search terms then carry Google Ads conversions,
     # which cannot be compared with or subtracted from the campaign's.
@@ -696,7 +712,7 @@ class _Recommender:
         self.keywords = {keyword_row.keyword.lower() for keyword_row in inputs.term_keywords}
         self.copy_stems: dict[str, set[str]] = defaultdict(set)
         self.keyword_insertion_groups: set[str] = set()
-        self.policy_ads = {row.campaign_id: row for row in inputs.policy_ads}
+        self.policy_ads = {row.campaign_id: row for row in inputs.policy_ads or ()}
         self.policy_issue_ads: dict[str, list[FlaggedAd]] = defaultdict(list)
         for flagged_ad in inputs.flagged_ads:
             if _policy_issues(flagged_ad):
@@ -883,7 +899,7 @@ class _Recommender:
                 recommendations.append(budget)
                 if campaign.budget_id:
                     constrained_budgets.add(campaign.budget_id)
-            if POLICY_REASONS.intersection(campaign.status_reasons):
+            if POLICY_REASONS.intersection(campaign.status_reasons) and self._has_serving_policy_issue(campaign):
                 recommendations.append(self._policy_limited(campaign))
 
         has_brand_campaign = self.brand_cpc is not None
@@ -925,7 +941,70 @@ class _Recommender:
                     )
                 )
         recommendations.extend(self._search_brand_leaks(search_leaks, has_brand_campaign))
+        recommendations.extend(
+            recommendation
+            for campaign in self.campaigns.values()
+            if (recommendation := self._search_settings(campaign))
+        )
         return recommendations
+
+    def _search_settings(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation | None:
+        if campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
+            return None
+        search = campaign.google_search_spend
+        search_cpa = (
+            search.cost / search.conversions
+            if search and search.conversions >= MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
+            else None
+        )
+        actions: list[str] = []
+        findings: list[str] = []
+        checkboxes: list[str] = []
+        savings, estimated = 0.0, False
+        for targeted, spend, label, checkbox in (
+            (
+                campaign.targets_search_partners,
+                campaign.search_partners_spend,
+                "search partners",
+                "Include Google search partners",
+            ),
+            (campaign.targets_display, campaign.display_spend, "the Display Network", "Include Google Display Network"),
+        ):
+            if not targeted or not spend or not search_cpa or spend.cost < MIN_NETWORK_SPEND_SHARE * campaign.cost:
+                continue
+            # Even one conversion would leave the network's CPA at or above the multiple.
+            if spend.cost < NETWORK_CPA_MULTIPLE * search_cpa * max(spend.conversions, 1):
+                continue
+            actions.append(f"turn off {label}")
+            conversions = f"{spend.conversions:,.2f}".rstrip("0").rstrip(".")
+            findings.append(
+                f"Its ads on {label} cost {self._money(spend.cost / spend.conversions)} per Google Ads conversion "
+                f"({self._money(spend.cost)} for {conversions} conversion{'' if conversions == '1' else 's'}), "
+                f"against {self._money(search_cpa)} on Google Search."
+                if spend.conversions
+                else f"Its ads on {label} cost {self._money(spend.cost)} with no Google Ads conversions, against "
+                f"{self._money(search_cpa)} per Google Ads conversion on Google Search."
+            )
+            checkboxes.append(checkbox)
+            savings += spend.cost - spend.conversions * search_cpa
+            estimated = estimated or spend.conversions > 0
+        if not findings:
+            return None
+        action = " and ".join(actions)
+        steps = (
+            self._open_campaign(campaign.name),
+            Step(text=f"Open its settings, expand Networks, clear {' and '.join(checkboxes)}, and save."),
+        )
+        return self._campaign_recommendation(
+            MarketingAnalyticsRecommendationRule.SEARCH_SETTINGS,
+            campaign,
+            action[0].upper() + action[1:],
+            " ".join(findings),
+            savings * self.per_month,
+            "save",
+            "estimated" if estimated else "measured",
+            steps=steps,
+        )
 
     def _budget_constrained(
         self, campaign: CampaignStats, benchmark: _Benchmark | None
@@ -2033,6 +2112,14 @@ class _Recommender:
             cpa=self._cpa(term.cost / term.conversions if term.conversions else None, benchmark) if benchmark else None,
             detected_change=detected_change,
         )
+
+    def _has_serving_policy_issue(self, campaign: CampaignStats) -> bool:
+        # Google keeps the policy reason while a paused ad, or an ad in a paused ad group, is flagged.
+        # Only Search is checked against its ads. Other channels keep the reason until verified, since some carry
+        # policy issues outside ads (asset groups, Merchant Center products).
+        if self.inputs.policy_ads is None or campaign.channel_type != "SEARCH":
+            return True
+        return campaign.id in self.policy_ads
 
     def _policy_limited(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation:
         policy_ads = self.policy_ads.get(campaign.id)

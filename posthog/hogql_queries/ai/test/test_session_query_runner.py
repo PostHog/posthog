@@ -424,7 +424,7 @@ class TestSessionQueryRunner(ClickhouseTestMixin, BaseTest):
             response = runner.calculate()
 
         select_queries = _select_queries_without_metadata(queries)
-        self.assertEqual(len(select_queries), 2)
+        self.assertEqual(len(select_queries), 3)
         self.assertIn("ai_events", select_queries[0])
         self.assertIn("__ai_events_fallback.timestamp", select_queries[1])
         self.assertEqual(len(response.results), 1)

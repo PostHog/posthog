@@ -15,6 +15,7 @@ class ImportProviderKey(models.TextChoices):
     MAILGUN = "mailgun", "Mailgun"
     MAILCHIMP = "mailchimp", "Mailchimp"
     BRAZE = "braze", "Braze"
+    LOOPS = "loops", "Loops"
 
 
 def import_provider_choices() -> list[tuple[str, str | Promise]]:

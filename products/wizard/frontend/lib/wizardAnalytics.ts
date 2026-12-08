@@ -1,4 +1,4 @@
-import type { RunEnvironmentEnumApi, WizardRunApi } from '../generated/api.schemas'
+import type { RunEnvironmentEnumApi, WizardRunApi, WizardRunArtifactApi } from '../generated/api.schemas'
 
 export function wizardEventProperties(
     projectId: number | string | null,
@@ -23,5 +23,23 @@ export function wizardRunEventProperties(run: WizardRunApi): Record<string, stri
         command: run.program.command[0] ?? 'default',
         workspace_type: run.workspace.type,
         status: run.status,
+    }
+}
+
+// pinned: analytics property values — the `type` values match the backend's artifact created event.
+export function wizardArtifactEventProperties(artifact: WizardRunArtifactApi): {
+    type: 'diff' | 'pull_request' | 'notebook' | 'spend_projection'
+    url: string | null
+    name: string
+} {
+    switch (artifact.artifact_type) {
+        case 'pull_request':
+            return { type: 'pull_request', url: artifact.url, name: `Pull request #${artifact.number}` }
+        case 'git_diff':
+            return { type: 'diff', url: null, name: 'Git diff' }
+        case 'notebook':
+            return { type: 'notebook', url: null, name: 'Notebook' }
+        case 'spend_projection':
+            return { type: 'spend_projection', url: null, name: 'Spend projection' }
     }
 }

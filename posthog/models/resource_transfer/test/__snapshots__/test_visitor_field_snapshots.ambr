@@ -31,6 +31,7 @@
     'people',
     'person_filters_shape_hash',
     'realtime_enabled_at',
+    'realtime_ready_notify_user_id',
     'version',
   ])
 # ---
@@ -101,8 +102,10 @@
   list([
     '_evaluation_tag_names',
     'analytics_dashboards',
+    'condition_ids',
     'deleted',
     'last_called_at',
+    'replica_of',
     'usage_dashboard',
   ])
 # ---
@@ -565,6 +568,7 @@
     'realtime_enabled',
     'realtime_enabled_at',
     'realtime_ready_at',
+    'realtime_ready_notify_user_id',
     'remove_user_by_uuid',
     'save',
     'team_id',
@@ -862,6 +866,7 @@
     'analytics_dashboards',
     'clean',
     'code_analyses',
+    'condition_ids',
     'conditions',
     'created_by_id',
     'deleted',
@@ -893,6 +898,10 @@
     'objects_including_soft_deleted',
     'product_tours_internal_targeting_flag',
     'product_tours_linked_flag',
+    'replica_of',
+    'replica_of_id',
+    'replica_state',
+    'replicas',
     'rollout_percentage',
     'save',
     'scheduled_changes_dispatcher',

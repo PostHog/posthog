@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
     from rest_framework.response import _MonkeyPatchedResponse
 
+    from posthog.models import Team
+
 # Each mode turns a flag on without sending new targeting. The serializer must then check the stored filters.
 # "restore" expects a soft-deleted flag stored with active=True. The other modes expect a disabled flag.
 TURN_ON_MODES = ("patch", "empty", "action", "restore")
@@ -36,22 +38,24 @@ def restrict_properties(
     *,
     member: PropertyAccessLevel | None = None,
     default: PropertyAccessLevel | None = PropertyAccessLevel.NONE,
+    team: "Team | None" = None,
 ) -> None:
+    team = team or test.team
     test.organization.available_product_features = [
         {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
     ]
     test.organization.save()
     for name, property_type, group_type_index in restrictions:
         definition = PropertyDefinition.objects.create(
-            team=test.team, name=name, property_type="String", type=property_type, group_type_index=group_type_index
+            team=team, name=name, property_type="String", type=property_type, group_type_index=group_type_index
         )
         if default is not None:
             create_property_access_control(
-                team_id=test.team.pk, property_definition_id=definition.id, access_level=default.value
+                team_id=team.pk, property_definition_id=definition.id, access_level=default.value
             )
         if member is not None:
             create_property_access_control(
-                team_id=test.team.pk,
+                team_id=team.pk,
                 property_definition_id=definition.id,
                 access_level=member.value,
                 organization_member_id=test.organization_membership.id,
