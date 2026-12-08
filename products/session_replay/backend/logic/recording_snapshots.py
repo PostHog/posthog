@@ -11,13 +11,13 @@ from products.session_replay.backend.facade.contracts import (
     ReplayBlocksToken,
 )
 from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.recordings.block_listing import list_blocks
 from products.session_replay.backend.recordings.errors import BlockFetchError
 from products.session_replay.backend.recordings.recording_api_client import recording_api_client
 from products.session_replay.backend.recordings.replay_blocks_jwt import (
     is_direct_blocks_enabled,
     mint_replay_blocks_token,
 )
-from products.session_replay.backend.session_recording_v2_service import list_blocks
 
 logger = structlog.get_logger(__name__)
 
