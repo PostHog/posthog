@@ -462,6 +462,27 @@ def every_member_has_resource_access(
     Deliberately conservative: one restricting rule makes this False, even when a more specific
     rule restores access for some members.
     """
+    return _resource_access_holds(
+        team_id=team_id, resource=resource, required_level=required_level, include_subject_rules=True
+    )
+
+
+def member_without_rules_has_resource_access(
+    *, team_id: int, resource: APIScopeObject, required_level: AccessControlLevel
+) -> bool:
+    """Whether a member with no roles and no rules of its own resolves at least `required_level` on `resource`.
+
+    For code that sets up a new member, such as a service account, and grants it a rule only where
+    the rules for everyone leave it short. Rules for other members and roles do not reach it.
+    """
+    return _resource_access_holds(
+        team_id=team_id, resource=resource, required_level=required_level, include_subject_rules=False
+    )
+
+
+def _resource_access_holds(
+    *, team_id: int, resource: APIScopeObject, required_level: AccessControlLevel, include_subject_rules: bool
+) -> bool:
     team = Team.objects.select_related("organization").filter(id=team_id).first()
     if team is None:
         return False
@@ -488,6 +509,8 @@ def every_member_has_resource_access(
     )
     if not _grants_at_least(resource, floor, required_level):
         return False
+    if not include_subject_rules:
+        return True
     return all(_grants_at_least(resource, row.access_level, required_level) for row in subject_rows)
 
 
@@ -504,6 +527,27 @@ def object_ids_restricted_from_any_member(
     Conservative in the same way. One restricting rule on an object is enough to name it, even
     where resolution would let a permissive rule outrank that one.
     """
+    return _restricted_object_ids(
+        team_id=team_id, resource=resource, required_level=required_level, include_subject_rules=True
+    )
+
+
+def object_ids_restricted_for_member_without_rules(
+    *, team_id: int, resource: APIScopeObject, required_level: AccessControlLevel
+) -> set[str]:
+    """Ids of `resource` objects whose rule for everyone gives less than `required_level`.
+
+    The object-level counterpart of `member_without_rules_has_resource_access`: rules for other
+    members and roles do not reach a member with no roles and no rules of its own.
+    """
+    return _restricted_object_ids(
+        team_id=team_id, resource=resource, required_level=required_level, include_subject_rules=False
+    )
+
+
+def _restricted_object_ids(
+    *, team_id: int, resource: APIScopeObject, required_level: AccessControlLevel, include_subject_rules: bool
+) -> set[str]:
     team = Team.objects.select_related("organization").filter(id=team_id).first()
     if team is None or not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return set()
@@ -513,11 +557,10 @@ def object_ids_restricted_from_any_member(
     satisfying = [
         level for level in ordered_access_levels(resource) if _grants_at_least(resource, level, required_level)
     ]
-    restricted = (
-        AccessControl.objects.filter(team_id=team_id, resource=resource, resource_id__isnull=False)
-        .exclude(access_level__in=satisfying)
-        .values_list("resource_id", flat=True)
-    )
+    rules = AccessControl.objects.filter(team_id=team_id, resource=resource, resource_id__isnull=False)
+    if not include_subject_rules:
+        rules = rules.filter(organization_member_id__isnull=True, role_id__isnull=True)
+    restricted = rules.exclude(access_level__in=satisfying).values_list("resource_id", flat=True)
     return {resource_id for resource_id in restricted if resource_id}
 
 

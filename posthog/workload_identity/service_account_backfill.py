@@ -6,7 +6,8 @@ from typing import cast
 from django.db import transaction
 
 from posthog.dataclasses import frozen
-from posthog.models import OrganizationMembership
+from posthog.models import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, workload_provider_choices
 from posthog.scopes.catalog import APIScopeObject, translate_renamed_scopes
 from posthog.service_accounts.operations import create_service_account
@@ -14,9 +15,9 @@ from posthog.service_accounts.operations import create_service_account
 from products.access_control.backend.facade.api import (
     access_rules,
     bulk_set_object_access_controls,
-    every_member_has_resource_access,
     get_terraform_lock,
-    object_ids_restricted_from_any_member,
+    member_without_rules_has_resource_access,
+    object_ids_restricted_for_member_without_rules,
     set_resource_access_rule,
 )
 from products.access_control.backend.facade.contracts import SetObjectAccessControlInput
@@ -70,15 +71,18 @@ class _AccessGrant:
 
 def _grants_needed(team_id: int, scopes: Sequence[str]) -> list[_AccessGrant]:
     """The member rules the account needs to keep what the owner the policy acted as could reach. The owner
-    bypassed the access rules of the project, so the account needs a rule wherever a rule restricts the
-    project, a scoped resource, or one of its objects below what the policy uses."""
+    bypassed the access rules of the project. The new account has no roles and no rules of its own, so it
+    needs a rule wherever the rules for everyone leave the project, a scoped resource, or one of its objects
+    below what the policy uses."""
     grants: list[_AccessGrant] = []
     if _project_is_private(team_id):
         grants.append(_AccessGrant(resource="project", resource_id=str(team_id), access_level="member"))
     for resource, level in _scoped_resource_levels(scopes).items():
-        if not every_member_has_resource_access(team_id=team_id, resource=resource, required_level=level):
+        if not member_without_rules_has_resource_access(team_id=team_id, resource=resource, required_level=level):
             grants.append(_AccessGrant(resource=resource, resource_id=None, access_level=level))
-        restricted = object_ids_restricted_from_any_member(team_id=team_id, resource=resource, required_level=level)
+        restricted = object_ids_restricted_for_member_without_rules(
+            team_id=team_id, resource=resource, required_level=level
+        )
         grants.extend(
             _AccessGrant(resource=resource, resource_id=resource_id, access_level=level)
             for resource_id in sorted(restricted)
@@ -107,6 +111,22 @@ def _apply_grants(team_id: int, membership: OrganizationMembership, grants: Sequ
             for grant in grants
             if grant.resource_id is not None
         ],
+    )
+
+
+def _owner_could_use_tokens(organization: Organization) -> bool:
+    """Whether the organization owner the policy's tokens acted as could use them: the exchange
+    found an active owner, and verified domain enforcement admitted that owner."""
+    owner = (
+        OrganizationMembership.objects.filter(
+            organization_id=organization.id, level=OrganizationMembership.Level.OWNER, user__is_active=True
+        )
+        .select_related("user")
+        .order_by("joined_at", "id")
+        .first()
+    )
+    return owner is not None and not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(
+        owner.user, organization
     )
 
 
@@ -140,12 +160,9 @@ def _link_policy(policy_id: str) -> tuple[bool, bool]:
 
         policy.service_account = membership.user
         update_fields = ["service_account", "updated_at"]
-        # A policy with no active owner to act as minted no tokens. Linking an account must not start it.
-        if not OrganizationMembership.objects.filter(
-            organization_id=policy.team.organization_id,
-            level=OrganizationMembership.Level.OWNER,
-            user__is_active=True,
-        ).exists():
+        # A service account is exempt from the checks that stopped the owner, so a policy whose tokens
+        # the owner could not use stays off rather than starting to work.
+        if not _owner_could_use_tokens(policy.team.organization):
             policy.enabled = False
             update_fields.append("enabled")
         policy.save(update_fields=update_fields)
