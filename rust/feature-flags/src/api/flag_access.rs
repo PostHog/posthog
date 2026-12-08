@@ -141,38 +141,34 @@ impl FlagAccess {
     }
 
     /// Access to the project, viewer access to the feature flag resource, and viewer access to
-    /// each flag in `served`, for a caller that receives every served flag in one payload. A grant
-    /// on single flags does not count. A rule that denies the caller one served flag refuses the
-    /// whole request, because the payload cannot omit that flag. A served flag without object
-    /// rules inherits the resource level, so `served` only needs the flags that
-    /// `flag_object_ids` names.
-    pub fn allows_all_flags(&self, served: &[ServedFlag]) -> bool {
+    /// every flag that carries an object rule, for a caller that receives the team's flags in one
+    /// payload. A grant on single flags does not count. `authored` holds the flags the caller
+    /// created, which Django exempts from object rules.
+    ///
+    /// The answer does not depend on which flags the payload holds. A cached payload can still
+    /// hold a flag that Postgres already marks deleted or encrypted, so a rule on such a flag
+    /// refuses the request too. A rule on a flag the payload never holds, such as a survey
+    /// targeting flag, therefore refuses a request that would be safe.
+    pub fn allows_all_flags(&self, authored: &[i32]) -> bool {
         match self {
             Self::NoMembership => false,
             Self::Unrestricted => true,
             Self::Rules(rules) => {
                 rules.allows_project()
                     && rules.allows_flag_resource_level()
-                    && served
-                        .iter()
-                        .all(|flag| rules.allows_flag(flag.id, flag.created_by_id))
+                    && rules.allows_flag_objects(authored)
             }
         }
     }
 
-    /// The flags that carry an object rule for the caller. An id that does not parse names no flag.
+    /// The flags that carry an object rule for the caller.
     fn flag_object_ids(&self) -> Vec<i32> {
         match self {
-            Self::Rules(rules) => {
-                let mut ids: Vec<i32> = rules
-                    .flag_objects
-                    .iter()
-                    .filter_map(|(id, _)| id.parse().ok())
-                    .collect();
-                ids.sort_unstable();
-                ids.dedup();
-                ids
-            }
+            Self::Rules(rules) => rules
+                .flag_objects
+                .iter()
+                .filter_map(|(id, _)| id.parse().ok())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -339,36 +335,36 @@ impl AccessRules {
     }
 
     fn allows_flag(&self, flag_id: i32, created_by_id: Option<i32>) -> bool {
-        if created_by_id == Some(self.user_id) {
-            return true;
-        }
-        let flag_id = flag_id.to_string();
+        created_by_id == Some(self.user_id) || self.allows_flag_object(&flag_id.to_string())
+    }
+
+    fn allows_flag_object(&self, flag_id: &str) -> bool {
         let object: Vec<Rule<FlagLevel>> = self
             .flag_objects
             .iter()
-            .filter(|(id, _)| *id == flag_id)
+            .filter(|(id, _)| id == flag_id)
             .map(|(_, rule)| *rule)
             .collect();
         object_level(&object, resource_level(&self.flags)) >= FlagLevel::Viewer
     }
+
+    /// A rule whose id is not a flag id has no author, so only its level decides.
+    fn allows_flag_objects(&self, authored: &[i32]) -> bool {
+        self.flag_objects.iter().all(|(id, _)| {
+            id.parse().is_ok_and(|id: i32| authored.contains(&id)) || self.allows_flag_object(id)
+        })
+    }
 }
 
-/// A flag that `/flags/definitions` serves, with the author that Django exempts from object rules.
-#[derive(Clone, Copy, Debug, FromRow)]
-pub struct ServedFlag {
-    pub id: i32,
-    pub created_by_id: Option<i32>,
-}
-
-/// The flags among `ids` that the team's definitions payload can hold. The payload builder in
-/// `products/feature_flags/backend/local_evaluation.py` also drops survey and unsupported flags.
-/// Those stay in this list, so a rule on one of them can refuse a request that would be safe.
-async fn served_flags(
+/// The flags among `ids` that the user created in the team. A soft-deleted flag counts, and an
+/// id without a row in the team is in nobody's list.
+async fn authored_flag_ids(
     state: &State,
     team_id: i32,
+    user_id: i32,
     ids: &[i32],
     endpoint: &'static str,
-) -> Result<Vec<ServedFlag>, FlagError> {
+) -> Result<Vec<i32>, FlagError> {
     let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
     let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
         .await
@@ -376,16 +372,17 @@ async fn served_flags(
             warn!("{endpoint}: failed to get db connection: {e}");
             FlagError::DatabaseUnavailable
         })?;
-    sqlx::query_as(
-        "SELECT id, created_by_id FROM posthog_featureflag
-         WHERE team_id = $1 AND id = ANY($2) AND deleted IS NOT TRUE AND has_encrypted_payloads IS NOT TRUE",
+    sqlx::query_scalar(
+        "SELECT id FROM posthog_featureflag
+         WHERE team_id = $1 AND id = ANY($2) AND created_by_id = $3",
     )
     .bind(team_id)
     .bind(ids)
+    .bind(user_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(|e| {
-        warn!("{endpoint}: served flags query failed: {e}");
+        warn!("{endpoint}: authored flags query failed: {e}");
         FlagError::DatabaseUnavailable
     })
 }
@@ -460,12 +457,12 @@ impl FlagDefinitionsAccessCache {
                 };
                 let access = FlagAccess::load(state, rules_team_id, user_id, ENDPOINT).await?;
                 let ids = access.flag_object_ids();
-                let served = if ids.is_empty() {
+                let authored = if ids.is_empty() {
                     Vec::new()
                 } else {
-                    served_flags(state, team.id, &ids, ENDPOINT).await?
+                    authored_flag_ids(state, team.id, user_id, &ids, ENDPOINT).await?
                 };
-                Ok::<_, FlagError>(access.allows_all_flags(&served))
+                Ok::<_, FlagError>(access.allows_all_flags(&authored))
             })
             .await
             .map_err(|_| FlagError::DatabaseUnavailable)
@@ -578,29 +575,29 @@ mod tests {
         #[case] expected: bool,
     ) {
         let access = FlagAccess::Rules(rules(&[], flags, flag_objects));
-        let served: Vec<ServedFlag> = access
-            .flag_object_ids()
-            .into_iter()
-            .map(|id| ServedFlag {
-                id,
-                created_by_id: None,
-            })
-            .collect();
-        assert_eq!(access.allows_all_flags(&served), expected);
+        assert_eq!(access.allows_all_flags(&[]), expected);
     }
 
     #[rstest]
-    #[case::creator_of_private_flag(&[(FLAG_ID, Some(USER_ID))], true)]
-    #[case::private_flag_not_served(&[], true)]
-    #[case::private_flag_served(&[(FLAG_ID, None)], false)]
-    #[case::private_flag_by_other_author(&[(FLAG_ID, Some(USER_ID + 1))], false)]
-    fn test_all_flags_access_served(#[case] served: &[(i32, Option<i32>)], #[case] expected: bool) {
+    #[case::creator_of_private_flag(&[FLAG_ID], true)]
+    #[case::private_flag_by_other_author(&[], false)]
+    #[case::creator_of_another_flag(&[OTHER_FLAG_ID], false)]
+    fn test_all_flags_access_authored(#[case] authored: &[i32], #[case] expected: bool) {
         let access = FlagAccess::Rules(rules(&[], &[], &[(FLAG_ID, Everyone, "none")]));
-        let served: Vec<ServedFlag> = served
-            .iter()
-            .map(|&(id, created_by_id)| ServedFlag { id, created_by_id })
-            .collect();
-        assert_eq!(access.allows_all_flags(&served), expected);
+        assert_eq!(access.allows_all_flags(authored), expected);
+    }
+
+    #[test]
+    fn test_all_flags_access_refuses_a_rule_without_a_flag_id() {
+        let mut rules = rules(&[], &[], &[]);
+        rules.flag_objects.push((
+            "not-a-flag-id".to_string(),
+            Rule {
+                subject: Everyone,
+                level: FlagLevel::None,
+            },
+        ));
+        assert!(!FlagAccess::Rules(rules).allows_all_flags(&[]));
     }
 
     #[rstest]

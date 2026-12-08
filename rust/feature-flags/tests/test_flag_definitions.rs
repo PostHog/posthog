@@ -4391,20 +4391,20 @@ async fn test_personal_api_key_access_control(
     }
 }
 
-/// A flag that denies everyone refuses the feed only when the feed serves that flag and the
-/// caller did not create it. `has_encrypted_payloads` is nullable, and the feed serves a flag
-/// where it is NULL.
+/// A flag that denies everyone refuses the feed unless the caller created it. The decision reads
+/// the rules and the flag's author, never the cached payload, so the empty payload seeded here
+/// does not hold the flag. A deleted or encrypted flag still refuses, because a payload built
+/// before the flag changed can still hold it.
 #[rstest::rstest]
-#[case::served(false, false, Some(false), false)]
-#[case::encrypted_unknown(false, false, None, false)]
-#[case::created_by_caller(true, false, Some(false), true)]
-#[case::deleted(false, true, Some(false), true)]
-#[case::encrypted(false, false, Some(true), true)]
+#[case::denied(false, false, false, false)]
+#[case::created_by_caller(true, false, false, true)]
+#[case::deleted(false, true, false, false)]
+#[case::encrypted(false, false, true, false)]
 #[tokio::test]
 async fn test_personal_api_key_private_flag(
     #[case] created_by_caller: bool,
     #[case] deleted: bool,
-    #[case] has_encrypted_payloads: Option<bool>,
+    #[case] has_encrypted_payloads: bool,
     #[case] allowed: bool,
 ) {
     use feature_flags::{config::Config, utils::test_utils::TestContext};
