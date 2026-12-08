@@ -105,6 +105,8 @@ DRAFT_ONLY_UPDATE_FIELDS = frozenset({"draft", "draft_updated_at", "draft_encryp
 DERIVED_FILTER_KEYS = {"bytecode", "bytecode_error", "bytecode_contract", "bytecode_sig"}
 # The JSON columns that hold compiled bytecode beside its signature, besides the `bytecode` column itself.
 SIGNED_JSON_FIELDS = ("inputs", "encrypted_inputs", "filters", "mappings", "masking")
+# These fields are maps of inputs, so a key there is an input name rather than a bytecode key.
+INPUT_MAP_DEPTHS = {"inputs": 1, "encrypted_inputs": 1}
 
 
 def _is_draft_only_save(update_fields: Optional[Iterable[str]]) -> bool:
@@ -387,7 +389,7 @@ class HogFunction(FileSystemSyncMixin, UUIDTModel):
         sign_compiled_bytecode(self.team_id, main)
         self.bytecode_sig = main.get("bytecode_sig")
         for field in SIGNED_JSON_FIELDS:
-            sign_compiled_bytecode(self.team_id, getattr(self, field))
+            sign_compiled_bytecode(self.team_id, getattr(self, field), input_map_depth=INPUT_MAP_DEPTHS.get(field, 0))
 
     def __str__(self):
         return f"HogFunction {self.id}: {self.name}"

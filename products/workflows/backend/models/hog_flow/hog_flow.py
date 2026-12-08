@@ -10,7 +10,7 @@ from django.utils.functional import Promise
 
 import structlog
 
-from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode
+from posthog.hogql.compiler.bytecode_signing import count_unsigned_programs, sign_compiled_bytecode
 
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
@@ -304,13 +304,25 @@ class HogFlow(Taggable, UUIDTModel):
     def save(self, *args, **kwargs) -> None:
         # A test run can run the draft, so it is signed too.
         for field in (*SIGNED_BYTECODE_FIELDS, *DRAFT_BYTECODE_FIELDS):
-            sign_compiled_bytecode(self.team_id, getattr(self, field))
+            sign_compiled_bytecode(self.team_id, getattr(self, field), input_map_depth=INPUT_MAP_DEPTHS.get(field, 0))
         super().save(*args, **kwargs)
 
 
 # Secret step inputs sit in `encrypted_inputs`, and the CDP services merge them back into the steps.
 SIGNED_BYTECODE_FIELDS = ("trigger", "trigger_masking", "conversion", "actions", "encrypted_inputs")
 DRAFT_BYTECODE_FIELDS = ("draft", "draft_encrypted_inputs")
+# Secret inputs are keyed by step, then by input name.
+INPUT_MAP_DEPTHS = {"encrypted_inputs": 2, "draft_encrypted_inputs": 2}
+
+
+def count_unsigned_fields(hog_flow: "HogFlow", fields: tuple[str, ...]) -> int:
+    """How many stored `bytecode` values in these fields hold a program and carry no valid signature."""
+    return sum(
+        count_unsigned_programs(
+            hog_flow.team_id, [getattr(hog_flow, field)], input_map_depth=INPUT_MAP_DEPTHS.get(field, 0)
+        )
+        for field in fields
+    )
 
 
 # Every reload makes each worker drop the team's whole workflow list, so a bulk write sends a few large ones.

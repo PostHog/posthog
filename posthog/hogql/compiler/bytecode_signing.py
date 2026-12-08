@@ -21,7 +21,7 @@ import hmac
 import math
 import base64
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Union
 
 SIGNATURE_KEY = "bytecode_sig"
@@ -180,33 +180,49 @@ def _programs_compiled_here(value: Any) -> bool | None:
     return found
 
 
-def sign_compiled_bytecode(scope: Scope, node: Any) -> Any:
+def _bytecode_holders(nodes: Sequence[Any], input_map_depth: int) -> Iterator[dict]:
+    """Every dict under `nodes` whose `bytecode` and `bytecode_sig` keys are a program and its signature.
+
+    In a map of inputs those keys are input names, so the walk never reads them as a signature there.
+    A map sits under an `inputs` key, or `input_map_depth` levels down from each node in `nodes`.
+    """
+    stack: list[tuple[Any, int]] = [(node, input_map_depth) for node in nodes]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict):
+            if depth > 0:
+                stack.extend((value, depth - 1) for value in item.values())
+                continue
+            stack.extend(
+                (value, 1 if key == "inputs" and isinstance(value, dict) else 0)
+                for key, value in item.items()
+                if key not in ("bytecode", SIGNATURE_KEY)
+            )
+            if "bytecode" in item:
+                yield item
+        elif isinstance(item, list):
+            stack.extend((value, 0) for value in item)
+
+
+def sign_compiled_bytecode(scope: Scope, node: Any, *, input_map_depth: int = 0) -> Any:
     """
     Sign, in place, every `bytecode` value under `node` that the compiler produced in this process.
 
-    Any other `bytecode` value keeps whatever signature it carries. Returns `node`.
+    Any other `bytecode` value keeps whatever signature it carries. Returns `node`. `input_map_depth`
+    is how many map levels down from `node` the input records sit, when `node` is not under an `inputs` key.
     """
     keys = _signing_keys()
-    if keys:
-        _sign_node(scope, node, keys)
+    if not keys:
+        return node
+    for holder in _bytecode_holders([node], input_map_depth):
+        if _programs_compiled_here(holder["bytecode"]):
+            signature = _sign(scope, holder["bytecode"], keys)
+            if signature:
+                holder[SIGNATURE_KEY] = signature
+            else:
+                # The signature belonged to the bytecode this compile replaced.
+                holder.pop(SIGNATURE_KEY, None)
     return node
-
-
-def _sign_node(scope: Scope, node: Any, keys: Sequence[str]) -> None:
-    stack = [node]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            if "bytecode" in item and _programs_compiled_here(item["bytecode"]):
-                signature = _sign(scope, item["bytecode"], keys)
-                if signature:
-                    item[SIGNATURE_KEY] = signature
-                else:
-                    # The signature belonged to the bytecode this compile replaced.
-                    item.pop(SIGNATURE_KEY, None)
-            stack.extend(value for key, value in item.items() if key not in ("bytecode", SIGNATURE_KEY))
-        elif isinstance(item, list):
-            stack.extend(item)
 
 
 def _sign(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str | None:
@@ -231,18 +247,12 @@ def has_program(value: Any) -> bool:
     return False
 
 
-def count_unsigned_programs(scope: Scope, nodes: Sequence[Any]) -> int:
+def count_unsigned_programs(scope: Scope, nodes: Sequence[Any], *, input_map_depth: int = 0) -> int:
     """How many `bytecode` values under `nodes` hold a program and carry no valid signature for `scope`."""
     keys = _signing_keys()
-    count = 0
-    stack = list(nodes)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, dict):
-            if "bytecode" in node and has_program(node["bytecode"]):
-                if not verify_bytecode(scope, node["bytecode"], node.get(SIGNATURE_KEY), keys):
-                    count += 1
-            stack.extend(value for key, value in node.items() if key not in ("bytecode", SIGNATURE_KEY))
-        elif isinstance(node, list):
-            stack.extend(node)
-    return count
+    return sum(
+        1
+        for holder in _bytecode_holders(nodes, input_map_depth)
+        if has_program(holder["bytecode"])
+        and not verify_bytecode(scope, holder["bytecode"], holder.get(SIGNATURE_KEY), keys)
+    )

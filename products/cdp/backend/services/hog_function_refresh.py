@@ -20,6 +20,7 @@ from posthog.dataclasses import frozen
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES, RUNTIME_CONTRACT, compile_filters_bytecode
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import (
+    INPUT_MAP_DEPTHS,
     SIGNED_JSON_FIELDS,
     TYPES_WITH_JAVASCRIPT_SOURCE,
     HogFunction,
@@ -187,12 +188,12 @@ def refresh_code(hog_function: HogFunction) -> Refresh:
 
 def unsigned_programs(hog_function: HogFunction) -> int:
     """How many stored `bytecode` values with a program in them carry no valid signature."""
-    return count_unsigned_programs(
-        hog_function.team_id,
-        [
-            {"bytecode": hog_function.bytecode, "bytecode_sig": hog_function.bytecode_sig},
-            *(getattr(hog_function, field) for field in SIGNED_JSON_FIELDS),
-        ],
+    main = {"bytecode": hog_function.bytecode, "bytecode_sig": hog_function.bytecode_sig}
+    return count_unsigned_programs(hog_function.team_id, [main]) + sum(
+        count_unsigned_programs(
+            hog_function.team_id, [getattr(hog_function, field)], input_map_depth=INPUT_MAP_DEPTHS.get(field, 0)
+        )
+        for field in SIGNED_JSON_FIELDS
     )
 
 
