@@ -702,9 +702,9 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
 
     cloud_deployment = (settings.CLOUD_DEPLOYMENT or "").upper()
 
-    # Both regions send these emails through the Workflows API on one US project, so they spend one send rate limit.
-    # EU runs 15 minutes before US so that the two batches do not spend the burst at the same time. Each run reads
-    # the last 24 hours, so moving a run later skips part of the previous window once, and moving it earlier does not.
+    # Both regions send these emails through the Workflows API on one US project and spend one send rate limit, so the
+    # two regions must not send their batches in the same minutes. A run reads the 24 hours before it, so moving a run
+    # later skips part of the previous window once.
     sender.add_periodic_task(
         crontab(hour="9", minute="15" if cloud_deployment == "EU" else "30"),
         send_hog_functions_daily_digest.s(),

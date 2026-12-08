@@ -215,8 +215,8 @@ class TestSignalsRatedUsageScheduling(SimpleTestCase):
 
 
 class TestHogFunctionsDailyDigestScheduling(SimpleTestCase):
-    def test_eu_sends_the_digest_before_us_so_its_window_never_skips(self) -> None:
-        minute_of_day = {}
+    def test_eu_sends_the_digest_at_0915_before_us_at_0930(self) -> None:
+        times = {}
         for deployment in ("US", "EU"):
             sender = MagicMock()
             with self.settings(CLOUD_DEPLOYMENT=deployment):
@@ -226,6 +226,5 @@ class TestHogFunctionsDailyDigestScheduling(SimpleTestCase):
                 for call in sender.add_periodic_task.call_args_list
                 if call.kwargs.get("name") == "send HogFunctions daily digest"
             ]
-            ((hour,), (minute,)) = (schedule.hour, schedule.minute)
-            minute_of_day[deployment] = hour * 60 + minute
-        assert minute_of_day["US"] - minute_of_day["EU"] >= 15
+            times[deployment] = (schedule.hour, schedule.minute)
+        assert times == {"US": ({9}, {30}), "EU": ({9}, {15})}
