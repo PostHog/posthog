@@ -1,8 +1,8 @@
-import { convertHogToJS } from '@posthog/hogvm'
+import { HogVMException, convertHogToJS } from '@posthog/hogvm'
 
 import type { HogFunctionType } from '~/cdp/types'
 import { sanitizeLogMessage } from '~/cdp/utils'
-import { execHogImmediate } from '~/cdp/utils/hog-exec'
+import { execHogImmediate, looksLikeVMState, refuseNonArrayBytecode } from '~/cdp/utils/hog-exec'
 
 import { decodeLogAttributeValue, encodeLogAttributeValue } from '../attribute-value'
 import type { LogRecord } from '../log-record-avro'
@@ -340,7 +340,7 @@ export function applyTransformResult(
  * (the pipeline fails open per record; the test-invocation API surfaces the error).
  */
 export function resolveLogTransformationInputs(
-    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs'>,
+    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs' | 'id' | 'team_id'>,
     globals: Omit<LogTransformationGlobals, 'inputs'>,
     timeoutMs: number
 ): { inputs: Record<string, unknown>; durationMs: number } {
@@ -354,16 +354,42 @@ export function resolveLogTransformationInputs(
 
     for (const [key, input] of entries) {
         if (input?.bytecode && (input.templating ?? 'hog') === 'hog') {
+            // The server keeps a boolean, number or object input in its own shape instead of compiling it to one
+            // program, so only a VM state is counted as refused input.
+            // A JSON list input is kept as a list rather than compiled to one program, so it isn't refused input either.
+            if (Array.isArray(input.bytecode) && input.bytecode[0] !== '_H' && input.bytecode[0] !== '_h') {
+                throw new Error(
+                    `Could not resolve input '${key}': ${new HogVMException("Invalid HogQL bytecode, must start with '_H'", 'contract')}`
+                )
+            }
+            if (!Array.isArray(input.bytecode)) {
+                const vmState =
+                    typeof input.bytecode === 'object' && input.bytecode !== null && looksLikeVMState(input.bytecode)
+                const refused = vmState
+                    ? refuseNonArrayBytecode(input.bytecode, {
+                          source: 'logs_transformation',
+                          teamId: fn.team_id,
+                          functionId: fn.id,
+                      })
+                    : undefined
+                throw new Error(
+                    `Could not resolve input '${key}': ${refused?.error ?? new Error('Invalid Hog bytecode: expected an array')}`
+                )
+            }
             const {
                 execResult,
                 error,
                 durationMs: execMs,
-            } = execHogImmediate(input.bytecode, {
-                globals: { ...globals, inputs },
-                timeout: timeoutMs,
-                maxAsyncSteps: 0,
-                memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
-            })
+            } = execHogImmediate(
+                input.bytecode,
+                {
+                    globals: { ...globals, inputs },
+                    timeout: timeoutMs,
+                    maxAsyncSteps: 0,
+                    memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
+                },
+                { source: 'logs_transformation', teamId: fn.team_id, functionId: fn.id }
+            )
             durationMs += execMs
             if (error || execResult?.error || !execResult?.finished) {
                 throw new Error(`Could not resolve input '${key}': ${error ?? execResult?.error}`)
@@ -383,6 +409,8 @@ export interface ExecuteLogTransformationOptions {
     timeoutMs?: number
     /** Values redacted from captured print() output (e.g. secret input values). */
     sensitiveValues?: string[]
+    teamId?: number
+    functionId?: string
 }
 
 /**
@@ -399,19 +427,23 @@ export function executeLogTransformation(
     const timeoutMs = options.timeoutMs ?? DEFAULT_LOG_TRANSFORMATION_TIMEOUT_MS
     const logs: string[] = []
 
-    const { execResult, error, durationMs } = execHogImmediate(bytecode, {
-        globals,
-        timeout: timeoutMs,
-        maxAsyncSteps: 0,
-        memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
-        functions: {
-            print: (...args: unknown[]) => {
-                if (logs.length < MAX_LOG_TRANSFORMATION_PRINT_LOGS) {
-                    logs.push(sanitizeLogMessage(args, options.sensitiveValues))
-                }
+    const { execResult, error, durationMs } = execHogImmediate(
+        bytecode,
+        {
+            globals,
+            timeout: timeoutMs,
+            maxAsyncSteps: 0,
+            memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
+            functions: {
+                print: (...args: unknown[]) => {
+                    if (logs.length < MAX_LOG_TRANSFORMATION_PRINT_LOGS) {
+                        logs.push(sanitizeLogMessage(args, options.sensitiveValues))
+                    }
+                },
             },
         },
-    })
+        { source: 'logs_transformation', teamId: options.teamId, functionId: options.functionId }
+    )
 
     if (error || execResult?.error) {
         return { status: 'failed', durationMs, logs, error: String(error ?? execResult?.error) }

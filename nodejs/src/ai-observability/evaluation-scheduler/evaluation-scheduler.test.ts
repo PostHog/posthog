@@ -176,7 +176,8 @@ describe('Evaluation Scheduler', () => {
                         person: { id: 'person-uuid-1', properties: personProperties },
                         properties: eventProperties,
                     }),
-                })
+                }),
+                expect.anything()
             )
         })
 
@@ -199,7 +200,8 @@ describe('Evaluation Scheduler', () => {
                     globals: expect.objectContaining({
                         person: { id: 'person-uuid-1', properties: {} },
                     }),
-                })
+                }),
+                expect.anything()
             )
         })
 
@@ -222,7 +224,8 @@ describe('Evaluation Scheduler', () => {
                     globals: expect.objectContaining({
                         person: { id: 'person-uuid-1', properties: {} },
                     }),
-                })
+                }),
+                expect.anything()
             )
         })
     })
@@ -418,7 +421,8 @@ describe('Evaluation Scheduler', () => {
                     globals: expect.objectContaining({
                         person: { id: 'person-uuid-1', properties: personProperties },
                     }),
-                })
+                }),
+                expect.anything()
             )
         })
     })

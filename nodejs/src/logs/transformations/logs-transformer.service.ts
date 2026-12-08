@@ -381,6 +381,8 @@ export class LogsTransformerService {
             let outcome
             try {
                 outcome = executeLogTransformation(fn.bytecode, record, globals, {
+                    teamId: fn.team_id,
+                    functionId: fn.id,
                     timeoutMs: this.config.hogTimeoutMs,
                     sensitiveValues: this.getSensitiveValues(fn, ctx.sensitiveValuesCache),
                 })

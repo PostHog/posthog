@@ -340,10 +340,15 @@ export class HogExecutorService {
                     },
                 }
                 // Only an absent state starts fresh: a present but malformed one must fail, not run the program again.
+                const execContext = {
+                    source: 'hog_function',
+                    teamId: invocation.teamId,
+                    functionId: invocation.hogFunction.id,
+                } as const
                 const execHogOutcome =
                     vmState !== undefined && vmState !== null
-                        ? await resumeHog(vmState, execOptions)
-                        : await execHog(invocation.hogFunction.bytecode, execOptions)
+                        ? await resumeHog(vmState, execOptions, execContext)
+                        : await execHog(invocation.hogFunction.bytecode, execOptions, execContext)
 
                 hogExecutionDuration.observe(execHogOutcome.durationMs)
 

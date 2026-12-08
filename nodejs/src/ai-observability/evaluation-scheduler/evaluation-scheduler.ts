@@ -174,7 +174,11 @@ export async function checkConditionMatch(event: RawKafkaEvent, condition: Evalu
     }
 
     try {
-        const execResult = await execHog(condition.bytecode, { globals: filterGlobals })
+        const execResult = await execHog(
+            condition.bytecode,
+            { globals: filterGlobals },
+            { source: 'llm_evaluation', teamId: event.team_id, functionId: condition.id }
+        )
 
         const error = execResult.error ?? execResult.execResult?.error
         if (error) {

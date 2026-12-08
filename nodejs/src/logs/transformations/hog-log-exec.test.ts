@@ -1,3 +1,5 @@
+import { register } from 'prom-client'
+
 import { compileHog } from '~/cdp/templates/compiler'
 import { parseJSON } from '~/common/utils/json-parse'
 
@@ -142,6 +144,42 @@ describe('hog-log-exec', () => {
                 )
             ).toThrow(/memory/i)
         })
+
+        it.each([
+            ['a boolean input', true, 0],
+            ['a VM state where bytecode belongs', { stack: [], callStack: [], bytecodes: {} }, 1],
+            ['a compiled dictionary with a stack key', { stack: ['_H', 1, 32, 'node'] }, 0],
+        ])('refuses %s with the same error text and counts only VM state', async (_, bytecode, counted) => {
+            const refused = async (): Promise<number> => {
+                const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()
+                return metric?.values.reduce((sum, v) => sum + v.value, 0) ?? 0
+            }
+            const before = await refused()
+            expect(() =>
+                resolveLogTransformationInputs(
+                    { inputs: { flag: { value: true, bytecode, order: 0 } }, encrypted_inputs: null } as any,
+                    buildLogRecordGlobals(createRecord(), PROJECT, {}),
+                    1000
+                )
+            ).toThrow("Could not resolve input 'flag': Error: Invalid Hog bytecode: expected an array")
+            expect(await refused()).toBe(before + counted)
+        })
+    })
+
+    it('refuses a JSON list input without counting it', async () => {
+        const counted = async (): Promise<number> => {
+            const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()
+            return metric?.values.reduce((sum, v) => sum + v.value, 0) ?? 0
+        }
+        const before = await counted()
+        expect(() =>
+            resolveLogTransformationInputs(
+                { inputs: { list: { value: [1, 2], bytecode: [1, 2], order: 0 } }, encrypted_inputs: null } as any,
+                buildLogRecordGlobals(createRecord(), PROJECT, {}),
+                1000
+            )
+        ).toThrow("Could not resolve input 'list'")
+        expect(await counted()).toBe(before)
     })
 
     describe('executeLogTransformation', () => {

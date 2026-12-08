@@ -2,7 +2,7 @@ import { DateTime, DurationLike } from 'luxon'
 
 import { HogFlowAction } from '~/cdp/schema/hogflow'
 import { CyclotronJobInvocationHogFlow } from '~/cdp/types'
-import { execHog } from '~/cdp/utils/hog-exec'
+import { execHog, refuseNonArrayBytecode } from '~/cdp/utils/hog-exec'
 
 import { ParsedDuration, SECONDS_PER_DURATION_UNIT, parseDuration } from '../duration'
 import { findContinueAction } from '../hogflow-utils'
@@ -127,12 +127,15 @@ async function scheduledAtFromInstant(
         throw new Error("'startedAtTimestamp' is not set or is invalid")
     }
 
+    const context = { source: 'hog_flow_delay', teamId: invocation.teamId, functionId: invocation.hogFlow.id } as const
     if (!Array.isArray(config.bytecode) || config.bytecode.length === 0) {
+        // Counts bytecode that is not an array. The step still fails before it marks the wait unresolved.
+        refuseNonArrayBytecode(config.bytecode, context)
         throw new Error(`Could not read the date to wait for: ${config.bytecode_error ?? 'no compiled expression'}`)
     }
 
     const globals = { ...invocation.filterGlobals, variables: invocation.state.variables }
-    const { execResult, error } = await execHog(config.bytecode, { globals })
+    const { execResult, error } = await execHog(config.bytecode, { globals }, context)
     const evaluationError = error ?? execResult?.error
     const zone = resolveTimezone(config, invocation.person)
 

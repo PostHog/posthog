@@ -274,6 +274,17 @@ describe('DelayHandler with delay_until', () => {
         ).rejects.toThrow('Could not read the date to wait for: boom')
     })
 
+    // Bytecode that is not an array is refused before it runs. The run must still follow the step's error
+    // handling, so the wait is not marked unresolved.
+    it('fails without marking the wait unresolved when the bytecode is not an array', async () => {
+        const { invocation, action } = buildDelay(delayUntil({ bytecode: { stack: [], callStack: [] } }))
+
+        await expect(new DelayHandler().execute({ invocation, action, result: {} as any })).rejects.toThrow(
+            'Could not read the date to wait for: no compiled expression'
+        )
+        expect(invocation.state.currentAction!.delayUntilUnresolved).toBeUndefined()
+    })
+
     // A resume can rebuild globals without the person the expression reads, so the read raises rather than
     // returning null. The instant stored on the first park must still carry the run, not strand it.
     it('falls back to the saved instant when the expression errors on a resume', async () => {

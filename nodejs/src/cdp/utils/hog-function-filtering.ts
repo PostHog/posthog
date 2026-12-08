@@ -1,7 +1,8 @@
+import { LRUCache } from 'lru-cache'
 import { DateTime } from 'luxon'
 import { Counter, Histogram } from 'prom-client'
 
-import { ExecResult } from '@posthog/hogvm'
+import { ExecResult, HogVMStateException } from '@posthog/hogvm'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -19,7 +20,7 @@ import {
 } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
-import { execHog } from './hog-exec'
+import { HogBytecodeHeaderRejectedError, HogInputRejectedError, execHog } from './hog-exec'
 
 // Module-level constants for fixed regex patterns to avoid recompilation
 // These patterns are compiled once at module load and reused for all events
@@ -356,6 +357,10 @@ export function convertToHogFunctionFilterGlobal(
 
 const HOG_FILTERING_TIMEOUT_MS = 100
 
+// A broken filter fails on every event, so its warning is logged once per function per interval.
+const UNEXPECTED_FILTER_FAILURE_LOG_INTERVAL_MS = 60_000
+const unexpectedFilterFailureLoggedAt = new LRUCache<string, number>({ max: 10_000 })
+
 /** Mirrors the filter compiler: only an entry of type events with an id constrains the name. */
 export function rejectsEventName(filters: HogFunctionType['filters'], eventName: string): boolean {
     if (!filters?.events?.length || filters.actions?.length) {
@@ -444,7 +449,11 @@ export async function filterFunctionInstrumented(options: {
         }
 
         reason = 'vm_error'
-        const execHogOutcome = await execHog(filters.bytecode, { globals: filterGlobals })
+        const execHogOutcome = await execHog(
+            filters.bytecode,
+            { globals: filterGlobals },
+            { source: 'filter', teamId: fn.team_id, functionId: fn.id }
+        )
 
         if (execHogOutcome) {
             hogFunctionFilterDuration.observe({ type }, execHogOutcome.durationMs)
@@ -481,6 +490,26 @@ export async function filterFunctionInstrumented(options: {
         const errorClass = classifyFilterError(error, reason, filters)
         hogFunctionFilterErrors.inc({ caller, type, reason, class: errorClass })
 
+        const alreadyLogged =
+            error instanceof HogInputRejectedError ||
+            error instanceof HogBytecodeHeaderRejectedError ||
+            error instanceof HogVMStateException
+        const lastLoggedAt = unexpectedFilterFailureLoggedAt.get(fn.id)
+        const logIntervalPassed =
+            lastLoggedAt === undefined || Date.now() - lastLoggedAt >= UNEXPECTED_FILTER_FAILURE_LOG_INTERVAL_MS
+        if ((errorClass === 'bug' || errorClass === 'platform') && !alreadyLogged && logIntervalPassed) {
+            unexpectedFilterFailureLoggedAt.set(fn.id, Date.now())
+            // A filter compiled by this runtime, or our own code around it, should not fail this way, so
+            // the bytecode may not be ours. The message can quote the bytecode, so it stays at debug.
+            logger.warn('🦔', `[${fnKind}] Filter failed in a way compiled filters do not`, {
+                functionId: fn.id,
+                teamId: fn.team_id,
+                caller,
+                reason,
+                errorClass,
+                errorName: error instanceof Error ? error.name : typeof error,
+            })
+        }
         logger.debug('🦔', `[${fnKind}] Error filtering function`, {
             functionId: fn.id,
             functionName: fn.name,
