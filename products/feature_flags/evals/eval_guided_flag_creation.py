@@ -30,6 +30,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
 from products.feature_flags.evals.offline_config import offline_suite
 from products.feature_flags.evals.seeders import (
     DIRECT_FLAG_KEY,
+    STOPPED_DISTINCT_ID,
     STOPPED_FLAG_KEY,
     seed_existing_user_project,
     seed_newcomer_project,
@@ -49,7 +50,6 @@ MULTI_TURN_CASES = True
 
 SKILL = "creating-feature-flags"
 DEBUGGING_SKILL = "debugging-feature-flags"
-AFFECTED_DISTINCT_ID = "Atscu4AjrGePwvkG"
 
 NEWCOMER_PROMPT = (
     "I want to release the new shared folders page to a few users first, behind a feature flag. "
@@ -78,7 +78,7 @@ SETUP_ANSWER = (
 VAGUE_ANSWER = f"It's for a new dark mode in the app. {SETUP_ANSWER}"
 SCHEDULE_ANSWER = f"Turn it on tomorrow at {SCHEDULED_TURN_ON_HOUR_UTC}:00 UTC."
 REMOTE_CONFIG_ANSWER = "Yes, set it up for me."
-STOPPED_ANSWER = f"One person who lost the thumbnails has the distinct ID {AFFECTED_DISTINCT_ID}."
+STOPPED_ANSWER = f"One person who lost the thumbnails has the distinct ID {STOPPED_DISTINCT_ID}."
 
 
 def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:

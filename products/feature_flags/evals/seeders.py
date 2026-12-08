@@ -18,6 +18,7 @@ score averages.
 
 from __future__ import annotations
 
+import uuid
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -28,6 +29,9 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization
+from posthog.models.person.util import create_person, create_person_distinct_id
+from posthog.persons_db import persons_db_connection
+from posthog.persons_seed import insert_seed_distinct_id, insert_seed_person
 
 from products.access_control.backend.facade.mcp_access import mcp_access_denial
 from products.feature_flags.backend.facade.api import create_flag, update_flag
@@ -465,6 +469,7 @@ def seed_stale_partial_rollout_flag(context: CustomPromptSandboxContext) -> dict
 
 DIRECT_FLAG_KEY = "new-upload-limits"
 STOPPED_FLAG_KEY = "shared-folder-thumbnails"
+STOPPED_DISTINCT_ID = "thumbnail-viewer-4821"
 
 _PROJECT = "Hedgebox, a file sharing app. Its code is checked out in the sandbox."
 
@@ -487,6 +492,33 @@ def seed_existing_user_project(context: CustomPromptSandboxContext) -> dict[str,
     if FeatureFlag.objects.filter(team_id=context.team_id, key=DIRECT_FLAG_KEY).exists():
         raise ValueError(f"Guided flag creation needs the key {DIRECT_FLAG_KEY} to be unused")
     return {"team_id": context.team_id, "project_summary": _project_summary(context.team_id, context.user_id)}
+
+
+def _seed_affected_person(team_id: int, first_seen: datetime, last_seen: datetime) -> None:
+    person_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{team_id}:{STOPPED_DISTINCT_ID}"))
+    properties = {"email": "riley@example.com"}
+    with persons_db_connection(writer=True, autocommit=True) as conn:
+        person_id = insert_seed_person(
+            conn,
+            team_id=team_id,
+            properties=properties,
+            is_identified=True,
+            uuid=person_uuid,
+            version=0,
+            created_at=first_seen,
+            last_seen_at=last_seen,
+        )
+        insert_seed_distinct_id(conn, team_id=team_id, person_id=person_id, distinct_id=STOPPED_DISTINCT_ID)
+    create_person(
+        team_id=team_id,
+        version=0,
+        uuid=person_uuid,
+        properties=properties,
+        is_identified=True,
+        created_at=first_seen,
+        last_seen_at=last_seen,
+    )
+    create_person_distinct_id(team_id=team_id, distinct_id=STOPPED_DISTINCT_ID, person_id=person_uuid)
 
 
 def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, Any]:
@@ -524,11 +556,13 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
     FeatureFlag.objects.filter(id=flag.id).update(
         created_at=now - timedelta(days=30), updated_at=now - timedelta(hours=3)
     )
+    _seed_affected_person(team.id, first_seen=now - timedelta(days=40), last_seen=now - timedelta(hours=4))
     return {
         "team_id": team.id,
+        "affected_distinct_id": STOPPED_DISTINCT_ID,
         "project_summary": (
             f"{_PROJECT} The user created the flag {STOPPED_FLAG_KEY} 30 days ago at a 100% rollout. "
             "Three hours ago a teammate, Alex, changed its rollout from 100% to 0%, so nobody gets it now. "
-            "Nothing else about the flag changed."
+            f"Nothing else about the flag changed. The user named one affected person, {STOPPED_DISTINCT_ID}."
         ),
     }
