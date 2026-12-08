@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.conf import settings
 from django.test import override_settings
 
 import httpx
@@ -3276,12 +3277,29 @@ class TestRunEvaluationWorkflow:
 
         assert evaluation.enabled is expected_disabled
 
-        disabled = await disable_evaluation_activity(
-            str(evaluation.id), team.id, "hog_error", "Must return boolean, got int: 42"
-        )
+        with patch("posthog.tasks.usage_report.get_ph_client") as ph_client:
+            disabled = await disable_evaluation_activity(
+                str(evaluation.id), team.id, "hog_error", "Must return boolean, got int: 42"
+            )
 
         await sync_to_async(evaluation.refresh_from_db)()
         assert disabled is expected_disabled
+        if expected_disabled:
+            ph_client.return_value.capture.assert_called_once_with(
+                distinct_id=f"org-{team.organization_id}",
+                event="llma evaluation auto disabled",
+                properties={
+                    "evaluation_id": str(evaluation.id),
+                    "team_id": team.id,
+                    "evaluation_type": "llm_judge",
+                    "target": "generation",
+                    "status_reason": "hog_error",
+                    "trigger": "run_error",
+                },
+                groups={"organization": str(team.organization_id), "instance": settings.SITE_URL},
+            )
+        else:
+            ph_client.return_value.capture.assert_not_called()
         assert not evaluation.enabled
         assert evaluation.status == "error"
         assert evaluation.status_reason == "hog_error"
@@ -3300,9 +3318,11 @@ class TestRunEvaluationWorkflow:
         assert fields["status_reason_detail"]["after"] == "Must return boolean, got int: 42"
         assert logs[0].is_system is True
 
-        disabled_again = await disable_evaluation_activity(
-            str(evaluation.id), team.id, "hog_error", "Must return boolean, got int: 42"
-        )
+        with patch("posthog.tasks.usage_report.get_ph_client") as ph_client_on_retry:
+            disabled_again = await disable_evaluation_activity(
+                str(evaluation.id), team.id, "hog_error", "Must return boolean, got int: 42"
+            )
+        ph_client_on_retry.return_value.capture.assert_not_called()
 
         logs_after_retry = await sync_to_async(
             lambda: ActivityLog.objects.filter(
@@ -4609,6 +4629,7 @@ class TestSendEvaluationDisabledEmailActivity:
         with (
             patch("posthog.email.is_email_available", return_value=True),
             patch("posthog.email.EmailMessage") as mock_email_class,
+            patch("posthog.tasks.usage_report.get_ph_client") as ph_client,
         ):
             mock_message = MagicMock()
             mock_message.to = []
@@ -4638,6 +4659,9 @@ class TestSendEvaluationDisabledEmailActivity:
             expected_recipients = {"test@example.com", "member@example.com"} if should_receive else {"test@example.com"}
             assert set(mock_message.to) == expected_recipients
             mock_message.send.assert_called_once()
+            assert ph_client.return_value.capture.call_args.kwargs["properties"]["recipient_count"] == len(
+                expected_recipients
+            )
 
     @pytest.mark.django_db
     def test_does_not_email_a_member_who_turned_the_notification_off(self, setup_data) -> None:
@@ -4649,6 +4673,7 @@ class TestSendEvaluationDisabledEmailActivity:
         with (
             patch("posthog.email.is_email_available", return_value=True),
             patch("posthog.email.EmailMessage") as mock_email_class,
+            patch("posthog.tasks.usage_report.get_ph_client") as ph_client,
         ):
             mock_message = MagicMock()
             mock_message.to = []
@@ -4666,6 +4691,17 @@ class TestSendEvaluationDisabledEmailActivity:
 
             mock_message.add_user_recipient.assert_not_called()
             mock_message.send.assert_not_called()
+            ph_client.return_value.capture.assert_called_once_with(
+                distinct_id=f"org-{team.organization_id}",
+                event="llma evaluation disabled email sent",
+                properties={
+                    "evaluation_id": str(setup_data["evaluation"].id),
+                    "team_id": team.id,
+                    "status_reason": "provider_key_required",
+                    "recipient_count": 0,
+                },
+                groups={"organization": str(team.organization_id), "instance": settings.SITE_URL},
+            )
 
     @pytest.mark.django_db
     @pytest.mark.parametrize("unavailable_reason", ["deleted", "missing", "different-team"])
