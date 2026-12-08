@@ -234,6 +234,8 @@ class LocalBuckets:
         self._lock = threading.Lock()
         # key -> (tokens, updated_at, full_at)
         self._buckets: dict[str, tuple[float, float, float]] = {}
+        # No bucket is full before this, so a full store skips the scan until then.
+        self._next_full_at = 0.0
 
     def consume(self, key: str, budget: Budget) -> BucketDecision:
         with self._lock:
@@ -260,13 +262,17 @@ class LocalBuckets:
         )
 
     def _evict_full(self, now: float) -> None:
+        if now < self._next_full_at:
+            return
         for key, (_tokens, _updated_at, full_at) in list(self._buckets.items()):
             if now >= full_at:
                 del self._buckets[key]
+        self._next_full_at = min((full_at for _tokens, _updated_at, full_at in self._buckets.values()), default=0.0)
 
     def clear(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._next_full_at = 0.0
 
 
 _local_buckets = LocalBuckets()
