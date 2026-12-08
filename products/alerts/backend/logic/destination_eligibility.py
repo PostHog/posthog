@@ -454,7 +454,10 @@ def _narrows_past_the_alert(filters: Any) -> bool:
         return True
     entries = [filters, *(event for event in filters.get("events") or () if isinstance(event, dict))]
     properties = [prop for entry in entries for prop in entry.get("properties") or ()]
-    if any(not isinstance(prop, dict) or prop.get("key") != "alert_id" for prop in properties):
+    if any(
+        not isinstance(prop, dict) or prop.get("key") != "alert_id" or prop.get("type") not in (None, "event")
+        for prop in properties
+    ):
         return True
     # Destinations are found by alert id under any operator, so `is_not B` beside `exact A` would read as bound to B.
     return any(prop.get("operator", "exact") != "exact" for prop in properties) or (

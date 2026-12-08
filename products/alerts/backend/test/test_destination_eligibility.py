@@ -291,6 +291,12 @@ class TestDestinationEligibility(APIBaseTest):
                 (DestinationHoldBack.FILTERS,),
             ),
             (
+                "the_alert_id_read_from_the_person",
+                {},
+                {"properties": [{"key": "alert_id", "value": ALERT_ID, "operator": "exact", "type": "person"}]},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
                 "another_alert_named",
                 {"properties": [{"key": "alert_id", "value": "other", "operator": "exact", "type": "event"}]},
                 {},
