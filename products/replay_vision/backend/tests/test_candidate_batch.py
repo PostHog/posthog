@@ -197,7 +197,7 @@ class TestSessionInPredicates:
         # tick pays that scan once per shard. Filtering on the resolved keys instead is the whole
         # point of the opt-in, and losing it anywhere in the plumbing is invisible without this.
         query = self._query(filter_test_accounts=False, with_event_filter=False, group_filter=True)
-        with stub_group_key_lookup(keys=["org-1"]):
+        with stub_group_key_lookup(["org-1"]):
             built = query.get_query()
 
         assert _group_column_bounds(built) == ["org-1"]
@@ -213,7 +213,7 @@ class TestSessionInPredicates:
             seen.append((tags.product, tags.scanner_id))
             return ["org-1"]
 
-        with stub_group_key_lookup(side_effect=capture):
+        with stub_group_key_lookup(capture):
             query.get_query()
 
         assert seen == [(Product.REPLAY_VISION, _SCANNER_ID)]

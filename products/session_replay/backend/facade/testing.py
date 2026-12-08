@@ -155,15 +155,12 @@ def record_playlist_view(*, team_id: int, user_id: int, playlist_id: int, viewed
 
 
 @contextmanager
-def stub_group_key_lookup(
-    *, keys: list[str] | None = None, side_effect: Callable[..., list[str]] | None = None
-) -> Iterator[MagicMock]:
-    """Replace the groups-table read behind group property filters with `keys`, or with `side_effect`, which gets
+def stub_group_key_lookup(keys: list[str] | Callable[..., list[str]]) -> Iterator[MagicMock]:
+    """Replace the groups-table read behind group property filters with fixed `keys`, or with a function that gets
     (team, group_type_index, predicate, ch_user, user, max_seconds) and returns the matching group keys."""
+    stub = {"side_effect": keys} if callable(keys) else {"return_value": keys}
     with patch(
-        "products.session_replay.backend.queries.sub_queries.group_key_resolver._query_group_keys",
-        return_value=keys,
-        side_effect=side_effect,
+        "products.session_replay.backend.queries.sub_queries.group_key_resolver._query_group_keys", **stub
     ) as lookup:
         yield lookup
 

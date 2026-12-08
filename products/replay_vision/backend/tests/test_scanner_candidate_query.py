@@ -253,7 +253,7 @@ def _windowed_query(team, **kwargs) -> WindowedCandidateQuery:
     ],
 )
 def test_group_key_lookup_gets_the_callers_time_budget(make_query, expected_seconds: int, team) -> None:
-    with stub_group_key_lookup(keys=["org-1"]) as resolve:
+    with stub_group_key_lookup(["org-1"]) as resolve:
         make_query(team).get_query()
 
     assert resolve.call_count == 1

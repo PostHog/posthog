@@ -4,18 +4,24 @@ from django.conf import settings
 from django.test import SimpleTestCase
 
 from asgiref.sync import async_to_sync
+from parameterized import parameterized
 
-from products.exports.backend.facade.contracts import AssetRenderRequest
-from products.session_replay.backend.facade.temporal_client import start_exported_recording_render
+from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS, AssetRenderRequest
+from products.exports.backend.facade.exporters import get_asset_renderer
 
 
-class TestStartExportedRecordingRender(SimpleTestCase):
+class TestExportedRecordingRenderer(SimpleTestCase):
+    @parameterized.expand(sorted(RENDERED_EXPORT_FORMATS))
     @patch("products.session_replay.backend.facade.temporal_client.async_connect", new_callable=AsyncMock)
-    def test_starts_the_render_without_waiting_for_it(self, mock_async_connect) -> None:
+    def test_the_registered_renderer_starts_the_render_without_waiting_for_it(
+        self, export_format: str, mock_async_connect: AsyncMock
+    ) -> None:
         client = AsyncMock()
         mock_async_connect.return_value = client
+        renderer = get_asset_renderer(export_format)
+        assert renderer is not None
 
-        async_to_sync(start_exported_recording_render)(
+        async_to_sync(renderer.start)(
             AssetRenderRequest(
                 asset_id=7,
                 team_id=3,
