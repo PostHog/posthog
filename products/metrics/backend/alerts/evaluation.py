@@ -200,9 +200,14 @@ def evaluate_metrics_alert_batch(
 
     # A batch holds an evaluation worker slot while it runs, so the batch pool keeps metrics from
     # taking the slots other sources need. A batch it turns away records nothing, so its checks stay
-    # due and a later tick finds them again.
+    # due and a later tick finds them again. A Redis error defers the batch the same way, as
+    # `wait_for_token` does for the query pool, because the activity runs only one attempt.
     batch_pool = _batch_pool()
-    batch_slot = take_token(batch_pool, team_id)
+    try:
+        batch_slot = take_token(batch_pool, team_id)
+    except Exception:
+        logger.exception("alerts_platform.pool_token_take_failed", team_id=team_id)
+        return _deferred(team_id, slot, checks)
     if batch_slot is None:
         return _deferred(team_id, slot, checks)
     try:
