@@ -26,22 +26,15 @@ class TestWebhookUrlError(SimpleTestCase):
             ),
             ("teams_other_host", "template-microsoft-teams", OTHER_URL, TEAMS_URL_ERROR),
             ("template_without_rule", "template-webhook", OTHER_URL, None),
-            ("templated", "template-discord", "{event.properties.webhook}", None),
-            (
-                "literal_brace_with_templating_off",
-                "template-discord",
-                "https://webhook.site/{x}",
-                DISCORD_URL_ERROR,
-                False,
-            ),
+            ("hog_template", "template-discord", "{event.properties.webhook}", None, {"bytecode": ["_H"]}),
+            ("liquid_template", "template-discord", "{{ event.properties.webhook }}", None, {"templating": "liquid"}),
+            ("literal_brace", "template-discord", "https://webhook.site/{x}", DISCORD_URL_ERROR),
         ]
     )
     def test_checks_a_new_webhook_url(
-        self, _name: str, template_id: str, url: str, error: str | None, templating: bool | None = None
+        self, _name: str, template_id: str, url: str, error: str | None, compiled: dict | None = None
     ) -> None:
-        inputs = _inputs(url)
-        if templating is not None:
-            inputs["webhookUrl"]["templating"] = templating
+        inputs = {"webhookUrl": {"value": url, **(compiled or {})}}
 
         assert webhook_url_error(template_id, inputs) == error
 

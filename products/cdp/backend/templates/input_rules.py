@@ -36,9 +36,9 @@ def webhook_url_error(
 ) -> str | None:
     """The error for a `webhookUrl` input that breaks its template's rule, or None.
 
-    A value equal to a stored one passes, so a function or workflow saved before the rule existed
-    can still be disabled or edited. Callers pass only stored values that were accepted for the same
-    template.
+    `inputs` are validated inputs. A value equal to a stored one passes, so a function or workflow
+    saved before the rule existed can still be disabled or edited. Callers pass only live values
+    that were accepted for the same template.
     """
     rule = _WEBHOOK_URL_RULES.get(template_id or "")
     item = _webhook_url_input(inputs)
@@ -46,8 +46,10 @@ def webhook_url_error(
     if rule is None or not isinstance(url, str) or not url:
         return None
     # A templated value, such as `{event.properties.webhook}`, is only known when each event renders
-    # it, so a save cannot check it. An input with templating off is a literal, braces included.
-    if item.get("templating", True) is not False and "{" in url:
+    # it, so a save cannot check it. Input validation compiles Hog templates to `bytecode` and marks
+    # Liquid ones, so an input without either is a literal, braces included.
+    is_template = "bytecode" in item or item.get("templating") == "liquid"
+    if is_template and "{" in url:
         return None
     if any(url == _webhook_url_input(stored).get("value") for stored in stored_inputs):
         return None

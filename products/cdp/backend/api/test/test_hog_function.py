@@ -5520,6 +5520,24 @@ class TestHogFunctionTemplateInputRules(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "mappings__0__inputs__webhookUrl"
 
+        literal_schema = [
+            {**schema, "templating": False} if schema["key"] == "webhookUrl" else schema for schema in inputs_schema
+        ]
+        for schema, url, expected in [
+            (inputs_schema, "{event.properties.webhook}", status.HTTP_201_CREATED),
+            (literal_schema, "https://webhook.site/{x}", status.HTTP_400_BAD_REQUEST),
+        ]:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "type": "destination",
+                    "template_id": template_discord.id,
+                    "inputs_schema": schema,
+                    "inputs": {"webhookUrl": {"value": url}, "content": {"value": "Hi"}},
+                },
+            )
+            assert response.status_code == expected, response.json()
+
         saved_before_the_rule = HogFunction.objects.create(
             team=self.team,
             name="Discord",
