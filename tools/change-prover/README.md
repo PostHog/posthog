@@ -57,7 +57,8 @@ So the policy entry must not let a revert lift deny categories such as `migratio
 ## What the timing manifest proof proves
 
 The timing manifest proof shows that a pull request is a well-formed refresh of `common/storybook/storybook-timings.json`, and holds nothing else.
-`ci-storybook-update-test-timing.yml` opens that pull request every day as the `tests-posthog` App.
+`ci-storybook-update-test-timing.yml` used to open that pull request every day as the `tests-posthog` App.
+It no longer opens one: it publishes the manifest to Depot Cache and as the `storybook-timings` artifact, so this lane has nothing to attest until a follow-up removes it.
 
 - `identify` takes only a pull request that the `tests-posthog` App opened and pushed, from a branch in this repository, that changes the manifest alone. Any other author gets a check that attests nothing.
 - `prove` reads the manifest from the head commit as data. It must be a plain file with mode 100644, in UTF-8 without a byte order mark, because the Node readers use no timings for any other encoding. It must be a JSON object that maps each `.stories.tsx` path to its seconds per browser, for Chromium, Firefox and WebKit only, above 0 and at most 3600. A zero would put every story file on the first shard.
@@ -66,7 +67,7 @@ The timing manifest proof shows that a pull request is a well-formed refresh of 
 The proof checks the shape and the source, not the numbers.
 Recomputing the timings needs the Storybook JUnit artifacts, which expire after one day.
 A wrong number only makes the shards less even, because `test-sequencer.js` still runs every story file and `find-affected-stories` caps the shard count.
-The manifest matches no deny category, so the policy entry lifts nothing. The proof exists so that the bot's pull request passes `every_file_attested`.
+The manifest matches no deny category, so the policy entry lifts nothing. The proof existed so that the bot's pull request passed `every_file_attested`.
 
 ## How it runs
 
