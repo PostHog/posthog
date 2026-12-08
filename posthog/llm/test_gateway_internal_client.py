@@ -345,8 +345,22 @@ class TestGetOrgLedger:
             (_response(404), "organization ledger read failed"),
             (_response(200, {"next_cursor": "c1"}), "no rows"),
             (_response(200, {"rows": [{**DEBIT, "amount_usd": None}]}), "no amount_usd"),
-            (_response(200, {"rows": [{**DEBIT, "team_id": "42"}]}), "team_id that is not an integer: '42'"),
-            (_response(200, {"rows": [], "next_cursor": 7}), "next_cursor that is not a string: 7"),
+            (_response(200, {"rows": [{**DEBIT, "team_id": "42"}]}), "team_id that is not an integer, got str"),
+            (_response(200, {"rows": [], "next_cursor": 7}), "next_cursor that is not a string, got int"),
+            (_response(200, {"rows": [[DEBIT]]}), "row that is not an object, got list"),
+            (
+                _response(200, {"rows": [{**DEBIT, "reference": {"k": "v"}}]}),
+                "reference that is not a string, got dict",
+            ),
+            (_response(200, {"rows": [{**DEBIT, "charge_kind": ["x"]}]}), "charge_kind that is not a string, got list"),
+            (
+                _response(200, {"rows": [{**DEBIT, "pool_type": {"k": "v"}}]}),
+                "pool_type that is not a string, got dict",
+            ),
+            (
+                _response(200, {"rows": [{**DEBIT, "list_cost_usd": 0.3}]}),
+                "list_cost_usd that is not a string, got float",
+            ),
             (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
         ],
     )

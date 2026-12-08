@@ -248,25 +248,33 @@ class OrgLedgerPage:
 
 
 def _org_ledger_row(row: Any) -> OrgLedgerRow:
+    # A value of the wrong type is named by its type alone, so the wallet never renders its contents.
     if not isinstance(row, dict):
-        raise AIGatewayInternalError(f"organization ledger response had a row that is not an object, got {row!r}")
+        raise AIGatewayInternalError(
+            f"organization ledger response had a row that is not an object, got {type(row).__name__}"
+        )
     for field in ("when", "kind", "amount_usd"):
         if not isinstance(row.get(field), str):
             raise AIGatewayInternalError(f"organization ledger response had a row with no {field}")
     team_id = row.get("team_id")
     if team_id is not None and (isinstance(team_id, bool) or not isinstance(team_id, int)):
-        raise AIGatewayInternalError(f"organization ledger response had a team_id that is not an integer: {team_id!r}")
-    list_cost = row.get("list_cost_usd")
-    reference = row.get("reference")
+        raise AIGatewayInternalError(
+            f"organization ledger response had a team_id that is not an integer, got {type(team_id).__name__}"
+        )
+    for field in ("list_cost_usd", "charge_kind", "pool_type", "reference"):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            raise AIGatewayInternalError(
+                f"organization ledger response had a {field} that is not a string, got {type(row[field]).__name__}"
+            )
     return OrgLedgerRow(
         when=row["when"],
         kind=row["kind"],
         team_id=team_id,
         amount_usd=row["amount_usd"],
-        list_cost_usd=None if list_cost is None else str(list_cost),
-        charge_kind=str(row.get("charge_kind") or ""),
-        pool_type=str(row.get("pool_type") or ""),
-        reference=None if reference is None else str(reference),
+        list_cost_usd=row.get("list_cost_usd"),
+        charge_kind=row.get("charge_kind") or "",
+        pool_type=row.get("pool_type") or "",
+        reference=row.get("reference"),
     )
 
 
@@ -300,7 +308,7 @@ def get_org_ledger(org_id: str, limit: int, cursor: str | None) -> OrgLedgerPage
     next_cursor = data.get("next_cursor")
     if next_cursor is not None and not isinstance(next_cursor, str):
         raise AIGatewayInternalError(
-            f"organization ledger response had a next_cursor that is not a string: {next_cursor!r}"
+            f"organization ledger response had a next_cursor that is not a string, got {type(next_cursor).__name__}"
         )
     return OrgLedgerPage(rows=[_org_ledger_row(row) for row in rows], next_cursor=next_cursor or None)
 
