@@ -402,6 +402,17 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-patch-email-template',
     'workflows-patch-action-email',
     'broadcasts-create',
+    // Workflow writes take steps with email documents, and workflow reads and state changes return them.
+    'workflows-create',
+    'workflows-update',
+    'workflows-patch-graph',
+    'workflows-get',
+    'workflows-get-revision',
+    'workflows-publish',
+    'workflows-restore-revision',
+    'workflows-discard-draft',
+    'workflows-enable',
+    'workflows-convert-to-broadcast',
     // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
     'file-system-most-viewed-list',
 ])

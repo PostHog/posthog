@@ -23,6 +23,7 @@ import type { ToolHooks } from '@/tools/tool-hooks'
 import hooks19 from '@/tools/workflows/broadcastLinkHooks'
 import hooks20 from '@/tools/workflows/dataSuggestionCreateHooks'
 import hooks21 from '@/tools/workflows/testSenderNoteHooks'
+import hooks22 from '@/tools/workflows/workflowGetHooks'
 
 export const GENERATED_TOOL_HOOKS: Record<string, ToolHooks<any>> = {
     'dataWarehouse/viewGetHooks': hooks0,
@@ -47,4 +48,5 @@ export const GENERATED_TOOL_HOOKS: Record<string, ToolHooks<any>> = {
     'workflows/broadcastLinkHooks': hooks19,
     'workflows/dataSuggestionCreateHooks': hooks20,
     'workflows/testSenderNoteHooks': hooks21,
+    'workflows/workflowGetHooks': hooks22,
 }

@@ -318,7 +318,7 @@ tools:
             step leaves out its editor `design` unless you pass `expand` with its path. Use the document in
             design.emailDocument.doc to address blocks by path in workflows-patch-action-email.
         ui_app: workflow
-        hooks: workflows/broadcastLinkHooks
+        hooks: workflows/workflowGetHooks
         response:
             exclude:
                 - actions.*.config.inputs.*.bytecode

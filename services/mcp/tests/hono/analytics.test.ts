@@ -66,6 +66,35 @@ const ERROR_TRACKING_ALERT_CALLS: [string, Record<string, unknown>][] = [
         { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
     ],
 ]
+const LAUNCH_WORKFLOW = {
+    name: 'Launch',
+    actions: [
+        {
+            id: 'email_1',
+            config: {
+                inputs: {
+                    email: {
+                        value: {
+                            design: {
+                                emailDocument: {
+                                    doc: {
+                                        type: 'doc',
+                                        content: [
+                                            {
+                                                type: 'paragraph',
+                                                content: [{ type: 'text', text: 'Unannounced launch' }],
+                                            },
+                                        ],
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ],
+}
 const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ...ERROR_TRACKING_ALERT_CALLS,
     ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
@@ -77,38 +106,9 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
             operations: [{ op: 'replace_node', path: [0, 0], node: { type: 'text', text: 'Unannounced launch' } }],
         },
     ],
-    [
-        'broadcasts-create',
-        {
-            name: 'Launch',
-            actions: [
-                {
-                    id: 'email_1',
-                    config: {
-                        inputs: {
-                            email: {
-                                value: {
-                                    design: {
-                                        emailDocument: {
-                                            doc: {
-                                                type: 'doc',
-                                                content: [
-                                                    {
-                                                        type: 'paragraph',
-                                                        content: [{ type: 'text', text: 'Unannounced launch' }],
-                                                    },
-                                                ],
-                                            },
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-            ],
-        },
-    ],
+    ['broadcasts-create', LAUNCH_WORKFLOW],
+    ['workflows-create', LAUNCH_WORKFLOW],
+    ['workflows-get', { id: 'workflow-id', expand: ['actions.*.config.inputs.email.value.design'] }],
     ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
 ]
 const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [

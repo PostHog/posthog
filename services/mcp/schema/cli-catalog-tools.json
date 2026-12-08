@@ -60861,8 +60861,8 @@
     "workflows-get": {
         "name": "workflows-get",
         "kind": "http",
-        "requires": ["hook:workflows/broadcastLinkHooks"],
-        "hooks": "workflows/broadcastLinkHooks",
+        "requires": ["hook:workflows/workflowGetHooks"],
+        "hooks": "workflows/workflowGetHooks",
         "uiApp": "workflow",
         "request": {
             "method": "GET",
