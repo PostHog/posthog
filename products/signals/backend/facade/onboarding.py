@@ -300,6 +300,7 @@ class InboxOnboarding:
             config = SignalTeamConfig.objects.select_for_update().get(team_id=self.team_id, pk=config.pk)
             state = config.onboarding or {}
             if not state.get("completed_at"):
+                self.authorize_scouts(True)
                 if pilot and (parent_team := self.team.parent_team) is not None:
                     parent_config = get_or_create_team_extension(parent_team, SignalTeamConfig)
                     SignalTeamConfig.objects.filter(pk=parent_config.pk, team_id=scout_team_id).update(

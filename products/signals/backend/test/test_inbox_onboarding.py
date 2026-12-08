@@ -3,6 +3,7 @@ from datetime import timedelta
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from asgiref.sync import async_to_sync
@@ -12,10 +13,11 @@ from requests import Timeout
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.constants import AvailableFeature
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.integrations import IntegrationManager
-from posthog.models import OAuthApplication
+from posthog.models import OAuthApplication, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.github_integration_base import GitHubIntegrationError
 from posthog.models.integration import GitHubIntegration, Integration
@@ -25,6 +27,7 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
@@ -716,6 +719,28 @@ class TestInboxOnboarding(APIBaseTest):
         if method == "post" and expected_status == 403:
             config.refresh_from_db()
             assert config.onboarding is None
+
+    @parameterized.expand([("signal_scout",), ("llm_skill",)])
+    def test_scout_writes_recheck_access_after_waiting_for_onboarding_lock(self, resource: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        member = User.objects.create_and_join(self.organization, "scout-editor@example.com", None)
+        self.client.force_login(member)
+        rule = AccessControl.objects.create(team=self.team, resource=resource, access_level="editor")
+        self.draft["suggestions"] = [self.suggestion]
+        lock = SignalTeamConfig.objects.select_for_update
+
+        def revoke_while_locking() -> QuerySet[SignalTeamConfig]:
+            AccessControl.objects.filter(pk=rule.pk).update(access_level="none")
+            return lock()
+
+        with patch.object(SignalTeamConfig.objects, "select_for_update", side_effect=revoke_while_locking):
+            response = self.client.post(self.url, self.draft, format="json")
+
+        assert response.status_code == 403, response.content
+        assert SignalTeamConfig.objects.get(team=self.team).onboarding is None
 
     @parameterized.expand([("suggestions",), ("activation_scouts",)])
     def test_task_only_writer_cannot_clear_existing_scout_choices(self, field: str) -> None:

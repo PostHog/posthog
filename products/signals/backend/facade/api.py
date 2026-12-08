@@ -2018,12 +2018,11 @@ def enable_scout_for_product(
     if team.organization.is_ai_data_processing_approved is not True:
         return False
     scopes = sorted(set(write_scopes) & SCOUT_GRANTABLE_WRITE_SCOPES)
-    if not authorization.check(
-        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
-        action=Action.EDIT,
-        subject=Subject(user_id=acting_user.pk),
-    ):
-        return False
+    skills = Resource(type=ResourceType.LLM_SKILL, project_id=team.id)
+    subject = Subject(user_id=acting_user.pk)
+    with authorization.authorization_session(fresh=True):
+        if not authorization.check(resource=skills, action=Action.EDIT, subject=subject):
+            return False
 
     sync_canonical_skills(team, withheld_skill_names=canonical_skill_names() - {skill_name})
     defaults: dict[str, Any] = {
@@ -2043,6 +2042,9 @@ def enable_scout_for_product(
     max_enabled_scouts = max_enabled_scouts_for_team(team.id)
     with transaction.atomic():
         config = SignalScoutConfig.objects.for_team(team.id).select_for_update().filter(skill_name=skill_name).first()
+        with authorization.authorization_session(fresh=True):
+            if not authorization.check(resource=skills, action=Action.EDIT, subject=subject):
+                return False
         if config is None:
             if enabled_scout_count(team.id, exclude_skill=skill_name) >= max_enabled_scouts:
                 return False

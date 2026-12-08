@@ -227,28 +227,29 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise PermissionDenied(permission.message)
 
     def _check_suggestion_access(self, request: Request, *, write: bool = False) -> None:
-        self._check_scout_access(request)
-        scopes = get_authenticator_scopes(request.successful_authenticator)
-        required = {"signal_scout:write", "llm_skill:write"} if write else {"signal_scout:read"}
-        if scopes is not None and "*" not in scopes:
-            allowed = set(scopes)
-            if "signal_scout:write" in allowed:
-                allowed.add("signal_scout:read")
-            if not required.issubset(allowed):
-                raise InsufficientScope(
-                    sorted(required - allowed),
-                    detail="Your API key does not have permission to access these scout choices.",
-                )
-        canonical_team = self.team.parent_team or self.team
-        user = cast(User, request.user)
-        if not authorization.check(
-            resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.id),
-            action=Action.EDIT if write else Action.VIEW,
-            subject=request_subject(request),
-        ):
-            raise PermissionDenied("You do not have access to these scout choices.")
-        if write and not can_create_onboarding_scout(user, canonical_team):
-            raise PermissionDenied("Saving scout choices requires editor access to skills.")
+        with authorization.authorization_session(fresh=write):
+            self._check_scout_access(request)
+            scopes = get_authenticator_scopes(request.successful_authenticator)
+            required = {"signal_scout:write", "llm_skill:write"} if write else {"signal_scout:read"}
+            if scopes is not None and "*" not in scopes:
+                allowed = set(scopes)
+                if "signal_scout:write" in allowed:
+                    allowed.add("signal_scout:read")
+                if not required.issubset(allowed):
+                    raise InsufficientScope(
+                        sorted(required - allowed),
+                        detail="Your API key does not have permission to access these scout choices.",
+                    )
+            canonical_team = self.team.parent_team or self.team
+            user = cast(User, request.user)
+            if not authorization.check(
+                resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.id),
+                action=Action.EDIT if write else Action.VIEW,
+                subject=request_subject(request),
+            ):
+                raise PermissionDenied("You do not have access to these scout choices.")
+            if write and not can_create_onboarding_scout(user, canonical_team):
+                raise PermissionDenied("Saving scout choices requires editor access to skills.")
 
     def _service(self) -> InboxOnboarding:
         return InboxOnboarding(
