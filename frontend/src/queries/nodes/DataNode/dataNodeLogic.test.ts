@@ -204,7 +204,7 @@ describe('dataNodeLogic', () => {
         try {
             await cancelQueryOnServer(2, queryId)
 
-            expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(expectedUrls)
+            expect(fetchSpy.mock.calls.map((call: unknown[]) => call[0])).toEqual(expectedUrls)
         } finally {
             fetchSpy.mockRestore()
         }
