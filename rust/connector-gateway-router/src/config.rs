@@ -549,7 +549,7 @@ mod tests {
                 ("WORKER_DRAIN_TIMEOUT_MS", "90000"),
             ],
             &[
-                ("MAX_DEADLINE_MS", "60000"),
+                ("MAX_DEADLINE_MS", "110000"),
                 ("WORKER_DRAIN_TIMEOUT_MS", "30000"),
             ],
         ];

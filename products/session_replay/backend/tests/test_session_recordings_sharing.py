@@ -18,7 +18,7 @@ from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
 from posthog.models.utils import uuid7
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.facade.testing import create_dashboard
 from products.product_analytics.backend.facade.models import Insight
 from products.session_replay.backend.facade.testing import produce_replay_summary
@@ -213,22 +213,22 @@ class TestSessionRecordingsSharingAccessControl(APIBaseTest, ClickhouseTestMixin
 
     def _grant_recording_access(self, access_level: str) -> None:
         membership = OrganizationMembership.objects.get(user=self.member_user, organization=self.organization)
-        create_access_control(
-            team_id=self.team.id,
+        AccessControl.objects.create(
+            team=self.team,
             resource="session_recording",
             resource_id=None,
             access_level=access_level,
-            organization_member_id=membership.id,
+            organization_member=membership,
         )
 
     def _grant_sharing_configuration_access(self, access_level: str) -> None:
         membership = OrganizationMembership.objects.get(user=self.member_user, organization=self.organization)
-        create_access_control(
-            team_id=self.team.id,
+        AccessControl.objects.create(
+            team=self.team,
             resource="sharing_configuration",
             resource_id=None,
             access_level=access_level,
-            organization_member_id=membership.id,
+            organization_member=membership,
         )
 
     @parameterized.expand(
@@ -267,14 +267,14 @@ class TestSessionRecordingsSharingAccessControl(APIBaseTest, ClickhouseTestMixin
         self._grant_recording_access(access_level)
         if recording_access_level is not None:
             recording = SessionRecording.objects.create(team=self.team, session_id=self.session_id)
-            create_access_control(
-                team_id=self.team.id,
+            AccessControl.objects.create(
+                team=self.team,
                 resource="session_recording",
                 resource_id=str(recording.id),
                 access_level=recording_access_level,
-                organization_member_id=OrganizationMembership.objects.get(
+                organization_member=OrganizationMembership.objects.get(
                     user=self.member_user, organization=self.organization
-                ).id,
+                ),
             )
         self.client.force_login(self.member_user)
 
