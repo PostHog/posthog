@@ -1,5 +1,5 @@
 // Auto-generated from the AI gateway cost export - Do not edit manually
-// Generated at: 2026-12-07 10:03:47 UTC
+// Generated at: 2026-12-08 10:03:52 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -21,6 +21,7 @@ export type CanonicalProvider =
     | 'amazon-bedrock-us-east-1'
     | 'amazon-bedrock-us-east-2'
     | 'amazon-bedrock-us-west-2'
+    | 'ambient-fp4'
     | 'ambient-fp8'
     | 'antdigital-fp8'
     | 'anthropic'
@@ -149,6 +150,8 @@ export type CanonicalProvider =
     | 'modal-fp4'
     | 'modal-mxfp4'
     | 'modal-nvfp4'
+    | 'modelrun-bf16'
+    | 'modelrun-fp4'
     | 'moonshotai'
     | 'moonshotai-highspeed'
     | 'moonshotai-mxfp4'
@@ -247,11 +250,8 @@ export type CanonicalProvider =
     | 'upstage'
     | 'upstage-zdr'
     | 'venice'
-    | 'venice-bf16'
     | 'venice-fp16'
-    | 'venice-fp4'
     | 'venice-fp8'
-    | 'venice-int4'
     | 'voyageai'
     | 'wafer'
     | 'wafer-fast'
