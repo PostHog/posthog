@@ -1,21 +1,31 @@
 from collections.abc import Mapping
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
-from products.batch_exports.backend.facade import api as batch_exports_api
-from products.batch_exports.backend.facade.contracts import DestinationTestStep
-from products.warehouse_sources.backend.connector_gateway import destination_checks
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
+    ExternalWebhookInfo,
+    WebhookCreationResult,
+    WebhookDeletionResult,
+    WebhookSyncResult,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
+    IntegrationAccount,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
+    PREVIEW_DEFAULT_ROWS,
+    PreviewResult,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
 from products.warehouse_sources.backend.types import SourceKey
 
 
 class ConnectorExecutor(Protocol):
-    """The calls that open a connection to the customer's system.
+    """The source calls that open a connection to the customer's system.
 
-    Each source method takes the source type and the parsed config instead of a source instance,
-    and each `destination_*` method takes the resolved destination config, so that an
-    implementation can run the call in a different process.
+    Each method takes the source type and the parsed config instead of a source instance, so that
+    an implementation can run the call in a different process.
     """
 
     def validate(
@@ -75,27 +85,82 @@ class ConnectorExecutor(Protocol):
         """`None` when the source has no connection metadata call."""
         ...
 
-    def destination_check_connection(
-        self, destination_type: str, config: Mapping[str, Any], team_id: int
-    ) -> str | None:
-        """Check that a writer can create tables in the destination.
-
-        `config` is the resolved connection config. Postgres holds `host`, `port`, `user`,
-        `password`, `ssl_mode`, `ssl_root_cert`, `database` and `schema`. MotherDuck holds
-        `access_token`, `database` and `schema`. Returns the `CheckFailure` value, or `None` when
-        the destination is usable. Raises `UnsupportedDestinationTypeError` for any other type.
-        """
+    def list_accounts(
+        self,
+        source_type: SourceKey,
+        team_id: int,
+        *,
+        kind: Literal["oauth", "credential"],
+        integration_id: int | None = None,
+        search: str | None = None,
+        config: Config | None = None,
+        api_version: str | None = None,
+    ) -> list[IntegrationAccount]:
+        """`kind="oauth"` needs `integration_id` (and takes `search`); `kind="credential"` needs `config` (and takes `api_version`)."""
         ...
 
-    def destination_run_test_step(
-        self, destination_type: str, resolved_config: Mapping[str, object], team_id: int, *, step: int
-    ) -> DestinationTestStep:
-        """Run one step of a batch exports destination test, and return the step with its result.
+    def preview_resource(
+        self,
+        source_type: SourceKey,
+        config: CustomSourceConfig,
+        team_id: int,
+        resource_name: str,
+        max_rows: int = PREVIEW_DEFAULT_ROWS,
+        *,
+        owner_user_id: Optional[int] = None,
+    ) -> PreviewResult: ...
 
-        `resolved_config` is the output of `resolve_destination_test_config`, which the caller
-        runs first because it reads the database.
-        """
-        ...
+    def webhook_get_info(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        *,
+        api_version: str | None = None,
+    ) -> ExternalWebhookInfo | None: ...
+
+    def webhook_create(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        *,
+        api_version: str | None = None,
+    ) -> WebhookCreationResult: ...
+
+    def webhook_sync_events(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        eligible_schema_names: list[str],
+        *,
+        api_version: str | None = None,
+    ) -> WebhookSyncResult: ...
+
+    def webhook_delete(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        *,
+        api_version: str | None = None,
+    ) -> WebhookDeletionResult: ...
+
+    def webhook_inputs_updated(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        inputs: dict[str, Any],
+        *,
+        api_version: str | None = None,
+    ) -> tuple[bool, str | None]: ...
 
 
 @runtime_checkable
@@ -109,6 +174,68 @@ class _ValidatesForAccessMethod(Protocol):
         api_version: str | None = None,
         require_ssl: bool = False,
     ) -> tuple[bool, str | None]: ...
+
+
+@runtime_checkable
+class _ListsOAuthAccounts(Protocol):
+    def get_oauth_accounts(
+        self, integration_id: int, team_id: int, search: str | None = None
+    ) -> list[IntegrationAccount]: ...
+
+
+@runtime_checkable
+class _ListsCredentialAccounts(Protocol):
+    def get_credential_accounts(
+        self, config: Any, team_id: int, api_version: str | None = None
+    ) -> list[IntegrationAccount]: ...
+
+
+@runtime_checkable
+class _PreviewsResource(Protocol):
+    def preview_resource(
+        self,
+        config: Any,
+        team_id: int,
+        resource_name: str,
+        max_rows: int = PREVIEW_DEFAULT_ROWS,
+        *,
+        owner_user_id: Optional[int] = None,
+    ) -> PreviewResult: ...
+
+
+@runtime_checkable
+class _ManagesWebhooks(Protocol):
+    def create_webhook(
+        self, config: Any, webhook_url: str, team_id: int, api_version: str | None = None
+    ) -> WebhookCreationResult: ...
+
+    def sync_webhook_events(
+        self,
+        config: Any,
+        webhook_url: str,
+        team_id: int,
+        eligible_schema_names: list[str],
+        api_version: str | None = None,
+    ) -> WebhookSyncResult: ...
+
+    def get_external_webhook_info(
+        self, config: Any, webhook_url: str, team_id: int, api_version: str | None = None
+    ) -> ExternalWebhookInfo | None: ...
+
+    def delete_webhook(
+        self, config: Any, webhook_url: str, team_id: int, api_version: str | None = None
+    ) -> WebhookDeletionResult: ...
+
+    def webhook_inputs_updated(
+        self, config: Any, webhook_url: str, team_id: int, inputs: dict[str, Any], api_version: str | None = None
+    ) -> tuple[bool, str | None]: ...
+
+
+def _get_webhook_source(source_type: SourceKey) -> _ManagesWebhooks:
+    source = SourceRegistry.get_source(source_type)
+    if not isinstance(source, _ManagesWebhooks):
+        raise TypeError(f"Source type {source_type} does not support webhooks")
+    return source
 
 
 class LocalExecutor:
@@ -195,16 +322,109 @@ class LocalExecutor:
             return None
         return fetch_metadata(config, team_id, require_ssl=require_ssl)
 
-    def destination_check_connection(
-        self, destination_type: str, config: Mapping[str, Any], team_id: int
-    ) -> str | None:
-        return destination_checks.check_connection(destination_type, config, team_id)
+    def list_accounts(
+        self,
+        source_type: SourceKey,
+        team_id: int,
+        *,
+        kind: Literal["oauth", "credential"],
+        integration_id: int | None = None,
+        search: str | None = None,
+        config: Config | None = None,
+        api_version: str | None = None,
+    ) -> list[IntegrationAccount]:
+        if kind == "oauth":
+            if integration_id is None:
+                raise ValueError("list_accounts with kind='oauth' needs integration_id")
+            oauth_source = SourceRegistry.get_source(source_type)
+            if not isinstance(oauth_source, _ListsOAuthAccounts):
+                raise TypeError(f"Source type {source_type} does not support listing OAuth accounts")
+            return oauth_source.get_oauth_accounts(integration_id, team_id, search=search)
+        if kind == "credential":
+            if config is None:
+                raise ValueError("list_accounts with kind='credential' needs config")
+            credential_source = SourceRegistry.get_source(source_type)
+            if not isinstance(credential_source, _ListsCredentialAccounts):
+                raise TypeError(f"Source type {source_type} does not support listing accounts from credentials")
+            return credential_source.get_credential_accounts(config, team_id, api_version=api_version)
+        raise ValueError(f"Unknown account listing kind: {kind!r}")
 
-    def destination_run_test_step(
-        self, destination_type: str, resolved_config: Mapping[str, object], team_id: int, *, step: int
-    ) -> DestinationTestStep:
-        return batch_exports_api.execute_destination_test_step(
-            destination_type=destination_type, config=resolved_config, step=step
+    def preview_resource(
+        self,
+        source_type: SourceKey,
+        config: CustomSourceConfig,
+        team_id: int,
+        resource_name: str,
+        max_rows: int = PREVIEW_DEFAULT_ROWS,
+        *,
+        owner_user_id: Optional[int] = None,
+    ) -> PreviewResult:
+        source = SourceRegistry.get_source(source_type)
+        if not isinstance(source, _PreviewsResource):
+            raise TypeError(f"Source type {source_type} does not support previewing a resource")
+        return source.preview_resource(config, team_id, resource_name, max_rows, owner_user_id=owner_user_id)
+
+    def webhook_get_info(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        *,
+        api_version: str | None = None,
+    ) -> ExternalWebhookInfo | None:
+        return _get_webhook_source(source_type).get_external_webhook_info(
+            config, webhook_url, team_id, api_version=api_version
+        )
+
+    def webhook_create(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        *,
+        api_version: str | None = None,
+    ) -> WebhookCreationResult:
+        return _get_webhook_source(source_type).create_webhook(config, webhook_url, team_id, api_version=api_version)
+
+    def webhook_sync_events(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        eligible_schema_names: list[str],
+        *,
+        api_version: str | None = None,
+    ) -> WebhookSyncResult:
+        return _get_webhook_source(source_type).sync_webhook_events(
+            config, webhook_url, team_id, eligible_schema_names, api_version=api_version
+        )
+
+    def webhook_delete(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        *,
+        api_version: str | None = None,
+    ) -> WebhookDeletionResult:
+        return _get_webhook_source(source_type).delete_webhook(config, webhook_url, team_id, api_version=api_version)
+
+    def webhook_inputs_updated(
+        self,
+        source_type: SourceKey,
+        config: Config,
+        team_id: int,
+        webhook_url: str,
+        inputs: dict[str, Any],
+        *,
+        api_version: str | None = None,
+    ) -> tuple[bool, str | None]:
+        return _get_webhook_source(source_type).webhook_inputs_updated(
+            config, webhook_url, team_id, inputs, api_version=api_version
         )
 
 
