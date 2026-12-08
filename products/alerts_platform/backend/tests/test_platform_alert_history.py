@@ -10,7 +10,7 @@ from parameterized import parameterized
 
 from posthog.models.scoping import team_scope
 
-from products.alerts_platform.backend.facade.contracts import AlertEventKind
+from products.alerts_platform.backend.facade.contracts import AlertEventKind, PlatformAlertState
 from products.alerts_platform.backend.logic.platform_alert_events import (
     PlatformAlertEventRow,
     history,
@@ -75,6 +75,49 @@ class TestGroupedHistory(ClickhouseTestMixin, APIBaseTest):
             len(last),
             len(events.events),
         ) == (expected, expected, expected)
+
+    def test_a_persons_resolve_is_not_read_as_the_newest_check(self) -> None:
+        resolved_at = CHECKED + timedelta(minutes=5)
+        insert_events(
+            self.team.id,
+            [
+                replace(
+                    self.fired,
+                    evaluation_key=f"control:resolved:{resolved_at.isoformat()}",
+                    kind=AlertEventKind.RESOLVED,
+                    previous_state="firing",
+                    state="not_firing",
+                    occurred_at=resolved_at,
+                )
+            ],
+        )
+        ids = [self.configuration.id]
+
+        read = history(
+            self.team.id,
+            ids,
+            since=CHECKED - timedelta(hours=1),
+            until=resolved_at + timedelta(hours=1),
+            all_groups=True,
+        )
+        only_resolve = history(
+            self.team.id,
+            ids,
+            since=resolved_at - timedelta(minutes=1),
+            until=resolved_at + timedelta(hours=1),
+            all_groups=True,
+        )
+        last = last_checks(self.team.id, ids, all_groups=True)
+
+        changes = read[self.configuration.id]
+        resolve_only = only_resolve[self.configuration.id]
+        assert (
+            changes.last_checked_at,
+            len(changes.state_changes),
+            last[self.configuration.id].checked_at,
+            resolve_only.last_checked_at,
+            [change.state for change in resolve_only.state_changes],
+        ) == (CHECKED, 2, CHECKED, None, [PlatformAlertState.NOT_FIRING])
 
     def test_a_history_read_past_its_row_ceiling_fails_rather_than_loading_it(self) -> None:
         window = {"since": CHECKED - timedelta(hours=1), "until": CHECKED + timedelta(hours=1)}

@@ -456,12 +456,13 @@ class PlatformStateChange:
 class PlatformAlertHistory:
     """What the platform's check history says about an alert it owns, over one window.
 
-    An alert the platform did not check in the window has no history at all, so a source can
-    tell "not checked here" from "checked and succeeded".
+    An alert with neither a check nor a state change in the window has no history at all, so a
+    source can tell "not checked here" from "checked and succeeded".
     """
 
     state_changes: tuple[PlatformStateChange, ...]
-    last_checked_at: datetime
+    # None when the window holds no check, only control-plane changes such as a person's resolve.
+    last_checked_at: datetime | None
     # None when the last check in the window succeeded.
     last_error_message: str | None
 
@@ -1600,6 +1601,10 @@ class SourceConfigSpec:
     # source's product. A control-plane close needs both to address its resolve.
     incident_event_ids: Mapping[str, str] | None = None
     alert_url: Callable[[int, UUID], str] | None = None
+    # The event id each announced kind's destinations listen on, as the source's check deliveries
+    # carry it. A person's resolve of one group sends its resolved message through these, and a
+    # kind without one sends no message.
+    event_ids_by_kind: Mapping[str, str] | None = None
     native: NativeAlertLifecycle | None = None
     # For a kind with both `create` and `native`: whether a team's new alert gets no source row.
     native_create: Callable[[int], bool] | None = None

@@ -54,7 +54,7 @@ def list_native_insight_alerts_activity(inputs: NativeCleanupInputs) -> list[str
 @activity.defn
 @close_db_connections
 def delete_native_insight_alert_activity(inputs: DeleteNativeAlertInputs) -> None:
-    delete_native_alert(inputs.team_id, inputs.configuration_id)
+    delete_native_alert(inputs.team_id, inputs.configuration_id, in_request=False)
 
 
 @workflow.defn(name=NATIVE_CLEANUP_WORKFLOW)

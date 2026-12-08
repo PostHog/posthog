@@ -117,6 +117,7 @@ def state_timeline(
     ]
     if (
         history is not None
+        and history.last_checked_at is not None
         and configuration_failures
         and current_group_states.get(_CONFIGURATION_KEY) not in _FAILED
         and window_start < history.last_checked_at < window_end
