@@ -163,6 +163,7 @@ def test_each_side_reads_its_version_and_the_one_before(
 ) -> None:
     monkeypatch.setattr(envelope, "CONTRACT_VERSION", 2)
     monkeypatch.setattr(envelope, "MIN_CONTRACT_VERSION", 1)
+    decode: Any
     if side == "request":
         data, decode = as_bytes({**as_payload(encode_request(request())), "contract_version": version}), decode_request
     else:

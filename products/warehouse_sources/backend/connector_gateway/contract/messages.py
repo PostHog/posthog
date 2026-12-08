@@ -128,7 +128,9 @@ RESPONSE_MODELS: Mapping[ConnectorAction, type[ActionResponse]] = MappingProxyTy
         action: cast(
             type[ActionResponse],
             create_model(
-                _model_name(action, "Response"), __base__=ActionResponse, result=(spec.result_model | None, None)
+                _model_name(action, "Response"),
+                __base__=ActionResponse,
+                result=(cast(Any, spec.result_model | None), None),
             ),
         )
         for action, spec in ACTIONS.items()

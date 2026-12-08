@@ -5,6 +5,7 @@ only then the rest of the body, because another version or action can have a dif
 """
 
 from collections.abc import Mapping
+from typing import cast
 
 from pydantic import ValidationError, field_validator
 from pydantic_core import PydanticSerializationError
@@ -51,7 +52,7 @@ def decode_request(data: bytes) -> ActionRequest:
     head = _head(data, limit=MAX_REQUEST_BYTES, what="request")
     if head.action is None:
         raise MalformedPayload("invalid request: action: Field required")
-    model = REQUEST_MODELS.get(ConnectorAction(head.action)) if head.action in REQUEST_MODELS else None
+    model = REQUEST_MODELS.get(cast(ConnectorAction, head.action))
     if model is None:
         raise UnknownAction(f"unknown action {head.action!r}")
     return _parse(model, data, what="request")
@@ -63,7 +64,7 @@ def encode_response(response: ActionResponse) -> bytes:
 
 def decode_response(data: bytes) -> ActionResponse:
     head = _head(data, limit=MAX_RESPONSE_BYTES, what="response")
-    model = RESPONSE_MODELS[ConnectorAction(head.action)] if head.action in RESPONSE_MODELS else ActionResponse
+    model = RESPONSE_MODELS.get(cast(ConnectorAction, head.action), ActionResponse)
     return _parse(model, data, what="response")
 
 
