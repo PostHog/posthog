@@ -1,4 +1,13 @@
-import { context, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
+import {
+    context,
+    diag,
+    DiagConsoleLogger,
+    DiagLogLevel,
+    propagation,
+    SpanKind,
+    SpanStatusCode,
+    trace,
+} from '@opentelemetry/api'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc'
 import { registerInstrumentations } from '@opentelemetry/instrumentation'
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici'
@@ -17,6 +26,7 @@ import {
     ATTR_HTTP_ROUTE,
     ATTR_SERVICE_NAME,
     ATTR_URL_FULL,
+    ATTR_URL_PATH,
     ATTR_URL_QUERY,
 } from '@opentelemetry/semantic-conventions'
 import { type MiddlewareHandler } from 'hono'
@@ -39,6 +49,7 @@ export type Tracing = {
 const DEFAULT_SERVICE_NAME = 'posthog-mcp'
 const UNTRACED_PATHS = new Set(['/health', '/healthz', '/readyz', '/metrics'])
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000
+const TRACEPARENT_HEADER = 'traceparent'
 
 function parseSampleRatio(value: string | undefined): number {
     const ratio = Number(value)
@@ -60,9 +71,9 @@ export function tracingConfigFromEnv(env: Record<string, string | undefined>): T
     }
 }
 
-// Any client on the internet can send `traceparent` with the sampled flag set, and chooses the
-// trace id. The ratio applies to those requests too, and the decision ignores the trace id, so that
-// callers cannot raise the span volume above the configured share.
+// Any client on the internet chooses the sampled flag and the trace id of its `traceparent`. The
+// ratio applies to every request whatever the flag says, and the decision ignores the trace id, so
+// that callers can neither raise nor suppress the span volume.
 function requestSampler(sampleRatio: number): Sampler {
     const randomSampler: Sampler = {
         shouldSample: () => ({
@@ -70,7 +81,38 @@ function requestSampler(sampleRatio: number): Sampler {
         }),
         toString: () => `RandomSampler{${sampleRatio}}`,
     }
-    return new ParentBasedSampler({ root: randomSampler, remoteParentSampled: randomSampler })
+    return new ParentBasedSampler({
+        root: randomSampler,
+        remoteParentSampled: randomSampler,
+        remoteParentNotSampled: randomSampler,
+    })
+}
+
+// Query strings, paths, exception messages and stacks can carry tokens, customer-defined names and
+// user data. The undici instrumentation records exceptions after any hook could run, so the spans
+// are scrubbed on their way to the exporter, keeping the origin and the error status code.
+function redactingProcessor(delegate: SpanProcessor): SpanProcessor {
+    return {
+        onStart: (span, parentContext) => delegate.onStart(span, parentContext),
+        onEnd: (span) => {
+            const attributes = { ...span.attributes }
+            delete attributes[ATTR_URL_PATH]
+            delete attributes[ATTR_URL_QUERY]
+            const url = attributes[ATTR_URL_FULL]
+            if (typeof url === 'string' && URL.canParse(url)) {
+                attributes[ATTR_URL_FULL] = new URL(url).origin
+            }
+            delegate.onEnd(
+                Object.create(span, {
+                    attributes: { value: attributes },
+                    events: { value: [] },
+                    status: { value: { code: span.status.code } },
+                })
+            )
+        },
+        forceFlush: () => delegate.forceFlush(),
+        shutdown: () => delegate.shutdown(),
+    }
 }
 
 export function startTracing(
@@ -80,7 +122,7 @@ export function startTracing(
     const provider = new NodeTracerProvider({
         resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: config.serviceName }),
         sampler: requestSampler(config.sampleRatio),
-        spanProcessors: [spanProcessor],
+        spanProcessors: [redactingProcessor(spanProcessor)],
     })
     provider.register()
     const apiOrigins = new Set(config.apiOrigins)
@@ -90,11 +132,6 @@ export function startTracing(
             new UndiciInstrumentation({
                 requireParentforSpans: true,
                 ignoreRequestHook: (request) => !apiOrigins.has(request.origin),
-                // Query strings can carry tokens and user data, so only the origin and path are exported.
-                requestHook: (span, request) => {
-                    span.setAttribute(ATTR_URL_FULL, `${request.origin}${request.path.split('?')[0]}`)
-                    span.setAttribute(ATTR_URL_QUERY, '')
-                },
             }),
         ],
     })
@@ -109,6 +146,7 @@ export function startTracing(
             trace.disable()
             context.disable()
             propagation.disable()
+            diag.disable()
         },
     }
 }
@@ -118,7 +156,8 @@ export function initTracing(env: Record<string, string | undefined> = process.en
     if (!config) {
         return null
     }
-    console.info(`[MCP] Tracing to ${config.endpoint} at a sample ratio of ${config.sampleRatio}`)
+    console.info(`[MCP] Tracing enabled at a sample ratio of ${config.sampleRatio}`)
+    diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.WARN)
     return startTracing(config)
 }
 
@@ -129,9 +168,10 @@ export const tracingMiddleware: MiddlewareHandler = async (c, next) => {
         return
     }
     const route = routeLabel(pathname)
+    // Only `traceparent` is read, so public `baggage` and `tracestate` never reach a parser or the API.
     const callerContext = propagation.extract(context.active(), c.req.raw.headers, {
-        get: (headers, key) => headers.get(key) ?? undefined,
-        keys: (headers) => [...headers.keys()],
+        get: (headers, key) => (key === TRACEPARENT_HEADER ? (headers.get(key) ?? undefined) : undefined),
+        keys: () => [TRACEPARENT_HEADER],
     })
     await trace.getTracer('posthog-mcp').startActiveSpan(
         `${c.req.method} ${route}`,

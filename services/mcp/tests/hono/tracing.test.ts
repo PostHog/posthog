@@ -1,4 +1,4 @@
-import { SpanKind, SpanStatusCode } from '@opentelemetry/api'
+import { diag, DiagConsoleLogger, DiagLogLevel, SpanKind, SpanStatusCode } from '@opentelemetry/api'
 import {
     InMemorySpanExporter,
     type ReadableSpan,
@@ -6,11 +6,11 @@ import {
     type SpanProcessor,
 } from '@opentelemetry/sdk-trace-node'
 import { Hono } from 'hono'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { startTracing, type Tracing, tracingConfigFromEnv, tracingMiddleware } from '@/hono/tracing'
+import { initTracing, startTracing, type Tracing, tracingConfigFromEnv, tracingMiddleware } from '@/hono/tracing'
 
 const UPSTREAM_TRACE_ID = '0af7651916cd43dd8448eb211c80319c'
 const UPSTREAM_SPAN_ID = 'b7ad6b7169203331'
@@ -60,17 +60,48 @@ describe('tracingConfigFromEnv', () => {
     })
 })
 
+describe('initTracing', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
+    it('does not log credentials embedded in the collector endpoint', async () => {
+        const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+
+        const tracing = initTracing({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://user:url-secret@127.0.0.1:4317' })
+        await tracing?.shutdown()
+
+        expect(info).toHaveBeenCalledTimes(1)
+        expect(String(info.mock.calls[0])).not.toContain('url-secret')
+    })
+
+    it('registers a diagnostic logger before the exporter starts', async () => {
+        vi.spyOn(console, 'info').mockImplementation(() => undefined)
+        const setLogger = vi.spyOn(diag, 'setLogger')
+
+        const tracing = initTracing({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4317' })
+        await tracing?.shutdown()
+
+        expect(setLogger).toHaveBeenCalledWith(expect.any(DiagConsoleLogger), DiagLogLevel.WARN)
+    })
+})
+
 describe('request tracing', () => {
     let exporter: InMemorySpanExporter
-    const downstreamTraceparents: (string | undefined)[] = []
+    const downstreamHeaders: IncomingHttpHeaders[] = []
     let tracing: Tracing
     let downstream: Server
     let downstreamUrl: string
+    let unreachableOrigin: string
 
     const app = new Hono()
     app.use('*', tracingMiddleware)
     app.get('/mcp', async (c) => {
         await fetch(`${downstreamUrl}api/projects?token=query-secret`)
+        return c.text('ok')
+    })
+    app.get('/mcp/unreachable', async (c) => {
+        await fetch(`${unreachableOrigin}/customer-endpoint-name`).catch(() => undefined)
         return c.text('ok')
     })
     app.get('/mcp/status/:code', (c) => c.body(null, Number(c.req.param('code')) as 200))
@@ -82,7 +113,7 @@ describe('request tracing', () => {
     app.get('/readyz', (c) => c.text('ok'))
     app.get('/metrics', (c) => c.text('ok'))
 
-    const traceAt = (sampleRatio: number, apiOrigins = [new URL(downstreamUrl).origin]): void => {
+    const traceAt = (sampleRatio: number, apiOrigins = [new URL(downstreamUrl).origin, unreachableOrigin]): void => {
         exporter = new InMemorySpanExporter()
         tracing = startTracing(
             { endpoint: 'unused', serviceName: 'mcp-test', sampleRatio, apiOrigins },
@@ -92,16 +123,21 @@ describe('request tracing', () => {
 
     beforeAll(async () => {
         downstream = createServer((req, res) => {
-            downstreamTraceparents.push(req.headers.traceparent as string | undefined)
+            downstreamHeaders.push(req.headers)
             res.end('ok')
         })
         await new Promise<void>((resolve) => downstream.listen(0, '127.0.0.1', resolve))
         downstreamUrl = `http://127.0.0.1:${(downstream.address() as AddressInfo).port}/`
+
+        const closed = createServer()
+        await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+        unreachableOrigin = `http://127.0.0.1:${(closed.address() as AddressInfo).port}`
+        await new Promise((resolve) => closed.close(resolve))
     })
 
     afterEach(async () => {
         await tracing.shutdown()
-        downstreamTraceparents.length = 0
+        downstreamHeaders.length = 0
     })
 
     afterAll(async () => {
@@ -114,10 +150,12 @@ describe('request tracing', () => {
         return spans[0]!
     }
 
-    it('continues the caller trace and passes it on to outbound requests', async () => {
+    it('continues the caller trace and passes only traceparent on to outbound requests', async () => {
         traceAt(1)
 
-        const response = await app.request('/mcp', { headers: { traceparent: SAMPLED_TRACEPARENT } })
+        const response = await app.request('/mcp', {
+            headers: { traceparent: SAMPLED_TRACEPARENT, tracestate: 'vendor=state', baggage: 'key=baggage-value' },
+        })
 
         expect(response.status).toBe(200)
         const span = requestSpan()
@@ -130,25 +168,33 @@ describe('request tracing', () => {
             'http.response.status_code': 200,
         })
 
-        expect(downstreamTraceparents).toHaveLength(1)
-        const [, traceId, parentSpanId, flags] = downstreamTraceparents[0]!.split('-')
+        expect(downstreamHeaders).toHaveLength(1)
+        expect(downstreamHeaders[0]).not.toHaveProperty('baggage')
+        expect(downstreamHeaders[0]).not.toHaveProperty('tracestate')
+        const [, traceId, parentSpanId, flags] = (downstreamHeaders[0]!.traceparent as string).split('-')
         expect(traceId).toBe(UPSTREAM_TRACE_ID)
         expect(parentSpanId).not.toBe(UPSTREAM_SPAN_ID)
         expect(flags).toBe('01')
     })
 
-    it('exports no query string or error message', async () => {
+    it('exports no path, query string, or error text', async () => {
         traceAt(1)
 
         await app.request('/mcp')
         await app.request('/mcp/throws')
+        await app.request('/mcp/unreachable')
 
         const exported = JSON.stringify(
             exporter.getFinishedSpans().map((span) => [span.attributes, span.events, span.status])
         )
-        expect(exported).toContain(`${downstreamUrl}api/projects`)
+        expect(exported).toContain(new URL(downstreamUrl).origin)
+        expect(exported).not.toContain('api/projects')
+        expect(exported).not.toContain('customer-endpoint-name')
         expect(exported).not.toContain('query-secret')
         expect(exported).not.toContain('error-secret')
+        expect(exported).not.toContain('fetch failed')
+        const failedCall = exporter.getFinishedSpans().find((span) => span.kind === SpanKind.CLIENT && span.status.code)
+        expect(failedCall?.status).toEqual({ code: SpanStatusCode.ERROR })
     })
 
     it('keeps a caller with a chosen trace id within the sample ratio', async () => {
@@ -195,7 +241,7 @@ describe('request tracing', () => {
     it.each([
         ['no caller trace at a sample ratio of 1', 1, {}, 1],
         ['no caller trace at a sample ratio of 0', 0, {}, 0],
-        ['an unsampled caller at a sample ratio of 1', 1, { traceparent: UNSAMPLED_TRACEPARENT }, 0],
+        ['an unsampled caller at a sample ratio of 1', 1, { traceparent: UNSAMPLED_TRACEPARENT }, 1],
         ['a sampled caller at a sample ratio of 0', 0, { traceparent: SAMPLED_TRACEPARENT }, 0],
     ])('%s exports the expected number of request spans', async (_name, sampleRatio, headers, expectedSpans) => {
         traceAt(sampleRatio)
@@ -236,7 +282,7 @@ describe('request tracing', () => {
 
         await app.request('/mcp')
 
-        expect(downstreamTraceparents).toEqual([undefined])
+        expect(downstreamHeaders.map((headers) => headers.traceparent)).toEqual([undefined])
         expect(exporter.getFinishedSpans().map((span) => span.kind)).toEqual([SpanKind.SERVER])
     })
 
@@ -246,7 +292,7 @@ describe('request tracing', () => {
         await fetch(downstreamUrl)
 
         expect(exporter.getFinishedSpans()).toHaveLength(0)
-        expect(downstreamTraceparents).toEqual([undefined])
+        expect(downstreamHeaders.map((headers) => headers.traceparent)).toEqual([undefined])
     })
 
     it.each(['/health', '/healthz', '/readyz', '/metrics'])('does not trace %s', async (path) => {

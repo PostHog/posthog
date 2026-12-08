@@ -162,11 +162,11 @@ These attributes correlate every request, including the ones that tracing does n
 The Hono runtime exports OpenTelemetry traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`src/hono/tracing.ts`).
 Without that variable, or with `OTEL_SDK_DISABLED=true`, it creates no spans and sends no trace headers.
 
-- `tracingMiddleware` starts one `SERVER` span for each request and continues the trace of a caller that sends `traceparent`. Health and metrics routes get no span.
+- `tracingMiddleware` starts one `SERVER` span for each request and continues the trace of a caller that sends `traceparent`. It reads no other trace header, so `tracestate` and `baggage` from the public internet are neither parsed nor sent to the API. Health and metrics routes get no span.
 - Outbound `fetch` calls made inside a request get a `CLIENT` span and carry `traceparent`, so the Django span for an API call is a child of the request span. Only calls to the PostHog API get the span and the header. Calls to any other origin, such as a release download, get neither.
-- Spans carry no query string and no error message, because both can hold tokens or user data. A `CLIENT` span records the origin and path of its URL.
+- Spans carry no path, query string, exception event or error message, because these can hold tokens, customer-defined names or user data. A `CLIENT` span records the origin of its URL and an error status code. A redacting span processor removes this data before export.
 - The request span ends when the handler returns the response. A body that streams after that point is not covered.
-- `OTEL_TRACES_SAMPLER_ARG` sets the share of requests that are traced, from `0` to `1`. The default is `0`. A caller's sampled flag and trace id do not raise that share, because any client can choose them. A caller that did not sample its trace gets no span.
+- `OTEL_TRACES_SAMPLER_ARG` sets the share of requests that are traced, from `0` to `1`. The default is `0`. The ratio decides for every request. A caller's sampled flag and trace id neither raise nor suppress that share, because any client can choose them.
 - The PostHog API follows the sampling decision it receives, so it exports a span for an MCP call only when the Hono runtime sampled that request. Before tracing was on here, the API sampled those calls at its own rate. A sample ratio below the API's rate therefore lowers the number of API spans for MCP traffic.
 - `OTEL_SERVICE_NAME` sets the service name on the spans. The default is `posthog-mcp`.
 
