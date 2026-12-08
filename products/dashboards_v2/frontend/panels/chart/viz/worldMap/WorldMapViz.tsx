@@ -31,7 +31,7 @@ export function WorldMapViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.E
         [frames]
     )
     return (
-        <div className="relative flex min-h-0 w-full flex-1 flex-col">
+        <div className="relative flex min-h-0 w-full flex-1 flex-col ph-replay-block">
             <ChoroplethMap<CountryLabels>
                 geography="countries"
                 data={data}
@@ -47,7 +47,7 @@ export function WorldMapViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.E
                 }
             />
             {/* The map is a canvas, so keyboard users reach its countries through these buttons. Each shows only while focused.
-                `ph-no-capture` keeps the query values they hold out of session replay and autocapture. */}
+                `ph-no-capture` keeps the query values they hold out of autocapture, as `ph-replay-block` keeps the map out of replay. */}
             {onItemClick && data.length > 0 && (
                 <ul aria-label="Countries" className="absolute bottom-2 left-2 m-0 list-none p-0 ph-no-capture">
                     {data.map(({ id, value, meta }) => (
