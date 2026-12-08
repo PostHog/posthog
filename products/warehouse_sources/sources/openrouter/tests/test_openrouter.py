@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+import time_machine
 from unittest import mock
 
 import requests
@@ -167,6 +168,95 @@ class TestOffsetPagination:
         assert result.params("offset") == [str(500 * page) for page in range(11)]
         assert result.params("limit") == ["500"] * 11
         assert result.items == [[{**meta, **row} for row in rows] for rows in pages]
+
+    @pytest.mark.parametrize(
+        "page_sizes,expected_offsets",
+        [
+            ([30], ["0"]),
+            ([100, 40], ["0", "100"]),
+            # The API rejects an offset above 100, so the walk stops at the top 200 without failing.
+            ([100, 100], ["0", "100"]),
+        ],
+    )
+    def test_app_rankings_stop_at_the_leaderboard_cap(self, page_sizes, expected_offsets):
+        meta = {"as_of": "2026-05-12T02:00:00Z", "start_date": "2026-04-12", "end_date": "2026-05-11", "version": "v1"}
+        pages = [
+            [{"app_id": page * 100 + i, "rank": page * 100 + i + 1} for i in range(size)]
+            for page, size in enumerate(page_sizes)
+        ]
+        result = _driver().run("app_rankings", [ScriptedResponse(json={"data": rows, "meta": meta}) for rows in pages])
+
+        assert result.raised is None
+        assert result.params("offset") == expected_offsets
+        assert result.params("sort") == ["popular"] * len(expected_offsets)
+        assert result.items == [[{**meta, **row} for row in rows] for rows in pages]
+
+
+class TestDailyModelRankings:
+    @pytest.fixture(autouse=True)
+    def _pinned_clock(self):
+        with time_machine.travel("2025-03-15T12:00:00Z", tick=False):
+            yield
+
+    @pytest.mark.parametrize(
+        "inputs,resume_state,expected_windows",
+        [
+            # Full refresh walks 30-day windows from the dataset start to yesterday.
+            ({}, None, [("2025-01-01", "2025-01-30"), ("2025-01-31", "2025-03-01"), ("2025-03-02", "2025-03-14")]),
+            # A watermark before the dataset start reads from the start.
+            (
+                {"should_use_incremental_field": True, "db_incremental_field_last_value": "2024-06-01"},
+                None,
+                [("2025-01-01", "2025-01-30"), ("2025-01-31", "2025-03-01"), ("2025-03-02", "2025-03-14")],
+            ),
+            # An incremental sync re-reads the watermark day.
+            (
+                {"should_use_incremental_field": True, "db_incremental_field_last_value": date(2025, 3, 10)},
+                None,
+                [("2025-03-10", "2025-03-14")],
+            ),
+            ({"should_use_incremental_field": True, "db_incremental_field_last_value": "2025-03-15"}, None, []),
+            # A resumed attempt skips the windows that an earlier attempt completed.
+            (
+                {},
+                OpenRouterResumeConfig(date="2025-01-30"),
+                [("2025-01-31", "2025-03-01"), ("2025-03-02", "2025-03-14")],
+            ),
+        ],
+    )
+    def test_walks_date_windows_oldest_first(self, inputs, resume_state, expected_windows):
+        pages = [
+            [{"date": end, "model_permaslug": "openai/gpt-4o", "total_tokens": "12"}] for _, end in expected_windows
+        ]
+        result = _driver().run(
+            "daily_model_rankings",
+            [ScriptedResponse(json={"data": rows, "meta": {}}) for rows in pages],
+            resume_state=resume_state,
+            **inputs,
+        )
+
+        assert result.raised is None
+        assert list(zip(result.params("start_date"), result.params("end_date"))) == expected_windows
+        assert result.params("period") == ["day"] * len(expected_windows)
+        assert result.items == pages
+        assert result.saved_states == [OpenRouterResumeConfig(date=end) for _, end in expected_windows]
+        assert result.response is not None
+        assert result.response.sort_mode == "asc"
+
+    def test_empty_window_still_advances_the_cursor(self):
+        rows = [{"date": "2025-03-14", "model_permaslug": "other", "total_tokens": "5"}]
+        result = _driver().run(
+            "daily_model_rankings",
+            [ScriptedResponse(json={"data": [], "meta": {}}), ScriptedResponse(json={"data": rows, "meta": {}})],
+            resume_state=OpenRouterResumeConfig(date="2025-01-30"),
+        )
+
+        assert result.raised is None
+        assert result.items == [rows]
+        assert result.committed_states == [
+            OpenRouterResumeConfig(date="2025-03-01"),
+            OpenRouterResumeConfig(date="2025-03-14"),
+        ]
 
 
 class TestCursorPagination:

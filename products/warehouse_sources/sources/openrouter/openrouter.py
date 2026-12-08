@@ -11,6 +11,7 @@ from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponenti
 from products.warehouse_sources.sources.openrouter.settings import (
     ACTIVITY_RETENTION_DAYS,
     OPENROUTER_ENDPOINTS,
+    RANKINGS_DATASET_START,
     OpenRouterEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -38,7 +39,8 @@ class OpenRouterResumeConfig:
     # Offset already fetched for offset-paginated endpoints (api_keys/organization_members/workspaces),
     # or within the current parent for fan-out endpoints.
     offset: int | None = None
-    # Last fully-synced UTC day (YYYY-MM-DD) for the /activity day-by-day pull.
+    # Last fully-synced UTC day (YYYY-MM-DD) for the /activity day-by-day pull, or the end of the last
+    # fully-synced window for date-window endpoints (daily_model_rankings).
     date: str | None = None
     # `after` cursor of the next page for cursor-paginated endpoints (batches).
     after: str | None = None
@@ -210,6 +212,8 @@ def _get_offset_rows(
             break
 
         offset += len(rows)
+        if config.max_rows is not None and offset >= config.max_rows:
+            break
         if config.max_offset is not None and offset > config.max_offset:
             # A full refresh that stops here would replace the table without the rows past the cap.
             raise OpenRouterPageCapError(
@@ -219,6 +223,57 @@ def _get_offset_rows(
         resumable_source_manager.save_state(OpenRouterResumeConfig(offset=offset))
     else:
         logger.warning(f"OpenRouter: hit the {MAX_PAGES}-page cap for {config.name}; stopping pagination")
+
+
+def _date_windows(
+    window_days: int,
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+    resume_after: date | None,
+) -> Iterator[tuple[date, date]]:
+    """Yield consecutive inclusive (start, end) windows up to the last completed UTC day, oldest first.
+
+    An incremental sync re-fetches the watermark day, which can have been partial when first synced;
+    merge dedupes the re-pulled rows on the primary key.
+    """
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    start = RANKINGS_DATASET_START
+    if should_use_incremental_field and db_incremental_field_last_value is not None:
+        watermark = _to_date(db_incremental_field_last_value)
+        if watermark is not None and watermark > start:
+            start = watermark
+    if resume_after is not None and resume_after >= start:
+        start = resume_after + timedelta(days=1)
+
+    while start <= yesterday:
+        end = min(start + timedelta(days=window_days - 1), yesterday)
+        yield start, end
+        start = end + timedelta(days=1)
+
+
+def _get_date_window_rows(
+    session: requests.Session,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[OpenRouterResumeConfig],
+    config: OpenRouterEndpointConfig,
+    window_days: int,
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+) -> Iterator[list[dict[str, Any]]]:
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    resume_after = _to_date(resume.date) if resume is not None and resume.date else None
+
+    for start, end in _date_windows(
+        window_days, should_use_incremental_field, db_incremental_field_last_value, resume_after
+    ):
+        params = {**config.params, "start_date": start.isoformat(), "end_date": end.isoformat()}
+        rows = _fetch(session, _build_url(config.path, params), headers, logger).get("data") or []
+        resumable_source_manager.save_state(OpenRouterResumeConfig(date=end.isoformat()))
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
 
 
 def _get_cursor_rows(
@@ -416,6 +471,17 @@ def get_rows(
             should_use_incremental_field,
             db_incremental_field_last_value,
         )
+    elif config.date_window_days is not None:
+        yield from _get_date_window_rows(
+            session,
+            headers,
+            logger,
+            resumable_source_manager,
+            config,
+            config.date_window_days,
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+        )
     elif config.fan_out_parent is not None:
         yield from _get_fan_out_rows(
             session, headers, logger, resumable_source_manager, config, OPENROUTER_ENDPOINTS[config.fan_out_parent]
@@ -451,7 +517,8 @@ def openrouter_source(
             db_incremental_field_last_value=db_incremental_field_last_value,
         ),
         primary_keys=config.primary_keys,
-        # /activity yields days oldest-first and offset pages advance forward, so the watermark
+        # /activity yields days oldest-first, /datasets/rankings-daily windows oldest-first with rows
+        # sorted by date inside each window, and offset pages advance forward, so the watermark
         # checkpoints safely after each batch. /batches is newest-first.
         sort_mode=config.sort_mode,
         partition_count=1,
