@@ -775,3 +775,129 @@
     height: 74px;
     border-radius: 10px;
 }
+
+.HogsUnavailable {
+    flex: 1;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 32px 16px 10vh;
+    overflow: auto;
+    text-align: center;
+
+    @include layout.column;
+}
+
+.HogsUnavailable__title {
+    margin: 14px 0 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--foreground);
+    letter-spacing: -0.01em;
+}
+
+.HogsUnavailable__text {
+    max-width: 36ch;
+    margin: 0;
+    font-size: 14px;
+    color: var(--muted-foreground);
+    text-wrap: balance;
+}
+
+.HogsUnavailable__recent {
+    width: min(100%, 340px);
+    margin-top: 24px;
+    text-align: left;
+
+    @include layout.column;
+}
+
+.HogsUnavailable__caption {
+    margin: 0 0 6px 2px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsUnavailable__hog {
+    gap: 10px;
+    align-items: center;
+    height: 44px;
+    padding-inline: 12px;
+    color: var(--foreground);
+    background: var(--card);
+    border: 1px solid var(--border);
+
+    &:first-of-type {
+        border-radius: var(--radius-md) var(--radius-md) 0 0;
+    }
+
+    &:last-of-type {
+        border-radius: 0 0 var(--radius-md) var(--radius-md);
+    }
+
+    &:only-of-type {
+        border-radius: var(--radius-md);
+    }
+
+    & + & {
+        margin-top: -1px;
+    }
+
+    &:hover,
+    &:focus-visible {
+        background: var(--fill-hover);
+    }
+
+    &:focus-visible {
+        position: relative;
+        z-index: 1;
+        outline: 2px solid var(--primary);
+        outline-offset: -2px;
+    }
+
+    @include layout.flex-gap(10px);
+}
+
+.HogsUnavailable__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsUnavailable__all .HogsUnavailable__name {
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.HogsUnavailable__icon {
+    flex: none;
+    width: 24px;
+    height: 18px;
+    color: var(--muted-foreground);
+}
+
+.HogsUnavailable__count {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+}
+
+.HogsUnavailable__chevron {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
+
+.HogsUnavailable__actions {
+    justify-content: center;
+    margin-top: 16px;
+
+    @include layout.flex-gap(8px);
+}

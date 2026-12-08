@@ -6,11 +6,11 @@ import { router } from 'kea-router'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { IconChevronRight, IconCopy, IconEllipsis, IconInfo } from '@posthog/icons'
-import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
 
 import { useEventListener } from 'lib/hooks/useEventListener'
 import { useLocalStorage } from 'lib/hooks/useLocalStorage'
-import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { Link } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { urls } from 'scenes/urls'
 
@@ -24,7 +24,6 @@ import { HogConversation } from './HogConversation'
 import { HogDeskSkeleton } from './HogDeskSkeleton'
 import { HogFacts } from './HogFacts'
 import { HogFiles } from './HogFiles'
-import { HogFloat } from './HogFloat'
 import { HogInbox } from './HogInbox'
 import { HogKnowledge } from './HogKnowledge'
 import { HogLoadError } from './HogLoadError'
@@ -41,6 +40,7 @@ import { hogsLogic } from './hogsLogic'
 import { HogSources } from './HogSources'
 import { HogStatusPortrait } from './HogStatusPortrait'
 import { HogTaskList } from './HogTaskList'
+import { HogUnavailable } from './HogUnavailable'
 import { selectedReviewThread } from './hogWorkState'
 import { HogSlotsContext } from './useHogHeaderActions'
 
@@ -122,16 +122,7 @@ export function HogWorkspace({
     }
     const snapshot = liveSnapshot ?? archivedSnapshot
     if (!snapshot) {
-        return (
-            <section className="HogsWorkZero">
-                <HogFloat size={112} />
-                <h3>This Hog is not available</h3>
-                <p>It may have been deleted, or it belongs to another project.</p>
-                <Button variant="outline" nativeButton={false} render={<LinkPrimitive to={urls.hogs()} />}>
-                    All Hogs
-                </Button>
-            </section>
-        )
+        return <HogUnavailable project={project} />
     }
     const context = snapshot.state
     const name = context.topic.name
