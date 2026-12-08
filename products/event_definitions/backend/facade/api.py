@@ -84,6 +84,11 @@ def get_event_descriptions(*, project_id: int, names: Sequence[str]) -> dict[str
     return event_definitions.get_event_descriptions(project_id=project_id, names=names)
 
 
+def get_event_names_with_property(*, team_id: int, property_name: str, limit: int) -> list[str]:
+    """Names of up to `limit` of the team's events that have been seen with this property."""
+    return event_definitions.get_event_names_with_property(team_id=team_id, property_name=property_name, limit=limit)
+
+
 def get_event_names_not_seen_since(
     *, team_id: int, cutoff: datetime, exclude_names: Sequence[str], limit: int
 ) -> list[str]:

@@ -72,6 +72,7 @@ from posthog.models import (
 )
 from posthog.models.identity_provider_config import ConfigScope, IdentityProviderConfig
 from posthog.models.organization_invite import INVITE_DAYS_VALIDITY
+from posthog.models.user import email_allows_staff
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.permissions import CanCreateOrg
 from posthog.rate_limit import (
@@ -409,7 +410,7 @@ class SignupSerializer(serializers.Serializer):
                 self._organization, self._team, self._user = User.objects.bootstrap(
                     organization_name=organization_name,
                     create_team=self.create_team,
-                    is_staff=is_instance_first_user,
+                    is_staff=is_instance_first_user and email_allows_staff(validated_data["email"]),
                     is_email_verified=self.is_email_auto_verified(),
                     role_at_organization=role_at_organization,
                     **validated_data,
