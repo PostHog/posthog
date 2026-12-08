@@ -26,6 +26,7 @@ from products.authorization.backend.facade.contracts import CheckRequest, Resour
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.querysets import filter_projects
 from products.dashboards.backend.facade.api import dashboards_by_last_access, get_dashboards
+from products.feature_flags.backend.facade import api as feature_flags_api
 
 logger = structlog.get_logger(__name__)
 
@@ -47,6 +48,7 @@ _PRODUCT_KEYS = [
 _RECENT_ACTIVITY_SCOPES = ["Insight", "Dashboard", "Notebook", "Experiment", "FeatureFlag", "Survey"]
 
 _DASHBOARD_KEY = "_dashboard"
+_FLAG_KEY = "_feature_flag"
 
 _SCOPE_URL_BUILDERS = {
     "Insight": lambda team_id, item_id: f"/project/{team_id}/insights/{item_id}",
@@ -502,6 +504,7 @@ def _format_activity_row(row: ActivityLog, team_ids: list[int]) -> dict[str, Any
 
     return {
         _DASHBOARD_KEY: (row.team_id, int(row.item_id)) if row.scope == "Dashboard" and row.item_id else None,
+        _FLAG_KEY: (row.team_id, row.item_id) if row.scope == "FeatureFlag" and row.item_id else None,
         "type": f"{row.scope}.{row.activity}",
         "actor_name": actor_name,
         "entity_name": entity_name,
@@ -511,12 +514,16 @@ def _format_activity_row(row: ActivityLog, team_ids: list[int]) -> dict[str, Any
 
 
 def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list[dict[str, Any]]:
-    """Drop dashboards the viewer is blocked from, since the cached list is shared by the whole org."""
+    """Drop dashboards and flags the viewer is blocked from, since the cached list is shared by the whole org."""
     ids_by_team: dict[int, set[int]] = defaultdict(set)
+    flag_ids_by_team: dict[int, set[str]] = defaultdict(set)
     for entry in entries:
         if entry.get(_DASHBOARD_KEY) is not None:
             team_id, dashboard_id = entry[_DASHBOARD_KEY]
             ids_by_team[team_id].add(dashboard_id)
+        if entry.get(_FLAG_KEY) is not None:
+            team_id, flag_id = entry[_FLAG_KEY]
+            flag_ids_by_team[team_id].add(flag_id)
     dashboards = [
         dashboard
         for team_id, ids in ids_by_team.items()
@@ -535,14 +542,23 @@ def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list
         ]
     )
     viewable_refs = {(d.team_id, d.id) for d, ok in zip(dashboards, allowed, strict=True) if ok}
+    readable_flag_refs: set[tuple[int, str]] = set()
+    for team_id, flag_ids in flag_ids_by_team.items():
+        readable = feature_flags_api.readable_flag_ids(team_id=team_id, user_id=user.id, flag_ids=flag_ids)
+        readable_flag_refs.update((team_id, flag_id) for flag_id in (flag_ids if readable is None else readable))
 
     viewable = []
     for entry in entries:
         entry = dict(entry)
         dashboard_ref = entry.pop(_DASHBOARD_KEY, None)
-        # A dashboard entry cached without its reference can't be checked, so it is left out.
+        flag_ref = entry.pop(_FLAG_KEY, None)
+        # An entry cached without its reference can't be checked, so it is left out.
         if entry.get("type", "").startswith("Dashboard.") and (
             dashboard_ref is None or tuple(dashboard_ref) not in viewable_refs
+        ):
+            continue
+        if entry.get("type", "").startswith("FeatureFlag.") and (
+            flag_ref is None or tuple(flag_ref) not in readable_flag_refs
         ):
             continue
         viewable.append(entry)

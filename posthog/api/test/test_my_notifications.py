@@ -7,10 +7,12 @@ from posthog.test.base import APIBaseTest, FuzzyInt, QueryMatchingTest
 from rest_framework import status
 
 from posthog.api.my_notifications import NOTIFICATION_HISTORY_WINDOW
-from posthog.models import NotificationViewed, User
+from posthog.models import NotificationViewed, OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.test.insight_queries import default_pageview_query
+from posthog.test.project_access import enable_access_control
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 
 
@@ -257,6 +259,23 @@ class TestMyNotifications(APIBaseTest, QueryMatchingTest):
             ),
         ]
         assert [c["unread"] for c in results] == [True] * 10
+
+    def test_hides_changes_to_a_flag_the_reader_is_denied(self) -> None:
+        flags = self.client.get(f"/api/projects/{self.team.id}/feature_flags/").json()["results"]
+        flag_ids = {flag["key"]: str(flag["id"]) for flag in flags}
+        enable_access_control(self.organization)
+        create_access_control(
+            team_id=self.team.id,
+            resource="feature_flag",
+            resource_id=flag_ids["one"],
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user=self.other_user).id,
+        )
+
+        self.client.force_login(self.other_user)
+        results = self.client.get(f"/api/projects/{self.team.id}/my_notifications").json()["results"]
+
+        assert {c["item_id"] for c in results if c["scope"] == "FeatureFlag"} == {flag_ids["two"]}
 
     def test_reading_notifications_marks_them_read(self):
         self.client.force_login(self.user)

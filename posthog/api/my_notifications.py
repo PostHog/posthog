@@ -20,6 +20,7 @@ from posthog.models.comment import Comment
 
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cohorts.backend.models.cohort import Cohort
+from products.feature_flags.backend.facade import api as feature_flags_api
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.facade import api as notebooks
 from products.product_analytics.backend.facade.models import Insight
@@ -215,6 +216,10 @@ class MyNotificationsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     .order_by("-created_at")
                 )
             )
+
+            unreadable_flags = feature_flags_api.unreadable_flag_activity(team_id=self.team.id, user_id=user.id)
+            if unreadable_flags is not None:
+                other_peoples_changes = other_peoples_changes.exclude(unreadable_flags)
 
             if last_read_date and unread:
                 # truncate created_at to millisecond precision to match last_read precision

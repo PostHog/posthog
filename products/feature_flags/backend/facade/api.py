@@ -27,6 +27,7 @@ signal the gate skips on (its policies target human-driven changes, and a reques
 caller cannot surface a 409/change request), so ``ApprovalRequired`` is never raised.
 """
 
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any, Literal
 
@@ -553,6 +554,14 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
 def flag_activity_restricted(*, team_id: int, user_id: int) -> bool:
     """Whether a flag access rule hides any flag activity from this user."""
     return activity_access.flag_activity_restricted(team_id=team_id, user_id=user_id)
+
+
+def readable_flag_ids(*, team_id: int, user_id: int, flag_ids: Collection[str]) -> set[str] | None:
+    """The ids among `flag_ids` whose activity the user may read, or None when the user may read every flag's activity."""
+    readable = activity_access.readable_flag_item_ids(team_id=team_id, user_id=user_id)
+    if readable is None:
+        return None
+    return {row["item_id"] for row in readable.filter(item_id__in=list(flag_ids))}
 
 
 def unreadable_flag_activity(*, team_id: int, user_id: int) -> Q | None:

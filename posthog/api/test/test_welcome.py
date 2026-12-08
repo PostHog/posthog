@@ -188,6 +188,45 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertEqual([a["entity_name"] for a in activity], ["Visible"])
         self.assertNotIn("_dashboard", activity[0])
 
+    def test_recent_activity_keeps_only_flags_the_viewer_can_read(self):
+        flag_ids = {
+            key: str(
+                self.client.post(
+                    f"/api/projects/{self.team.id}/feature_flags/",
+                    {"key": key, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}},
+                    format="json",
+                ).json()["id"]
+            )
+            for key in ("visible", "blocked")
+        }
+        ActivityLog.objects.filter(team_id=self.team.id, scope="FeatureFlag").delete()
+        AccessControl.objects.create(
+            team=self.team, resource="feature_flag", resource_id=flag_ids["blocked"], access_level="none"
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        for key, flag_id in flag_ids.items():
+            ActivityLog.objects.create(
+                team_id=self.team.id,
+                organization_id=self.organization.id,
+                scope="FeatureFlag",
+                activity="updated",
+                item_id=flag_id,
+                detail={"name": key},
+                user=self.user,
+                is_system=False,
+                was_impersonated=False,
+            )
+        self.client.get("/api/organizations/@current/welcome/current/")
+
+        member = User.objects.create_and_join(self.organization, "member@example.com", None, "Member")
+        self.client.force_login(member)
+        activity = self.client.get("/api/organizations/@current/welcome/current/").json()["recent_activity"]
+        self.assertEqual([a["entity_name"] for a in activity], ["visible"])
+        self.assertNotIn("_feature_flag", activity[0])
+
     def test_recent_activity_insight_url_uses_short_id(self):
         dashboard = Dashboard.objects.create(team=self.team, name="My dashboard")
         ActivityLog.objects.create(
@@ -314,6 +353,13 @@ class TestWelcomeEndpoint(APIBaseTest):
                     "type": "Dashboard.updated",
                     "actor_name": "A",
                     "entity_name": "Old",
+                    "entity_url": None,
+                    "timestamp": "2026-12-01T00:00:00+00:00",
+                },
+                {
+                    "type": "FeatureFlag.updated",
+                    "actor_name": "A",
+                    "entity_name": "Old flag",
                     "entity_url": None,
                     "timestamp": "2026-12-01T00:00:00+00:00",
                 },
