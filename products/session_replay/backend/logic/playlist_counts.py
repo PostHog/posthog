@@ -16,11 +16,11 @@ from posthog.models import User
 from posthog.models.team.team import Team
 from posthog.redis import get_client
 
-from products.session_replay.backend.data_retention import retention_period_in_days
 from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX, Playlist
 from products.session_replay.backend.logic import recording_listing
+from products.session_replay.backend.logic.data_retention import retention_period_in_days
+from products.session_replay.backend.logic.synthetic_playlists import get_synthetic_playlist
 from products.session_replay.backend.models import SessionRecordingPlaylist, SessionRecordingPlaylistItem
-from products.session_replay.backend.synthetic_playlists import get_synthetic_playlist
 
 logger = structlog.get_logger(__name__)
 

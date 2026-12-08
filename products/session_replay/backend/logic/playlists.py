@@ -39,18 +39,18 @@ from products.session_replay.backend.facade.contracts import (
     RecordingsPage,
 )
 from products.session_replay.backend.logic import playlist_counts, recording_listing
+from products.session_replay.backend.logic.recordings_query_params import query_as_params_to_dict
+from products.session_replay.backend.logic.synthetic_playlists import (
+    SyntheticPlaylistDefinition,
+    get_all_synthetic_playlists,
+    get_synthetic_playlist,
+)
 from products.session_replay.backend.models import (
     SessionRecording,
     SessionRecordingPlaylist,
     SessionRecordingPlaylistItem,
 )
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylistViewed
-from products.session_replay.backend.synthetic_playlists import (
-    SyntheticPlaylistDefinition,
-    get_all_synthetic_playlists,
-    get_synthetic_playlist,
-)
-from products.session_replay.backend.utils import query_as_params_to_dict
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
