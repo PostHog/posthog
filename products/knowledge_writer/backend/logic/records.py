@@ -31,7 +31,7 @@ ROUTED_PAGE_KEYS_STATE_KEY = "knowledge_writer_routed_page_keys"
 DRAFT_CONTENT_STATE_KEY = "knowledge_writer_draft_content"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
-REQUEST_FIELDS_OLDER_RELEASES_REJECT = frozenset({"source_title"})
+REQUEST_FIELDS_OLDER_RELEASES_REJECT = frozenset({"source_title", "source_pull_request_number"})
 SOURCE_CHANGE_FIELDS = frozenset(
     {"source_repository", "source_commit_sha", "source_author_login", *REQUEST_FIELDS_OLDER_RELEASES_REJECT}
 )
@@ -59,6 +59,7 @@ class SourceChange:
     commit_sha: str | None = None
     author_login: str | None = None
     title: str | None = None
+    pull_request_number: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,6 +96,7 @@ def source_change_of(request: DocsRequest) -> SourceChange:
         commit_sha=request.source_commit_sha,
         author_login=request.source_author_login,
         title=request.source_title,
+        pull_request_number=request.source_pull_request_number,
     )
 
 
@@ -187,6 +189,7 @@ def task_request(task_id: UUID, team_id: int) -> DocsRequest:
         source_commit_sha=source_change.commit_sha,
         source_author_login=source_change.author_login,
         source_title=source_change.title,
+        source_pull_request_number=source_change.pull_request_number,
     )
 
 

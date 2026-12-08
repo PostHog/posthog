@@ -29,6 +29,7 @@ class DocsRequest:
     source_commit_sha: str | None = None
     source_author_login: str | None = None
     source_title: str | None = None
+    source_pull_request_number: int | None = None
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})
