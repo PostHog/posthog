@@ -12,6 +12,7 @@ Use the payload for the change:
 - To turn the flag on: `{"operation": "update_status", "value": true}`.
 - To widen a rollout: `{"operation": "add_release_condition", "value": {"groups": [...]}}`. The new group sits next to the current ones, so copy the whole current condition, including `aggregation_group_type_index` and `variant`, and change only `rollout_percentage`.
 - To change variants: `{"operation": "update_variants", "value": {"variants": [...], "payloads": {...}}}`. The change replaces the payloads, so copy the current payload of each variant you keep. Leave out a removed variant's payload, and move a renamed variant's payload to its new key, because the schedule fails on a payload key that matches no variant.
+  The change leaves release conditions as they are. If a condition sends people to a variant you'd remove or rename, don't schedule it. Offer to change the variants and that condition together instead.
 
 Before you schedule a new condition or variants, show them to the person, with who a condition reaches from `feature-flags-user-blast-radius-create`.
 That tool reads only the condition's properties. For a condition with an `aggregation_group_type_index`, pass that value as the tool's `group_type_index`, so it counts groups, not people.
