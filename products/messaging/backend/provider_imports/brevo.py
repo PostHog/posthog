@@ -180,6 +180,8 @@ class BrevoImportProvider(ImportProvider):
         "these in. Send them to PostHog for people who join later.",
         "Wait 5 minutes after the import finishes before you send email through PostHog. Imported blocks and "
         "unsubscribes take up to 5 minutes to reach every server that sends email.",
+        "A Brevo campaign sent to a consent group needs that group's category in PostHog. Choose it when you send "
+        "the campaign, or people who left the group get it.",
         "Make a template transactional and change your app to send it through PostHog. Start with a low-risk email "
         "and move the rest one at a time.",
         "If you send a lot of email, move it over several days. Mailbox providers slow down mail from a sender "
@@ -421,16 +423,17 @@ def _next_checkpoint(next_offset: int | None) -> StepCheckpoint | None:
     return {"offset": next_offset} if next_offset is not None else None
 
 
-def _category_key(group_id: Any) -> str:
-    return f"{CATEGORY_KEY_PREFIX}{group_id}"[:64]
+def _category_key(account_id: str, group_id: Any) -> str:
+    # Brevo numbers consent groups per account, so a second account's group 1 is a different group.
+    return f"{CATEGORY_KEY_PREFIX}{account_id}_{group_id}"[:64]
 
 
-def _to_category(group: Mapping[str, Any]) -> ImportedCategory | None:
+def _to_category(group: Mapping[str, Any], account_id: str) -> ImportedCategory | None:
     group_id = group.get("id")
     if group_id in (None, ""):
         return None
     return ImportedCategory(
-        key=_category_key(group_id),
+        key=_category_key(account_id, group_id),
         name=(clean_text(group.get("name")) or str(group_id))[:128],
         description=clean_text(group.get("description")),
         # Brevo's description is for the account's team, so recipients don't see it until someone writes one for them.
@@ -460,10 +463,11 @@ def _consent_groups(client: BrevoClient) -> list[dict[str, Any]] | None:
 
 def _fetch_consent_groups(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
     groups = _consent_groups(client)
-    yield ImportPage(processed=len(groups or []), save=partial(_save_consent_groups, context, groups))
+    account_id = _account(client).id if groups is not None else ""
+    yield ImportPage(processed=len(groups or []), save=partial(_save_consent_groups, context, groups, account_id))
 
 
-def _save_consent_groups(context: ImportContext, groups: list[dict[str, Any]] | None) -> SavedPage:
+def _save_consent_groups(context: ImportContext, groups: list[dict[str, Any]] | None, account_id: str) -> SavedPage:
     if groups is None:
         return SavedPage(
             imported=0,
@@ -475,7 +479,7 @@ def _save_consent_groups(context: ImportContext, groups: list[dict[str, Any]] | 
                 ),
             ),
         )
-    categories = [category for category in map(_to_category, groups) if category]
+    categories = [category for group in groups if (category := _to_category(group, account_id))]
     result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     return SavedPage(
         imported=result.created,
@@ -574,11 +578,12 @@ def _fetch_opt_outs(
     groups = (
         None if listed is None else {str(group.get("id")): group for group in listed if group.get("id") is not None}
     )
+    account_id = _account(client).id if groups is not None else ""
     last_id = checkpoint.get("last_id") if checkpoint else None
     for page in _contact_pages_after(client, _offset(checkpoint), None if last_id is None else str(last_id)):
         yield ImportPage(
             processed=len(page.contacts),
-            save=partial(_save_opt_outs, context, page.contacts, groups),
+            save=partial(_save_opt_outs, context, page.contacts, groups, account_id),
             checkpoint=page.checkpoint,
         )
 
@@ -671,7 +676,10 @@ def _groups_not_joined(contact: Mapping[str, Any], groups: Mapping[str, dict[str
 
 
 def _save_opt_outs(
-    context: ImportContext, contacts: list[dict[str, Any]], groups: Mapping[str, dict[str, Any]] | None
+    context: ImportContext,
+    contacts: list[dict[str, Any]],
+    groups: Mapping[str, dict[str, Any]] | None,
+    account_id: str,
 ) -> SavedPage:
     blocklisted: dict[str, list[str]] = {}
     left: dict[str, list[str]] = {}
@@ -696,7 +704,7 @@ def _save_opt_outs(
             category.key: category
             for group_ids in left.values()
             for group_id in group_ids
-            if (category := _to_category((groups or {}).get(group_id) or {"id": group_id}))
+            if (category := _to_category((groups or {}).get(group_id) or {"id": group_id}, account_id))
         }
         result = import_categories(
             context.team_id, categories.values(), context.created_by_id, context.category_matches
@@ -708,7 +716,7 @@ def _save_opt_outs(
                 *(
                     category_id
                     for group_id in group_ids
-                    if (category_id := result.ids_by_key.get(_category_key(group_id)))
+                    if (category_id := result.ids_by_key.get(_category_key(account_id, group_id)))
                 ),
             ]
     changed = import_opt_outs(context.team_id, blocklisted, context.created_by_id)

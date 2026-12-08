@@ -90,10 +90,16 @@ class TestBrevoImport(BaseTest):
         categories = dict(
             MessageCategory.objects.filter(team_id=self.team.id, deleted=False).values_list("key", "name")
         )
-        assert categories == {"brevo_consent_11": "Product updates", "brevo_consent_12": "Events"}
+        # Brevo numbers consent groups per account, so the account names them too.
+        assert categories == {
+            "brevo_consent_org-invented-1_11": "Product updates",
+            "brevo_consent_org-invented-1_12": "Events",
+        }
         assert not MessageCategory.objects.filter(team_id=self.team.id).exclude(public_description="").exists()
-        product_updates = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_11").id)
-        events = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_12").id)
+        product_updates = str(
+            MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_org-invented-1_11").id
+        )
+        events = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_org-invented-1_12").id)
         # Brevo sends a consent group's campaigns only to contacts who joined it, and only Zoe joined Events.
         never_joined = {product_updates: "OPTED_OUT", events: "OPTED_OUT"}
         assert self._opt_outs() == {
@@ -488,6 +494,22 @@ class TestBrevoImport(BaseTest):
 
         notes = {item["label"]: item["notes"] for item in run.progress["blocked_contacts"]["items"]}
         assert "blocked-domain.example.com" in notes["Blocked domains"][0]
+
+    def test_a_second_accounts_consent_groups_get_categories_of_their_own(self) -> None:
+        self._run(["consent_groups"])
+        self.fake.data["account"] = {**self.fake.data["account"], "organization_id": "org-invented-2"}
+        for group, name in zip(self.fake.data["consent_groups"], ["Second news", "Second events"]):
+            group["name"] = name
+
+        self._run(["consent_groups"])
+
+        keys = set(MessageCategory.objects.filter(team_id=self.team.id).values_list("key", flat=True))
+        assert keys == {
+            "brevo_consent_org-invented-1_11",
+            "brevo_consent_org-invented-1_12",
+            "brevo_consent_org-invented-2_11",
+            "brevo_consent_org-invented-2_12",
+        }
 
     @parameterized.expand([("consent_groups",), ("opt_outs",)])
     def test_too_many_consent_groups_fail_the_step_instead_of_writing_part_of_them(self, step: str) -> None:
