@@ -135,6 +135,19 @@ def persist_slack_user_info(integration: IntegrationRecord, slack_user_id: str, 
         logger.warning("slack_app_slack_user_cache_db_unavailable", integration_id=integration.id)
 
 
+def cached_slack_email_confirmed(integration: IntegrationRecord, slack_user_id: str) -> bool | None:
+    """Slack's email confirmation flag from the profile cache, without a Slack call. ``None`` when unknown."""
+    try:
+        return (
+            SlackUserProfileCache.objects.filter(integration_id=integration.id, slack_user_id=slack_user_id)
+            .values_list("is_email_confirmed", flat=True)
+            .first()
+        )
+    except DatabaseError:
+        logger.warning("slack_app_slack_user_cache_db_unavailable", integration_id=integration.id)
+        return None
+
+
 def get_slack_user_info(
     slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str, *, refresh: bool = False
 ) -> dict[str, Any]:
