@@ -68,6 +68,11 @@ export const CLIENT_CHECK_NOTE =
     'flag reaches with `feature-flags-user-blast-radius-create` on each release condition, and multiply ' +
     "`affected` by that condition's rollout percentage."
 
+export const DEVICE_CHECK_NOTE =
+    ' `feature-flags-test-evaluation-create` sends no device ID, so it cannot see a flag that buckets by device ID. ' +
+    'Check who this flag reaches with `feature-flags-user-blast-radius-create` on each release condition, and ' +
+    "multiply `affected` by that condition's rollout percentage."
+
 export const ON_CHECK_NOTE =
     ' Check who gets the flag with `feature-flags-test-evaluation-create`, not the live /flags API.'
 
@@ -100,12 +105,34 @@ async function isNewBatch(context: Context): Promise<boolean> {
     }
 }
 
-function rolloutPercentages(flag: Record<string, unknown>): number[] {
+function releaseConditions(flag: Record<string, unknown>): unknown[] {
     const filters = isRecord(flag.filters) ? flag.filters : {}
-    const groups = Array.isArray(filters.groups) ? filters.groups : []
-    return groups.map((group) =>
-        isRecord(group) && typeof group.rollout_percentage === 'number' ? group.rollout_percentage : 100
+    return Array.isArray(filters.groups) ? filters.groups : []
+}
+
+function rolloutPercentage(condition: unknown): number {
+    return isRecord(condition) && typeof condition.rollout_percentage === 'number' ? condition.rollout_percentage : 100
+}
+
+function matchesEveryone(condition: unknown): boolean {
+    return (
+        isRecord(condition) &&
+        rolloutPercentage(condition) >= 100 &&
+        (!Array.isArray(condition.properties) || condition.properties.length === 0)
     )
+}
+
+function servesEveryone(flag: Record<string, unknown>): boolean {
+    const earlyExit = isRecord(flag.filters) && flag.filters.early_exit === true
+    for (const condition of releaseConditions(flag)) {
+        if (matchesEveryone(condition)) {
+            return true
+        }
+        if (earlyExit && rolloutPercentage(condition) < 100) {
+            return false
+        }
+    }
+    return false
 }
 
 function stateNote(flag: Record<string, unknown>): string {
@@ -114,11 +141,11 @@ function stateNote(flag: Record<string, unknown>): string {
             ? OFF_KILL_SWITCH_NOTE
             : OFF_FLAG_NOTE + SCHEDULE_TIME_ZONE_NOTE
     }
-    const rollouts = rolloutPercentages(flag)
+    const rollouts = releaseConditions(flag).map(rolloutPercentage)
     if (rollouts.every((rollout) => rollout <= 0)) {
         return NO_AUDIENCE_NOTE
     }
-    return rollouts.some((rollout) => rollout > 0 && rollout < 100)
+    return rollouts.some((rollout) => rollout > 0 && rollout < 100) && !servesEveryone(flag)
         ? PARTIAL_ROLLOUT_NOTE + SCHEDULE_TIME_ZONE_NOTE
         : FULL_ROLLOUT_NOTE
 }
@@ -126,6 +153,9 @@ function stateNote(flag: Record<string, unknown>): string {
 function checkNote(flag: Record<string, unknown>): string {
     if (flag.evaluation_runtime === 'client') {
         return CLIENT_CHECK_NOTE
+    }
+    if (flag.bucketing_identifier === 'device_id') {
+        return DEVICE_CHECK_NOTE
     }
     return flag.active === false ? OFF_CHECK_NOTE : ON_CHECK_NOTE
 }
