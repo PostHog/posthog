@@ -12,6 +12,8 @@ from ..temporal import (
 )
 from ..temporal.schedule import (
     create_data_catalog_effectiveness_schedule as create_data_catalog_effectiveness_schedule,
+    create_data_catalog_proposed_metrics_expiry_schedule as create_data_catalog_proposed_metrics_expiry_schedule,
+    create_data_catalog_proposed_metrics_schedule as create_data_catalog_proposed_metrics_schedule,
     create_data_catalog_usage_scan_schedule as create_data_catalog_usage_scan_schedule,
     create_data_catalog_weekly_digest_schedule as create_data_catalog_weekly_digest_schedule,
 )
@@ -26,5 +28,7 @@ TEMPORAL = TemporalRegistration(
         create_data_catalog_weekly_digest_schedule,
         create_data_catalog_usage_scan_schedule,
         create_data_catalog_effectiveness_schedule,
+        create_data_catalog_proposed_metrics_schedule,
+        create_data_catalog_proposed_metrics_expiry_schedule,
     ),
 )
