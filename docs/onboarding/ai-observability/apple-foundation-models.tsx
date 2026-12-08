@@ -136,7 +136,9 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                             \`PostHogSDK.captureAi\`, and your \`beforeSend\` hooks run on them like on any other event.
 
                             If you call \`reset()\` or \`optOut()\` while a turn is running, that turn's events aren't
-                            sent, so they can't be attributed to the wrong user. If an anonymous user logs in with
+                            sent, so they can't be attributed to the wrong user. With \`reuseAnonymousId\` on, \`reset()\`
+                            keeps the anonymous ID, so a turn a guest started is sent under the next user who logs in,
+                            like any other event from that ID. If an anonymous user logs in with
                             \`identify()\` mid-turn, the turn is still sent, under their identified user. Calling
                             \`optOut()\` and then \`optIn()\` within the same turn isn't noticed, so that turn is sent.
 
@@ -159,7 +161,8 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
 
                             - \`postHogPrivacyMode\` – leaves content out of events. Defaults to \`false\`. See the next step.
                             - \`postHogProperties\` – properties to add to every event from the session, such as
-                              \`["feature": "chat"]\`. They override the built-in properties.
+                              \`["feature": "chat"]\`. They override the built-in properties and are sent even in privacy mode,
+                              so only add values you intend to send to PostHog.
                             - \`postHogSessionId\` – the \`$ai_session_id\` that groups the session's turns. Defaults to a
                               new ID for each session. Pass the same ID to several sessions, such as one restored from a
                               transcript, to show them as one conversation.
