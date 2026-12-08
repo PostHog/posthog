@@ -329,6 +329,7 @@
     'responses_limit',
     'schedule',
     'start_date',
+    'targeting_flag_minted',
     'translations',
     'type',
     'updated_at',
