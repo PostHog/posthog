@@ -72,8 +72,13 @@ try:
 except ImproperlyConfigured as error:
     orm_error = type(error).__name__
 
+inherited = sorted(
+    name for name in dir(settings) if name.isupper() and "inherited-store" in repr(getattr(settings, name))
+)
+
 print(json.dumps({
     "attempts": attempts,
+    "inherited": inherited,
     "worker": settings.CONNECTOR_GATEWAY_WORKER,
     "geoip_loads": len(geoip_loads),
     "orm_error": orm_error,
@@ -81,12 +86,25 @@ print(json.dumps({
 """
 
 
+# Values a pod could inherit from a shared environment. None of them may reach a setting.
+INHERITED_STORE_ENV = {
+    "DATABASE_URL": "postgres://app:fake-password@inherited-store-db:5432/posthog",
+    "POSTHOG_POSTGRES_HOST": "inherited-store-db",
+    "PGPASSWORD": "inherited-store-password",
+    "REDIS_URL": "redis://inherited-store-redis:6379/",
+    "FLAGS_REDIS_URL": "redis://inherited-store-flags-redis:6379/",
+    "KAFKA_HOSTS": "inherited-store-kafka:9092",
+    "KAFKA_DEFAULT_HOSTS": "inherited-store-kafka:9092",
+    "CLICKHOUSE_HOST": "inherited-store-clickhouse",
+    "CLICKHOUSE_PASSWORD": "inherited-store-password",
+    "TEMPORAL_HOST": "inherited-store-temporal",
+    "PERSONHOG_ADDR": "inherited-store-personhog:50051",
+}
+
+
 def test_worker_settings_load_every_source_without_network_or_database() -> None:
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in {"DEBUG", "TEST", "DATABASE_URL", "REDIS_URL", "SECRET_KEY", "CLICKHOUSE_HOST", "KAFKA_HOSTS"}
-    }
+    env = {key: value for key, value in os.environ.items() if key not in {"DEBUG", "TEST", "SECRET_KEY"}}
+    env.update(INHERITED_STORE_ENV)
     env["DJANGO_SETTINGS_MODULE"] = "posthog.settings.connector_gateway"
     env["PYTHONPATH"] = str(REPO_ROOT)
 
@@ -96,4 +114,10 @@ def test_worker_settings_load_every_source_without_network_or_database() -> None
 
     assert completed.returncode == 0, completed.stderr[-4000:]
     report = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert report == {"attempts": [], "worker": True, "geoip_loads": 0, "orm_error": "ImproperlyConfigured"}
+    assert report == {
+        "attempts": [],
+        "inherited": [],
+        "worker": True,
+        "geoip_loads": 0,
+        "orm_error": "ImproperlyConfigured",
+    }
