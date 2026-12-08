@@ -1225,12 +1225,14 @@
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.126
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_datawarehousejoin"."joining_table_name" AS "joining_table_name",
+         "posthog_datawarehousejoin"."source_table_key" AS "source_table_key",
+         "posthog_datawarehousejoin"."joining_table_key" AS "joining_table_key",
+         "posthog_datawarehousejoin"."configuration" AS "configuration"
   FROM "posthog_datawarehousejoin"
   WHERE ((NOT "posthog_datawarehousejoin"."deleted"
           OR "posthog_datawarehousejoin"."deleted" IS NULL)
          AND "posthog_datawarehousejoin"."team_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.127
@@ -2775,12 +2777,14 @@
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.160
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_datawarehousejoin"."joining_table_name" AS "joining_table_name",
+         "posthog_datawarehousejoin"."source_table_key" AS "source_table_key",
+         "posthog_datawarehousejoin"."joining_table_key" AS "joining_table_key",
+         "posthog_datawarehousejoin"."configuration" AS "configuration"
   FROM "posthog_datawarehousejoin"
   WHERE ((NOT "posthog_datawarehousejoin"."deleted"
           OR "posthog_datawarehousejoin"."deleted" IS NULL)
          AND "posthog_datawarehousejoin"."team_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.161
@@ -3455,12 +3459,14 @@
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.24
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_datawarehousejoin"."joining_table_name" AS "joining_table_name",
+         "posthog_datawarehousejoin"."source_table_key" AS "source_table_key",
+         "posthog_datawarehousejoin"."joining_table_key" AS "joining_table_key",
+         "posthog_datawarehousejoin"."configuration" AS "configuration"
   FROM "posthog_datawarehousejoin"
   WHERE ((NOT "posthog_datawarehousejoin"."deleted"
           OR "posthog_datawarehousejoin"."deleted" IS NULL)
          AND "posthog_datawarehousejoin"."team_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.25
@@ -5139,12 +5145,14 @@
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.58
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_datawarehousejoin"."joining_table_name" AS "joining_table_name",
+         "posthog_datawarehousejoin"."source_table_key" AS "source_table_key",
+         "posthog_datawarehousejoin"."joining_table_key" AS "joining_table_key",
+         "posthog_datawarehousejoin"."configuration" AS "configuration"
   FROM "posthog_datawarehousejoin"
   WHERE ((NOT "posthog_datawarehousejoin"."deleted"
           OR "posthog_datawarehousejoin"."deleted" IS NULL)
          AND "posthog_datawarehousejoin"."team_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.59
@@ -6674,12 +6682,14 @@
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.92
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_datawarehousejoin"."joining_table_name" AS "joining_table_name",
+         "posthog_datawarehousejoin"."source_table_key" AS "source_table_key",
+         "posthog_datawarehousejoin"."joining_table_key" AS "joining_table_key",
+         "posthog_datawarehousejoin"."configuration" AS "configuration"
   FROM "posthog_datawarehousejoin"
   WHERE ((NOT "posthog_datawarehousejoin"."deleted"
           OR "posthog_datawarehousejoin"."deleted" IS NULL)
          AND "posthog_datawarehousejoin"."team_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.93

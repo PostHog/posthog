@@ -406,14 +406,25 @@ class TestQueriedAccessControlledResources(BaseTest):
         scopes = queried_access_controlled_resources(nested_view_read, self.team)
         assert scopes is not None and "cohort" in scopes
 
-    def test_join_to_membership_table_partitions_on_cohort(self):
+    @parameterized.expand(
+        [
+            ("target", {"joining_table_name": "static_cohort_people"}),
+            ("source_key", {"source_table_key": "if(id IN COHORT 1, id, null)"}),
+            ("joining_key", {"joining_table_key": "if(person_id IN COHORT 1, person_id, null)"}),
+            ("configuration", {"configuration": {"experiments_timestamp_key": "if(person_id IN COHORT 1, 1, 0)"}}),
+        ]
+    )
+    def test_join_that_reads_cohort_membership_partitions_on_cohort(self, _name: str, overrides: dict) -> None:
         DataWarehouseJoin.objects.create(
             team=self.team,
-            source_table_name="persons",
-            source_table_key="id",
-            joining_table_name="static_cohort_people",
-            joining_table_key="person_id",
             field_name="audience",
+            **{
+                "source_table_name": "persons",
+                "source_table_key": "id",
+                "joining_table_name": "events",
+                "joining_table_key": "person_id",
+                **overrides,
+            },
         )
         assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) == {"cohort"}
 

@@ -1159,19 +1159,21 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
             with self.assertNumQueries(baseline + 10):
                 self.dashboard_api.get_dashboard(dashboard_id, query_params={"no_items_field": "true"})
 
-            # baseline + 10 + 7 once at least one insight materializes. Three of the 7 read the
+            # baseline + 10 + 9 once at least one insight materializes. Three of the 9 read the
             # revenue, marketing and customer analytics configs that go into the query cache key,
-            # and one reads the insights' alerts that only the alerts platform keeps.
+            # and one reads the insights' alerts that only the alerts platform keeps. Two read the
+            # team's saved expressions and view links once per request, because either can read
+            # cohort membership and so changes the cache key.
             self.dashboard_api.create_insight({"dashboards": [dashboard_id]})
-            with self.assertNumQueries(baseline + 10 + 7):
+            with self.assertNumQueries(baseline + 10 + 9):
                 self.dashboard_api.get_dashboard(dashboard_id, query_params={"no_items_field": "true"})
 
             self.dashboard_api.create_insight({"dashboards": [dashboard_id]})
-            with self.assertNumQueries(baseline + 10 + 7):
+            with self.assertNumQueries(baseline + 10 + 9):
                 self.dashboard_api.get_dashboard(dashboard_id, query_params={"no_items_field": "true"})
 
         self.dashboard_api.create_insight({"dashboards": [dashboard_id]})
-        with self.assertNumQueries(baseline + 10 + 7):
+        with self.assertNumQueries(baseline + 10 + 9):
             self.dashboard_api.get_dashboard(dashboard_id, query_params={"no_items_field": "true"})
 
     @parameterized.expand([("get",), ("stream",)])

@@ -159,12 +159,15 @@ class _WarehouseCatalog:
             .filter(active, team_id=expression_team_id)
             .values_list("expression", flat=True)
         )
-        join_targets = list(
-            DataWarehouseJoin.objects.filter(active, team_id=self.team_id).values_list("joining_table_name", flat=True)
+        # A view link's keys and configuration hold HogQL expressions, so they are scanned with its target.
+        joins = list(
+            DataWarehouseJoin.objects.filter(active, team_id=self.team_id).values_list(
+                "joining_table_name", "source_table_key", "joining_table_key", "configuration"
+            )
         )
-        if not expression_texts and not join_targets:
+        if not expression_texts and not joins:
             return False
-        if _may_read_cohort_membership([*expression_texts, *join_targets]):
+        if _may_read_cohort_membership([*expression_texts, *joins]):
             return True
         view_queries = DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list(
             "query", flat=True
@@ -254,7 +257,11 @@ def shared_warehouse_lookups() -> Iterator[None]:
     """Share warehouse name lookups between the queries fingerprinted inside the block.
 
     A dashboard fingerprints every tile's query to find its cached result, and each raw HogQL tile
-    otherwise looks up the names it reads in Postgres again. Inside the block a name is looked up once."""
+    otherwise looks up the names it reads in Postgres again. Inside the block a name is looked up once.
+    A nested block shares the outer block's lookups."""
+    if _shared_catalogs.get() is not None:
+        yield
+        return
     token = _shared_catalogs.set({})
     try:
         yield
@@ -542,9 +549,9 @@ def _queried_table_resources(
         if _references_data_warehouse(query)
         else set()
     )
-    for nested in _nested_hogql_queries(query):
+    for nested_query in _nested_hogql_queries(query):
         nested_scopes = _queried_table_resources(
-            nested, team, bypassed_scopes=bypassed_scopes, modifiers=modifiers, _catalog=_catalog
+            nested_query, team, bypassed_scopes=bypassed_scopes, modifiers=modifiers, _catalog=_catalog
         )
         if nested_scopes is None:
             return None

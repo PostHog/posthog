@@ -94,6 +94,7 @@ from posthog.helpers.trigram_search import (
     apply_trigram_search,
     drop_similar_when_exact_exists,
 )
+from posthog.hogql_queries.access_controlled_resources import shared_warehouse_lookups
 from posthog.hogql_queries.apply_dashboard_filters import (
     WRAPPER_NODE_KINDS,
     apply_dashboard_filters_to_dict,
@@ -2382,7 +2383,8 @@ class InsightViewSet(
         span.set_attribute("posthog.basic", self._is_basic_request())
         span.set_attribute("posthog.saved", str_to_bool(request.query_params.get("saved", "0")))
         span.set_attribute("posthog.order", request.query_params.get("order", ""))
-        response = super().list(request, *args, **kwargs)
+        with shared_warehouse_lookups():
+            response = super().list(request, *args, **kwargs)
         if request.query_params.get("short_id") and isinstance(response.data, dict):
             found = [item["id"] for item in response.data.get("results", []) if "id" in item]
             self._record_agent_reads(request, get_event_source(request), found)

@@ -10726,7 +10726,7 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         definition = create_property_definition(team_id=self.team.pk, name="secret", type=PropertyDefinitionType.PERSON)
         create_property_access_control(team_id=self.team.pk, property_definition_id=definition.id, access_level="none")
         self.organization.available_product_features = [
-            *self.organization.available_product_features,
+            *(self.organization.available_product_features or []),
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
         ]
         self.organization.save()
@@ -10749,24 +10749,25 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("hidden", True, False, 400),
-            ("hidden_through_prerequisite", True, True, 400),
-            ("visible", False, False, 201),
-            ("visible_through_prerequisite", False, True, 201),
+            ("hidden", "hidden", False, 400),
+            ("hidden_through_prerequisite", "hidden", True, 400),
+            ("visible", "visible", False, 201),
+            ("visible_through_prerequisite", "visible", True, 201),
+            ("missing", "missing", False, 201),
         ]
     )
     @patch("posthog.tasks.calculate_cohort.insert_cohort_from_feature_flag.delay")
     def test_static_cohort_from_flag_needs_access_to_cohorts_it_targets(
-        self, _name: str, targets_hidden: bool, through_prerequisite: bool, expected_status: int, _delay: MagicMock
+        self, _name: str, target: str, through_prerequisite: bool, expected_status: int, _delay: MagicMock
     ) -> None:
-        cohort = self.hidden if targets_hidden else self.visible
+        cohort_id = {"hidden": self.hidden.pk, "visible": self.visible.pk, "missing": 999999}[target]
         flag = FeatureFlag.objects.create(
             team=self.team,
             key="targets-cohort",
             created_by=self.owner,
             filters={
                 "groups": [
-                    {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
+                    {"properties": [{"key": "id", "type": "cohort", "value": cohort_id}], "rollout_percentage": 100}
                 ]
             },
         )
@@ -10784,7 +10785,9 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         )
 
         self.assertEqual(response.status_code, expected_status, response.content)
-        self.assertEqual(_delay.called, not targets_hidden)
+        self.assertEqual(_delay.called, expected_status == 201)
+        if expected_status == 400:
+            self.assertNotIn(str(cohort_id), response.json()["detail"])
 
     def test_person_cohorts_leave_out_hidden_cohorts(self) -> None:
         response = self.client.get(

@@ -92,6 +92,7 @@ from posthog.helpers.trigram_search import (
     apply_trigram_search,
     drop_similar_when_exact_exists,
 )
+from posthog.hogql_queries.access_controlled_resources import shared_warehouse_lookups
 from posthog.hogql_queries.apply_dashboard_filters import normalize_dashboard_filters_properties
 from posthog.hogql_queries.query_runner import team_configs_for_cache_key
 from posthog.hogql_queries.refresh_policy import ComputeSurface, refresh_param_present
@@ -3163,6 +3164,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         request_user = getattr(self.context.get("request"), "user", None)
         with (
             task_chain_context() if chained_tile_refresh_enabled else nullcontext(),
+            shared_warehouse_lookups(),
             shared_tile_work(
                 team,
                 request_user if isinstance(request_user, User) else None,

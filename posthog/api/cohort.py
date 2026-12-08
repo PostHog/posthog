@@ -81,7 +81,7 @@ from posthog.hogql_queries.hogql_cohort_query import (
     behavioral_date_range,
 )
 from posthog.hogql_queries.query_runner import ExecutionMode, get_query_runner
-from posthog.hogql_queries.serialized_actors import get_serialized_people
+from posthog.hogql_queries.serialized_actors import SerializedPerson, get_serialized_people
 from posthog.metrics import LABEL_TEAM_ID
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import (
@@ -1764,7 +1764,7 @@ def _restricted_property_names(user: object, team: Team) -> RestrictedPropertyNa
     return split_restricted_property_names(restrictions) if restrictions else None
 
 
-def _redact_restricted_person_properties(serialized_actors: list[dict], user: object, team: Team) -> None:
+def _redact_restricted_person_properties(serialized_actors: list[SerializedPerson], user: object, team: Team) -> None:
     """Mask the person properties `user` cannot read, and recompute the display name from what remains."""
     from posthog.api.person import get_person_name_helper  # noqa: PLC0415
 
@@ -2089,6 +2089,13 @@ def cohort_label(cohort: Cohort, viewable: bool) -> str:
     return f"with id {cohort.pk}"
 
 
+def _project_cohorts_by_id(team: Team, cohort_ids: Iterable[Any]) -> dict[int, Cohort]:
+    """The project's cohorts with the given ids, deleted ones included. An id that is not an integer matches nothing."""
+    return Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
+        {cohort_id for cohort_id in map(safe_int, cohort_ids) if cohort_id is not None}
+    )
+
+
 def _validate_referenced_cohorts(
     team: Team,
     referenced_ids: list[Any],
@@ -2099,13 +2106,12 @@ def _validate_referenced_cohorts(
     restored_with_it: frozenset[int] = frozenset(),
 ) -> None:
     # The lookup includes deleted cohorts so that the error can name the cohort.
-    cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
-        {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
-    )
+    cohorts_by_id = _project_cohorts_by_id(team, referenced_ids)
     viewable_ids = _viewable_cohort_ids(list(cohorts_by_id.values()), subject) if check_view else set()
     # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
     for value in referenced_ids:
-        cohort = cohorts_by_id.get(safe_int(value))
+        cohort_id = safe_int(value)
+        cohort = cohorts_by_id.get(cohort_id) if cohort_id is not None else None
         if cohort is None:
             detail = (
                 f"This cohort can't be restored because it includes cohort with id {value}, which does not exist. Create a new cohort instead."
@@ -2843,8 +2849,10 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
     def _validate_flag_cohorts_viewable(self) -> None:
         """Refuse to fill a static cohort from a flag that targets a cohort the caller can't view.
 
-        The flags service evaluates the flag with every cohort, so the filled cohort would list members of cohorts the
-        caller can't view. As in `_validate_cohort_references`, the check stops at the flag's direct references.
+        The flags service evaluates the flag with every cohort, including those of its prerequisite flags, so the filled
+        cohort would list members of cohorts the caller can't view. The error does not name the cohort, because a
+        prerequisite flag's targeting can be hidden from the caller. An id with no cohort row has no members to expose, so
+        it does not block the fill.
         """
         from products.feature_flags.backend.facade.api import cohort_ids_referenced_by_flag  # noqa: PLC0415
 
@@ -2856,13 +2864,12 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             cohort_ids = cohort_ids_referenced_by_flag(project_id=team.project_id, flag_key=flag_key)
         except (ConfigFormatError, AttributeError, TypeError):
             raise ValidationError("This flag's conditions can't be read, so a cohort can't be filled from it.")
-        if cohort_ids:
-            _validate_referenced_cohorts(
-                team,
-                list(cohort_ids),
-                request_subject(self.context["request"]),
-                restoring=False,
-                check_view=True,
+        cohorts = list(_project_cohorts_by_id(team, cohort_ids).values())
+        viewable_ids = _viewable_cohort_ids(cohorts, request_subject(self.context["request"]))
+        if any(cohort.pk not in viewable_ids for cohort in cohorts):
+            raise ValidationError(
+                "This flag targets a cohort you don't have access to, so a cohort can't be filled from it.",
+                code="cohort_access_denied",
             )
 
     def _stored_criteria_key(self) -> str:
