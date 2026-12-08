@@ -1656,7 +1656,7 @@ class Database(BaseModel):
                 child = node.children[name] = TableNode(name=child.name, children=child.children)
             self._drop_views_named_like_denied_tables(child, child_path)
 
-    def _add_views(self, node: TableNode):
+    def _add_views(self, node: TableNode) -> None:
         self._drop_views_named_like_denied_tables(node)
         self._count_views_shadowed_by_tables(node)
         self.tables.merge_with(node, table_conflict_mode="ignore")
