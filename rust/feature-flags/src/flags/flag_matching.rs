@@ -2846,7 +2846,6 @@ impl FeatureFlagMatcher {
                             group_types.insert(gti);
                         }
                     }
-                    // Account filters read the account fetch, not person or group properties.
                     PropertyType::AccountCustomProperty => reads_account = true,
                     // Cohort and Flag filters are handled by the guard above, but
                     // listing them explicitly ensures a compile error if a new

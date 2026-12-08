@@ -100,7 +100,6 @@ impl PropertyFilter {
     /// `false`, skip the DB fetch, and let the filter fall through to operator defaults — silently
     /// bypassing the real persons-table value.
     pub fn requires_db_property(&self, person_property_overrides: &HashMap<String, Value>) -> bool {
-        // Account filters read the account fetch. Person and group prep load nothing for them.
         if self.is_cohort()
             || self.depends_on_feature_flag()
             || self.prop_type == PropertyType::AccountCustomProperty
