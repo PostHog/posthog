@@ -2748,23 +2748,26 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             ambiguous_storage_columns = (
                 [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
             )
+            raw_by_table = (instance.sync_type_config or {}).get("column_source_names_by_table_id")
+            raw_ambig_by_table = (instance.sync_type_config or {}).get("ambiguous_storage_columns_by_table_id")
             for table in tables_by_id.values():
                 current_columns = table.columns or {}
-                table_opts = table.options if isinstance(table.options, dict) else {}
-                raw_table_source_map = table_opts.get("column_source_names")
+                table_key = str(table.id)
+                raw_table_source_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
+                has_table_map = isinstance(raw_table_source_map, dict)
                 effective_source_map = (
                     {k: v for k, v in raw_table_source_map.items() if isinstance(k, str) and isinstance(v, str)}
                     if isinstance(raw_table_source_map, dict)
                     else column_source_names
                 )
-                if "ambiguous_storage_columns" in table_opts:
-                    raw_table_ambiguous = table_opts.get("ambiguous_storage_columns")
+                if isinstance(raw_ambig_by_table, dict) and table_key in raw_ambig_by_table:
+                    raw_table_ambiguous = raw_ambig_by_table.get(table_key)
                     effective_ambiguous = (
                         [col for col in raw_table_ambiguous if isinstance(col, str)]
                         if isinstance(raw_table_ambiguous, list)
                         else None
                     )
-                elif "column_source_names" in table_opts:
+                elif has_table_map:
                     effective_ambiguous = None
                 else:
                     effective_ambiguous = ambiguous_storage_columns
@@ -2911,11 +2914,11 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 mask_tables_by_id.setdefault(history_table.id, history_table)
             for retained_table in retained_unlinked_tables(updated_instance):
                 mask_tables_by_id.setdefault(retained_table.id, retained_table)
+            raw_mask_by_table = (updated_instance.sync_type_config or {}).get("column_source_names_by_table_id")
             for table_id in {updated_instance.table_id, *mask_tables_by_id.keys()}:
-                target_table = mask_tables_by_id.get(table_id) if table_id is not None else None
                 raw_table_map = (
-                    target_table.options.get("column_source_names")
-                    if target_table is not None and isinstance(target_table.options, dict)
+                    raw_mask_by_table.get(str(table_id))
+                    if table_id is not None and isinstance(raw_mask_by_table, dict)
                     else None
                 )
                 table_mask_source_map = (

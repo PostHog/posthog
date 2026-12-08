@@ -9512,7 +9512,8 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
                 "_email": {"clickhouse": "Nullable(String)"},
                 "email": {"clickhouse": "Nullable(String)"},
             },
-            options={"column_source_names": {"id": "id", "_email": "Email", "email": "email"}},
+            # Even if a table editor writes a spoofed mapping into `table.options`, it must be ignored.
+            options={"column_source_names": {"id": "Email", "_email": "harmless"}},
         )
         schema = ExternalDataSchema.objects.create(
             name="contacts_atomic_map",
@@ -9526,6 +9527,7 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
                 "mask_rebuild_pending": True,
                 "pending_masked_columns": ["Email"],
                 "column_source_names": {"id": "id", "_email": "Email", "email": "email"},
+                "column_source_names_by_table_id": {str(table.id): {"id": "id", "_email": "Email", "email": "email"}},
             },
         )
         job = ExternalDataJob.objects.create(
@@ -9549,7 +9551,7 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
         }
         schema.save(update_fields=["sync_type_config"])
 
-        # While the old queryable folder is still active, `_email` must remain hidden.
+        # While the old queryable folder is still active, `_email` must remain hidden despite spoofed `table.options`.
         pre_switch_fields = table.hogql_definition().fields
         assert "_email" not in pre_switch_fields
 
@@ -9578,7 +9580,9 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
         table.refresh_from_db()
         schema.refresh_from_db()
         assert table.queryable_folder == "contacts_atomic_map__query_2"
-        assert table.options.get("column_source_names") == {"id": "id", "email": "Email"}
+        assert schema.sync_type_config.get("column_source_names_by_table_id") == {
+            str(table.id): {"id": "id", "email": "Email"}
+        }
         assert schema.sync_type_config.get("column_source_names") == {"id": "id", "email": "Email"}
         assert PENDING_COLUMN_SOURCE_NAMES_KEY not in schema.sync_type_config
 

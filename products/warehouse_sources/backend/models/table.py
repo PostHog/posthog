@@ -1390,7 +1390,9 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         return rows
 
     def _effective_column_source_names(self, row: _OwningSchemaProjectionRow) -> dict[str, str] | None:
-        raw_table_map = self.options.get("column_source_names") if isinstance(self.options, dict) else None
+        table_key = str(self.id)
+        raw_by_table = row.sync_type_config.get("column_source_names_by_table_id")
+        raw_table_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
         raw_source_map = (
             raw_table_map if isinstance(raw_table_map, dict) else row.sync_type_config.get("column_source_names")
         )
@@ -1401,10 +1403,13 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         )
 
     def _effective_ambiguous_storage_columns(self, row: _OwningSchemaProjectionRow) -> list[str] | None:
-        opts = self.options if isinstance(self.options, dict) else {}
-        if "ambiguous_storage_columns" in opts:
-            raw_ambiguous = opts.get("ambiguous_storage_columns")
-        elif "column_source_names" in opts:
+        table_key = str(self.id)
+        raw_by_table = row.sync_type_config.get("column_source_names_by_table_id")
+        has_table_map = isinstance(raw_by_table, dict) and isinstance(raw_by_table.get(table_key), dict)
+        raw_ambig_by_table = row.sync_type_config.get("ambiguous_storage_columns_by_table_id")
+        if isinstance(raw_ambig_by_table, dict) and table_key in raw_ambig_by_table:
+            raw_ambiguous = raw_ambig_by_table.get(table_key)
+        elif has_table_map:
             raw_ambiguous = None
         else:
             raw_ambiguous = row.sync_type_config.get("ambiguous_storage_columns")
