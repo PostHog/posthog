@@ -22,12 +22,13 @@ The right bucketing, metric and running time depend on the project: who sees the
 Read that before configuring anything.
 
 1. From the request, infer the **target** (the event that marks someone reaching the change, usually `$pageview` for a page) and a **candidate metric event**.
-   Confirm both exist with `read-data-schema`. Don't ask the user for event names you can find.
+   Check the catalog before anything else: pass the goal, for example "activation" or "signup", as `search` to `metric-list`. An approved catalog metric is the project's own definition, so prefer it to an event you pick yourself.
+   Then confirm both events exist with `read-data-schema`. Don't ask the user for event names you can find.
    For a page, read `event_property_values` for `$host` and `$pathname` on the target event as well.
    The response samples the values rather than listing them all, so read it for the shape the project records (a trailing slash, a `www.` prefix, the casing) rather than as proof that a value is absent.
    An exact filter has to carry that shape: `/pricing` matches nothing where every pageview says `/pricing/`, and `example.com` matches nothing where the host is `www.example.com`.
 2. Before you write any SQL to find a metric, search what the project already has for the goal, for example "activation" or "signup".
-   Pass the goal as `search` to `insights-list`, `actions-get-all`, `metric-list` (catalog metrics) and `experiment-saved-metrics-list` (shared metrics).
+   Pass the goal as `search` to `insights-list`, `actions-get-all` and `experiment-saved-metrics-list` (shared metrics).
    For shared metrics, also call `experiment-saved-metrics-list` a second time with the candidate event as `event` and no `search`. It finds the metrics that count that event under any name. With `search` as well, it returns only those whose name, description or tags also match.
    Reuse what fits, and say in the report what you reused. Match a shared metric by its definition, not its name, as Step 1 of `configuring-experiment-analytics` describes.
 3. Use `experiment-setup-context` only if it's in your tool list or `search setup-context` returns it. Don't `info` or `call` it to check.
