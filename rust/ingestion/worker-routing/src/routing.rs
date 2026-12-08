@@ -116,7 +116,9 @@ impl Router {
         }
     }
 
-    /// Deterministic constructor for tests — seeds the RNG from a fixed value.
+    /// For tests only: seeds the RNG from a fixed value, so every caller with
+    /// the same seed picks the same workers.
+    #[doc(hidden)]
     pub fn with_seed(strategy: RoutingStrategy, seed: u64) -> Self {
         Self {
             strategy,

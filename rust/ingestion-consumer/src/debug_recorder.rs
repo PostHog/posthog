@@ -396,4 +396,40 @@ mod tests {
             }
         ));
     }
+
+    #[test]
+    fn registry_events_reach_the_debug_stream() {
+        let rec = DebugRecorder::new(10, Duration::from_secs(300));
+        rec.worker_state_changed("http://w:9001", WorkerState::Healthy, WorkerState::Degraded);
+        for change in [
+            MembershipChange::Add,
+            MembershipChange::Drain,
+            MembershipChange::Remove,
+        ] {
+            rec.worker_membership_changed("http://w:9001", change);
+        }
+
+        let events: Vec<String> = rec
+            .backlog()
+            .into_iter()
+            .map(|event| match event.kind {
+                DebugEventKind::WorkerStateChanged { worker, from, to } => {
+                    format!("{worker} {from}->{to}")
+                }
+                DebugEventKind::WorkerMembership { worker, action } => {
+                    format!("{worker} {action}")
+                }
+                _ => "other".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                "http://w:9001 healthy->degraded",
+                "http://w:9001 add",
+                "http://w:9001 drain",
+                "http://w:9001 remove",
+            ]
+        );
+    }
 }
