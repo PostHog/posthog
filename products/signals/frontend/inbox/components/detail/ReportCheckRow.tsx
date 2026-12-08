@@ -42,7 +42,7 @@ export function ReportCheckRow({
 
     return (
         <div
-            className={`flex flex-col gap-1 rounded border border-primary bg-surface-primary px-2.5 py-2 ${
+            className={`flex min-w-0 flex-col gap-1 rounded border border-primary bg-surface-primary px-2.5 py-2 ${
                 cancelled ? 'opacity-60' : ''
             }`}
         >
@@ -89,9 +89,9 @@ export function ReportCheckRow({
                     />
                 </div>
             )}
-            {(!timeline || !chartQuery) && (
+            {(!timeline || !chartQuery) && (detail || reportStatus === 'monitoring') && (
                 <div className="min-w-0 pl-[1.375rem]">
-                    <span className="min-w-0 flex-1 text-xs leading-snug text-tertiary">
+                    <span className="block min-w-0 break-words [overflow-wrap:anywhere] text-xs leading-snug text-tertiary">
                         <ReportCheckTiming check={check} reportStatus={reportStatus} detail={detail} />
                     </span>
                 </div>

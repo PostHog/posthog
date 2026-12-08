@@ -48,7 +48,7 @@ export function ReportSupportingMetric({
                     'Not available'
                 )}
             </div>
-            <h3 className="m-0 text-[11px] font-normal leading-normal tracking-wide break-words text-secondary">
+            <h3 className="m-0 text-[11px] font-normal leading-normal tracking-wide break-words [overflow-wrap:anywhere] text-secondary">
                 {metric.title}
             </h3>
             {liveState?.loading ? (
@@ -74,7 +74,10 @@ export function ReportSupportingMetric({
                 </span>
             ) : null}
             {metric.caption ? (
-                <LemonMarkdown className="break-words text-[11px] text-tertiary" disableImages>
+                <LemonMarkdown
+                    className="min-w-0 break-words [overflow-wrap:anywhere] text-[11px] text-tertiary"
+                    disableImages
+                >
                     {metric.caption}
                 </LemonMarkdown>
             ) : null}
