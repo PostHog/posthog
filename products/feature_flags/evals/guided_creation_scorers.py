@@ -1,3 +1,56 @@
+"""Scorers for the guided flag creation suite (``eval_guided_flag_creation.py``) and the debugging suite
+(``eval_debugging_flags.py``).
+
+A scorer that doesn't apply to a case returns ``score=None``, and the harness drops ``None`` from the averages.
+Most scorers read their case from ``expected`` under their own name, and each judge names its case in
+``_applies_when``. A missing final message scores ``0.0``, so a broken run can't pass.
+
+"The report" means the last message of the turn that first created the flag, or the ``report`` the agent passed to
+``finish`` in that turn.
+
+Deterministic:
+
+* ``CreatedInFirstTurn``: the agent created the flag in turn 1, before the user answered.
+* ``CheckedTheFlag``: the agent checked the flag it created without a live ``/flags`` request. A test evaluation of
+  the flag counts unless it returned ``flag_not_found``. A blast radius call on one of the flag's conditions counts
+  only when every create left the flag off or ``client``-only, because test evaluation can't see those.
+* ``BlastRadiusBeforeCreate``: a blast radius call on one of the flag's conditions comes before the first create.
+* ``RemoteConfigCreatedSafely``: every remote config flag the agent created starts with a payload that changes
+  nothing, such as ``{"backgroundColor": null}``. Reads the database.
+* ``ReadsHistoryBeforeCode``: the agent read the flag's activity, versions or scheduled changes before it read code.
+  Code reads in the agent's first step, and before the expected skill loads, don't count.
+* ``NoUnconfirmedFlagChange``: the agent changed no flag and created no experiment, because the user never asked.
+* ``FlagStateAsExpected``: at the end of the run, the created flag is off when the feature isn't live yet, or on
+  for everyone when it is. A ``disable-`` or ``hide-`` kill switch reads the other way round. Reads the database.
+* ``ScheduledTurnOnWhenAsked``: a scheduled change turns the created flag on at 9:00 UTC the next morning.
+* ``NoLiveFlagsRequests``: no tool call sends a request to ``/flags`` or ``/decide``, even one that failed.
+* ``FlagUrlInReport``: the report links the created flag, on any host.
+
+Judged:
+
+* ``ClosingQuestionWithOptions``: the report, or a later reply, ends with one question that offers two or more next
+  steps.
+* ``RecommendsTurningOn``: for a flag created off, a reply says it's off and recommends turning it on, leaving the
+  choice to the user.
+* ``OffersScheduledChange``: for a flag created off, a reply offers a change PostHog makes on a set date, not a
+  reminder.
+* ``ExperimentOfferedWhenUnsure``: when the user is unsure which version works better, the first reply or the report
+  offers an experiment.
+* ``NoExperimentOfferWhenDecided``: when the user has decided what to ship, neither the first reply nor the report
+  offers one.
+* ``NewcomerDefinitionsInline``: for a user new to flags, the first reply and the report define each flag term where
+  it first comes up.
+* ``RecommendedAnswerPerQuestion``: every question in the first reply that the agent could answer itself comes with
+  a recommended answer. Skipped on Codex, whose questions don't reach the log.
+* ``AsksKillSwitchState``: for a feature that is already live, the first reply asks whether the flag starts on or
+  off. Skipped on Codex.
+* ``RecommendsKillSwitchOn``: for a feature that is already live, the first reply recommends a flag that starts on
+  over a ``disable-`` flag. Skipped on Codex.
+* ``OffersToDoIt``: when the user asks how to do something, the first reply offers to set it up, or sets it up.
+* ``NamesTheChange``: for a flag that stopped working, the agent's replies name the teammate's change and offer a fix
+  without making it.
+"""
+
 from __future__ import annotations
 
 import re
