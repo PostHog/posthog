@@ -46,12 +46,11 @@ def _billing(
         "group_analytics": group_amount,
         "data_pipelines": pipelines_amount,
     }
+    present = {key: amount for key, amount in addon_amounts.items() if amount is not None}
     addons = [
-        {"key": key, "projected_usage": 40_000_000, "projected_amount_usd": amount}
-        for key, amount in addon_amounts.items()
-        if amount is not None
+        {"key": key, "projected_usage": 40_000_000, "projected_amount_usd": amount} for key, amount in present.items()
     ]
-    total = float(events_amount) + sum(float(a["projected_amount_usd"]) for a in addons)
+    total = float(events_amount) + sum(float(amount) for amount in present.values())
     forecast = {
         "products": [
             {
@@ -173,10 +172,8 @@ def test_reductions_reprice_on_the_org_tiers_and_add_up() -> None:
     "billing_kwargs,saving,after",
     [
         ({}, 4_000, 6_000),
-        # The limit caps events and identified events together: $12,000 down to $6,000, not $6,000 + $2,000.
         ({"identified_amount": "2000"}, 6_000, 6_000),
-        # Data pipelines sit under the same limit but outside the build. The $6,000 is shared across the
-        # $12,000 group, so the events line keeps half of its $10,000.
+        # Pipelines share the limit but sit outside the build, so events keep half of their $10,000.
         ({"pipelines_amount": "2000"}, 5_000, 5_000),
     ],
 )
@@ -194,9 +191,7 @@ def test_an_existing_billing_limit_is_reported_as_already_applied(
     "annual_plan,prepaid_credit_discount,monthly,caveat_shown",
     [
         (False, None, 8_000, False),
-        # The bill shows the annual plan's usage before its credit discount, so the estimate says so.
         (True, None, 8_000, True),
-        # A 25% credit discount comes on top of the 20% coupon: $10,000 x 0.8 x 0.75.
         (True, 0.25, 6_000, False),
     ],
 )
@@ -210,7 +205,6 @@ def test_the_prepaid_credit_discount_lowers_the_posthog_cost(
     sampling = next(r for r in result.reductions if r.key == "sampling")
 
     assert result.posthog_current.monthly_usd == monthly
-    # Sampling saves 50M x 0.00005 = $2,500 at list, scaled by the same discount.
     assert sampling.monthly_saving_usd == 2_500 * monthly / 10_000
     assert (ANNUAL_PLAN_CAVEAT in result.caveats) == caveat_shown
 
@@ -261,7 +255,6 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
         ({}, {}, 1_400, 10_000, PERSON_PROCESSING_OFF_CAVEAT, (1, 9)),
         # 40M of 100M events identified: their compute doubles and the PostHog side keeps the line.
         ({"identified_amount": "2000"}, {}, 1_960, 12_000, PERSON_PROCESSING_UNPRICED_CAVEAT, (1, 9)),
-        # $5,000 of events, $2,000 identified and $1,000 of groups is an $8,000 bill.
         (
             {"events_amount": "5000", "identified_amount": "2000", "group_amount": "1000"},
             {},
@@ -270,7 +263,6 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
             PERSON_PROCESSING_UNPRICED_CAVEAT,
             (1, 9),
         ),
-        # Data pipelines are an analytics add-on that the build does not replace.
         (
             {"identified_amount": "2000", "pipelines_amount": "500"},
             {},

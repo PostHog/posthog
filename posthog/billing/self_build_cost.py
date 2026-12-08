@@ -478,8 +478,7 @@ def org_billing_from_payloads(
                 tiers=tiers_by_key.get(addon["key"]),
                 parent_key=key,
             )
-        # Billing's amount on a product already includes its add-ons. Without this subtraction, every add-on
-        # is counted twice: once in the product's line and once in its own.
+        # Billing's product amount already includes its add-ons, which also get lines of their own.
         addons_amount = sum(lines[addon["key"]].projected_amount_usd for addon in addons)
         lines[key] = BilledLine(
             key=key,
@@ -1079,8 +1078,7 @@ def _billing_limit(r: _Reductions, scope: Sequence[BilledLine], billing: OrgBill
         if parent is None or parent.limit_usd is None:
             continue
         group = [line for line in billing.lines.values() if parent_key in (line.key, line.parent_key)]
-        # A limit caps a product and all of its add-ons together, including add-ons outside the scope. The
-        # capped amount is shared across the group in proportion to each line's amount.
+        # A limit caps a product and all its add-ons together, including add-ons outside the scope.
         group_amount = sum(
             r.reduced[line.key] if line.key in r.reduced else line.projected_amount_usd for line in group
         )

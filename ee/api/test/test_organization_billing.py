@@ -1264,7 +1264,6 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
     @parameterized.expand(
         [
             ("without_the_discount", {}, 8000, True),
-            # $8,000 after the coupon, then 25% off for the prepaid credits.
             ("with_the_discount", {"prepaid_credit_discount": 0.25}, 6000, False),
         ]
     )
