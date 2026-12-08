@@ -356,6 +356,8 @@ class TestTransactionalEmail(APIBaseTest):
             ("send_with_preference_scope", "post", "send/", ["messaging_preference:write"], status.HTTP_403_FORBIDDEN),
             ("send_with_send_scope", "post", "send/", ["transactional_email:write"], status.HTTP_202_ACCEPTED),
             ("send_with_status_scope", "post", "send/", ["transactional_email:read"], status.HTTP_403_FORBIDDEN),
+            ("send_with_push_scope", "post", "send/", ["messaging:write"], status.HTTP_403_FORBIDDEN),
+            ("send_email_with_push_scope", "post", "send_email", ["messaging:write"], status.HTTP_403_FORBIDDEN),
             ("send_email_with_write_scope", "post", "send_email", ["hog_flow:write"], status.HTTP_202_ACCEPTED),
             ("send_email_with_read_scope", "post", "send_email", ["hog_flow:read"], status.HTTP_403_FORBIDDEN),
             (

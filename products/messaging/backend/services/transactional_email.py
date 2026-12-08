@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parseaddr
 from functools import cache
-from typing import Any, Literal, Protocol, TypeGuard
+from typing import Any, Literal, NoReturn, Protocol, TypeGuard
 from uuid import UUID
 
 from django.db import transaction
@@ -72,8 +72,10 @@ from products.messaging.backend.facade.contracts import (
     SendWarning,
     SendWarningCode,
     SensitiveTemplate,
+    TemplateChanged,
     TemplateNotSendable,
     TemplateNotTransactional,
+    TemplateTypeChanged,
     TooManyKeys,
     TransactionalEmailError,
     TransactionalEmailPaused,
@@ -84,6 +86,7 @@ from products.messaging.backend.models.transactional_email_key import lock_team_
 from products.messaging.backend.services.categories import check_category_sendable
 from products.messaging.backend.services.code_email_source import source_detection_enabled
 from products.messaging.backend.services.html_text import text_from_html
+from products.messaging.backend.services.push_digest import push_digest
 from products.messaging.backend.services.refusal_explanations import (
     PIPELINE_EXPLANATIONS,
     RefusalPages,
@@ -396,6 +399,11 @@ BATCH_TIMEOUT_SECONDS = 30
 TRANSACTIONAL_EMAIL_KEY_LIMIT = 1000
 
 
+# The CDP service delivers through only this many of a push's channels, as MAX_PUSH_CHANNELS in
+# push-notification.service.ts.
+PUSH_MAX_CHANNELS = 10
+
+
 def check_sendable(team_id: int, *, template_type: str, content: dict, message_category_id: UUID | None) -> None:
     """Raise when a template with these fields can't be a transactional email or push notification."""
     if template_type == "push":
@@ -425,6 +433,11 @@ def _check_push_sendable(content: dict) -> None:
         raise TemplateNotSendable("The template has no push body, so it can't be sent.")
     if not push.get("channels"):
         raise TemplateNotSendable("The template has no push channel. Choose a Firebase or APNs app to send through.")
+    if len(set(map(str, push["channels"]))) > PUSH_MAX_CHANNELS:
+        raise TemplateNotSendable(
+            f"A push sent from code can go through at most {PUSH_MAX_CHANNELS} apps. Remove some of the template's "
+            "channels."
+        )
 
 
 # An address longer than this can't be delivered, and the bound keeps the pattern below fast.
@@ -488,7 +501,7 @@ def _content(template: MessageTemplate) -> TransactionalEmailContent:
     )
 
 
-def _push_content(template: MessageTemplate) -> TransactionalPushContent:
+def push_content(template: "TransactionalPushTemplate") -> TransactionalPushContent:
     push = template.content["push"]
     return TransactionalPushContent(
         message_template_id=template.id,
@@ -505,13 +518,27 @@ def _push_content(template: MessageTemplate) -> TransactionalPushContent:
 
 
 def make_transactional(
-    team_id: int, template_id: UUID, *, user_id: int | None, from_integration_id: int | None
+    team_id: int,
+    template_id: UUID,
+    *,
+    user_id: int | None,
+    from_integration_id: int | None,
+    template_type: str | None = None,
+    confirmed_digest: str | None = None,
 ) -> UUID:
     """Create the template's workflow and link it, and return the workflow's id. A template that is already
-    transactional keeps the workflow it has."""
+    transactional keeps the workflow it has. `template_type` is the type the caller was allowed to convert.
+    `confirmed_digest` is the `push_digest` of what a person confirmed."""
     with transaction.atomic():
         # The row lock keeps two concurrent calls from creating two workflows.
         template = MessageTemplate.objects.select_for_update().get(team_id=team_id, id=template_id, deleted=False)
+        if template_type is not None and template.type != template_type:
+            raise TemplateTypeChanged("The template's type changed while it was being made transactional. Try again.")
+        # Only a push template is confirmed by its digest, so an email template ignores one, as it did before.
+        if confirmed_digest is not None and template.type == "push" and confirmed_digest != push_digest(template):
+            raise TemplateChanged(
+                "The template changed after it was confirmed, so it was not made transactional. Check it again."
+            )
         if template.transactional_hog_flow_id and _workflow_exists(team_id, template.transactional_hog_flow_id):
             return template.transactional_hog_flow_id
         check_sendable(
@@ -550,7 +577,7 @@ def make_transactional(
 
 def _create_push_workflow(team_id: int, template: MessageTemplate, *, user_id: int | None) -> UUID:
     try:
-        return create_transactional_push_workflow(team_id=team_id, user_id=user_id, content=_push_content(template))
+        return create_transactional_push_workflow(team_id=team_id, user_id=user_id, content=push_content(template))
     except TransactionalPushChannelUnavailable as e:
         raise TemplateNotSendable("A push channel of this template no longer exists. Choose another one.") from e
     except TransactionalPushContentInvalid as e:
@@ -608,7 +635,7 @@ def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int
     try:
         if template.type == "push":
             update_transactional_push_workflow(
-                team_id=team_id, user_id=user_id, hog_flow_id=hog_flow_id, content=_push_content(template)
+                team_id=team_id, user_id=user_id, hog_flow_id=hog_flow_id, content=push_content(template)
             )
         else:
             update_transactional_email_workflow(
@@ -647,6 +674,16 @@ class TransactionalTemplate(Protocol):
 
     @property
     def transactional_hog_flow_id(self) -> UUID | None: ...
+
+
+class TransactionalPushTemplate(TransactionalTemplate, Protocol):
+    """The template fields a push send reads, which include those its workflow's push step is built from."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def sensitive(self) -> bool: ...
 
 
 def _transactional_workflow_id(team_id: int, template: TransactionalTemplate) -> UUID:
@@ -893,13 +930,13 @@ def send_code_email_batch(team: Team, email: CodeEmail, recipients: Sequence[Bat
 
 def _within_batch_shared_limit(shared: dict[str, Any] | CodeEmail | None) -> bool:
     if not isinstance(shared, CodeEmail):
-        return _encoded_size(shared or {}) <= BATCH_SHARED_MAX_BYTES
-    if _encoded_size([shared.subject, shared.html, shared.text]) > BATCH_SHARED_MAX_BYTES:
+        return encoded_size(shared or {}) <= BATCH_SHARED_MAX_BYTES
+    if encoded_size([shared.subject, shared.html, shared.text]) > BATCH_SHARED_MAX_BYTES:
         return False
-    return _encoded_size(_accepted_content(shared)) <= BATCH_SHARED_MAX_BYTES
+    return encoded_size(_accepted_content(shared)) <= BATCH_SHARED_MAX_BYTES
 
 
-def _encoded_size(value: Any) -> int:
+def encoded_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode(errors="surrogatepass"))
 
 
@@ -1150,6 +1187,42 @@ def _queue(
         sent_from_sandbox=sent_from_sandbox or (sandbox_warning is not None and not replayed),
         **_schedule(answer),
     )
+
+
+def raise_refusal(
+    refusal: tuple[type[TransactionalEmailError], str] | None,
+    *,
+    log_event: str,
+    team_id: int,
+    hog_flow_id: UUID,
+    status_code: int,
+    refusal_code: str | None,
+    attachment_bytes: int | None = None,
+) -> NoReturn:
+    """Raise the error for a send the CDP service did not queue. An unknown refusal is retryable."""
+    if refusal is None or refusal[0] is InvalidRequest:
+        logger.error(
+            log_event,
+            team_id=team_id,
+            hog_flow_id=str(hog_flow_id),
+            status_code=status_code,
+            refusal_code=refusal_code,
+        )
+    if refusal is None:
+        raise DeliveryUnavailable()
+    error_class, message = refusal
+    error = error_class(message)
+    error.attachment_bytes = attachment_bytes
+    raise error
+
+
+def queued_send(response: requests.Response) -> QueuedEmail:
+    answer = _answer(response)
+    return QueuedEmail(message_id=str(answer["invocation_id"]), replayed=bool(answer.get("replayed", False)))
+
+
+def refusal_code_of(response: requests.Response) -> str | None:
+    return _refusal_code(_answer(response))
 
 
 def _queue_batch(

@@ -124,6 +124,34 @@ def create_transactional_push_workflow(
     return UUID(str(result.current["id"]))
 
 
+def transactional_push_workflow_matches(*, team_id: int, hog_flow_id: UUID, content: TransactionalPushContent) -> bool:
+    """Whether the live push step still sends exactly this content. Someone can edit the workflow itself, which the
+    template's review never saw."""
+    flow = HogFlow.objects.filter(team_id=team_id, pk=hog_flow_id).values("actions").first()
+    if flow is None:
+        return False
+    live = next((a for a in flow["actions"] or [] if a.get("type") == "function_push"), None)
+    if live is None:
+        return False
+    return _push_step_fields(live.get("config") or {}) == _push_step_fields(
+        transactional_push_actions(content)[1]["config"]
+    )
+
+
+def _push_step_fields(config: dict) -> dict:
+    # Only the fields the template writes, so a key the workflows API adds on save doesn't count as a change.
+    inputs = {
+        name: (value or {}).get("value")
+        for name, value in (config.get("inputs") or {}).items()
+        if (value or {}).get("value") not in (None, "", {})
+    }
+    fields = {key: config.get(key) for key in PUSH_STEP_KEYS}
+    return {**fields, "inputs": inputs}
+
+
+PUSH_STEP_KEYS = ("template_id", "template_uuid", "sensitive", "message_category_type", "message_category_id")
+
+
 @with_team_scope()
 def update_transactional_push_workflow(
     *, team_id: int, user_id: Optional[int], hog_flow_id: UUID, content: TransactionalPushContent
