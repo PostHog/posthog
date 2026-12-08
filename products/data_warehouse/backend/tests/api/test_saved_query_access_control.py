@@ -570,10 +570,20 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
     def _hidden_read(self, via: str) -> str:
         if via == "membership_table":
             return f"SELECT person_id FROM cohort_people WHERE cohort_id = {self.hidden.pk}"
+        if via == "team_forces_inlining":
+            self.team.modifiers = {"inlineCohortCalculation": "always"}
+            self.team.save()
+            outer = Cohort.objects.create(
+                team=self.team,
+                name="Includes hidden",
+                groups=[{"properties": [{"key": "id", "value": self.hidden.pk, "type": "cohort"}]}],
+            )
+            return f"SELECT id FROM persons WHERE id IN COHORT {outer.pk}"
         return f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk}"
 
-    @parameterized.expand([("membership_table",), ("in_cohort",)])
-    def test_materialize_is_denied_when_the_query_reads_a_hidden_cohort(self, via):
+    @parameterized.expand([("membership_table",), ("in_cohort",), ("team_forces_inlining",)])
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_materialize_is_denied_when_the_query_reads_a_hidden_cohort(self, via, _flag):
         view = self._view(self._hidden_read(via))
 
         response = self.client.post(f"{self._url(view)}/materialize/")
@@ -584,16 +594,18 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
 
     @parameterized.expand(
         [
-            ("materialized", True, {}, status.HTTP_403_FORBIDDEN),
-            ("not_materialized", False, {}, status.HTTP_200_OK),
-            ("edit_sets_a_cadence", False, {"sync_frequency": "24hour"}, status.HTTP_403_FORBIDDEN),
+            ("materialized", True, {}, "membership_table", status.HTTP_403_FORBIDDEN),
+            ("not_materialized", False, {}, "membership_table", status.HTTP_200_OK),
+            ("edit_sets_a_cadence", False, {"sync_frequency": "24hour"}, "membership_table", status.HTTP_403_FORBIDDEN),
+            ("materialized_team_forces_inlining", True, {}, "team_forces_inlining", status.HTTP_403_FORBIDDEN),
         ]
     )
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
     def test_query_edit_reading_a_hidden_cohort_is_denied_when_it_builds_a_materialized_table(
-        self, _name, is_materialized, extra_body, expected_status
+        self, _name, is_materialized, extra_body, via, expected_status, _flag
     ):
         view = self._view("SELECT 1 AS one", is_materialized=is_materialized)
-        sql = self._hidden_read("membership_table")
+        sql = self._hidden_read(via)
 
         response = self.client.patch(
             f"{self._url(view)}/",
@@ -608,7 +620,7 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
 
         assert response.status_code == expected_status, response.content
         view.refresh_from_db()
-        assert (view.query["query"] == sql) == (expected_status == status.HTTP_200_OK)
+        assert ((view.query or {}).get("query") == sql) == (expected_status == status.HTTP_200_OK)
 
     def test_query_edit_reading_a_hidden_cohort_is_denied_on_a_view_a_materialized_view_reads(self):
         upstream = self._view("SELECT 1 AS person_id")
@@ -644,7 +656,7 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
         upstream.refresh_from_db()
-        assert upstream.query["query"] != sql
+        assert (upstream.query or {}).get("query") != sql
 
     def test_materialize_is_allowed_when_no_cohort_is_hidden(self):
         AccessControl.objects.filter(team=self.team, resource="cohort").delete()

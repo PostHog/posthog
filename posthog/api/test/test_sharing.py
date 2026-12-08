@@ -52,7 +52,7 @@ from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.event_definitions.backend.models import PropertyDefinition
 from products.exports.backend.models.exported_asset import ExportedAsset, get_render_access_token
 from products.notebooks.backend.models import Notebook
-from products.product_analytics.backend.facade.models import Insight
+from products.product_analytics.backend.facade.models import Insight, InsightVariable
 from products.subscriptions.backend.facade.testing import create_subscription
 
 
@@ -2539,6 +2539,9 @@ class TestSharingPublishGate(APIBaseTest):
             ("off", {"filterTestAccounts": False}, False),
             ("absent", {}, False),
             ("on", {"filterTestAccounts": True}, True),
+            ("string_true", {"filterTestAccounts": "true"}, True),
+            ("one", {"filterTestAccounts": 1}, True),
+            ("string_false", {"filterTestAccounts": "false"}, False),
         ]
     )
     def test_test_account_filters_are_leaves_only_when_the_set_turns_them_on(
@@ -2549,6 +2552,18 @@ class TestSharingPublishGate(APIBaseTest):
         leaves = dashboard_filter_leaves(filters, [test_account_leaf])
 
         assert leaves == ([test_account_leaf] if expected_included else [])
+
+    @parameterized.expand(
+        [
+            ("and_group", lambda leaf: {"type": "AND", "values": [leaf]}),
+            ("nested_and_group_in_list", lambda leaf: [{"type": "AND", "values": [leaf]}]),
+            ("or_group", lambda leaf: {"type": "OR", "values": [{"type": "AND", "values": [leaf]}]}),
+        ]
+    )
+    def test_grouped_property_filters_are_leaves(self, _name: str, group):
+        leaf = {"type": "cohort", "key": "id", "value": 1}
+
+        assert dashboard_filter_leaves({"properties": group(leaf)}) == [leaf]
 
     @parameterized.expand([("dashboard_filters",), ("tile_overrides",)])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
@@ -3266,7 +3281,31 @@ class TestCohortPublishGate(APIBaseTest):
         return _hogql("SELECT id FROM persons WHERE id IN COHORT 'Hidden'")
 
     def _slow_outer_cohort_query(self, nested: Cohort) -> dict[str, Any]:
-        outer = self._outer_cohort(nested)
+        return self._slow_cohort_query(self._outer_cohort(nested))
+
+    def _slow_cohort_with_event_filter(self, hogql: str) -> dict[str, Any]:
+        outer = Cohort.objects.create(
+            team=self.team,
+            name="Performed a filtered pageview",
+            groups=[
+                {
+                    "properties": [
+                        {
+                            "key": "$pageview",
+                            "type": "behavioral",
+                            "value": "performed_event",
+                            "event_type": "events",
+                            "time_value": 30,
+                            "time_interval": "day",
+                            "event_filters": [{"type": "hogql", "key": hogql}],
+                        }
+                    ]
+                }
+            ],
+        )
+        return self._slow_cohort_query(outer)
+
+    def _slow_cohort_query(self, outer: Cohort) -> dict[str, Any]:
         patcher = patch("posthog.hogql.functions.cohort._is_cohort_fast_enough_to_inline", return_value=False)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -3363,6 +3402,26 @@ class TestCohortPublishGate(APIBaseTest):
                 [],
             ),
             (
+                "too_slow_to_inline_with_hidden_read_in_an_event_filter",
+                lambda t: t._slow_cohort_with_event_filter(f"person_id IN COHORT {t.hidden.pk}"),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_a_subquery_in_an_event_filter",
+                lambda t: t._slow_cohort_with_event_filter("person_id IN (SELECT person_id FROM cohort_people)"),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_a_readable_cohort_in_an_event_filter_fails_closed",
+                lambda t: t._slow_cohort_with_event_filter(f"person_id IN COHORT {t.visible.pk}"),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_an_event_filter_that_reads_no_cohort",
+                lambda t: t._slow_cohort_with_event_filter("properties.$browser = 'Chrome'"),
+                [],
+            ),
+            (
                 "too_slow_to_inline_with_hidden_static_nested",
                 lambda t: t._slow_outer_cohort_query(t.hidden),
                 ["cohort"],
@@ -3381,6 +3440,67 @@ class TestCohortPublishGate(APIBaseTest):
         query = build_query(self)
 
         assert denied_query_resources(self.user, self.team, [query]) == expected
+
+    @parameterized.expand(
+        [
+            (f"{path}_{reference}", path, reference)
+            for path in ("share", "variables_save", "add_insight", "insight_edit", "insight_edit_unshared_dashboard")
+            for reference in ("hidden", "visible")
+        ]
+    )
+    def test_dashboard_variable_overrides_reading_a_hidden_cohort_block_publishing(
+        self, _name: str, path: str, reference: str
+    ):
+        variable = InsightVariable.objects.create(team=self.team, name="Target", code_name="target", type="Number")
+        variable_id = str(variable.id)
+        query = {
+            "kind": "DataTableNode",
+            "source": {
+                "kind": "HogQLQuery",
+                "query": "SELECT id FROM persons WHERE id IN COHORT {variables.target}",
+                "variables": {
+                    variable_id: {"variableId": variable_id, "code_name": "target", "value": self.visible.pk}
+                },
+            },
+        }
+        overrides = {
+            variable_id: {"variableId": variable_id, "code_name": "target", "value": getattr(self, reference).pk}
+        }
+        insight = Insight.objects.create(
+            team=self.team, query=None if path.startswith("insight_edit") else query, created_by=self.user
+        )
+        dashboard = Dashboard.objects.create(
+            team=self.team, created_by=self.user, variables=overrides if path != "variables_save" else {}
+        )
+        if path != "add_insight":
+            DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        if path == "insight_edit_unshared_dashboard":
+            SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
+        elif path != "share":
+            SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        if path == "share":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"enabled": True}
+            )
+        elif path == "variables_save":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"variables": overrides}, format="json"
+            )
+        elif path == "add_insight":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/insights/{insight.id}", {"dashboards": [dashboard.id]}, format="json"
+            )
+        else:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/insights/{insight.id}", {"query": query}, format="json"
+            )
+
+        if reference == "visible" or path == "insight_edit_unshared_dashboard":
+            assert response.status_code == status.HTTP_200_OK, response.content
+        else:
+            assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.content
+            assert "`cohort`" in str(response.json())
 
     def test_sharing_an_insight_on_a_hidden_cohort_is_refused(self):
         insight = Insight.objects.create(

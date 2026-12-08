@@ -12,10 +12,11 @@ from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
 
-from posthog.models import User
+from posthog.models import Team, User
 
 
 def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Database | None = None) -> None:
@@ -29,7 +30,16 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
     if not sql.strip():
         raise exceptions.ValidationError("Query is missing.")
 
-    context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
+    team = Team.objects.get(pk=team_id)
+    # The team's modifiers decide whether a cohort reference inlines, as they do for a materialization run.
+    context = HogQLContext(
+        team_id=team_id,
+        team=team,
+        user=user,
+        enable_select_queries=True,
+        database=database,
+        modifiers=create_default_modifiers_for_team(team),
+    )
     try:
         # Resolution is where access is enforced, so this doesn't need to print.
         prepare_ast_for_printing(node=parse_select(sql), context=context, dialect="clickhouse")

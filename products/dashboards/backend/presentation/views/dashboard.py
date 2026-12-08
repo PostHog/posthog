@@ -71,6 +71,7 @@ from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
 from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
+    check_can_save_dashboard_variables,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
     is_publicly_shared,
@@ -2493,6 +2494,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if request_variables is not None:
             if not isinstance(request_variables, dict):
                 raise serializers.ValidationError("Variables must be a dictionary")
+            if request_variables != (instance.variables or {}):
+                check_can_save_dashboard_variables(
+                    cast(User, self.context["request"].user), instance, request_variables
+                )
             instance.variables = request_variables
 
         self._validate_tiles_before_saving(instance, initial_data.get("tiles", []))

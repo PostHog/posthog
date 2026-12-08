@@ -106,6 +106,7 @@ def inline_cohort_query(
     # that compile inlines the hidden cohorts.
     hidden = _hidden_cohorts_read_inline(cohort_id, context)
     context.hidden_cohort_ids |= hidden.expanded | hidden.stored
+    context.inlined_hogql_may_read_cohort_membership |= hidden.hogql_may_read_membership
     # The membership guard can't drop the rows of an expanded cohort.
     if hidden.expanded:
         return None
@@ -132,6 +133,7 @@ def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "Inlin
     return InlineCohortReads(
         expanded=frozenset(i for i in reads.expanded if not can_read_cohort(context, i)),
         stored=frozenset(i for i in reads.stored if not can_read_cohort(context, i)),
+        hogql_may_read_membership=reads.hogql_may_read_membership,
     )
 
 

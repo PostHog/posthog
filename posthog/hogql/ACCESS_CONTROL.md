@@ -115,13 +115,16 @@ So the save-time gates (`denied_query_resources`) deny `cohort` when a query rea
 A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, references a cohort that inlining may expand and whose definition reads a hidden cohort, or names a membership table while some cohort is hidden from the publisher.
 Inlining may expand a cohort whenever the query's `inlineCohortCalculation` mode and the `inline-cohort-calculation` flag allow it, whatever the cohort's calculation speed, because a reader who compiles the query later can find the cohort fast enough.
 This counts even when the publisher's own compile reads the cohort's stored rows.
+A HogQL filter in such a definition, including an event filter of a behavioral filter, counts as a read of every cohort when it contains `IN COHORT`, `NOT IN COHORT` or a subquery, or doesn't parse, because the scan can't follow what it reads (`HogQLContext.inlined_hogql_may_read_cohort_membership`).
 `find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
 Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
 A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
 A dashboard's filters and tile overrides apply to every tile, so the dashboard save and share gates also deny `cohort` for a cohort property filter or a cohort breakdown in them that reads a hidden cohort, and for the team's test account filters when a filter set turns on `filterTestAccounts` (`table_blocking_property_filters` with `check_cohorts`).
 So a test account filter on a cohort that a member can't read stops that member from sharing an insight or dashboard that filters out test accounts.
+A shared or subscribed dashboard renders its SQL tiles with the dashboard's saved variable values, so the share gate, the add-insight gate and the insight query gate check each tile query with those values applied, and saving new variable values on such a dashboard checks every tile.
 A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
 So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
+The check compiles with the team's query modifiers, as the run does, so a team that forces cohort inlining is checked as inlining.
 Enabling materialization on an endpoint runs the same check on the query that the endpoint's saved query stores.
 The saved query serializer applies the same check to a query edit on a view that is materialized, that the edit makes materialize, or that a materialized view reads.
 A run of a materialized view inlines the query of each upstream view that isn't materialized, so editing that upstream view changes what the table holds.

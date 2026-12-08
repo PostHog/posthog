@@ -7,23 +7,30 @@ escalation channel - save a query over a restricted table, publish, read it thro
 public link.
 """
 
+import copy
 from typing import Any, Protocol
 
 from django.db.models import Q
 
+from pydantic import ValidationError as PydanticValidationError
 from rest_framework import serializers
+
+from posthog.schema import DashboardFilter
 
 from posthog.hogql.escape_sql import backquote_escape_chars_map
 
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
+from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_variables_to_dict
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, extract_referenced_insight_short_ids
 from products.notebooks.backend.models import Notebook
+from products.product_analytics.backend.facade.api import insight_variables_for_team, map_stale_to_latest
+from products.product_analytics.backend.facade.contracts import InsightVariableDefinition
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.api import (
     dashboard_has_active_full_subscription,
@@ -39,6 +46,9 @@ class GatedDashboard(Protocol):
 
     @property
     def team_id(self) -> int: ...
+
+    @property
+    def variables(self) -> dict[str, Any] | None: ...
 
 
 def dashboard_shared_or_subscribed(dashboard: GatedDashboard) -> str | None:
@@ -84,7 +94,20 @@ def insight_query_access_error(
     exposure = insight_shared_or_subscribed(insight)
     if exposure is None:
         return None
-    denied_resources = denied_query_resources(user, insight.team, [query])
+    # A shared or subscribed dashboard renders the insight with the dashboard's saved variable values.
+    variable_sets = [
+        tile.dashboard.variables
+        for tile in insight.dashboard_tiles.exclude(deleted=True)
+        .filter(dashboard__deleted=False)
+        .select_related("dashboard")
+        if tile.dashboard.variables and dashboard_shared_or_subscribed(tile.dashboard)
+    ]
+    queries = [query]
+    if variable_sets:
+        team_variables = insight_variables_for_team(insight.team_id)
+        for variables in variable_sets:
+            queries += _as_dashboard_renders([query], variables, insight.team, team_variables)
+    denied_resources = denied_query_resources(user, insight.team, queries)
     if not denied_resources:
         return None
     denied_names = ", ".join(f"`{name}`" for name in denied_resources)
@@ -125,12 +148,59 @@ def check_can_add_insight_to_dashboard(
     exposure = dashboard_shared_or_subscribed(dashboard)
     if exposure is None:
         return
-    denied_resources = denied_query_resources(user, team, [query])
+    denied_resources = denied_query_resources(user, team, _as_dashboard_renders([query], dashboard.variables, team))
     if denied_resources:
         denied_names = ", ".join(f"`{name}`" for name in denied_resources)
         raise serializers.ValidationError(
             f"Can't add this insight: you don't have access to {denied_names}, and this dashboard is {exposure}."
         )
+
+
+def check_can_save_dashboard_variables(
+    user: User, dashboard: GatedDashboard, variables: Any, user_access_control: UserAccessControl | None = None
+) -> None:
+    """Raise if the dashboard's tiles, rendered with these variable values, read what the editor can't, while the
+    dashboard is shared or delivered by a subscription. No-op in the cases `check_can_add_insight_to_dashboard`
+    skips."""
+    team = _dashboard_team(dashboard)
+    if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return
+    uac = user_access_control or UserAccessControl(user=user, team=team)
+    if uac.is_organization_admin:
+        return
+    exposure = dashboard_shared_or_subscribed(dashboard)
+    if exposure is None:
+        return
+    queries = [
+        query
+        for query in Insight.objects.filter(
+            Q(dashboard_tiles__deleted__isnull=True) | Q(dashboard_tiles__deleted=False),
+            dashboard_tiles__dashboard_id=dashboard.id,
+            deleted=False,
+        ).values_list("query", flat=True)
+        if isinstance(query, dict)
+    ]
+    denied_resources = denied_query_resources(user, team, _as_dashboard_renders(queries, variables, team))
+    if denied_resources:
+        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+        raise serializers.ValidationError(
+            f"Can't save these variables: you don't have access to {denied_names}, and this dashboard is {exposure}."
+        )
+
+
+def _as_dashboard_renders(
+    queries: list[dict[str, Any]],
+    variables: Any,
+    team: Team,
+    team_variables: list[InsightVariableDefinition] | None = None,
+) -> list[dict[str, Any]]:
+    """The queries with a dashboard's saved variable values applied, as its shared and delivered renders apply them."""
+    if not isinstance(variables, dict) or not variables:
+        return queries
+    if team_variables is None:
+        team_variables = insight_variables_for_team(team.pk)
+    overrides = map_stale_to_latest(variables, team_variables)
+    return [apply_dashboard_variables_to_dict(copy.deepcopy(query), overrides, team) for query in queries]
 
 
 def denied_resources_in_share(user: User, team: Team, config: SharingConfiguration) -> list[str]:
@@ -140,7 +210,10 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     the same resolution the read path uses. Non-access compile errors don't gate.
     Empty list = safe to publish.
     """
-    denied_resources = denied_query_resources(user, team, _queries_exposed_by(config))
+    queries = _queries_exposed_by(config)
+    if config.dashboard is not None:
+        queries = _as_dashboard_renders(queries, config.dashboard.variables, team)
+    denied_resources = denied_query_resources(user, team, queries)
     # A dashboard's own filters and tile overrides run inside every tile, and they could have
     # been saved before the dashboard was shared, when the save-time check did not apply.
     if config.dashboard is not None:
@@ -154,6 +227,25 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     return denied_resources
 
 
+def _property_leaves(properties: Any) -> list[dict[str, Any]]:
+    """Every leaf filter in a list or a property group, at any depth and under any group type."""
+    if isinstance(properties, dict) and isinstance(properties.get("values"), list):
+        return _property_leaves(properties["values"])
+    if isinstance(properties, dict):
+        return [properties] if isinstance(properties.get("type"), str) else []
+    if isinstance(properties, list):
+        return [leaf for item in properties for leaf in _property_leaves(item)]
+    return []
+
+
+def _filters_test_accounts(value: Any) -> bool:
+    """Whether execution reads `filterTestAccounts` as on. `DashboardFilter` coerces values such as "true" and 1."""
+    try:
+        return DashboardFilter.model_validate({"filterTestAccounts": value}).filterTestAccounts is True
+    except PydanticValidationError:
+        return False
+
+
 def dashboard_filter_leaves(filters: Any, test_account_filters: Any = None) -> list[dict[str, Any]]:
     """The property filters of a dashboard filter set, plus its breakdowns as HogQL or cohort filters, in
     the shape `table_blocking_property_filters` checks. When the set turns on `filterTestAccounts`, the
@@ -161,11 +253,9 @@ def dashboard_filter_leaves(filters: Any, test_account_filters: Any = None) -> l
     since the check cannot classify it."""
     if not isinstance(filters, dict):
         return []
-    properties = filters.get("properties")
-    candidates = list(properties) if isinstance(properties, list) else []
-    if filters.get("filterTestAccounts") is True and isinstance(test_account_filters, list):
-        candidates += test_account_filters
-    leaves = [leaf for leaf in candidates if isinstance(leaf, dict) and isinstance(leaf.get("type"), str)]
+    leaves = _property_leaves(filters.get("properties"))
+    if _filters_test_accounts(filters.get("filterTestAccounts")):
+        leaves += _property_leaves(test_account_filters)
     breakdown_filter = filters.get("breakdown_filter")
     if not isinstance(breakdown_filter, dict):
         return leaves

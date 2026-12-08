@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Optional, TypeVar
 from posthog.hogql import ast
 from posthog.hogql.database.schema.cohort_people import CohortPeople, RawCohortPeople
 from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeople
+from posthog.hogql.parser import parse_expr
 from posthog.hogql.visitor import TraversingVisitor
 
 if TYPE_CHECKING:
@@ -31,10 +32,41 @@ def can_read_cohort(context: "HogQLContext", cohort_id: int) -> bool:
 def reads_hidden_cohort(context: "HogQLContext") -> bool:
     """Whether a reader who can read every cohort would see the members of a cohort that the query's user can't read.
     Save-time gates refuse such a query, because a shared link reads every cohort. A membership table that the query
-    names itself can read any cohort, so it counts whenever some cohort is hidden from the user."""
+    names itself, or HogQL in an inlined cohort definition that may read membership, can read any cohort. So each
+    counts whenever some cohort is hidden from the user."""
     if context.hidden_cohort_ids:
         return True
-    return context.reads_cohort_membership_directly and readable_cohorts(context).restricts
+    reads_any_cohort = context.reads_cohort_membership_directly or context.inlined_hogql_may_read_cohort_membership
+    return reads_any_cohort and readable_cohorts(context).restricts
+
+
+def hogql_may_read_cohort_membership(expression: str) -> bool:
+    """Whether a HogQL filter expression may read cohort membership: it names a cohort with `IN COHORT` or holds a
+    subquery. An expression that doesn't parse counts, because its reads can't be shown."""
+    try:
+        node = parse_expr(expression)
+    except Exception:
+        return True
+    finder = _CohortMembershipReadFinder()
+    finder.visit(node)
+    return finder.found
+
+
+class _CohortMembershipReadFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_compare_operation(self, node: ast.CompareOperation):
+        if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
+            self.found = True
+        super().visit_compare_operation(node)
+
+    def visit_select_query(self, node: ast.SelectQuery):
+        self.found = True
+
+    def visit_select_set_query(self, node: ast.SelectSetQuery):
+        self.found = True
 
 
 # `cohort_people` is a lazy table that reads `raw_cohort_people`, so the membership guard covers every read with these.

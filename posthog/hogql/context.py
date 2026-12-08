@@ -187,6 +187,8 @@ class HogQLContext:
     hidden_cohort_ids: set[int] = field(default_factory=set)
     # Whether the query text, or the body of a view that isn't materialized, names a cohort membership table.
     reads_cohort_membership_directly: bool = False
+    # Whether a cohort that inlining may expand holds a HogQL filter that may read cohort membership.
+    inlined_hogql_may_read_cohort_membership: bool = False
 
     # Per-query cache of CTE synthetic tables, keyed by id() of the CTE's SelectQueryType. Value pins a
     # strong ref to the keyed type so its id can't be reused while cached; lookups verify identity.

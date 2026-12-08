@@ -31,6 +31,7 @@ from posthog.hogql.database.models import SavedQuery, TableNode
 from posthog.hogql.direct_sql.trino_adapter import ensure_read_only_raw_trino_statement
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.metadata import get_table_names
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.placeholders import FindPlaceholders
 from posthog.hogql.printer import prepare_and_print_ast
@@ -989,8 +990,15 @@ class DataWarehouseSavedQuerySerializer(
                 raise exceptions.ValidationError(detail=f"Invalid query: {err}")
             return query
 
+        team = self.context["get_team"]()
+        # The team's modifiers decide whether a cohort reference inlines, as they do for a materialization run.
         context = HogQLContext(
-            team_id=team_id, user=user, enable_select_queries=True, database=self.context.get("database")
+            team_id=team_id,
+            team=team,
+            user=user,
+            enable_select_queries=True,
+            database=self.context.get("database"),
+            modifiers=create_default_modifiers_for_team(team),
         )
         try:
             select_ast = parse_select(query["query"])

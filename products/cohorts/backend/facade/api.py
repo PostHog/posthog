@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from django.db import connection, router
 from django.db.models import QuerySet
 
+from posthog.hogql.cohort_access import hogql_may_read_cohort_membership
+
 from posthog.dataclasses import frozen
 from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team import Team
@@ -87,6 +89,8 @@ def cohort_query_refs_named(*, project_id: int, name: str) -> list[CohortQueryRe
 class InlineCohortReads:
     expanded: frozenset[int]
     stored: frozenset[int]
+    # A HogQL filter in the root or an expanded definition may read membership that the scan can't attribute.
+    hogql_may_read_membership: bool = False
 
 
 # Inlining expands a dynamic cohort that one of these references into the cohort's own filters.
@@ -104,9 +108,11 @@ def cohort_ids_read_inline(*, project_id: int, cohort_id: int) -> InlineCohortRe
     root = Cohort.objects.filter(team__project_id=project_id, id=cohort_id).first()
     pending: set[int] = set()
     stored: set[int] = set()
+    hogql_may_read_membership = False
     if root is not None:
         pending = get_nested_cohort_ids(root, _COHORT_REFERENCE_TYPES)
         stored = get_nested_cohort_ids(root, _STORED_MEMBERSHIP_REFERENCE_TYPES)
+        hogql_may_read_membership = _hogql_may_read_membership(root)
     pending -= seen
     expanded: set[int] = set()
     while pending:
@@ -119,8 +125,30 @@ def cohort_ids_read_inline(*, project_id: int, cohort_id: int) -> InlineCohortRe
         for c in dynamic:
             pending |= get_nested_cohort_ids(c, _COHORT_REFERENCE_TYPES)
             stored |= get_nested_cohort_ids(c, _STORED_MEMBERSHIP_REFERENCE_TYPES)
+            hogql_may_read_membership = hogql_may_read_membership or _hogql_may_read_membership(c)
         pending -= seen
-    return InlineCohortReads(expanded=frozenset(expanded), stored=frozenset(stored - expanded))
+    return InlineCohortReads(
+        expanded=frozenset(expanded),
+        stored=frozenset(stored - expanded),
+        hogql_may_read_membership=hogql_may_read_membership,
+    )
+
+
+def _hogql_may_read_membership(cohort: Cohort) -> bool:
+    """Whether a HogQL filter in the cohort's definition may read cohort membership, including the event filters of a
+    behavioral filter."""
+    return any(hogql_may_read_cohort_membership(expression) for expression in _hogql_filters(cohort.properties.flat))
+
+
+def _hogql_filters(filters: Sequence[Any]) -> list[str]:
+    expressions: list[str] = []
+    for prop in filters:
+        fields = prop if isinstance(prop, dict) else vars(prop)
+        if fields.get("type") == "hogql" and isinstance(fields.get("key"), str):
+            expressions.append(fields["key"])
+        if isinstance(event_filters := fields.get("event_filters"), list):
+            expressions += _hogql_filters(event_filters)
+    return expressions
 
 
 @frozen
