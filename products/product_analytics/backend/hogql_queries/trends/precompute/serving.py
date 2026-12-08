@@ -198,8 +198,9 @@ def calculate_with_precompute[R: _Cacheable](
     calculate: Callable[[], R],
     *,
     filters_override: dict[str, Any] | None = None,
+    may_serve: bool = True,
 ) -> tuple[R, PrecomputeOutcome]:
-    trust = _trust(team)
+    trust = _trust(team) if may_serve else None
     shadow = precompute_shadow_enabled(team)
     if trust is None and not shadow:
         return calculate(), PrecomputeOutcome(mode="live")

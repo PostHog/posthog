@@ -338,7 +338,15 @@ class TestPrecomputeComparisonForAlerts(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("threshold", None, ("event_name",), 1, True, 203, [("served", None, False, False)]),
-            ("detector", _THRESHOLD_DETECTOR, ("event_name",), 1, True, 203, [("served", None, False, False)]),
+            (
+                "detector_stays_on_events",
+                _THRESHOLD_DETECTOR,
+                ("event_name",),
+                1,
+                True,
+                3,
+                [("mismatch", None, False, True)],
+            ),
             (
                 "kind_not_trusted",
                 None,

@@ -185,6 +185,7 @@ class TestPrecomputeServing(ClickhouseTestMixin, APIBaseTest):
                 Blocker.NOT_SETTLED,
             ),
             ("no_kinds_and_no_shadow", None, {}, True, False, "live", None),
+            ("caller_that_may_not_be_served", _EVENT_NAME, {}, True, True, "shadow", None, False),
         ]
     )
     def test_a_query_reads_stored_values_only_when_its_kinds_are_trusted_and_stored(
@@ -196,6 +197,7 @@ class TestPrecomputeServing(ClickhouseTestMixin, APIBaseTest):
         shadow: bool,
         mode: str,
         reason: Blocker | None,
+        may_serve: bool = True,
     ) -> None:
         query = _query(**overrides)
         if stored:
@@ -204,7 +206,7 @@ class TestPrecomputeServing(ClickhouseTestMixin, APIBaseTest):
         live = self._run(query)
 
         with self._flags(payload, shadow=shadow), self.capture_select_queries() as selects:
-            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query))
+            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query), may_serve=may_serve)
 
         assert (outcome.mode, outcome.reason) == (mode, reason)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)

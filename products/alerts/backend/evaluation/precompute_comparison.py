@@ -63,6 +63,7 @@ SHADOW_COMPARISON_EVENT = "alert series values shadow compared"
 
 AlertKind = Literal["threshold", "detector"]
 ShadowOutcome = Literal["match", "mismatch", "partial", "unavailable", "error", "served"]
+_ALERT_KINDS_WITH_A_REPLAYED_DECISION: frozenset[AlertKind] = frozenset({"threshold"})
 _CANCELLATION = (CancelledError, CHQueryErrorQueryWasCancelled)
 
 
@@ -464,7 +465,11 @@ def calculate_alert_trends(
     if alert is None or requested is None:
         return calculate()
     result, outcome = calculate_with_precompute(
-        alert.team, query, _rerun_within_attempt(calculate), filters_override=filters_override
+        alert.team,
+        query,
+        _rerun_within_attempt(calculate),
+        filters_override=filters_override,
+        may_serve=alert_kind in _ALERT_KINDS_WITH_A_REPLAYED_DECISION,
     )
     requested.append(
         RequestedComparison(

@@ -680,7 +680,9 @@ Watch the evaluation workers' activity slots when the flag widens.
 
 Serving stored series values to checks is a separate rollout, behind the `series-values-serve` flag.
 Product analytics owns both flags and decides for each check whether it is served, compared or run on events only.
-The alert code does what that decision says.
+The alert code asks for serving only for a threshold alert, and otherwise does what that decision says.
+A detector alert's check always runs on events, because a comparison does not replay a detector's decision.
+It is still compared.
 A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
 The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
 A stored day is read only when it was built at least that many hours after it ended.
