@@ -88,6 +88,8 @@ class TestSSRFHostPinning:
             ("extra_host_in_allowlist_permitted", ["cdn.example.com"], "cdn.example.com", False),
             ("host_not_in_allowlist_rejected", ["cdn.example.com"], "evil.com", True),
             ("no_allowlist_disables_enforcement", None, "evil.com", False),
+            ("origin_entry_allows_its_port", ["https://cdn.example.com:8443"], "cdn.example.com:8443", False),
+            ("origin_entry_rejects_other_port", ["https://cdn.example.com:8443"], "cdn.example.com", True),
         ]
     )
     @patch(f"{MODULE}.make_tracked_session")

@@ -839,6 +839,36 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
     if not isinstance(manifest, dict):
         return frozenset()
 
+    hosts: set[str] = set()
+    for url in _manifest_request_urls(manifest):
+        if _has_ambiguous_authority(url):
+            # Fail closed: a URL whose host depends on the parser counts as a new destination.
+            hosts.add(f"{_AMBIGUOUS_HOST_MARKER}{url}")
+        elif host := _url_hostname(url):
+            hosts.add(host)
+    return frozenset(hosts)
+
+
+def _manifest_request_origins(manifest: dict[str, Any]) -> list[str]:
+    """The origins (``scheme://host[:port]``) of the URLs in :func:`manifest_request_hosts`.
+
+    The sync pins the REST engine to these, so every request goes to a host the credential
+    re-entry check compares, on the scheme and port the manifest declares for it.
+    """
+    origins: set[str] = set()
+    for url in _manifest_request_urls(manifest):
+        host = _url_hostname(url)
+        if host is None:
+            continue
+        parsed = parse_url(url.lstrip())
+        netloc = f"[{host}]" if ":" in host else host
+        port = f":{parsed.port}" if parsed.port else ""
+        origins.add(f"{(parsed.scheme or '').lower()}://{netloc}{port}")
+    return sorted(origins)
+
+
+def _manifest_request_urls(manifest: dict[str, Any]) -> list[str]:
+    """Every URL a manifest sends a request to: base_url, each resource as the engine binds it, and token_url."""
     client = manifest.get("client")
     base_url = client.get("base_url") if isinstance(client, dict) else None
     # Resolve resource paths against base_url the same way the engine does. With no usable
@@ -864,15 +894,7 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
     token_url = _manifest_oauth2_token_url(client)
     if token_url is not None:
         urls.append(token_url)
-
-    hosts: set[str] = set()
-    for url in urls:
-        if _has_ambiguous_authority(url):
-            # Fail closed: a URL whose host depends on the parser counts as a new destination.
-            hosts.add(f"{_AMBIGUOUS_HOST_MARKER}{url}")
-        elif host := _url_hostname(url):
-            hosts.add(host)
-    return frozenset(hosts)
+    return urls
 
 
 # Prefix for a `manifest_request_hosts` entry that stands in for a URL with no single host.
@@ -1525,7 +1547,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                         **_without_engine_overrides(manifest["client"]),
                         # Every request, paginator next links included, stays on the hosts the
                         # credential re-entry check compares on edit, and no redirect is followed.
-                        "allowed_hosts": sorted(manifest_request_hosts(manifest)),
+                        "allowed_hosts": _manifest_request_origins(manifest),
                         "allow_redirects": False,
                     },
                     "resources": engine_resources,

@@ -336,8 +336,20 @@ class RESTClient:
         # scheme/port check skipped — when the base URL carries no scheme to pin against.
         self._base_scheme: Optional[str] = None
         self._base_port: Optional[int] = None
+        # An entry written as an origin (``https://host:port``) allows that exact scheme, host and
+        # port, for an API whose declared URLs sit on a port or scheme other than the base URL's.
+        self._allowed_origins: set[tuple[str, str, Optional[int]]] = set()
         if allowed_hosts is not None:
-            hosts = {host.lower() for host in allowed_hosts if host}
+            hosts: set[str] = set()
+            for entry in allowed_hosts:
+                if "://" in entry:
+                    origin = urlsplit(entry)
+                    if origin.hostname:
+                        scheme = origin.scheme.lower()
+                        port = _effective_port(scheme, origin.port)
+                        self._allowed_origins.add((scheme, origin.hostname.lower(), port))
+                elif entry:
+                    hosts.add(entry.lower())
             base_split = urlsplit(self.base_url)
             base_host = base_split.hostname
             if base_host:
@@ -379,6 +391,9 @@ class RESTClient:
             return
         split = urlsplit(url)
         host = split.hostname
+        scheme = split.scheme.lower()
+        if host is not None and (scheme, host.lower(), _effective_port(scheme, split.port)) in self._allowed_origins:
+            return
         if host is None or host.lower() not in self._allowed_hosts:
             raise ValueError(
                 self._redact(
@@ -391,7 +406,6 @@ class RESTClient:
         # an https base downgraded to http:// would send the credential in plaintext, and a different
         # port retargets the credentialed request. Reject either before the request (and its auth) goes out.
         if self._base_scheme is not None:
-            scheme = split.scheme.lower()
             if scheme != self._base_scheme:
                 raise ValueError(
                     self._redact(

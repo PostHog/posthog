@@ -225,6 +225,8 @@ class ClientConfig(TypedDict, total=False):
     # including paginator next-page links and seeded resume URLs — must resolve to one of
     # these hosts; the base_url host is always implicitly allowed. Off-host URLs are rejected
     # so a spoofed ``next`` link can't exfiltrate credentials. Pair with allow_redirects=False.
+    # A host entry is reached over the base URL's scheme and port; an origin entry
+    # (``https://host:port``) allows exactly that scheme and port.
     allowed_hosts: Optional[list[str]]
     # When False, redirects are not followed and any 3xx is rejected — closes the redirect-based
     # off-host escape that host-pinning alone would miss. Defaults to True (follow redirects).

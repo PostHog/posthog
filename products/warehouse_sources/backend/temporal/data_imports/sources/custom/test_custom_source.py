@@ -1792,7 +1792,7 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         assert "retry_budget_seconds" not in client_config
         assert "retry_after_max_seconds" not in client_config
         assert "presigned_redirect_host_pattern" not in client_config
-        assert client_config["allowed_hosts"] == ["api.example.com"]
+        assert client_config["allowed_hosts"] == ["https://api.example.com"]
         assert client_config["allow_redirects"] is False
         assert client_config["base_url"] == manifest["client"]["base_url"]
 
@@ -1955,9 +1955,15 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
         assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
         assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
 
-    def test_sync_reaches_declared_resource_host(self):
+    @parameterized.expand(
+        [
+            ("default_port", "https://data.other.example.net"),
+            ("own_port", "https://data.other.example.net:8443"),
+        ]
+    )
+    def test_sync_reaches_declared_resource_host(self, _name, origin):
         manifest = _minimal_manifest()
-        manifest["resources"][0]["endpoint"]["path"] = "https://data.other.example.net/users"
+        manifest["resources"][0]["endpoint"]["path"] = f"{origin}/users"
         inputs = MagicMock(
             team_id=999,
             schema_name="users",
@@ -1972,7 +1978,7 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
             rows = [row for page in cast(Any, response.items()) for row in page]
 
         assert rows == [{"id": 1}]
-        assert [request.origin for request in network.requests_log] == ["https://data.other.example.net"]
+        assert [request.origin for request in network.requests_log] == [origin]
 
 
 class TestCustomSourceNonRetryableErrors(SimpleTestCase):
