@@ -2023,15 +2023,17 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         pending.setdefault(_prerender_key(value, previous), (value, previous))
     _refuse_too_many_document_renders(len(pending))
     prerendered: dict[str, Any] = {}
-    deadline: dict = {}
+    budget: dict = {}
     for key, (value, previous) in pending.items():
-        _check_render_deadline(deadline)
+        _check_render_deadline(budget)
         rendered = deepcopy(value)
         try:
             render_document_email(rendered, previous, error_key="inputs")
-            prerendered[key] = rendered
         except serializers.ValidationError as error:
             prerendered[key] = error
+            continue
+        _charge_rendered_email(budget, rendered)
+        prerendered[key] = rendered
     return prerendered
 
 

@@ -828,6 +828,16 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
                 _prerender_email_documents(None, [_document_step("email_1", AGENT_DOC)], from_draft=False)
         renderer.assert_not_called()
 
+    def test_prerenders_stop_once_their_size_budget_is_spent(self, renderer) -> None:
+        steps = [
+            _document_step(f"email_{i}", {**AGENT_DOC, "content": cast(list, AGENT_DOC["content"])[:1] * (i + 1)})
+            for i in range(3)
+        ]
+        with patch(f"{HOG_FLOW_VIEWS}.MAX_RENDERED_EMAIL_BYTES_PER_SAVE", 10):
+            with self.assertRaises(serializers.ValidationError):
+                _prerender_email_documents(None, steps, from_draft=False)
+        assert renderer.call_count == 1
+
     def test_a_template_email_step_with_malformed_inputs_is_skipped(self, renderer) -> None:
         step = {"id": "email_1", "type": "function", "config": {"template_id": "template-email", "inputs": "x"}}
 
