@@ -222,13 +222,15 @@ def _read_issuer(issuer: str) -> dict | None:
 
 def _within_budget(key: str, limit: int) -> bool:
     """Count one use against a budget that resets every minute."""
-    cache.add(key, 0, timeout=60)
-    try:
-        return cache.incr(key) <= limit
-    except ValueError:
-        # The minute ended between the two calls.
-        cache.set(key, 1, timeout=60)
-        return True
+    for _ in range(2):
+        cache.add(key, 0, timeout=60)
+        try:
+            return cache.incr(key) <= limit
+        except ValueError:
+            # The minute ended between the two calls. Start the next minute with `add` again rather than `set`,
+            # which would overwrite uses another save already counted.
+            continue
+    return True
 
 
 def _trusted_policies() -> QuerySet[WorkloadTrustPolicy]:

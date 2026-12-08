@@ -840,6 +840,33 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 {},
                 "conditions",
             ),
+            (
+                "gitlab_path_subject_without_the_job_project",
+                {
+                    "subject": "project_path:acme/deploy:ref_type:branch:ref:main",
+                    "conditions": {"project_id": "42"},
+                },
+                {},
+                "conditions",
+            ),
+            (
+                "gitlab_path_subject_with_another_job_project",
+                {
+                    "subject": "project_path:acme/deploy:ref_type:branch:ref:main",
+                    "conditions": {"project_id": "42", "job_project_id": "43"},
+                },
+                {},
+                "conditions",
+            ),
+            (
+                "github_path_subject_with_a_branch_but_no_event_or_environment",
+                {
+                    "subject": "repo:acme/deploy:ref:refs/heads/main",
+                    "conditions": {"repository_id": "7", "ref": "refs/heads/main"},
+                },
+                {},
+                "conditions",
+            ),
             ("issuer_publishes_no_keys", {}, {"keys": []}, "issuer"),
         ]
     )
@@ -860,6 +887,27 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == field
         assert not WorkloadTrustPolicy.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            (
+                "gitlab",
+                "project_path:acme/deploy:ref_type:branch:ref:main",
+                {"project_id": "42", "job_project_id": "42", "ref": "main", "ref_type": "branch"},
+            ),
+            (
+                "github",
+                "repo:acme/deploy:ref:refs/heads/main",
+                {"repository_id": "7", "ref": "refs/heads/main", "event_name": "push"},
+            ),
+        ]
+    )
+    def test_accepts_a_path_subject_policy_that_pins_what_the_built_in_provider_pins(
+        self, _name: str, subject: str, conditions: dict[str, str]
+    ) -> None:
+        response = self.client.post(self.url, _custom_payload(subject=subject, conditions=conditions), format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
 
     @parameterized.expand(
         [
@@ -1038,6 +1086,22 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
         assert refused.json()["detail"].startswith("Your organization already trusts 1 issuers"), refused.json()
+
+    @patch("posthog.workload_identity.trust_policy.MAX_CUSTOM_POLICIES_PER_SUBJECT", 1)
+    def test_a_subject_has_a_limited_number_of_enabled_policies_re_enabling_included(self) -> None:
+        first = self.client.post(self.url, _custom_payload(), format="json").json()
+        staging = _custom_payload(conditions={"https://acme.example.com/env": "staging"})
+
+        refused = self.client.post(self.url, staging, format="json")
+        self.client.patch(f"{self.url}{first['id']}/", {"enabled": False}, format="json")
+        second = self.client.post(self.url, staging, format="json")
+        re_enabled = self.client.patch(f"{self.url}{first['id']}/", {"enabled": True}, format="json")
+
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert refused.json()["attr"] == "subject"
+        assert second.status_code == status.HTTP_201_CREATED, second.json()
+        assert re_enabled.status_code == status.HTTP_400_BAD_REQUEST, re_enabled.json()
+        assert re_enabled.json()["attr"] == "subject"
 
     @parameterized.expand([("plan_removed", {"plan": []}), ("rollout_off", {"flag": False})])
     def test_the_refresh_skips_issuers_of_organizations_that_lost_access(self, _name: str, change: dict) -> None:

@@ -66,6 +66,8 @@ from posthog.workload_identity.custom_issuer import (
 )
 from posthog.workload_identity.providers import (
     CUSTOM_OIDC,
+    GITHUB_ACTIONS,
+    GITLAB,
     RESERVED_CONDITION_CLAIMS,
     SNIPPET_HOST,
     ConditionPreset,
@@ -90,16 +92,20 @@ PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload
 PROVIDER_CHANGE_MESSAGE = "A policy's provider can't change. Add a new policy instead."
 CONCURRENT_EDIT_FIELDS = ("enabled", "issuer", "subject", "conditions", "scopes")
 CHANGED_WHILE_SAVING_MESSAGE = "Someone else changed this policy while you were saving it. Reload it and try again."
-# CI issuers that put a path in `sub`, which another account can claim after a rename or deletion, and the
-# immutable ID claim a policy must pin beside it: GitLab, and GitHub Enterprise Server or a customized GitHub
-# Enterprise Cloud issuer.
-PATH_SUBJECT_ID_CLAIMS = (("project_path:", "project_id"), ("repo:", "repository_id"))
+# CI issuers that put a path in `sub`, which another account can claim after a rename or deletion: self-managed
+# GitLab, and GitHub Enterprise Server or a customized GitHub Enterprise Cloud issuer. Their tokens carry the same
+# claims as the built-in provider's, so a policy follows that provider's rules: it pins the immutable ID claim, and
+# sets the condition companions that keep fork and merge request runs out.
+PATH_SUBJECT_PROVIDERS = (("project_path:", GITLAB), ("repo:", GITHUB_ACTIONS))
 # Many issuers build `sub` from names that can be freed and claimed again, and PostHog can't tell which, so a
 # custom issuer policy pins another claim too.
 CUSTOM_ISSUER_CONDITION_MESSAGE = (
     "Add at least one condition. Prefer an ID claim that can't be reused after a rename, like a project or "
     "repository ID."
 )
+# An exchange loads every enabled policy for the token's issuer and subject before it picks one, so this bounds
+# the work one token can cause.
+MAX_CUSTOM_POLICIES_PER_SUBJECT = 20
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 
@@ -466,33 +472,61 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         conditions = attrs.get("conditions", getattr(self.instance, "conditions", None)) or {}
         if not conditions:
             raise serializers.ValidationError({"conditions": CUSTOM_ISSUER_CONDITION_MESSAGE})
-        for prefix, id_claim in PATH_SUBJECT_ID_CLAIMS:
+        for prefix, provider in PATH_SUBJECT_PROVIDERS:
             # A subject template can put other claims first, so the path counts wherever a segment starts it.
-            if f":{prefix}" in f":{subject}" and id_claim not in conditions:
+            if f":{prefix}" not in f":{subject}":
+                continue
+            id_claim = provider.subject_claim.name
+            if id_claim not in conditions:
                 raise serializers.ValidationError(
                     {
                         "conditions": "This subject names a project or repository by its path, which someone else "
                         f"can take over after a rename. Add a {id_claim} condition with its ID."
                     }
                 )
+            job_claim = provider.subject_also_in_claim
+            if job_claim is not None and conditions.get(job_claim) != conditions[id_claim]:
+                raise serializers.ValidationError(
+                    {
+                        "conditions": f"Add a {job_claim} condition with the same ID as {id_claim}. In a merge "
+                        f"request pipeline, {id_claim} names the merge request's source project, which can differ "
+                        "from the project the job runs in."
+                    }
+                )
+            validate_condition_companions(conditions, provider)
 
     def _hold_issuer_quota(self, validated_data: dict[str, Any]) -> None:
-        """Check the organization's issuer limit again with its row locked, so two saves can't both pass it."""
+        """Check the organization's issuer limit and the per-subject policy limit with its row locked, so two saves
+        can't both pass them. Runs on every save that leaves the policy enabled, re-enabling included."""
         instance = self.instance
         if validated_data.get("provider", getattr(instance, "provider", None)) != CUSTOM_OIDC.key:
             return
         if not validated_data.get("enabled", getattr(instance, "enabled", True)):
             return
-        organization_id = cast(Team, validated_data["team"]).organization_id
-        Organization.objects.only("id").select_for_update(no_key=True).filter(pk=organization_id).first()
+        team = cast(Team, validated_data["team"])
+        Organization.objects.only("id").select_for_update(no_key=True).filter(pk=team.organization_id).first()
+        issuer = cast(str, validated_data.get("issuer", getattr(instance, "issuer", None)))
         try:
             check_issuer_quota(
-                cast(str, validated_data.get("issuer", getattr(instance, "issuer", None))),
-                organization_id=str(organization_id),
+                issuer,
+                organization_id=str(team.organization_id),
                 policy_id=str(instance.pk) if instance is not None else None,
             )
         except CustomIssuerError as e:
             raise serializers.ValidationError({"issuer": str(e)})
+        subject = validated_data.get("subject", getattr(instance, "subject", None))
+        same_subject = WorkloadTrustPolicy.objects.for_team(team.id).filter(
+            provider=CUSTOM_OIDC.key, issuer=issuer, subject=subject, enabled=True
+        )
+        if instance is not None:
+            same_subject = same_subject.exclude(pk=instance.pk)
+        if same_subject.count() >= MAX_CUSTOM_POLICIES_PER_SUBJECT:
+            raise serializers.ValidationError(
+                {
+                    "subject": f"This project already has {MAX_CUSTOM_POLICIES_PER_SUBJECT} enabled policies for "
+                    "this subject from this issuer, the most it can. Turn one off, then save again."
+                }
+            )
 
     def create(self, validated_data: dict[str, Any]) -> WorkloadTrustPolicy:
         try:
