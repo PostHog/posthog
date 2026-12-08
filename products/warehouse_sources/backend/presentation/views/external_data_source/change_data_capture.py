@@ -284,7 +284,14 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             management_mode=management_mode,
         )
 
-        resource_fields, error = adapter.setup_resources(source_model, payload)
+        try:
+            target = adapter.resolve_target(source_model)
+        except Exception as e:
+            # setup_resources used to read the source itself and report a failed read as a failed setup.
+            base.logger.exception("Failed to read the source for CDC setup", source_id=str(source_model.pk))
+            resource_fields, error = {}, adapter.setup_error_message(e)
+        else:
+            resource_fields, error = adapter.setup_resources(target, payload)
         if error is not None:
             base.logger.warning(
                 "CDC resource setup failed",
@@ -481,7 +488,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         schema_hint = SourceInputsStore.load_settings(instance).get("schema") or "public"
         try:
             prereq_errors = adapter.validate_prerequisites(
-                instance,
+                adapter.resolve_target(instance),
                 management_mode=management_mode,
                 tables=[],
                 schema=schema_hint,
@@ -545,7 +552,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        existing = adapter.parse_cdc_config(instance)
+        existing = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if existing.enabled:
             return Response(
                 status=status.HTTP_409_CONFLICT,
@@ -572,7 +579,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         schema_hint = SourceInputsStore.load_settings(instance).get("schema") or "public"
         try:
             prereq_errors = adapter.validate_prerequisites(
-                instance,
+                adapter.resolve_target(instance),
                 management_mode=management_mode,
                 tables=[],
                 schema=schema_hint,
@@ -655,7 +662,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(status=status.HTTP_200_OK, data={"success": True, "already_disabled": True})
 
@@ -724,7 +731,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
 
         # Engine-side teardown: best-effort, never blocks the disable.
         try:
-            adapter.cleanup_resources(instance)
+            adapter.cleanup_resources(adapter.resolve_target(instance))
         except Exception as e:
             base.logger.exception("Failed engine-side CDC cleanup during disable_cdc", exc_info=e)
             base.capture_exception(e, {"source_id": str(instance.id)})
@@ -820,7 +827,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -881,7 +888,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -916,7 +923,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         # raises here) and confirms the slot/publication survive, so we never unpause straight
         # back into the same deterministic failure.
         try:
-            live_status = adapter.get_status(instance)
+            live_status = adapter.get_status(adapter.resolve_target(instance))
         except base._EXPECTED_CONNECTION_ERRORS as e:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -990,7 +997,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1038,12 +1045,12 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(status=status.HTTP_200_OK, data=CdcStatusSerializer({"enabled": False}).data)
 
         try:
-            live_status = adapter.get_status(instance)
+            live_status = adapter.get_status(adapter.resolve_target(instance))
         except Exception as e:
             # An unreachable source DB is the degraded state this endpoint exists to report, so
             # don't capture expected connection failures as error-tracking noise. Capture only
