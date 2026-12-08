@@ -181,7 +181,7 @@ def emit_ticket_tag_added_event(
 
 
 @receiver(post_save, sender=Comment)
-def update_ticket_on_message(sender: type[Comment], instance: Comment, created: bool, **kwargs: Any) -> None:
+def update_ticket_on_message(sender: type[Comment], instance: Comment, created: bool, **kwargs: object) -> None:
     """
     Update ticket stats when a new message is created.
     - Increment message_count, update last_message_at/text (only for non-private messages)
