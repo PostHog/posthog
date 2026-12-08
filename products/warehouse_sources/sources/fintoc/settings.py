@@ -1,7 +1,11 @@
+from typing import Literal
+
 from products.warehouse_sources.sources.sdk import frozen
 
 BASE_URL = "https://api.fintoc.com"
 API_VERSION = "2026-02-01"
+
+LinkTokenKind = Literal["open_banking", "fiscal"]
 
 
 @frozen
@@ -10,7 +14,8 @@ class FintocEndpoint:
     page_size_param: str | None = "limit"
     primary_keys: tuple[str, ...] = ("id",)
     partition_key: str | None = "created_at"
-    requires_link_token: bool = False
+    link_token: LinkTokenKind | None = None
+    incremental_field: str | None = None
     # Name of the account endpoint whose IDs fill `{account_id}` in the path.
     parent: str | None = None
     webhook_object: str | None = None
@@ -83,14 +88,14 @@ ENDPOINTS: dict[str, FintocEndpoint] = {
         path="/v1/accounts",
         page_size_param="per_page",
         partition_key=None,
-        requires_link_token=True,
+        link_token="open_banking",
     ),
     "movements": FintocEndpoint(
         path="/v1/accounts/{account_id}/movements",
         page_size_param="per_page",
         primary_keys=("account_id", "id"),
         partition_key=None,
-        requires_link_token=True,
+        link_token="open_banking",
         parent="accounts",
     ),
     "payment_methods": FintocEndpoint(path="/v2/payment_methods"),
@@ -103,6 +108,28 @@ ENDPOINTS: dict[str, FintocEndpoint] = {
         partition_key="transaction_date",
         parent="business_accounts",
     ),
+    "fiscal_invoices": FintocEndpoint(
+        path="/v1/invoices",
+        page_size_param="per_page",
+        partition_key="date",
+        link_token="fiscal",
+    ),
+    "tax_returns": FintocEndpoint(
+        path="/v1/tax_returns",
+        page_size_param="per_page",
+        partition_key=None,
+        link_token="fiscal",
+    ),
+    "tax_statements": FintocEndpoint(
+        path="/v1/tax_statements",
+        page_size_param="per_page",
+        partition_key=None,
+        link_token="fiscal",
+    ),
+    "payment_links": FintocEndpoint(path="/v1/payment_links", page_size_param="per_page"),
+    # Events never change after creation, so the `since` creation filter is a safe incremental cursor.
+    "events": FintocEndpoint(path="/v2/events", incremental_field="created_at"),
+    "entities": FintocEndpoint(path="/v2/entities", partition_key=None),
 }
 
 AUTH_ERROR = "Your Fintoc API key or link token is invalid or expired. Check your credentials and reconnect."
@@ -110,3 +137,8 @@ PERMISSION_ERROR = "Your Fintoc API key cannot access this resource. Check your 
 LINK_TOKEN_ERROR = (
     "Add link tokens to import open-banking accounts and movements. Fintoc does not return tokens when listing links."
 )
+FISCAL_LINK_TOKEN_ERROR = (
+    "Add fiscal link tokens to import fiscal invoices, tax returns, and tax statements. "
+    "Fintoc does not return tokens when listing links."
+)
+LINK_TOKEN_ERRORS: dict[LinkTokenKind, str] = {"open_banking": LINK_TOKEN_ERROR, "fiscal": FISCAL_LINK_TOKEN_ERROR}

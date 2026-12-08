@@ -104,7 +104,7 @@ export async function injectPairs(
     warnMissingRelease = true
 ): Promise<InjectedPairs> {
     const worker = commandWorker(ctx)
-    const skipped: Skip[] = []
+    const skipped: Skip[] = [...selection.skipped]
     const warnings: string[] = []
     const pairs = await readPairs(ctx, selection, options, skipped)
     if (pairs.length === 0) {

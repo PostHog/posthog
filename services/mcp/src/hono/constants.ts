@@ -4,7 +4,6 @@ import type { Env } from '@/tools/types'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 
 export const MCP_EXEC_SKILLS_FEATURE_FLAG = 'mcp-exec-skills'
-export const MCP_SERVED_SKILLS_LIST_FLAG = 'mcp-served-skills-list'
 export const MCP_INBOX_FIRST_FLAG = 'mcp-inbox-first'
 export const MCP_SELF_DRIVING_NUDGE_FLAG = 'self-driving-mcp-instructions-nudge'
 export const MCP_CURSOR_EXEC_MODE_FLAG = 'mcp-cursor-exec-mode'

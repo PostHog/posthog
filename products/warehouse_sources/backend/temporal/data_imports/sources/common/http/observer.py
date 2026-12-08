@@ -27,6 +27,8 @@ from dataclasses import dataclass
 import structlog
 from requests import PreparedRequest, Response
 
+from posthog.helpers.url_scrubbing import REDACTED
+
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.context import (
     JobContext,
     current_job_context,
@@ -130,8 +132,8 @@ def record_request(
         template = redact_literal_values(template, redact_values)
     host = host_of(raw_url)
     if _redact_request_urls.get():
-        scrubbed_url = "REDACTED"
-        template = "REDACTED"
+        scrubbed_url = REDACTED
+        template = REDACTED
         capture = False
     status_code = response.status_code if response is not None else None
     error_class = type(exception).__name__ if exception is not None else None

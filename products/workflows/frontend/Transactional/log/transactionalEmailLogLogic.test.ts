@@ -160,23 +160,24 @@ describe('transactionalEmailLogLogic', () => {
     })
 
     it.each([
-        ['page=4', '150'],
-        ['page=0', '0'],
-        ['page=abc', '0'],
-    ])('reads filters from a shared link with %s', async (pageParam, offset) => {
+        ['page=4', '150', 'sending_paused'],
+        ['page=0', '0', 'transactional_email_paused'],
+        ['page=abc', '0', 'sandbox_recipient_not_member'],
+        ['page=2', '50', 'sender_not_verified'],
+    ])('reads filters from a shared link with %s at offset %s and the %s reason', async (pageParam, offset, reason) => {
         logic.actions.setFilters({ search: 'ada' })
         await expectLogic(logic).toFinishAllListeners()
 
         router.actions.push(
-            `/transactional/log?status=failed&reason=sending_paused&email=flow-2&date_from=-3d&date_to=2026-03-14&${pageParam}`
+            `/transactional/log?status=failed&reason=${reason}&email=0193a1b2-0000-7000-8000-000000000002&date_from=-3d&date_to=2026-03-14&${pageParam}`
         )
         await expectLogic(logic).toFinishAllListeners()
 
         expect(requests.at(-1)).toEqual({
             search: 'ada',
             status: 'failed',
-            reason: 'sending_paused',
-            workflow_id: 'flow-2',
+            reason,
+            workflow_id: '0193a1b2-0000-7000-8000-000000000002',
             date_from: '2026-03-12T00:00:00.000Z',
             date_to: '2026-03-14T00:00:00.000Z',
             limit: '50',

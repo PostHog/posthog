@@ -95,6 +95,7 @@ operations = [
     ),
     run_sql_with_exceptions(f"DROP TABLE IF EXISTS {DB}.kafka_logs34_avro_mv", node_roles=[_logs_ingest_role]),
     run_sql_with_exceptions(
-        KAFKA_LOGS34_AVRO_MV(to_table="writable_logs34", auth_type=False), node_roles=[_logs_ingest_role]
+        KAFKA_LOGS34_AVRO_MV(to_table="writable_logs34", auth_type=False, source_partition=False),
+        node_roles=[_logs_ingest_role],
     ),
 ]
