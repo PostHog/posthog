@@ -272,11 +272,19 @@ class OfflineEvalPublisher:
             if local_only:
                 output = {key: value for key, value in output.items() if key not in local_only}
                 omitted.extend(f"output.{key}" for key in local_only)
+        case_metadata = case.metadata
+        artifacts = case_metadata.get("artifacts")
+        if isinstance(artifacts, dict):
+            local_artifacts = [key for key in _LOCAL_ONLY_OUTPUT_KEYS if key in artifacts]
+            if local_artifacts:
+                kept = {key: value for key, value in artifacts.items() if key not in local_artifacts}
+                case_metadata = {**case_metadata, "artifacts": kept}
+                omitted.extend(f"metadata.case.artifacts.{key}" for key in local_artifacts)
         fields = {
             "input": case.input,
             "output": output,
             "expected_output": case.expected,
-            "metadata": {**metadata, "case": case.metadata},
+            "metadata": {**metadata, "case": case_metadata},
         }
         # Reserve fixed omission markers so diagnostics never displace accepted fields.
         reserved: dict[str, JSONValue] = {"omitted_fields": [*omitted, *fields]}
