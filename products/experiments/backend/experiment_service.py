@@ -1123,7 +1123,7 @@ class ExperimentService:
         """Validate saved metric references accepted by the API layer, and that ``user`` can view each one.
 
         Metrics already linked to ``exempt_links_of_experiment_id`` skip the access check, so an update that
-        resends a colleague's links, or a duplicate that copies them, still goes through.
+        resends a colleague's links still goes through.
         """
         if saved_metrics_ids is None:
             return
@@ -1174,7 +1174,6 @@ class ExperimentService:
         if not isinstance(user, User) or not saved_metrics:
             return {saved_metric.id for saved_metric in saved_metrics}
         subject = Subject(user_id=user.pk)
-        # The request's team, which the shared metric endpoints also use to read and write the rules.
         viewable = authorization.check(
             [
                 CheckRequest(resource=resource_for_object(saved_metric, team=team), action=Action.VIEW, subject=subject)
@@ -1278,7 +1277,6 @@ class ExperimentService:
         event_source: EventSource | None = None,
         allow_unknown_events: bool = False,
         creation_mode: ExperimentCreationMode = "new",
-        copied_from_experiment_id: int | None = None,
         analytics_properties: dict[str, Any] | None = None,
         feature_flag_rule_id: Any | None = None,
     ) -> Experiment:
@@ -1287,9 +1285,6 @@ class ExperimentService:
         When ``feature_flag_key`` names an existing flag that has rules (config version 2), the
         experiment links one experiment rule of it: the one ``feature_flag_rule_id`` names, or the
         flag's only experiment rule. It then analyses that rule and never writes the flag.
-
-        ``copied_from_experiment_id`` names the experiment a duplicate copies, whose shared metric links
-        skip the access check.
         """
         # Seed the dedup set with uuids the inline metrics must not collide with:
         # - any saved-metric uuids referenced via saved_metrics_ids (their query.uuid
@@ -1307,9 +1302,7 @@ class ExperimentService:
         running_time_calculation = running_time_calculation or {}
         self.validate_experiment_metrics(metrics)
         self.validate_experiment_metrics(metrics_secondary)
-        self.validate_saved_metrics_ids(
-            saved_metrics_ids, self.team, user=self.user, exempt_links_of_experiment_id=copied_from_experiment_id
-        )
+        self.validate_saved_metrics_ids(saved_metrics_ids, self.team, user=self.user)
         validate_metric_action_ids(metrics, self.team, user=self.user)
         validate_metric_action_ids(metrics_secondary, self.team, user=self.user)
         validate_metric_action_ids(
@@ -3803,8 +3796,7 @@ class ExperimentService:
                 merged_versions_behind = current_version - client_version
             resolution_version = current_version
 
-        # After the merge, so the check sees the links the write keeps, and before the merged report, so a
-        # refused update is not counted as merged.
+        # After the merge, which can drop links, and before the merged report, so a refused update is not counted.
         if "saved_metrics_ids" in update_data:
             self.validate_saved_metrics_ids(
                 update_data["saved_metrics_ids"], self.team, user=self.user, exempt_links_of_experiment_id=experiment.id
@@ -4651,10 +4643,14 @@ class ExperimentService:
         # Saved metrics are team-scoped — only copy for same-project clones.
         saved_metrics_data: list[dict] | None = None
         if not is_cross_project:
-            saved_metrics_data = [
-                {"id": link.saved_metric.id, "metadata": link.metadata}
-                for link in source_experiment.experimenttosavedmetric_set.all()
-            ] or None
+            links = list(source_experiment.experimenttosavedmetric_set.select_related("saved_metric"))
+            linked_metrics = [link.saved_metric for link in links]
+            viewable_ids = self._viewable_saved_metric_ids(linked_metrics, self.team, user=self.user)
+            if any(metric.id not in viewable_ids for metric in linked_metrics):
+                raise ValidationError(
+                    "This experiment uses a shared metric you don't have access to, so it can't be duplicated."
+                )
+            saved_metrics_data = [{"id": link.saved_metric.id, "metadata": link.metadata} for link in links] or None
 
         # Regenerate metric uuids so the clone has its own identity space — sharing
         # uuids with the source is a foot-gun for any code that uses uuid as a
@@ -4684,7 +4680,6 @@ class ExperimentService:
             scheduling_config=source_experiment.scheduling_config,
             exposure_criteria=cloned_exposure_criteria,
             saved_metrics_ids=saved_metrics_data,
-            copied_from_experiment_id=source_experiment.id,
             primary_metrics_ordered_uuids=cloned_primary_ordering,
             secondary_metrics_ordered_uuids=cloned_secondary_ordering,
             only_count_matured_users=source_experiment.only_count_matured_users,

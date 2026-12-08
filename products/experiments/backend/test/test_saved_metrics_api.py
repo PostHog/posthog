@@ -501,7 +501,7 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
         self.assertEqual(racing_resend.status_code, status.HTTP_200_OK, racing_resend.content)
         self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=linked_experiment).exists())
 
-    def test_duplicate_copies_a_hidden_metric_that_the_source_links(self) -> None:
+    def test_duplicate_refuses_a_source_that_links_a_hidden_metric(self) -> None:
         metric = self._create_hidden_metric()
         source = self._owner_experiment_linking(metric, "duplicate-source")
 
@@ -511,10 +511,9 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
-        self.assertTrue(
-            ExperimentToSavedMetric.objects.filter(experiment_id=response.json()["id"], saved_metric=metric).exists()
-        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertIn("shared metric you don't have access to", response.json()["detail"])
+        self.assertFalse(Experiment.objects.filter(feature_flag__key="duplicate-copy").exists())
 
     def test_create_saved_metric_without_uuid_gets_one_and_can_be_attached(self) -> None:
         response = self.client.post(
