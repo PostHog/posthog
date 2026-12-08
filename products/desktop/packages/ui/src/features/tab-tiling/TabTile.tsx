@@ -11,7 +11,7 @@ import { useActivitySelection } from "@posthog/ui/features/canvas/stores/activit
 import { TaskHeaderActions } from "@posthog/ui/features/task-detail/components/TaskHeaderActions";
 import { useTasks } from "@posthog/ui/features/tasks/useTasks";
 import { ChromeBar } from "@posthog/ui/primitives/ChromeBar";
-import type { ReactNode } from "react";
+import type { ReactNode, SyntheticEvent } from "react";
 import { TileDropZones } from "./TileDropZones";
 import { TileTabContent } from "./TileTabContent";
 import { TileProvider } from "./tileContext";
@@ -132,6 +132,17 @@ export function TabTile({
   onActivate,
   onUntile,
 }: TabTileProps) {
+  const activateFromContent = (event: SyntheticEvent<HTMLDivElement>) => {
+    // A portal can bubble through this tile while rendering outside its pane.
+    if (
+      !isActive &&
+      event.target instanceof Node &&
+      event.currentTarget.contains(event.target)
+    ) {
+      onActivate(tab);
+    }
+  };
+
   return (
     <div
       className={cn(
@@ -147,7 +158,15 @@ export function TabTile({
         onActivate={onActivate}
         onUntile={onUntile}
       />
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden"
+        onPointerDownCapture={activateFromContent}
+        onKeyUpCapture={(event) => {
+          // Tab is released on the destination control. Mounting terminals
+          // can take DOM focus programmatically without selecting their tile.
+          if (event.key === "Tab") activateFromContent(event);
+        }}
+      >
         <TileProvider value={{ focused: isActive }}>
           <TileTabContent tab={tab} onActivate={onActivate} />
         </TileProvider>

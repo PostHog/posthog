@@ -45,8 +45,6 @@ import { SHORTCUTS } from "@posthog/ui/features/command/keyboard-shortcuts";
 import { useInboxReportById } from "@posthog/ui/features/inbox/hooks/useInboxReports";
 import { useDraftStore } from "@posthog/ui/features/message-editor/draftStore";
 import { useTabSession } from "@posthog/ui/features/navigation/useActiveSession";
-import { usePanelLayoutStore } from "@posthog/ui/features/panels/panelLayoutStore";
-import { getLeafPanel } from "@posthog/ui/features/panels/panelStoreHelpers";
 import { useTileLayoutStore } from "@posthog/ui/features/tab-tiling/tileLayoutStore";
 import {
   focusedTabIn,
@@ -100,6 +98,7 @@ import { useTabReorderStore } from "./tabReorderStore";
 import { applyLocalTransform, persistWrite, readMirror } from "./tabsSync";
 import { useActiveTabId } from "./useActiveTabId";
 import { useTabsSnapshot } from "./useBrowserTabs";
+import { useCloseBrowserTabShortcut } from "./useCloseBrowserTabShortcut";
 import { useGoToTab } from "./useGoToTab";
 import { useOpenBrowserTab } from "./useOpenBrowserTab";
 
@@ -124,21 +123,6 @@ function remember<V>(map: Map<string, V>, key: string, value: V): void {
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
   }
-}
-
-// True when the open task's focused editor panel has a closeable active tab.
-// Cmd+W is inner-first: it closes that editor tab (handled by
-// usePanelKeyboardShortcuts) before it closes the browser tab.
-function taskHasCloseableEditorTab(taskId: string | undefined): boolean {
-  if (!taskId) return false;
-  const layout = usePanelLayoutStore.getState().getLayout(taskId);
-  const panelId = layout?.focusedPanelId;
-  if (!panelId || !layout?.panelTree) return false;
-  const panel = getLeafPanel(layout.panelTree, panelId);
-  const activeTab = panel?.content.tabs.find(
-    (t) => t.id === panel.content.activeTabId,
-  );
-  return !!activeTab && activeTab.closeable !== false;
 }
 
 function navigationOwner(
@@ -942,18 +926,7 @@ function BrowserTabStripImpl() {
     [tabs, handleSelect],
   );
 
-  // Cmd/Ctrl+W closes the active browser tab. Always preventDefault so Electron
-  // doesn't close the window, but defer to the task's editor panel when it has a
-  // closeable tab (inner-first) — that handler closes the editor tab instead.
-  useHotkeys(
-    SHORTCUTS.CLOSE_TAB,
-    (e) => {
-      e.preventDefault();
-      if (taskHasCloseableEditorTab(params.taskId)) return;
-      if (activeTabId) handleClose(activeTabId);
-    },
-    { enableOnFormTags: true, enableOnContentEditable: true },
-  );
+  useCloseBrowserTabShortcut(activeTabId, handleClose);
 
   return (
     <TabStrip
