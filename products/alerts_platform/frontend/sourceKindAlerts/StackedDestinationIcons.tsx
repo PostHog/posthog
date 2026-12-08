@@ -14,7 +14,7 @@ const DESTINATION_ICON_SRC: Partial<Record<DestinationTypeEnumApi, string>> = {
     [DestinationTypeEnumApi.IncidentIo]: '/static/services/incident_io.png',
 }
 
-const DESTINATION_LABEL: Record<DestinationTypeEnumApi, string> = {
+export const DESTINATION_LABEL: Record<DestinationTypeEnumApi, string> = {
     [DestinationTypeEnumApi.Slack]: 'Slack',
     [DestinationTypeEnumApi.Teams]: 'Microsoft Teams',
     [DestinationTypeEnumApi.Discord]: 'Discord',

@@ -37,6 +37,7 @@ export interface SourceKindAlertsTableProps {
     extraColumns?: LemonTableColumn<PlatformAlertConfigurationApi, any>[]
     onOpen: (alert: PlatformAlertConfigurationApi) => void
     onNew: () => void
+    newAlertDisabledReason?: string
 }
 
 export function SourceKindAlertsTable({
@@ -45,6 +46,7 @@ export function SourceKindAlertsTable({
     extraColumns = [],
     onOpen,
     onNew,
+    newAlertDisabledReason,
 }: SourceKindAlertsTableProps): JSX.Element {
     const logic = sourceKindAlertsLogic(logicProps)
     const {
@@ -212,6 +214,7 @@ export function SourceKindAlertsTable({
                     size="small"
                     icon={<IconPlusSmall />}
                     onClick={onNew}
+                    disabledReason={newAlertDisabledReason}
                     data-attr={`${attr}-new`}
                 >
                     New alert
