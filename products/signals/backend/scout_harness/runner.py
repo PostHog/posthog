@@ -637,7 +637,7 @@ async def _arun_signals_scout(
     # the row. A seeded row with no baseline hash reads as canonical elsewhere but proves nothing.
     proven_canonical = skill.origin == "canonical" and await database_sync_to_async(
         skill_row_is_proven_canonical, thread_sensitive=False
-    )(skill)
+    )(team, skill)
     scout_experiments = (
         ScoutExperimentResolution()
         if trial is not None
