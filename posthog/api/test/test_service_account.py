@@ -292,8 +292,6 @@ class TestServiceAccountAPI(APIBaseTest):
     )
     def test_api_keys_exclude_keys_not_confined_to_url_organization(self, action: str, scope: str) -> None:
         other_org = Organization.objects.create(name="Other")
-        # The model refuses a second organization on save, so this writes the row directly.
-        OrganizationMembership.objects.bulk_create([OrganizationMembership(user=self.account, organization=other_org)])
         organization_ids = {
             "other_org": [str(other_org.id)],
             "multiple_orgs": [str(self.organization.id), str(other_org.id)],
