@@ -386,8 +386,7 @@ class TestServiceAccountAPI(APIBaseTest):
     @parameterized.expand(["other_organization", "private_project", "missing_project"])
     def test_create_api_key_rejects_projects_the_account_cannot_access(self, target: str) -> None:
         if target == "other_organization":
-            other, _, team = Organization.objects.bootstrap(self.user, name="Other organization")
-            self.account.join(organization=other)
+            _, _, team = Organization.objects.bootstrap(self.user, name="Other organization")
             team_id = team.id
         elif target == "private_project":
             self.organization.available_product_features = [
