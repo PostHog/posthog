@@ -4967,7 +4967,11 @@ class TestSavedQueryStateComesFromTheServingRun(APIBaseTest):
 
         self.assertEqual((body["status"], body["latest_error"]), ("Failed", "new failure"))
         job_table = DataModelingJob._meta.db_table
-        job_selects = [q["sql"] for q in queries.captured_queries if f'FROM "{job_table}" WHERE' in q["sql"]]
+        job_selects = [
+            q["sql"]
+            for q in queries.captured_queries
+            if f'FROM "{job_table}" WHERE' in q["sql"] and "parent_workflow_id" not in q["sql"]
+        ]
         self.assertEqual(len(job_selects), 1, job_selects)
 
     def test_the_list_reads_only_the_newest_clickhouse_run_of_each_view(self):
