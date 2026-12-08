@@ -192,6 +192,7 @@ class _Recorder:
         spend_owner_available: bool = True,
         research_errors: list[Exception] | None = None,
         github_optional: bool = False,
+        github_ready: bool = True,
     ) -> None:
         self.gate_answers = gate_answers or {}
         self.fetch_results = fetch_results or [[_signal_data()]]
@@ -209,6 +210,7 @@ class _Recorder:
         self.failure_startups: list[ResearchStartupFailure | None] = []
         self.startup_notice_attempts = 0
         self.github_optional = github_optional
+        self.github_ready = github_ready
         self.gate_checks: list[str] = []
         self.fetches = 0
         self.fetch_failures = fetch_failures
@@ -221,6 +223,7 @@ class _Recorder:
         self.safety_checks = 0
         self.repo_selections = 0
         self.researches = 0
+        self.discovered_in_research: list[bool] = []
         self.spend_publications = 0
         self.spend_failures = spend_failures
         self.spend_owner_available = spend_owner_available
@@ -269,6 +272,10 @@ async def _run_summary_workflow(recorder: _Recorder, *, operator_rerun: bool = F
     async def fake_pilot(team_id: int) -> bool:
         return recorder.github_optional
 
+    @activity.defn(name="check_report_github_readiness_activity")
+    async def fake_github_access(input: dict) -> bool:
+        return recorder.github_optional or recorder.github_ready
+
     @activity.defn(name="check_report_quota_gate_activity")
     async def fake_quota(input: CheckReportQuotaGateInput) -> bool:
         recorder.gate_checks.append(input.stage)
@@ -316,6 +323,7 @@ async def _run_summary_workflow(recorder: _Recorder, *, operator_rerun: bool = F
     @activity.defn(name="run_agentic_report_activity")
     async def fake_research(input: RunAgenticReportInput) -> RunAgenticReportOutput:
         recorder.researches += 1
+        recorder.discovered_in_research.append(input.discover_repository)
         if recorder.research_errors:
             raise recorder.research_errors.pop(0)
         return RunAgenticReportOutput(
@@ -390,6 +398,7 @@ async def _run_summary_workflow(recorder: _Recorder, *, operator_rerun: bool = F
             workflows=[SignalReportSummaryWorkflow],
             activities=[
                 fake_quota,
+                fake_github_access,
                 fake_pilot,
                 fake_fetch,
                 fake_has_assigned_signals,
@@ -574,31 +583,20 @@ async def test_metric_payload_reaches_the_report_transition(choice, target, chec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("github_optional", [False, True])
-async def test_no_repository_researches_only_for_the_pilot(github_optional):
+@pytest.mark.parametrize(
+    "github_optional, initial", [(False, None), (True, None), (False, "example/web"), (True, "example/web")]
+)
+async def test_research_can_discover_a_repository_after_initial_lookup(github_optional, initial):
     recorder = _Recorder(
-        selected_repository=None,
+        selected_repository=initial,
         github_optional=github_optional,
         research_choice=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
     )
-
     await _run_summary_workflow(recorder)
-
-    if github_optional:
-        assert recorder.researches == 1
-        assert recorder.pending_inputs == []
-        assert recorder.ready_inputs[0].title == "t"
-        assert recorder.failures == 0
-        return
-    assert recorder.researches == 0
-    assert len(recorder.pending_inputs) == 1
-    pending = recorder.pending_inputs[0]
-    assert pending.keep_existing_content is True
-    assert pending.title == "Repository selection required"
-    assert pending.summary == "Could not automatically select a repository: no repository matched"
-    assert pending.suggested_prompts is None
-    assert pending.pending_reason == "repo_selection_required"
-    assert pending.note == "Could not automatically select a repository: no repository matched"
+    assert recorder.discovered_in_research == [True]
+    assert recorder.pending_inputs == []
+    assert recorder.ready_inputs[0].title == "t"
+    assert recorder.failures == 0
 
 
 # ---------------------------------------------------------------------------
@@ -692,3 +690,14 @@ async def test_operator_summary_runs_with_customer_quota_exhausted():
     await _run_summary_workflow(recorder, operator_rerun=True)
     assert recorder.marks_in_progress == 1
     assert recorder.researches == 1
+
+
+@pytest.mark.asyncio
+async def test_connection_blocker_stops_before_research_without_publishing_attention_report():
+    recorder = _Recorder(github_ready=False)
+    await _run_summary_workflow(recorder)
+    assert recorder.fetches == 0
+    assert recorder.researches == 0
+    assert recorder.pending_inputs == []
+    assert recorder.ready_inputs == []
+    assert recorder.failures == 0
