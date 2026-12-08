@@ -208,7 +208,6 @@ mod test {
                 .unwrap();
         assert_eq!(matched.expect("rule should match").id, expected_rule_id);
 
-        // Insert a different value: removing it would make the rule fail on an undefined global.
         let props = test_props(JsonValue::from("no_match"));
 
         let matched = evaluate_grouping_rules(&db, test_team_id, &team_manager, || Ok(props))
