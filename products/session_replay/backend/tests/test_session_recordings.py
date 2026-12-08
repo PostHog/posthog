@@ -40,6 +40,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value,
 from posthog.test.persons import create_person
 
 from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import ReplaySummarySeed
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
@@ -219,6 +220,34 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
 
         results = cast(list[dict], payload["results"])
         assert [(r["id"], r["person"]["name"]) for r in results] == [("payload_session", "payload@example.com")]
+
+    def test_seeded_replay_summary_is_listed_with_its_activity(self) -> None:
+        start = (now() - relativedelta(days=1)).replace(microsecond=0)
+        _create_event(
+            team=self.team, distinct_id="seeded_user", event="$pageview", properties={"$session_id": "seeded"}
+        )
+        session_replay_api.seed_replay_summary(
+            team_id=self.team.pk,
+            summary=ReplaySummarySeed(
+                session_id="seeded",
+                distinct_id="seeded_user",
+                first_timestamp=start,
+                last_timestamp=start + relativedelta(minutes=5),
+                first_url="https://example.com/seeded",
+                click_count=7,
+                keypress_count=3,
+                console_error_count=2,
+            ),
+        )
+        flush_persons_and_events()
+
+        payload = session_replay_api.list_recordings_payload(team=self.team, user=self.user, query=RecordingsQuery())
+
+        results = cast(list[dict], payload["results"])
+        assert [
+            (r["id"], r["distinct_id"], r["start_url"], r["click_count"], r["keypress_count"], r["console_error_count"])
+            for r in results
+        ] == [("seeded", "seeded_user", "https://example.com/seeded", 7, 3, 2)]
 
     @parameterized.expand(
         [
