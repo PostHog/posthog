@@ -212,20 +212,24 @@ def upsert_check(
                 ensure_name_available(team.id, fields.get("name") or "")
                 raise
 
-    if existing.definition_author_id != user.id and _author_cannot_run(existing, team):
-        existing = _adopt(team, existing.id, fingerprint, user)
-    return update_check(existing, **fields), False
+    return _refine_existing(team, existing.id, fingerprint, user, fields), False
 
 
-def _adopt(team: Team, check_id: UUID, fingerprint: str, user: User) -> DataQualityCheck:
-    with transaction.atomic():
-        locked = DataQualityCheck.objects.for_team(team.id).select_for_update().get(id=check_id)
-        if locked.deleted or locked.fingerprint != fingerprint:
-            raise ConcurrentEditError()
-        if locked.definition_author_id != user.id and _author_cannot_run(locked, team):
-            locked.definition_author = user
-            locked.save(update_fields=["definition_author", "updated_at"])
-        return locked
+def _refine_existing(
+    team: Team, check_id: UUID, fingerprint: str, user: User, fields: dict[str, Any]
+) -> DataQualityCheck:
+    try:
+        with transaction.atomic():
+            locked = DataQualityCheck.objects.for_team(team.id).select_for_update().get(id=check_id)
+            if locked.deleted or locked.fingerprint != fingerprint:
+                raise ConcurrentEditError()
+            if locked.definition_author_id != user.id and _author_cannot_run(locked, team):
+                locked.definition_author = user
+                locked.save(update_fields=["definition_author", "updated_at"])
+            return update_check(locked, **fields)
+    except IntegrityError:
+        ensure_name_available(team.id, fields.get("name") or "", exclude_id=check_id)
+        raise
 
 
 def _author_cannot_run(check: DataQualityCheck, team: Team) -> bool:

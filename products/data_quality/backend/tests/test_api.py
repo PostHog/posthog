@@ -944,29 +944,46 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.definition_author == requester
 
-    def test_a_re_create_whose_check_is_re_pointed_before_the_lock_writes_nothing(self) -> None:
-        check = self._create_check()
-        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
+    @parameterized.expand([("author_cannot_run_it", True), ("author_can_still_run_it", False)])
+    def test_a_re_create_whose_check_is_re_pointed_before_the_lock_writes_nothing(
+        self, _name: str, author_removed: bool
+    ) -> None:
+        check = self._create_check(severity=CheckSeverity.ERROR)
+        if author_removed:
+            DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
         editor = self._create_user("concurrent-editor@example.com")
         self.client.force_login(self._create_user("re-creator@example.com"))
+        find = checks_logic._find_by_fingerprint
         re_pointed = False
 
-        def re_point_the_check_once(current: DataQualityCheck, team: "Team") -> bool:
+        def re_point_the_check_after_the_lookup(
+            team_id: int, subject_type: str, subject_uuid: str, fingerprint: str
+        ) -> DataQualityCheck | None:
             nonlocal re_pointed
+            found = find(team_id, subject_type, subject_uuid, fingerprint)
             if not re_pointed:
-                DataQualityCheck.objects.for_team(team.id).filter(id=current.id).update(
+                DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(
                     column_name="total", fingerprint=uuid4().hex, definition_author=editor
                 )
                 re_pointed = True
-            return True
+            return found
 
-        with patch.object(checks_logic, "_author_cannot_run", side_effect=re_point_the_check_once):
-            response = self.client.post(f"{self.url}/", self._payload(description="re-proposed"))
+        with patch.object(checks_logic, "_find_by_fingerprint", side_effect=re_point_the_check_after_the_lookup):
+            response = self.client.post(
+                f"{self.url}/",
+                self._payload(description="re-proposed", severity=CheckSeverity.WARN, enabled=False),
+            )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["code"] == "concurrent_edit"
         check.refresh_from_db()
-        assert (check.column_name, check.definition_author, check.description) == ("total", editor, "")
+        assert (check.column_name, check.definition_author, check.description, check.severity, check.enabled) == (
+            "total",
+            editor,
+            "",
+            CheckSeverity.ERROR,
+            True,
+        )
 
     def test_editing_into_another_active_definition_writes_nothing(self) -> None:
         taken = self._create_check(check_type=CheckType.UNIQUE, name="orders_customer_id_unique")
