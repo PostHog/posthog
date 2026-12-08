@@ -30,6 +30,7 @@ Each event, action, and entity has its own data schema. You must verify that spe
 Events or properties starting from "$" are system properties automatically captured by SDKs.
 Do not rely on your training data or PostHog defaults for events or properties. Always use this tool to confirm what actually exists in the user's project before referencing any event, property, or property value.
 When reading events, you can paginate using `limit` (1-500, default 500) and `offset` (default 0) on the ReadEvents query. If the response indicates more events are available, increment the offset to fetch subsequent pages.
+Events are ranked by their count in the last 30 days. Defined events with no data in that window come last, on the last page, marked as not seen in the last 30 days. An event that is absent from the first page can still exist.
 
 # Query types
 

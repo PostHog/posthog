@@ -420,6 +420,12 @@ ISSUES_BAD_REQUEST_ERROR = (
     "Ahrefs rejected the Site Audit issues request for this project. Check that the project has a "
     "completed crawl in Ahrefs Site Audit."
 )
+# select, limit and order_by are fixed by us for every project, so a 400 here isn't a malformed
+# request either — page data needs verified project ownership, which this project doesn't have.
+PAGES_BAD_REQUEST_ERROR = (
+    "Ahrefs rejected the Site Audit page data request for this project. Page data requires verified "
+    "project ownership in Ahrefs Site Audit."
+)
 
 NON_RETRYABLE_ERRORS: dict[str, str | None] = {
     "ahrefs_invalid_api_key": AUTH_ERROR,
@@ -428,6 +434,8 @@ NON_RETRYABLE_ERRORS: dict[str, str | None] = {
     "401 Client Error": AUTH_ERROR,
     "403 Client Error": ACCESS_ERROR,
     "Bad Request for url: https://api.ahrefs.com/v3/site-audit/issues?output=json&project_id=": ISSUES_BAD_REQUEST_ERROR,
+    "Bad Request for url: https://api.ahrefs.com/v3/site-audit/page-explorer?output=json&select="
+    "url%2Chttp_code%2Ctitle%2Cdepth%2Cis_html&limit=100&order_by=url%3Aasc&project_id=": PAGES_BAD_REQUEST_ERROR,
 }
 
 RETRYABLE_QUOTA_ERRORS: frozenset[str] = frozenset({"ahrefs_quota_exceeded", "402 Client Error"})
