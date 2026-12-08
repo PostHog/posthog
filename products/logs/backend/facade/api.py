@@ -4,7 +4,8 @@ from products.logs.backend import alert_incidents
 from products.logs.backend.alert_creation import AlertLimitReached, claim_alert_slot, first_check_at
 from products.logs.backend.alert_state_machine import FIRING_STATES, IncidentCloseReason, IncidentEdge, incident_edge
 from products.logs.backend.alert_utils import next_allowed_check_at
-from products.logs.backend.models import LogsAlertConfiguration
+from products.logs.backend.facade.contracts import LogsConfigValues
+from products.logs.backend.models import DEFAULT_LOGS_PATTERN_MESSAGE_KEYS, LogsAlertConfiguration, TeamLogsConfig
 from products.logs.backend.natural_language_query import (
     NaturalLanguageQueryFailed,
     NaturalLanguageQueryUnavailable,
@@ -27,6 +28,7 @@ from products.logs.backend.platform_alert_event_history import (
 from products.logs.backend.platform_source_config import ALLOWED_WINDOW_MINUTES, has_any_filter
 
 __all__ = [
+    "DEFAULT_LOGS_PATTERN_MESSAGE_KEYS",
     "ALLOWED_WINDOW_MINUTES",
     "AlertLimitReached",
     "MAX_MERGED_EVENT_ROWS",
@@ -42,6 +44,7 @@ __all__ = [
     "close_incident_before_delete",
     "close_incident_on_commit",
     "first_check_at",
+    "get_logs_config_values",
     "has_any_filter",
     "is_valid_date",
     "logs_state_of_platform",
@@ -51,6 +54,20 @@ __all__ = [
     "platform_control_timelines",
     "translate_natural_language_query",
 ]
+
+
+def get_logs_config_values(*, team_id: int) -> LogsConfigValues:
+    """The team's logs settings, or the defaults when the team has no row.
+
+    A read must not create the row: ingestion falls back to its own key list when a team has no
+    row, so a stored row with the Django default would change that team's stored patterns."""
+    config = TeamLogsConfig.objects.filter(team_id=team_id).first() or TeamLogsConfig(team_id=team_id)
+    return LogsConfigValues(
+        logs_distinct_id_attribute_key=config.logs_distinct_id_attribute_key,
+        logs_distinct_id_attribute_keys=tuple(config.logs_distinct_id_attribute_keys),
+        logs_session_id_attribute_keys=tuple(config.logs_session_id_attribute_keys),
+        logs_pattern_message_keys=tuple(config.logs_pattern_message_keys),
+    )
 
 
 def _close_if_subscribed(*, team_id: int, alert_id: str, reason: IncidentCloseReason) -> None:
