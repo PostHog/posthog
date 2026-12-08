@@ -4,6 +4,7 @@ Brevo's transactional blocklist names an address once per sender and reason. Eac
 and every one of them blocks transactional email, as it does in Brevo.
 """
 
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import field
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from products.messaging.backend.provider_imports.brevo_templates import property
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
 from products.messaging.backend.services.brevo_client import BrevoAPIError, BrevoClient
 from products.messaging.backend.services.imported_data import ImportedSuppression
+from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH
 
 BLOCKED_PAGE_SIZE = 100
 # Brevo lists an address once per sender, so the step reads the whole list to keep each address's strongest reason.
@@ -199,3 +201,49 @@ def contact_properties(contact: Mapping[str, Any], attributes: Mapping[str, Attr
             value = ", ".join(str(item) for item in value if isinstance(item, str | int | float))
         properties.setdefault(property_name(str(name)), value)
     return properties
+
+
+# Each list becomes its own cohort, and the contacts step saves them all in one transaction.
+MAX_LISTS = 500
+TOO_MANY_LISTS_MESSAGE = (
+    f"This account has more than {MAX_LISTS} lists, more than one import takes. Upload the lists you need as CSV "
+    "files instead."
+)
+LISTS_PAGE_SIZE = 50
+# Brevo's account ids are short hex strings, and its user ids are numbers.
+_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def read_lists(client: BrevoClient) -> list[dict[str, Any]]:
+    lists: list[dict[str, Any]] = []
+    for page in client.pages("/contacts/lists", "lists", limit=LISTS_PAGE_SIZE):
+        for contact_list in page.items:
+            if not isinstance(contact_list, dict) or contact_list.get("id") is None:
+                continue
+            if len(lists) >= MAX_LISTS:
+                raise ImportTooLarge(TOO_MANY_LISTS_MESSAGE)
+            lists.append(contact_list)
+    return lists
+
+
+def list_ids(contact: Mapping[str, Any], key: str) -> set[str]:
+    return {str(list_id) for list_id in contact.get(key) or [] if isinstance(list_id, int | str)}
+
+
+@frozen
+class Account:
+    id: str
+    name: str
+
+
+def read_account(client: BrevoClient) -> Account:
+    """Which Brevo account the key belongs to. Its cohorts are found again by this id, so importing another account
+    into the same project fills cohorts of its own instead of replacing this one's people."""
+    body = client.get("/account")
+    organization_id, user_id = body.get("organization_id"), body.get("user_id")
+    account_id = str(organization_id) if isinstance(organization_id, str) and organization_id else ""
+    if not account_id and isinstance(user_id, int) and not isinstance(user_id, bool):
+        account_id = f"user-{user_id}"
+    if not _ACCOUNT_ID.fullmatch(account_id):
+        raise BrevoAPIError("Brevo didn't say which account this API key belongs to.")
+    return Account(id=account_id, name=clean_text(body.get("companyName"))[:MAX_SOURCE_NAME_LENGTH])
