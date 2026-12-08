@@ -1,3 +1,4 @@
+import { type AnnotationSettingsChange, changeAnnotationSettings } from '../../annotations/annotationSettings'
 import { type ColorThemeId, type ContentPanelParts, type TileAppearance } from '../../panels/core/panelSchema'
 import { type Dashboard, type Tile, isSectionPanel } from '../document/dashboardTypes'
 import { changeTilesWhere } from '../document/tileTree'
@@ -11,6 +12,7 @@ export type PresentationEdit =
     | { edit: 'setTilesAppearance'; ids: string[]; appearance: AppearanceChange }
     /** Null goes back to the host's default theme. */
     | { edit: 'setColorTheme'; themeId: ColorThemeId | null }
+    | { edit: 'setAnnotations'; annotations: AnnotationSettingsChange }
     | { edit: 'setHoverTooltips'; tooltips: 'single' | 'all' }
 
 /** A null removes the setting, so the tile goes back to its default. */
@@ -52,6 +54,10 @@ export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEd
             return changeTilesWhere(dashboard, picked(edit.ids), (tile) => changeAppearance(tile, edit.appearance))
         case 'setColorTheme':
             return withChanges(dashboard, { colorTheme: edit.themeId })
+        case 'setAnnotations': {
+            const annotations = changeAnnotationSettings(dashboard.annotations, edit.annotations)
+            return withChanges(dashboard, { annotations: annotations ?? null })
+        }
         case 'setHoverTooltips':
             return withChanges(dashboard, { hoverTooltips: edit.tooltips === 'single' ? null : edit.tooltips })
     }

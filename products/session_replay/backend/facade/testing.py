@@ -13,6 +13,8 @@ from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS, 
 from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.utils import cast_timestamp_or_now
 
+from products.session_replay.backend.facade.contracts import Playlist, PlaylistType
+
 INSERT_SINGLE_SESSION_REPLAY = """
 INSERT INTO sharded_session_replay_events (
     session_id,
@@ -229,3 +231,67 @@ def produce_replay_summary(
                     "timestamp": timestamp,
                 },
             )
+
+
+def create_recording_row(*, team_id: int, session_id: str, distinct_id: str | None = None) -> str:
+    """Persist a recording's Postgres row and return its id, which object-level access control keys on."""
+    from products.session_replay.backend.models.session_recording import (  # noqa: PLC0415 -- keeps models off the testing door's import path
+        SessionRecording,
+    )
+
+    return str(SessionRecording.objects.create(team_id=team_id, session_id=session_id, distinct_id=distinct_id).id)
+
+
+def create_playlist_row(
+    *,
+    team_id: int,
+    name: str | None = None,
+    type: PlaylistType | None = None,
+    filters: dict[str, Any] | None = None,
+    derived_name: str | None = None,
+    deleted: bool = False,
+    short_id: str | None = None,
+    created_by_id: int | None = None,
+    last_modified_by_id: int | None = None,
+) -> Playlist:
+    """Persist a playlist row as given, skipping the validation and activity logging of `create_playlist`."""
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps models off the testing door's import path
+        playlists,
+    )
+    from products.session_replay.backend.models.session_recording_playlist import (  # noqa: PLC0415 -- keeps models off the testing door's import path
+        SessionRecordingPlaylist,
+    )
+
+    optional = {"short_id": short_id} if short_id is not None else {}
+    playlist = SessionRecordingPlaylist.objects.create(
+        team_id=team_id,
+        name=name,
+        type=type,
+        filters=filters or {},
+        derived_name=derived_name,
+        deleted=deleted,
+        created_by_id=created_by_id,
+        last_modified_by_id=last_modified_by_id,
+        **optional,
+    )
+    return playlists.get_playlist(team_id=team_id, short_id=playlist.short_id, include_deleted=True)
+
+
+def add_legacy_playlist_item(*, playlist_id: int, session_id: str) -> None:
+    """Pin a session the way old rows did, by session id with no recording row."""
+    from products.session_replay.backend.models.session_recording_playlist_item import (  # noqa: PLC0415 -- keeps models off the testing door's import path
+        SessionRecordingPlaylistItem,
+    )
+
+    SessionRecordingPlaylistItem.objects.create(playlist_id=playlist_id, recording=None, session_id=session_id)
+
+
+def record_playlist_view(*, team_id: int, user_id: int, playlist_id: int, viewed_at: datetime) -> None:
+    """Record that the user opened the playlist at `viewed_at`."""
+    from products.session_replay.backend.models.session_recording_playlist import (  # noqa: PLC0415 -- keeps models off the testing door's import path
+        SessionRecordingPlaylistViewed,
+    )
+
+    view = SessionRecordingPlaylistViewed.objects.create(team_id=team_id, user_id=user_id, playlist_id=playlist_id)
+    # viewed_at is auto_now_add, so an explicit time needs an update after the insert.
+    SessionRecordingPlaylistViewed.objects.filter(id=view.id).update(viewed_at=viewed_at)

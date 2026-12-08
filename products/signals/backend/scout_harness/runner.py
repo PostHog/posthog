@@ -46,6 +46,12 @@ from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.report_content_gates import team_research_reviewer_selection_enabled
 from products.signals.backend.report_search import search_enabled as report_search_enabled
+from products.signals.backend.scout_experiments import (
+    SPEND_AWARE_VARIANT,
+    SPEND_AWARENESS_EXPERIMENT,
+    ScoutExperimentResolution,
+    resolve_scout_experiments,
+)
 from products.signals.backend.scout_harness.acting_user import resolve_scout_run_acting_user
 from products.signals.backend.scout_harness.derived_metadata import stamp_derived_metadata
 from products.signals.backend.scout_harness.lazy_seed import (
@@ -85,7 +91,7 @@ from products.signals.backend.scout_harness.prompt import (
     build_run_prompt,
 )
 from products.signals.backend.scout_harness.run_gates import lane_has_live_run
-from products.signals.backend.scout_harness.run_spend import ScoutRunSpend, own_run_spend, scout_spend_awareness_enabled
+from products.signals.backend.scout_harness.run_spend import ScoutRunSpend, own_run_spend
 from products.signals.backend.scout_harness.skill_loader import (
     SIGNALS_SCOUT_SKILL_PREFIX,
     LoadedSkill,
@@ -608,8 +614,15 @@ async def _arun_signals_scout(
     strict_reviewer_selection = await database_sync_to_async(
         team_research_reviewer_selection_enabled, thread_sensitive=False
     )(team.id)
-    # Resolved here for the same reason: it adds the *Spend* section to the prompt. Fails closed to off.
-    spend_awareness = await database_sync_to_async(scout_spend_awareness_enabled, thread_sensitive=False)(team)
+    # Resolved here for the same reason, so the failure and cancellation paths stamp the arms the run
+    # got. A private trial holds its own settings, so it takes part in no experiment.
+    scout_experiments = (
+        ScoutExperimentResolution()
+        if trial is not None
+        else await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
+            team, skill_name=skill.name
+        )
+    )
     # Resolved here for the same reason, so every lifecycle event reports the same cadence. The
     # backoff comes from the lane that runs this config's skill.
     backoff = (
@@ -631,7 +644,6 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
-            spend_awareness=spend_awareness,
             background_backoff=backoff,
             model=model,
             runtime_adapter=runtime_adapter,
@@ -639,6 +651,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             triggered_by=triggered_by,
             run_note=run_note,
             trigger_workflow_id=trigger_workflow_id,
@@ -674,7 +687,6 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
-            spend_awareness=spend_awareness,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=task_run_id,
@@ -687,6 +699,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             extra_properties=outcome_properties,
         )
         return RunResult(
@@ -756,7 +769,6 @@ async def _arun_signals_scout(
                 github_guidance=github_guidance,
                 business_knowledge_maintained=business_knowledge_maintained,
                 strict_reviewer_selection=strict_reviewer_selection,
-                spend_awareness=spend_awareness,
                 background_backoff=backoff,
                 run_id=run_id,
                 task_run_id=cancelled_task_run_id,
@@ -769,6 +781,7 @@ async def _arun_signals_scout(
                 service_tier=service_tier,
                 runtime=runtime,
                 experiment=experiment,
+                scout_experiments=scout_experiments,
                 extra_properties=outcome_properties,
             )
             return RunResult(
@@ -831,7 +844,6 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
-            spend_awareness=spend_awareness,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=failed_task_run_id,
@@ -844,6 +856,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             error_type=type(exc).__name__,
             error_message=str(exc)[:300],
             extra_properties={**outcome_properties, **(_failure_properties(exc) or {})},
@@ -903,7 +916,6 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
-            spend_awareness=spend_awareness,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=None,
@@ -916,6 +928,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             extra_properties=outcome_properties,
         )
         raise
@@ -1270,7 +1283,6 @@ async def _spawn_and_run(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
-    spend_awareness: bool = False,
     model: str | None,
     background_backoff: BackgroundBackoff | None = None,
     runtime_adapter: str | None = None,
@@ -1278,6 +1290,7 @@ async def _spawn_and_run(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
     triggered_by: str = TRIGGERED_BY_SCHEDULE,
     run_note: str | None = None,
     trigger_workflow_id: str | None = None,
@@ -1387,11 +1400,15 @@ async def _spawn_and_run(
     exempt = trial is not None or await database_sync_to_async(scout_skill_spend_exempt)(
         team.id, skill.name, skill.version
     )
-    # Read only for a billed run on a project with the flag on: an exempt run costs the project
-    # nothing, so its figures could only steer it to save credits nobody pays.
+    # Read only for a billed run in the spend-aware arm: an exempt run costs the project nothing, so
+    # its figures could only steer it to save credits nobody pays.
+    spend_aware = (
+        scout_experiments is not None
+        and scout_experiments.variant_for(SPEND_AWARENESS_EXPERIMENT) == SPEND_AWARE_VARIANT
+    )
     own_spend = (
         await database_sync_to_async(_own_run_spend, thread_sensitive=False)(team, skill.name)
-        if spend_awareness and not exempt
+        if spend_aware and not exempt
         else None
     )
     mcp_server_names = await database_sync_to_async(_mcp_server_names_for_run, thread_sensitive=False)(
@@ -1416,6 +1433,7 @@ async def _spawn_and_run(
     )
     prompt = build_run_prompt(
         skill,
+        scout_experiments=scout_experiments,
         run_id=str(run_id),
         team_id=team.id,
         started_at=started_at,
@@ -1432,7 +1450,6 @@ async def _spawn_and_run(
         mcp_server_names=mcp_server_names,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
-        spend_awareness=spend_awareness,
         # Renders the structured-output section (schema + `scout-record-output` contract) only
         # when the config carries a schema AND emit is on — records land solely as project
         # events, so a dry-run scout must not be steered at a tool that fails closed.
@@ -1485,11 +1502,11 @@ async def _spawn_and_run(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             github_guidance=github_guidance,
             github_optional=github_optional,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
-            spend_awareness=spend_awareness,
             background_backoff=background_backoff,
             repositories=repositories,
             triggered_by=triggered_by,
@@ -1515,7 +1532,6 @@ async def _spawn_and_run(
                 github_guidance=github_guidance,
                 business_knowledge_maintained=business_knowledge_maintained,
                 strict_reviewer_selection=strict_reviewer_selection,
-                spend_awareness=spend_awareness,
                 background_backoff=background_backoff,
                 run_id=run_id,
                 task_run_id=str(task_run_id),
@@ -1525,8 +1541,17 @@ async def _spawn_and_run(
                 service_tier=service_tier,
                 runtime=runtime,
                 experiment=experiment,
+                scout_experiments=scout_experiments,
             )
         )
+        # Sent only here, once the run has really started: the Experiments product counts an exposed
+        # unit with no metric events as 0, so an exposure for a run that never starts pulls its arm down.
+        if scout_experiments is not None:
+            transaction.on_commit(
+                lambda: _capture_experiment_exposures(
+                    team=team, scout_experiments=scout_experiments, skill_name=skill.name, run_id=run_id
+                )
+            )
 
     summary_model = FirstReportScoutRunSummary if skill.name == FIRST_REPORT_SCOUT else SignalScoutRunSummary
     with without_trial_funding(team.id) if exempt else nullcontext():
@@ -1818,11 +1843,11 @@ def _create_run_row(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
     github_guidance: bool = False,
     github_optional: bool = False,
     business_knowledge_maintained: bool = False,
     strict_reviewer_selection: bool = False,
-    spend_awareness: bool = False,
     background_backoff: BackgroundBackoff | None = None,
     repositories: list[str] | None = None,
     triggered_by: str = TRIGGERED_BY_SCHEDULE,
@@ -1852,6 +1877,8 @@ def _create_run_row(
     metadata["runtime"] = runtime
     if experiment is not None:
         metadata.update(experiment.properties())
+    if scout_experiments is not None:
+        metadata.update(scout_experiments.run_properties())
     # Stamped only when non-default, like the model triple: absence means the run held the
     # trusted-domains posture. Stamped (rather than read off the config later) because the
     # config row can be edited after the fact, which would silently rewrite what past runs
@@ -1884,9 +1911,6 @@ def _create_run_row(
     # Which reviewer-routing guidance the run got (evidence-only for the trial arm, legacy otherwise),
     # stamped because the flag can change between runs.
     metadata["strict_reviewer_selection"] = strict_reviewer_selection
-    # Whether the run got the *Spend* section, stamped because the `scouts-spend-awareness` flag can
-    # change between runs and both arms share one prompt build.
-    metadata["spend_awareness"] = spend_awareness
     # Stamped only for background-managed scouts, because a person who edits the config takes it over
     # and deleting it nulls `scout_config`. Reports this run authors keep their background origin.
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND:
@@ -2163,7 +2187,6 @@ def _capture_run_started(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
-    spend_awareness: bool = False,
     run_id: Any,
     background_backoff: BackgroundBackoff | None = None,
     task_run_id: str,
@@ -2173,6 +2196,7 @@ def _capture_run_started(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> None:
     """Emit the scout-owned run-started analytics event.
 
@@ -2202,12 +2226,12 @@ def _capture_run_started(
         github_guidance=github_guidance,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
-        spend_awareness=spend_awareness,
         background_backoff=background_backoff,
         model=model,
         runtime_adapter=runtime_adapter,
         service_tier=service_tier,
         triggered_by=triggered_by,
+        scout_experiments=scout_experiments,
     )
     try:
         posthoganalytics.capture(
@@ -2329,12 +2353,12 @@ def _attach_run_shape_props(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
-    spend_awareness: bool = False,
     model: str | None,
     runtime_adapter: str | None,
     service_tier: str | None,
     triggered_by: str,
     background_backoff: BackgroundBackoff | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> None:
     """Attach the dimensions that describe what this run was configured with, to both lifecycle
     events from one place so the started and finished streams can never drift apart.
@@ -2352,7 +2376,9 @@ def _attach_run_shape_props(
     runs that could not. `triggered_by` follows the run row's
     own absent-means-schedule convention (`_create_run_row`), so the started/finished streams can
     separate workflow-triggered volume, failure, and latency from scheduled and manual traffic
-    without a database join. All of these make run outcomes (timeout rate, runtime, emit volume)
+    without a database join. The scout experiment arms (`ScoutExperimentResolution.run_properties`) are
+    attached only for an experiment that exposed the run, so a readout never counts a project outside
+    the rollout as control. All of these make run outcomes (timeout rate, runtime, emit volume)
     sliceable without joining through $ai_generation.
     """
     properties["harness_prompt_version"] = HARNESS_PROMPT_VERSION
@@ -2361,7 +2387,6 @@ def _attach_run_shape_props(
     properties["github_guidance"] = github_guidance
     properties["business_knowledge_maintained"] = business_knowledge_maintained
     properties["strict_reviewer_selection"] = strict_reviewer_selection
-    properties["spend_awareness"] = spend_awareness
     properties["managed_by"] = config.managed_by
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND and config.background_band is not None:
         properties["background_band"] = config.background_band
@@ -2378,6 +2403,38 @@ def _attach_run_shape_props(
         properties["service_tier"] = service_tier
     if triggered_by != TRIGGERED_BY_SCHEDULE:
         properties["triggered_by"] = triggered_by
+    if scout_experiments is not None:
+        properties.update(scout_experiments.run_properties())
+
+
+def _capture_experiment_exposures(
+    *, team: Team, scout_experiments: ScoutExperimentResolution, skill_name: str, run_id: Any
+) -> None:
+    """Send one `$experiment_exposure` for each scout experiment that exposed this run.
+
+    Keyed on the team with the project group, the unit the resolver evaluated the flag on. A repeat
+    exposure for the same project reads as its first one in the Experiments product. Best-effort: a
+    capture failure must never block the run.
+    """
+    for assignment in scout_experiments.exposed:
+        try:
+            posthoganalytics.capture(
+                event="$experiment_exposure",
+                distinct_id=str(team.uuid),
+                properties={
+                    "$feature_flag": assignment.flag_key,
+                    "$feature_flag_response": assignment.variant,
+                    f"$feature/{assignment.flag_key}": assignment.variant,
+                    "skill_name": skill_name,
+                    "run_id": str(run_id),
+                },
+                groups=groups(team.organization, team),
+            )
+        except Exception:
+            logger.warning(
+                "signals_scout: failed to capture scout experiment exposure",
+                extra={"team_id": team.id, "run_id": str(run_id), "flag_key": assignment.flag_key},
+            )
 
 
 def _capture_run_finished(
@@ -2388,7 +2445,6 @@ def _capture_run_finished(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
-    spend_awareness: bool = False,
     run_id: Any,
     background_backoff: BackgroundBackoff | None = None,
     task_run_id: str | None,
@@ -2401,6 +2457,7 @@ def _capture_run_finished(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
     error_type: str | None = None,
     error_message: str | None = None,
     extra_properties: dict[str, Any] | None = None,
@@ -2444,12 +2501,12 @@ def _capture_run_finished(
         github_guidance=github_guidance,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
-        spend_awareness=spend_awareness,
         background_backoff=background_backoff,
         model=model,
         runtime_adapter=runtime_adapter,
         service_tier=service_tier,
         triggered_by=triggered_by,
+        scout_experiments=scout_experiments,
     )
     # Only attach failure context on failed runs — keeps successful / cancelled events clean
     # rather than carrying explicit-null error fields on every event.

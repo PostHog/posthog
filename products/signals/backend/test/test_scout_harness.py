@@ -67,6 +67,16 @@ from products.signals.backend.report_metrics import (
     MAX_LIVE_METRIC_QUERY_SERIES,
     MAX_REPORT_METRICS,
 )
+from products.signals.backend.scout_experiments import (
+    SPEND_AWARE_VARIANT,
+    SPEND_AWARENESS_EXPERIMENT,
+    ExperimentUnit,
+    ExperimentVaries,
+    ScoutExperiment,
+    ScoutExperimentAssignment,
+    ScoutExperimentResolution,
+    ScoutPromptSection,
+)
 from products.signals.backend.scout_harness import prompt as scout_prompt
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_METADATA_KEY
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY, _compute_row_hash
@@ -477,6 +487,18 @@ _MESSAGE_ROUTES = (
 )
 
 
+def _spend_awareness_arm(variant: str) -> ScoutExperimentResolution:
+    return ScoutExperimentResolution(
+        assignments=(
+            ScoutExperimentAssignment(flag_key=SPEND_AWARENESS_EXPERIMENT.flag_key, variant=variant, exposed=True),
+        )
+    )
+
+
+_SPEND_AWARE_ARM = _spend_awareness_arm(SPEND_AWARE_VARIANT)
+_SPEND_CONTROL_ARM = _spend_awareness_arm("control")
+
+
 class TestPromptCacheablePrefix(SimpleTestCase):
     @parameterized.expand(
         [
@@ -528,7 +550,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             mcp_server_names=["Datadog (EU)"],
             repositories=["acme-co/service"],
             own_scratchpad=ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17),
-            spend_awareness=True,
+            scout_experiments=_SPEND_AWARE_ARM,
             own_spend=ScoutRunSpend(
                 runs=43, total_cents=Decimal("98765.4"), median_cents=Decimal("2297"), quiet_runs=31
             ),
@@ -544,6 +566,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
                 "# Your checkout",
                 "# Structured output",
                 "# Messages",
+                "# Spend",
                 "# Your run identity",
                 "# Your scratchpad",
                 "# Your spend",
@@ -554,7 +577,6 @@ class TestPromptCacheablePrefix(SimpleTestCase):
         head = prompt[: offsets[0]]
         # Every stable section, down to the closing output-format one, sits above the block.
         assert "# Scratchpad upkeep" in head
-        assert "# Spend" in head
         assert "# Output format" in head
         for value in (
             "00000000-0000-0000-0000-000000000abc",
@@ -704,17 +726,17 @@ class TestPromptCacheablePrefix(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("off_custom", False, "custom", None, False, False),
+            ("control_custom", False, "custom", None, False, False),
             ("on_custom_with_figures", True, "custom", "figures", False, True),
             ("on_canonical_with_figures", True, "canonical", "figures", False, True),
             ("on_custom_unbilled_or_too_few_runs", True, "custom", None, False, False),
             ("on_custom_private_trial", True, "custom", "figures", True, False),
         ]
     )
-    def test_spend_sections_render_only_with_the_flag_and_figures_only_when_read(
+    def test_spend_sections_render_only_in_the_spend_aware_arm_and_figures_only_when_read(
         self,
         _name: str,
-        spend_awareness: bool,
+        spend_aware: bool,
         origin: str,
         figures: str | None,
         is_private_trial: bool,
@@ -736,7 +758,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             team_id=1,
             started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
             is_private_trial=is_private_trial,
-            spend_awareness=spend_awareness,
+            scout_experiments=_SPEND_AWARE_ARM if spend_aware else _SPEND_CONTROL_ARM,
             own_spend=(
                 ScoutRunSpend(runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35)
                 if figures
@@ -744,12 +766,9 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             ),
         )
 
-        assert ("# Spend\n" in prompt) is spend_awareness
+        assert ("# Spend\n" in prompt) is spend_aware
         # A canonical scout's skill body is synced from PostHog, so only a custom scout suggests its own changes.
-        assert ("improve:<your-skill-name>:spend" in prompt) is (spend_awareness and origin == "custom")
-        assert ("or to your own config when the change cuts spend" in prompt) is (
-            spend_awareness and origin == "custom"
-        )
+        assert ("improve:<your-skill-name>:spend" in prompt) is (spend_aware and origin == "custom")
         assert ("# Your spend" in prompt) is figures_rendered
         if figures_rendered:
             assert f"in the last {OWN_SPEND_WINDOW_DAYS} days" in prompt
@@ -2230,6 +2249,9 @@ class TestPromptBuilder(BaseTest):
         # rather than a skip — otherwise relapses on resolved/suppressed/failed reports are dropped.
         assert "relapse of a closed report" in prompt
         assert "Measuring report impact" in prompt
+        # The brief guidance rides in the author-time report-writing section, so an emit scout is told
+        # to write one; the edit-only variant below drops that whole section.
+        assert "one or two plain sentences that say what you found" in prompt
 
     def test_edit_only_report_scout_never_references_emit_tool(self) -> None:
         # The mirror case: an edit_report-only scout must never be told to author via
@@ -3825,10 +3847,6 @@ async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
             "products.signals.backend.scout_harness.runner.team_research_reviewer_selection_enabled",
             return_value=True,
         ),
-        patch(
-            "products.signals.backend.scout_harness.runner.scout_spend_awareness_enabled",
-            return_value=True,
-        ),
     ):
         run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
 
@@ -3851,14 +3869,12 @@ async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
     assert props["business_knowledge_maintained"] is False
     # The reviewer-selection trial arm reaches both events and the run row, so the trial can be read per run.
     assert all(c.kwargs["properties"]["strict_reviewer_selection"] is True for c in capture.call_args_list)
-    assert all(c.kwargs["properties"]["spend_awareness"] is True for c in capture.call_args_list)
     run_id = run_result.run_id
     assert run_id is not None
     stamped = await database_sync_to_async(
         lambda: SignalScoutRun.objects.get(id=run_id).metadata or {}, thread_sensitive=False
     )()
     assert stamped["strict_reviewer_selection"] is True
-    assert stamped["spend_awareness"] is True
 
 
 @pytest.mark.asyncio
@@ -3895,6 +3911,129 @@ async def test_successful_run_captures_run_started_event(ateam, aerrors_skill):
     assert props["task_run_id"] == str(session.task_run.id)
     config = await database_sync_to_async(SignalScoutConfig.objects.get)(team=ateam, skill_name="signals-scout-errors")
     assert props["scout_config_id"] == str(config.id)
+
+
+@pytest.mark.parametrize(
+    "flag_response,stamped",
+    [
+        ("plain", {"$feature/scout-writing-style": "plain", "experiments": {"scout-writing-style": "plain"}}),
+        (None, {}),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
+    ateam: Team, aerrors_skill: LLMSkill, flag_response: str | None, stamped: dict[str, object]
+) -> None:
+    await LLMSkill.objects.filter(pk=aerrors_skill.pk).aupdate(allowed_tools=["emit_report"])
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    writing_style = "Use concrete examples in the report."
+    experiment = ScoutExperiment(
+        flag_key="scout-writing-style",
+        variants=("control", "plain"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Report writing style",
+        prompt_sections={ScoutPromptSection.REPORT_WRITING_STYLE: {"plain": writing_style}},
+    )
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=flag_response,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
+            new=record_prompt,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    if stamped:
+        assert "- **Style:** write the title and summary in Simplified Technical English" not in prompt
+        assert prompt.index(writing_style) > prompt.index("# Your run identity")
+    else:
+        assert "- **Style:** write the title and summary in Simplified Technical English" in prompt
+        assert writing_style not in prompt
+
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
+    assert {key: (run.metadata or {}).get(key) for key in stamped} == stamped
+    assert ("experiments" in (run.metadata or {})) == bool(stamped)
+    events = {call.kwargs["event"]: call.kwargs for call in capture.call_args_list}
+    for lifecycle_event in ("signals_scout_run_started", "signals_scout_run_finished"):
+        properties = events[lifecycle_event]["properties"]
+        assert {key: properties.get(key) for key in stamped} == stamped
+        assert ("experiments" in properties) == bool(stamped)
+    exposures = [call.kwargs for call in capture.call_args_list if call.kwargs["event"] == "$experiment_exposure"]
+    if stamped:
+        assert len(exposures) == 1
+        assert exposures[0]["distinct_id"] == str(ateam.uuid)
+        assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+        assert exposures[0]["properties"]["$feature_flag"] == "scout-writing-style"
+        assert exposures[0]["properties"]["$feature_flag_response"] == "plain"
+        assert exposures[0]["properties"]["run_id"] == run_result.run_id
+    else:
+        assert exposures == []
+
+
+@pytest.mark.parametrize("variant,figures_rendered", [(SPEND_AWARE_VARIANT, True), ("control", False)])
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_shows_its_own_spend_only_in_the_spend_aware_arm(
+    ateam: Team, aerrors_skill: LLMSkill, variant: str, figures_rendered: bool
+) -> None:
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (SPEND_AWARENESS_EXPERIMENT,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=variant,
+        ),
+        patch("products.signals.backend.scout_harness.runner.scout_skill_spend_exempt", return_value=False),
+        patch(
+            "products.signals.backend.scout_harness.runner.own_run_spend",
+            return_value=ScoutRunSpend(
+                runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35
+            ),
+        ),
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=record_prompt),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture"),
+    ):
+        await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    assert ("# Spend\n" in prompt) is figures_rendered
+    assert ("# Your spend" in prompt) is figures_rendered
 
 
 @pytest.mark.parametrize(
@@ -5099,12 +5238,11 @@ class TestRunRowProvenanceStamps(BaseTest):
         # default must still be stamped, not omitted.
         assert stamped["business_knowledge_maintained"] is False
         assert stamped["strict_reviewer_selection"] is False
-        assert stamped["spend_awareness"] is False
         # The routing triple stays absent on the default-model path, so its keys can't be
         # confused with the always-present provenance keys.
         assert not any(key in stamped for key in _ROUTED_MODEL_KEYS)
 
-    @parameterized.expand([("business_knowledge_maintained",), ("strict_reviewer_selection",), ("spend_awareness",)])
+    @parameterized.expand([("business_knowledge_maintained",), ("strict_reviewer_selection",)])
     def test_stamps_prompt_fork_when_set(self, fork: str) -> None:
         # The section rides on every run and the flag/source state behind it can change, so the
         # resolved boolean is stamped write-once — an eval or A/B compares only runs given the
@@ -5118,7 +5256,6 @@ class TestRunRowProvenanceStamps(BaseTest):
             skill=self._skill(allowed_tools=["emit_report"], origin="custom"),
             business_knowledge_maintained=fork == "business_knowledge_maintained",
             strict_reviewer_selection=fork == "strict_reviewer_selection",
-            spend_awareness=fork == "spend_awareness",
         )
         assert (run.metadata or {})[fork] is True
 

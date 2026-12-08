@@ -12,11 +12,13 @@ from products.warehouse_sources.sources.promptwatch.settings import (
     BASE_URL,
     CAPPED_ENDPOINTS,
     CITATION_WINDOW_DAYS,
+    CITATION_WINDOW_ENDPOINTS,
     CREATED_AT_SORTED_ENDPOINTS,
     DATA_SELECTORS,
     EXTRA_PARAMS,
     MAX_PAGES,
     PAGE_SIZE,
+    PAGINATED_DATA_KEYS,
     PAGINATED_ENDPOINTS,
     PATHS,
     PROJECT_ERROR,
@@ -63,7 +65,7 @@ def make_session(api_key: str, *, enforce_row_limit: bool) -> Session:
             return
         if response.status_code == 429 and "hourly API request limit" in str(body.get("message", "")):
             raise NonReportableError("PROMPTWATCH_HOURLY_QUOTA")
-        if response.ok and ("pagination" in body or PAGINATED_ENDPOINTS.intersection(body)):
+        if response.ok and ("pagination" in body or PAGINATED_DATA_KEYS.intersection(body)):
             pagination = body.get("pagination", body)
             total_pages = pagination.get("totalPages") if isinstance(pagination, dict) else None
             if not isinstance(total_pages, int) or isinstance(total_pages, bool) or total_pages < 0:
@@ -203,7 +205,7 @@ def promptwatch_source(
             last = last.replace(tzinfo=UTC) if last.tzinfo is None else last
             start = max(start, last - timedelta(seconds=1))
         from_date = start.isoformat()
-    elif endpoint == "grouped_citations":
+    elif endpoint in CITATION_WINDOW_ENDPOINTS:
         today = datetime.now(UTC).date()
         from_date = (today - timedelta(days=CITATION_WINDOW_DAYS - 1)).isoformat()
         until = today.isoformat()
@@ -215,7 +217,7 @@ def promptwatch_source(
     if endpoint in CREATED_AT_SORTED_ENDPOINTS:
         params.update(sortBy="createdAt", sortOrder="asc")
     if from_date is not None:
-        if endpoint == "grouped_citations":
+        if endpoint in CITATION_WINDOW_ENDPOINTS:
             params.update(startDate=from_date, endDate=until)
         else:
             params.update({"from": from_date, "until": until})

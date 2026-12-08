@@ -200,6 +200,12 @@ Direct connections group tables by schema. Search matches table and folder names
 In a SQL line or area chart, enable **Show moving average** under **Display** to overlay a trailing average on each series.
 The window defaults to three chart points in result order. Each point averages the available numeric values in its window, including the current point.
 
+## Incomplete last points on SQL charts
+
+In a SQL line or area chart, enable **Show last point as incomplete** under **Display** > **Lines** to dash the line into its last point, the way trends insights mark a period still in progress.
+The setting doesn't read dates, so turn it on when the query's last row covers a period that hasn't ended, such as today.
+Trend lines and moving averages still include the last point.
+
 ## SQL heatmaps
 
 For a 2D heatmap, **X-axis order** in the Series settings sorts columns ascending or descending by their labels, with numeric labels in numeric order.
@@ -568,3 +574,8 @@ not include their field types or nested link definitions, so these connections d
 ### Pivot conditional formatting
 
 BI pivot tables use the same saved conditional formatting rules as ordinary tables. Open **Conditional formatting** to select a measure and a rule. The rule applies to that measure across column groups, including displayed subtotals, grand totals, and collapsed groups. Rules evaluate raw aggregate values before display formatting. Empty intersections and hidden parent values remain uncolored.
+
+Pivot tables keep column widths fixed while scrolling.
+In **Analysis**, choose **Initial group state → Collapsed** to start with row and column groups closed.
+Save the worksheet to apply this setting on future visits and dashboard tiles.
+Existing worksheets start expanded. Individual group toggles last for the current view; reopening the worksheet applies its saved initial state.

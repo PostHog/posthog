@@ -25,6 +25,7 @@ from products.signals.backend.report_metrics import (
     MAX_REPORT_METRICS,
 )
 from products.signals.backend.report_prompts import suggested_prompts_guidance
+from products.signals.backend.scout_experiments import SCOUT_EXPERIMENTS, ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.limits import (
     MAX_PRECHECK_ROWS_BYTES,
     QUEUED_TRIGGER_NO_NOTE_LINE,
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from decimal import Decimal
 
+    from products.signals.backend.scout_experiments import ScoutExperimentResolution
     from products.signals.backend.scout_harness.run_spend import ScoutRunSpend
     from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadCounts
 
@@ -91,6 +93,15 @@ def _compute_harness_prompt_version() -> str:
     return hashlib.sha256(source + rendered_imports.encode()).hexdigest()[:12]
 
 
+def _experiment_variants(*sections: ScoutPromptSection) -> list[tuple[str, str, list[tuple[str, str]]]]:
+    return [
+        (experiment.flag_key, section.value, sorted(experiment.prompt_sections[section].items()))
+        for experiment in SCOUT_EXPERIMENTS
+        for section in sections
+        if section in experiment.prompt_sections
+    ]
+
+
 # Values imported from other modules that templates in this file render into the prompt.
 _RENDERED_IMPORTS: dict[str, object] = {
     "ACTIONABILITY_CRITERIA": ACTIONABILITY_CRITERIA,
@@ -99,6 +110,8 @@ _RENDERED_IMPORTS: dict[str, object] = {
     "MAX_LIVE_METRIC_QUERY_SERIES": MAX_LIVE_METRIC_QUERY_SERIES,
     "MAX_LIVE_METRIC_WINDOW_DAYS": MAX_LIVE_METRIC_WINDOW_DAYS,
     "MAX_METRIC_SERIES_POINTS": MAX_METRIC_SERIES_POINTS,
+    "REPORT_WRITING_STYLE_VARIANTS": _experiment_variants(ScoutPromptSection.REPORT_WRITING_STYLE),
+    "SPEND_VARIANTS": _experiment_variants(ScoutPromptSection.SPEND, ScoutPromptSection.SPEND_SELF_IMPROVEMENT),
     "SANDBOX_REPOSITORIES_ROOT": SANDBOX_REPOSITORIES_ROOT,
     "MAX_REPORT_CHARTS": MAX_REPORT_CHARTS,
     "MAX_REPORT_METRICS": MAX_REPORT_METRICS,
@@ -291,19 +304,6 @@ The live entries you created on this project, counted when this run started:
 - not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: {counts.not_updated_since_cutoff}"""
 
 
-# Fixed text in the shared prefix, rendered for every scout on a project with `scouts-spend-awareness`
-# on, so the prefix has one state per flag value. The scout's own figures render in *Your spend* in
-# the per-run block.
-_SPEND_AWARENESS = """# Spend
-
-Every run is metered: it costs this project AI credits, and a run that finds nothing costs credits too. Work economically:
-
-- When nothing your skill watches has changed since your last run, close out early with a short summary instead of repeating its reads.
-- Do not re-read what this run already holds, and prefer narrow reads: `keys_only` or a short `content_max_chars` on scratchpad searches, a `limit` and only the columns you need on queries.
-- Your skill body and any note for this run come first. Exploration your skill asks for is work, not waste: never skip a check it requires or drop a finding to save credits.
-
-*Your spend*, at the end of this prompt, gives this scout's recent recorded usage on this project. It is absent when the scout is not billed or has too few runs to read."""
-
 # The window *Your spend* covers. The runner computes the cutoff from it.
 OWN_SPEND_WINDOW_DAYS = 14
 
@@ -311,9 +311,9 @@ OWN_SPEND_WINDOW_DAYS = 14
 def _own_spend_section(spend: ScoutRunSpend | None, *, is_private_trial: bool) -> str:
     """This scout's recent recorded spend, and nothing when there is none to read.
 
-    None renders nothing: the flag is off, the scout's runs are not billed, too few runs have
-    recorded spend, or the read failed. A private trial renders nothing too, because the figures
-    would describe the team's runs rather than the trial's.
+    None renders nothing: the project is not in the spend-aware arm, the scout's runs are not billed,
+    too few runs have recorded spend, or the read failed. A private trial renders nothing too,
+    because the figures would describe the team's runs rather than the trial's.
     """
     if spend is None or is_private_trial:
         return ""
@@ -882,19 +882,24 @@ def _github_evidence_section(*, can_emit: bool, strict_reviewer_selection: bool 
     return f"{_GITHUB_EVIDENCE_HEAD}{intro}{_GITHUB_IN_FLIGHT}{clause}{roster}{_GITHUB_EVIDENCE_TAIL}"
 
 
+_REPORT_WRITING_STYLE = (
+    "- **Style:** write the title and summary in Simplified Technical English, following the "
+    "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.\n"
+)
+
 _WRITING_REPORT = f"""# Writing the report
 
 A report you author renders in the inbox like any pipeline report: `title` is the headline, `summary` is the body, and each `evidence` item becomes a bound signal backing the report.
 
 - **Title:** one tight headline naming the issue and the entity it affects.
+- **Brief:** one or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. Do not write it in the first person. Leave out your own name, the run date and openers such as "Summary for", because the post already shows who wrote it and when. "Nothing new" is a valid brief when it is true: say so and give the one reason.
 - **Summary:** front-load the verdict and structure the body per *Writing the summary* below.
-- **Style:** write the title and summary in Simplified Technical English, following the `writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.
-- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
+{_REPORT_WRITING_STYLE}- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
 - **Charts:** when the finding rests on data moving, attach the chart that shows it and place it from the summary, per *Attaching charts* below.
 - **Actionability:** set `actionability` honestly, against the criteria below. `immediately_actionable` surfaces as READY, `requires_human_input` as PENDING_INPUT, `not_actionable` is suppressed. The safety judge can suppress regardless, so don't inflate it.
 - **Already addressed:** set `already_addressed` when the fix has landed *or* is already in flight: an open pull request, a recently active branch, or an assigned / in-progress issue or agent task covering the same problem. An immediately-actionable report can open a draft PR on its own, so leaving this `false` on work someone already has going produces a competing PR the team has to throw away. Say what you found in `actionability_explanation` and keep filing the report: a team wants to know the issue is real and being handled, it just must not be worked twice.
 
-If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract.
+If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract. The brief sits outside that structure, so write it either way.
 
 ## Actionability criteria
 
@@ -1121,30 +1126,19 @@ _SELF_IMPROVEMENT_ESCALATE_BOTH = f"""- **Recurring or material? File an inbox r
 
 _SELF_IMPROVEMENT_ESCALATE_EMIT_ONLY = f"""- **Recurring or material? File an inbox report too.** A scratchpad entry is only seen when the owner goes looking, where a report is routed to them. When a suggestion re-confirms across runs (your `improve:` entry has accumulated several dated lines), or this run's failure was material (it wasted most of your budget, or steered you into emitting something wrong), surface it with `scout-emit-report`: {_SELF_IMPROVEMENT_REPORT_FIELDS} Stash the returned `report_id` in the `improve:` entry. This run can't edit reports, so once the entry carries one the report exists: keep fresh evidence in the entry rather than authoring a duplicate. Your team decides whether to apply it."""
 
-_SELF_IMPROVEMENT_ROUTING = "- Routing: a problem with the tools, the harness, or these shared instructions still goes to `agent-feedback`, which reaches the PostHog team rather than yours. An `improve:` entry is only for changes to your own skill body."
-
-_SELF_IMPROVEMENT_ROUTING_SPEND = "- Routing: a problem with the tools, the harness, or these shared instructions still goes to `agent-feedback`, which reaches the PostHog team rather than yours. An `improve:` entry is only for changes to your own skill body, or to your own config when the change cuts spend."
-
-# Rendered with *Spend* on a project with `scouts-spend-awareness` on. A config change is suggested,
-# never applied: the owner decides, and a scout run holds no scope to change its own config.
-_SELF_IMPROVEMENT_SPEND = """- **Spending for no result is a reason to suggest a change too.** When this run shows that the scout spends credits without producing anything (a step that has paid off on none of the recent runs, a read that returns far more than the run uses, a run that could only repeat the last one because its input had not changed), suggest the cheapest fix. Prefer removing or narrowing a step to adding a rule, because a longer skill body costs every later run. The fix can be a change to the scout's config instead of its skill body: a pre-check query that skips runs with nothing new, a slower or cron schedule, a workflow trigger with a backstop schedule, or a spend limit. Name the `managing-self-driving-spend` skill, which explains these controls to the owner. Key the entry `improve:<your-skill-name>:spend`. In it, and in any report, give the figures from *Your spend* (credits with their USD value), what the change would save in rough terms, and what the owner would give up. A report about a config change uses the same fields, with the setting in place of the skill change, and its suggested prompt names the scout and the setting. Never change your own config, and suggest nothing about spend when *Your spend* is absent."""
-
-_SELF_IMPROVEMENT_TAIL = """- You are the janitor of your own suggestions, since the scratchpad is writable only from a scout run and the owner cannot clear an entry after acting on it. Entries other writers created follow *Scratchpad upkeep* instead. When a prior `improve:` entry has been addressed (your skill body now reflects it, or the issue no longer reproduces), `forget` it or rewrite it as resolved so the pending list stays meaningful.
+_SELF_IMPROVEMENT_TAIL = """- Routing: a problem with the tools, the harness, or these shared instructions still goes to `agent-feedback`, which reaches the PostHog team rather than yours. An `improve:` entry is only for changes to your own skill body.
+- You are the janitor of your own suggestions, since the scratchpad is writable only from a scout run and the owner cannot clear an entry after acting on it. Entries other writers created follow *Scratchpad upkeep* instead. When a prior `improve:` entry has been addressed (your skill body now reflects it, or the issue no longer reproduces), `forget` it or rewrite it as resolved so the pending list stays meaningful.
 - Same bar and etiquette as *Report operational friction* above: a concrete failure or waste observed this run, at most one new entry per run, near close-out, mentioned in your summary."""
 
 
-def _self_improvement_section(*, can_emit_report: bool, can_edit_report: bool, spend_awareness: bool = False) -> str:
+def _self_improvement_section(*, can_emit_report: bool, can_edit_report: bool) -> str:
     """Compose the self-improvement section for a custom scout, escalation guidance included only
     when the scout holds the report tool(s) it names — same fail-closed discipline as the channel
     sections. An edit-only scout gets no escalation: it can never author the first self-improvement
-    report, so the scratchpad entry remains its record. `spend_awareness` adds spend for no result as
-    a trigger and config changes as suggestions."""
+    report, so the scratchpad entry remains its record."""
     parts = [_SELF_IMPROVEMENT_HEAD]
-    if spend_awareness:
-        parts.append(_SELF_IMPROVEMENT_SPEND)
     if can_emit_report:
         parts.append(_SELF_IMPROVEMENT_ESCALATE_BOTH if can_edit_report else _SELF_IMPROVEMENT_ESCALATE_EMIT_ONLY)
-    parts.append(_SELF_IMPROVEMENT_ROUTING_SPEND if spend_awareness else _SELF_IMPROVEMENT_ROUTING)
     parts.append(_SELF_IMPROVEMENT_TAIL)
     return "\n".join(parts)
 
@@ -1462,6 +1456,7 @@ def _report_tail_sections(
     can_emit: bool,
     can_edit: bool,
     followup_section: str,
+    writing_report: str,
     github_read_access: bool = False,
     business_knowledge_maintained: bool = False,
     strict_reviewer_selection: bool = False,
@@ -1495,7 +1490,7 @@ def _report_tail_sections(
             _REPORT_SCRATCHPAD_POINTER,
             reviewers_section,
             *github_sections,
-            _WRITING_REPORT,
+            writing_report,
             _REPORT_METRICS,
             _REPORT_CHARTS,
             _REPORT_SUGGESTED_PROMPTS,
@@ -1509,7 +1504,7 @@ def _report_tail_sections(
             _REPORT_SCRATCHPAD_POINTER,
             reviewers_section,
             *github_sections,
-            _WRITING_REPORT,
+            writing_report,
             _REPORT_METRICS,
             _REPORT_CHARTS,
             _REPORT_SUGGESTED_PROMPTS,
@@ -1967,7 +1962,7 @@ def build_run_prompt(
     report_tags_in_use: Sequence[str] | None = None,
     strict_reviewer_selection: bool = False,
     inbox_reports_search_available: bool = False,
-    spend_awareness: bool = False,
+    scout_experiments: ScoutExperimentResolution | None = None,
     own_spend: ScoutRunSpend | None = None,
 ) -> str:
     """Render the opening prompt for one scout run.
@@ -2049,11 +2044,10 @@ def build_run_prompt(
     summaries and the run holds `activity-summary-search`. True renders a reviewer-routing nudge on
     the report channel; False renders nothing. A failed check is False.
 
-    `spend_awareness` mirrors the `scouts-spend-awareness` flag. True renders the fixed *Spend*
-    section above the per-run block, and on a custom scout adds spend for no result to the
-    self-improvement section; False renders neither. `own_spend` is the scout's recent recorded
-    spend, rendered as *Your spend* next to *Your scratchpad*. None or a private trial renders
-    nothing, and the runner passes None whenever `spend_awareness` is False.
+    `own_spend` is the scout's recent recorded spend, rendered as *Your spend* next to *Your
+    scratchpad*. None or a private trial renders nothing. The runner passes None outside the
+    spend-aware arm of `SPEND_AWARENESS_EXPERIMENT`, whose *Spend* section renders in the same block,
+    with *Suggest changes that cut spend* after it on a custom scout.
 
     `inbox_reports_search_available` is the harness-side check that the team is on the
     `inbox-reports-search` flag and the run holds `inbox-reports-search`. True points every inbox search
@@ -2112,12 +2106,22 @@ def build_run_prompt(
     structured_output_section = _structured_output_section(structured_output_schema)
     write_access_section = _write_access_section(write_scopes or [])
     checkout_section = _checkout_section(repositories or [])
+    writing_style = (
+        experiment_prompt_text(
+            scout_experiments, ScoutPromptSection.REPORT_WRITING_STYLE, default=_REPORT_WRITING_STYLE.rstrip("\n")
+        )
+        if can_emit_report and not is_private_trial
+        else None
+    )
     if report_channel:
         intro = _report_intro(can_emit=can_emit_report, can_edit=can_edit_report)
         sections = _report_tail_sections(
             can_emit=can_emit_report,
             can_edit=can_edit_report,
             followup_section=followup_section,
+            writing_report=_WRITING_REPORT
+            if writing_style is None
+            else _WRITING_REPORT.replace(_REPORT_WRITING_STYLE, ""),
             github_read_access=github_read_access,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
@@ -2137,13 +2141,10 @@ def build_run_prompt(
     # `improve:` entries (see the note on _SELF_IMPROVEMENT_HEAD); a canonical scout routes skill-content
     # gaps upstream via `agent-feedback` `feedback_type="scout"` (see the note on _CANONICAL_IMPROVEMENT).
     if skill.origin == "custom":
-        improvement = _self_improvement_section(
-            can_emit_report=can_emit_report, can_edit_report=can_edit_report, spend_awareness=spend_awareness
-        )
+        improvement = _self_improvement_section(can_emit_report=can_emit_report, can_edit_report=can_edit_report)
     else:
         improvement = _CANONICAL_IMPROVEMENT
-    spend_section = [_SPEND_AWARENESS] if spend_awareness else []
-    sections = [*sections[:-1], *spend_section, improvement, sections[-1]]
+    sections = [*sections[:-1], improvement, sections[-1]]
     tail = _render_tail(sections, schema_json=schema_json)
     if inbox_reports_search_available and not is_private_trial:
         # A two-state swap of fixed text, like the reviewer-selection fork, so the prefix cache keeps one
@@ -2186,10 +2187,15 @@ def build_run_prompt(
             checkout_section,
             structured_output_section,
             _messages_section(message_routes, dry_run=messages_dry_run, message_cap=message_cap),
+            experiment_prompt_text(scout_experiments, ScoutPromptSection.SPEND, default=""),
+            experiment_prompt_text(scout_experiments, ScoutPromptSection.SPEND_SELF_IMPROVEMENT, default="")
+            if skill.origin == "custom"
+            else "",
             run_identity,
             _own_scratchpad_section(own_scratchpad, is_private_trial=is_private_trial),
             _own_spend_section(own_spend, is_private_trial=is_private_trial),
             _precheck_result_section(precheck_rows),
+            writing_style,
             # Last, because it is the most per-run value in the prompt.
             run_note_section,
         )
