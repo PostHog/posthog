@@ -594,7 +594,11 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
             setLayoutGestureActive(true)
             startInteraction(layout, newItem, 'resize')
             startLayoutGesture()
-            startAutoScroll(RESIZE_AUTO_SCROLL)
+            // react-resizable skips onResize when the size is unchanged, so a width-only handle would never
+            // report the pointer leaving the edge and the page would keep scrolling.
+            if (resizeHandle && /react-resizable-handle-s/.test(resizeHandle.className)) {
+                startAutoScroll(RESIZE_AUTO_SCROLL)
+            }
             carryHeld(resizeHandle, 'resize')
         },
         [startInteraction, setLayoutGestureActive, startLayoutGesture, startAutoScroll, carryHeld]
