@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { useEffect, useState } from 'react'
 
 import { IconFilter, IconRefresh } from '@posthog/icons'
-import { Badge, Button, Toggle, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+import { Badge, Button } from '@posthog/quill'
 
 import { useMaxTool } from 'scenes/max/useMaxTool'
 import { sessionRecordingSavedFiltersLogic } from 'scenes/session-recordings/filters/sessionRecordingSavedFiltersLogic'
@@ -38,7 +38,6 @@ export function ReplayFilterBar({
     onReload: () => void
 }): JSX.Element {
     const { sessionRecordingsResponseLoading, defaultFilters } = useValues(sessionRecordingsPlaylistLogic)
-    const { isFiltersExpanded } = useValues(playlistFiltersLogic)
     const { setIsFiltersExpanded } = useActions(playlistFiltersLogic)
     const { appliedSavedFilter, appliedSavedFilterFilters } = useValues(sessionRecordingSavedFiltersLogic)
     const { setAppliedSavedFilter } = useActions(sessionRecordingSavedFiltersLogic)
@@ -59,33 +58,30 @@ export function ReplayFilterBar({
 
     const edited = !!appliedSavedFilter && !equal(appliedSavedFilterFilters, stripSessionIds(filters))
     const filtersAreDefault = equal(withoutSort(filters), withoutSort(defaultFilters))
+    // A reset elsewhere leaves the defaults behind. A saved filter with no conditions is the defaults too,
+    // so it stays applied until the filters stop matching it.
     useEffect(() => {
-        if (appliedSavedFilter && filtersAreDefault) {
+        if (appliedSavedFilter && filtersAreDefault && edited) {
             setAppliedSavedFilter(null)
         }
-    }, [appliedSavedFilter, filtersAreDefault, setAppliedSavedFilter])
+    }, [appliedSavedFilter, filtersAreDefault, edited, setAppliedSavedFilter])
 
     return (
         <div data-quill className="flex flex-col gap-1 text-foreground">
             <div className="flex items-start gap-1" data-attr="list-filter-bar">
                 <div className="flex flex-1 min-w-0 items-center gap-1 flex-wrap">
-                    <Tooltip>
-                        <TooltipTrigger
-                            render={
-                                <Toggle
-                                    variant="outline"
-                                    pressed={isFiltersExpanded}
-                                    onPressedChange={setIsFiltersExpanded}
-                                    aria-label="Add a filter"
-                                    data-attr="filter-recordings-button"
-                                />
-                            }
-                        >
-                            <IconFilter />
-                            {totalFiltersCount ? <Badge>{totalFiltersCount}</Badge> : null}
-                        </TooltipTrigger>
-                        <TooltipContent>{isFiltersExpanded ? 'Hide filters' : 'Add a filter'}</TooltipContent>
-                    </Tooltip>
+                    {/* Opens the filters dialog, so it is a plain button with no pressed state. */}
+                    <Button
+                        variant="outline"
+                        size={totalFiltersCount ? 'default' : 'icon'}
+                        onClick={() => setIsFiltersExpanded(true)}
+                        tooltip="Add a filter"
+                        aria-label="Add a filter"
+                        data-attr="filter-recordings-button"
+                    >
+                        <IconFilter />
+                        {totalFiltersCount ? <Badge>{totalFiltersCount}</Badge> : null}
+                    </Button>
                     <SavedFilterSelect edited={edited} onSaveCurrent={() => setSaveModalOpen(true)} />
                     <FilterChips filters={filters} setFilters={setFilters} />
                 </div>

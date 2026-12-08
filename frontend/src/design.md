@@ -256,6 +256,7 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
 - Overlays:
   - Tooltip:
     - Short label for an icon/control; never the only source of essential info (not shown on touch, not the accessible name)
+    - Not hoverable: it closes when the pointer leaves the trigger (`disableHoverablePopup` defaults to `true`). If the content needs interaction, such as a link, a button, or text to copy, use a Popover instead of turning hover back on
     - On icon-only buttons: `<TooltipTrigger delay={0}>`
     - Text is left-aligned, never centered. For several lines, pass one `flex flex-col` child; `flex-col` on `TooltipContent` itself centers each line
     - Every surface needs a root `<TooltipProvider>` (Quill setup); it makes adjacent tooltips open instantly once one is visible
@@ -265,6 +266,7 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
   - Credenza: the default for a focused task that blocks the page. A Dialog at 768px and wider, a bottom Drawer below that, from one set of parts
     - Put the content in `CredenzaBody`, which scrolls between the header and the footer
     - Footer: max 2 buttons; Cancel first, CTA last, variant `primary`, default size. The dialog puts the CTA on the right, and the drawer puts it on top
+    - Tabs: a `TabsList variant="line"` in a bordered bar between the header and the body, never inside the body, so the bar stays put while the body scrolls. Inset it so the first tab's label lines up with the title, and tuck it under the title in the dialog but not the drawer. The classes are in the quill components guide (Credenza) and its `WithTabs` story
     - Before handoff, check it at both viewports (see §9)
   - Dialog: only when the surface must stay a dialog on a phone, such as `size="wide"` content or a nested dialog
     - Footer: max 2 buttons; CTA last (right on desktop), variant `primary`, default size; Cancel before it

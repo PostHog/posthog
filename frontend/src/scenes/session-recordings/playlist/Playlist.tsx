@@ -304,6 +304,8 @@ export function Playlist({
                     {
                         'Playlist--wide': size !== 'small',
                         'Playlist--embedded border-0': embedded,
+                        // The new layout runs the list to the bottom of the scene, so its bottom edge is flush.
+                        'rounded-b-none border-b-0': newLayout && !embedded,
                     }
                 )}
             >

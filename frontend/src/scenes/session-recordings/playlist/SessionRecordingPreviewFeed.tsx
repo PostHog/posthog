@@ -66,20 +66,33 @@ export const SessionRecordingPreviewFeed = memo(
                     {loading ? (
                         <Skeleton className="w-[3.15rem] h-[3.15rem] shrink-0 rounded" />
                     ) : (
-                        <div className="grid grid-cols-2 grid-rows-2 gap-0.5 p-0.5 w-[3.15rem] h-[3.15rem] shrink-0 rounded border border-border bg-muted overflow-hidden ph-no-capture">
-                            {iconProperties.map(({ property, value, label }) => (
-                                <Tooltip key={property}>
-                                    <TooltipTrigger
-                                        render={
-                                            <span className="flex items-center justify-center rounded-sm bg-card leading-none text-sm" />
-                                        }
+                        <Tooltip>
+                            <TooltipTrigger
+                                render={
+                                    <div className="grid grid-cols-2 grid-rows-2 gap-0.5 p-0.5 w-[3.15rem] h-[3.15rem] shrink-0 rounded border border-border bg-muted overflow-hidden ph-no-capture" />
+                                }
+                            >
+                                {iconProperties.map(({ property, value, label }) => (
+                                    <span
+                                        key={property}
+                                        className="flex items-center justify-center rounded-sm bg-card leading-none text-sm"
                                     >
                                         <PropertyIcon property={property} value={value} />
-                                    </TooltipTrigger>
-                                    <TooltipContent>{label}</TooltipContent>
-                                </Tooltip>
-                            ))}
-                        </div>
+                                        <span className="sr-only">{label}</span>
+                                    </span>
+                                ))}
+                            </TooltipTrigger>
+                            <TooltipContent side="left" className="ph-no-capture">
+                                <span className="flex flex-col gap-1">
+                                    {iconProperties.map(({ property, value, label }) => (
+                                        <span key={property} className="flex items-center gap-1.5">
+                                            <PropertyIcon property={property} value={value} />
+                                            <span>{label}</span>
+                                        </span>
+                                    ))}
+                                </span>
+                            </TooltipContent>
+                        </Tooltip>
                     )}
                     <div className="grow min-w-0 flex flex-col gap-y-px leading-4">
                         <div className="flex items-start gap-x-1.5">

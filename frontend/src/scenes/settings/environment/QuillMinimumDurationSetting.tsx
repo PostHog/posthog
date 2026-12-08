@@ -28,7 +28,7 @@ export function QuillMinimumDurationSetting({
                     <QuillMinDurationTrigger value={value} onChange={onChange} />
                 </div>
                 <Text size="xs" render={<p className="m-0" />}>
-                    <Tooltip>
+                    <Tooltip disableHoverablePopup={false}>
                         <TooltipTrigger render={<span className="cursor-help" />}>
                             Setting a minimum session duration will ensure that only sessions that last longer than that
                             value are collected. This helps you avoid collecting sessions that are too short to be

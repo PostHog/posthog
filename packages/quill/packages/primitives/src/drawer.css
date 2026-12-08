@@ -183,6 +183,16 @@
         padding-inline: 1rem;
     }
 
+    /*
+     * With no footer under it, the body is the drawer's last part and would run to
+     * the bottom edge, so it takes the bottom padding the footer would have given.
+     * A body that sits in a wrapper, such as a Tabs root, is still its last child.
+     */
+    .quill-drawer__body:not([data-component='scroll-area']):last-child,
+    .quill-drawer__body[data-component='scroll-area']:last-child > [data-slot='scroll-area-viewport'] {
+        padding-bottom: 1rem;
+    }
+
     .quill-drawer__title {
         font-size: var(--text-sm, 0.875rem);
         font-weight: 700;

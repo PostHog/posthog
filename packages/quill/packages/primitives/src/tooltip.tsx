@@ -17,13 +17,15 @@ const createTooltipHandle = TooltipPrimitive.createHandle
 
 function Tooltip<Payload>({
     onOpenChangeComplete,
-    disableHoverablePopup,
+    // A tooltip is a label, never a surface to interact with, so the pointer cannot rest on it.
+    // Content that needs a hover or a click belongs in a Popover.
+    disableHoverablePopup = true,
     ...props
 }: TooltipPrimitive.Root.Props<Payload>): React.ReactElement {
     // A tooltip shared through a handle glides between its triggers. It starts once the tooltip has
     // opened in place, so the first placement does not slide in from the corner of the page.
     const [glide, setGlide] = React.useState(false)
-    // A tooltip that follows the pointer sits under it, so it must never take a hover or a click.
+    // A tooltip that follows the pointer sits under it, so it must never take a click either.
     // Otherwise a press or a release lands on the tooltip instead of the page below it.
     const tracksCursor = props.trackCursorAxis !== undefined && props.trackCursorAxis !== 'none'
     return (
@@ -35,7 +37,7 @@ function Tooltip<Payload>({
                         setGlide(open && props.handle !== undefined)
                         onOpenChangeComplete?.(open)
                     }}
-                    disableHoverablePopup={disableHoverablePopup ?? tracksCursor}
+                    disableHoverablePopup={disableHoverablePopup}
                     {...props}
                 />
             </TooltipTracksCursorContext.Provider>

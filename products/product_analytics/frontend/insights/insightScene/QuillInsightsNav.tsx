@@ -35,7 +35,7 @@ export function QuillInsightsNav({ tabs, activeView, onChange }: QuillInsightsNa
                                 className="text-inherit hover:text-inherit"
                                 data-attr={dataAttr}
                             >
-                                <Tooltip>
+                                <Tooltip disableHoverablePopup={false}>
                                     <TooltipTrigger render={<span className="inline-flex items-center gap-1.5" />}>
                                         <Icon className="size-3.5 shrink-0" />
                                         {label}

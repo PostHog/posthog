@@ -572,6 +572,7 @@ Same shell as Dialog (shared `quill-dialog__*` styles) but `role="alertdialog"`,
 ```
 
 `DrawerBody` works like `DialogBody`: a `ScrollArea` that takes the height the header and footer leave, with `viewportClassName` and `render`.
+With no `DrawerFooter` after it, the body pads its bottom so content stops short of the edge.
 `DrawerFooter` stacks its buttons in reverse, so write Cancel first and the main action last, as in a `DialogFooter`. The main action shows on top.
 
 ### Dropdown Menu
@@ -745,7 +746,9 @@ A Button or menu item that only needs a text tooltip takes the `tooltip` prop, a
 </Tooltip>
 ```
 
-To keep a tooltip beside the pointer as it moves along a long target, such as a resize handle, pass `trackCursorAxis` on `Tooltip`. Such a tooltip takes no hover and no clicks by default: it sits under the pointer, so a press or a release would otherwise land on it. Pass `disableHoverablePopup={false}` only if it must stay open while hovered.
+A tooltip closes as soon as the pointer leaves its trigger: `Tooltip` defaults `disableHoverablePopup` to `true`, so the pointer cannot rest on the popup. Content a person needs to hover, select, or click (a link, a button, text to copy) goes in a `Popover`, not a tooltip with `disableHoverablePopup={false}`.
+
+To keep a tooltip beside the pointer as it moves along a long target, such as a resize handle, pass `trackCursorAxis` on `Tooltip`. Such a tooltip also takes no clicks: it sits under the pointer, so a press or a release would otherwise land on it.
 
 For a row of icon buttons, share one tooltip across them so it slides from trigger to trigger instead of closing and reopening. Create a handle with `createTooltipHandle`, pass it and a `payload` to each `TooltipTrigger`, and render one `Tooltip` with the same handle that reads the payload:
 
