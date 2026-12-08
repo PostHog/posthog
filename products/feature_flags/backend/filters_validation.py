@@ -62,6 +62,9 @@ LIST_VALUE_OPERATORS: frozenset[str] = frozenset({"icontains_multi", "not_iconta
 # non-match, so a condition that stores one of the others never matches.
 COHORT_OPERATORS: frozenset[str] = frozenset({"in", "not_in"})
 PERSON_AGGREGATED_PROPERTY_TYPES: tuple[str, ...] = ("person", "cohort", "flag")
+# The serializer checks that an account property sits in a set that matches by the account group type,
+# because that group type is team configuration, which this tier cannot see.
+GROUP_AGGREGATED_PROPERTY_TYPES: tuple[str, ...] = ("group", "account_custom_property")
 
 
 @dataclass(frozen=True)
@@ -174,19 +177,15 @@ def check_property_types_match_aggregation(filters: Mapping[str, Any]) -> list[V
                             message="Person-aggregated conditions can only use person, cohort, and flag properties.",
                         )
                     )
-            elif prop.get("type") == "account_custom_property":
-                # Which group type is the account group type is team configuration, which the
-                # serializer checks. This tier sees only the filters.
-                continue
-            elif prop.get("type") != "group":
+            elif prop.get("type") not in GROUP_AGGREGATED_PROPERTY_TYPES:
                 violations.append(
                     Violation(
                         rule_id="cross_field.group_aggregation_property_type",
                         path=path,
-                        message="Group-aggregated conditions can only use group properties.",
+                        message="Group-aggregated conditions can only use group and account properties.",
                     )
                 )
-            elif prop.get("group_type_index") != aggregation:
+            elif prop.get("type") == "group" and prop.get("group_type_index") != aggregation:
                 violations.append(
                     Violation(
                         rule_id="cross_field.group_property_type_index_mismatch",

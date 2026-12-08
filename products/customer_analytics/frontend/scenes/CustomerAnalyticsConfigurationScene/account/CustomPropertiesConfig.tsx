@@ -28,7 +28,7 @@ import type {
 
 import { customPropertyDefinitionsLogic } from './customPropertyDefinitionsLogic'
 import { CustomPropertyModal } from './CustomPropertyModal'
-import { customPropertyReferenceUrl, featureFlagReferences } from './customPropertyReferences'
+import { customPropertyReferenceUrl } from './customPropertyReferences'
 import { CustomPropertySyncRuns } from './CustomPropertySyncRuns'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
 import { QuillCustomPropertiesConfig } from './QuillCustomPropertiesConfig'
@@ -68,7 +68,7 @@ export function CustomPropertiesConfig(): JSX.Element {
     })
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const confirmDelete = (definition: CustomPropertyDefinitionApi): void => {
-        const flagReferences = featureFlagReferences(definition.references)
+        const flagReferences = definition.references.filter((reference) => reference.type === 'feature_flag')
         LemonDialog.open({
             title: `Delete ${definition.name}?`,
             description: (

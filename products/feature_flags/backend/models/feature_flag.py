@@ -37,6 +37,7 @@ from products.feature_flags.backend.facade.rules import (
     experiment_rule_variant_counts,
 )
 from products.feature_flags.backend.reserved_variant_keys import non_string_variants, unheld_non_string_variant
+from products.feature_flags.backend.types import PropertyFilterType
 from products.feature_flags.backend.variant_rollout import format_variant_rollout_sum, variant_rollout_sum_is_100
 
 if TYPE_CHECKING:
@@ -429,7 +430,7 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
                 1
                 for condition in self.conditions
                 for prop in condition.get("properties", [])
-                if prop.get("type") == "account_custom_property"
+                if prop.get("type") == PropertyFilterType.ACCOUNT_CUSTOM_PROPERTY
             ),
             "created_at": self.created_at,
             "aggregating_by_groups": self.aggregation_group_type_index is not None,

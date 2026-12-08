@@ -680,7 +680,7 @@ def get_account_targeting(team: Team, definition_ids: Iterable[str]) -> AccountT
 def _is_canonical_uuid(value: str) -> bool:
     try:
         return str(UUID(value)) == value
-    except (TypeError, ValueError, AttributeError):
+    except ValueError:
         return False
 
 
@@ -1606,7 +1606,7 @@ def _custom_property_references_by_definition_id(
 
 def _to_custom_property_references(
     workflow_references: list[HogFlowReference],
-    flag_references: list[AccountPropertyFlagReference] | None = None,
+    flag_references: list[AccountPropertyFlagReference],
 ) -> list[contracts.CustomPropertyReference]:
     return [
         contracts.CustomPropertyReference(
@@ -1620,7 +1620,7 @@ def _to_custom_property_references(
             status="active" if reference.active else "inactive",
             type="feature_flag",
         )
-        for reference in flag_references or []
+        for reference in flag_references
     ]
 
 
@@ -1701,7 +1701,7 @@ def _to_custom_property_definition_views(
     return [
         _to_custom_property_definition_view(
             d,
-            _to_custom_property_references(references.get(str(d.id), []), flag_references.get(str(d.id))),
+            _to_custom_property_references(references.get(str(d.id), []), flag_references.get(str(d.id), [])),
             has_workflow_reference=bool(workflow_references.get(str(d.id))),
             access=access,
             enrichment_by_source_id=enrichment,
@@ -1755,7 +1755,9 @@ def _definition_view_with_workflow_references(
     flag_references = _visible_flag_references(team_id, access, definition_id=definition_id)
     return _to_custom_property_definition_view(
         definition,
-        _to_custom_property_references(visible_references.get(definition_id, []), flag_references.get(definition_id)),
+        _to_custom_property_references(
+            visible_references.get(definition_id, []), flag_references.get(definition_id, [])
+        ),
         has_workflow_reference=bool(workflow_references.get(definition_id)),
         access=access,
     )

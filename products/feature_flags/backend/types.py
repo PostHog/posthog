@@ -11,6 +11,7 @@ class PropertyFilterType(StrEnum):
     COHORT = "cohort"
     PERSON = "person"
     GROUP = "group"
+    ACCOUNT_CUSTOM_PROPERTY = "account_custom_property"
 
 
 class FlagProperty(TypedDict, total=False):

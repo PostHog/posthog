@@ -17,6 +17,7 @@ from products.feature_flags.backend.api.filters_schema import FEATURE_FLAG_PROPE
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.filters_validation import (
     CROSS_FIELD_CHECKS,
+    GROUP_AGGREGATED_PROPERTY_TYPES,
     PERSON_AGGREGATED_PROPERTY_TYPES,
     Violation,
     check_groups_non_empty_for_create,
@@ -415,16 +416,13 @@ class TestFiltersValidation(SimpleTestCase):
         assert check_groups_non_empty_for_create({"groups": [{"properties": []}]}) == []
 
     def test_group_aggregated_types_are_the_complement_of_person_aggregation(self) -> None:
-        assert set(FEATURE_FLAG_PROPERTY_TYPES) - set(PERSON_AGGREGATED_PROPERTY_TYPES) == {
-            "group",
-            "account_custom_property",
-        }, (
-            "services/mcp/src/tools/featureFlags/preserveGroupTargeting.ts encodes the person-aggregation rule as "
-            "the complement of GROUP_AGGREGATED_PROPERTY_TYPES (in isPersonAggregatedType). A group-side type that "
-            "slips through as person-aggregated lets that merge helper silently clear a flag's group targeting. If "
-            "the new type belongs under person aggregation, add it to PERSON_AGGREGATED_PROPERTY_TYPES and the "
-            "TypeScript needs no change. Otherwise add it to GROUP_AGGREGATED_PROPERTY_TYPES in the merge helper "
-            "and cover it in services/mcp/tests/unit/preserve-group-targeting.test.ts, then update this assertion."
+        assert set(FEATURE_FLAG_PROPERTY_TYPES) - set(PERSON_AGGREGATED_PROPERTY_TYPES) == set(
+            GROUP_AGGREGATED_PROPERTY_TYPES
+        ), (
+            "Every flag property type must be person-aggregated or group-aggregated. "
+            "services/mcp/src/tools/featureFlags/preserveGroupTargeting.ts mirrors GROUP_AGGREGATED_PROPERTY_TYPES, "
+            "and a group-side type missing there lets that merge helper silently clear a flag's group targeting. "
+            "Add a new group-side type to both sets and cover it in services/mcp/tests/unit/preserve-group-targeting.test.ts."
         )
 
     @parameterized.expand([("serde_guard", set()), ("structural", {"*"})])
