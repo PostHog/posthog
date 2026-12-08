@@ -56,16 +56,17 @@ def _notification_recipient(report: EvaluationReport) -> User | None:
     if recipient is None or not recipient.is_active:
         return None
     subject = Subject(user_id=recipient.pk)
-    can_access_project, can_view_evaluation = authorization.check(
-        [
-            CheckRequest(resource=Resource.project(report.team_id), action=Action.VIEW, subject=subject),
-            CheckRequest(
-                resource=resource_for_object(report.evaluation, team=report.team),
-                action=Action.VIEW,
-                subject=subject,
-            ),
-        ]
-    )
+    with authorization.authorization_session(fresh=True):
+        can_access_project, can_view_evaluation = authorization.check(
+            [
+                CheckRequest(resource=Resource.project(report.team_id), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=resource_for_object(report.evaluation, team=report.team),
+                    action=Action.VIEW,
+                    subject=subject,
+                ),
+            ]
+        )
     return recipient if can_access_project and can_view_evaluation else None
 
 

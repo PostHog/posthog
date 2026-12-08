@@ -75,6 +75,21 @@ class TestPlaygroundAccessControl(APIBaseTest):
         # An empty body passes the gate and then fails validation, so 400 means the gate let it through.
         assert self.client.post("/api/llm_proxy/decision/", {}, format="json").status_code == decision_status
 
+    def test_playground_grant_requires_access_to_current_project(self) -> None:
+        editor = self._login_with_playground_level("editor")
+        membership = OrganizationMembership.objects.get(user=editor, organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.pk),
+            access_level="none",
+            organization_member=membership,
+        )
+
+        assert self.client.get("/api/llm_proxy/models/").status_code == status.HTTP_403_FORBIDDEN
+        assert self._post_completion().status_code == status.HTTP_403_FORBIDDEN
+        assert self.client.post("/api/llm_proxy/decision/", {}, format="json").status_code == status.HTTP_403_FORBIDDEN
+
     def test_denied_without_a_current_team(self):
         user = self._login_with_playground_level("editor")
         user.current_team = None

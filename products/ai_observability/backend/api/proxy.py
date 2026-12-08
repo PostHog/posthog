@@ -418,10 +418,15 @@ class PlaygroundAccessPermission(BasePermission):
             self.message = "Open a project before using the playground."
             return False
 
+        subject = request_subject(request)
+        if not authorization.check(resource=Resource.project(team.pk), action=Action.VIEW, subject=subject):
+            self.message = "You don't have access to the project."
+            return False
+
         if authorization.check(
             resource=Resource(type=ResourceType.LLM_PLAYGROUND, project_id=team.pk),
             action=required_action,
-            subject=request_subject(request),
+            subject=subject,
         ):
             return True
 

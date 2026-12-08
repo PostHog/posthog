@@ -5,11 +5,14 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import Organization, User
+from posthog.models import Organization, OrganizationMembership, User
 from posthog.temporal.ai_observability.eval_reports.auto_disable import disable_undeliverable_report
 
 from products.ai_observability.backend.models.evaluation_reports import EvaluationReport
 from products.ai_observability.backend.models.evaluations import Evaluation
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 
 
 @patch("posthog.email.is_email_available", return_value=True)
@@ -70,6 +73,26 @@ class TestDisableUndeliverableReport(BaseTest):
 
         report.refresh_from_db()
         self.assertTrue(report.enabled)
+        mock_create_notification.assert_not_called()
+        mock_email_message.assert_not_called()
+
+    def test_creator_with_stale_project_access_is_not_notified(
+        self, mock_create_notification: MagicMock, mock_email_message: MagicMock, _mock_available: MagicMock
+    ) -> None:
+        report = self._create_report(created_by=self.user)
+        other_org = Organization.objects.create(name="Other organization")
+        resource = Resource.project(self.team.pk)
+        subject = Subject(user_id=self.user.pk)
+
+        with authorization.authorization_session():
+            assert authorization.check(resource=resource, action=Action.VIEW, subject=subject)
+            OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+                organization=other_org
+            )
+            disable_undeliverable_report(report, self._make_report_run())
+
+        report.refresh_from_db()
+        self.assertFalse(report.enabled)
         mock_create_notification.assert_not_called()
         mock_email_message.assert_not_called()
 
