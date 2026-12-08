@@ -97,8 +97,13 @@ if rawTs == false then
     available = capacity
 else
     local lastTs = tonumber(rawTs)
+    -- A backward step of the Valkey clock keeps the later stored time, so no refill
+    -- counts twice, but the bucket loses at most one full bucket of refill to it.
     storedTs = math.max(lastTs, now)
-    local elapsedMs = storedTs - lastTs
+    if refillPerSecond > 0 then
+        storedTs = math.min(storedTs, now + (capacity / refillPerSecond) * 1000)
+    end
+    local elapsedMs = math.max(0, storedTs - lastTs)
     local currentTokens
     if rawPool == false then
         currentTokens = capacity

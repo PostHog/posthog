@@ -1904,7 +1904,7 @@ describe('EmailService', () => {
                 expect(await tokensLeft(12)).toBe(0)
             })
 
-            it('drops the copies past one bucket of debt and counts them as clamped', async () => {
+            it('sends every copy but charges none past one bucket of debt, and counts those as clamped', async () => {
                 const tokens = (outcome: string): Promise<number> =>
                     metricValue('cdp_email_ses_copy_tokens_total', { outcome })
                 const debtRatioSum = (): Promise<number> =>

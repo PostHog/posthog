@@ -283,7 +283,7 @@ describe('RateLimiterService', () => {
             const claim = await limiter.claimOrReserve({ ...bucket, refillPerSecond: 0.1, requested: 10 }, 3_600_000)
 
             expect(claim).toMatchObject({ granted: 0, reserved: true })
-            expect(claim.retryAfterMs).toBeGreaterThan(190_000)
+            expect(claim.retryAfterMs).toBeGreaterThan(130_000)
             expect(claim.retryAfterMs).toBeLessThanOrEqual(200_000)
         })
 
@@ -461,15 +461,25 @@ describe('RateLimiterService', () => {
         })
 
         it('keeps the bucket time through worker and test-send claims under a backward clock step, so a denied claim waits for it', async () => {
-            const slow = { capacity: 10, refillPerSecond: 1 }
-            await seed({ pool: 2, cap: 10, lcap: 10, lrate: 1, msAgo: -300_000 })
+            const slow = { capacity: 10, refillPerSecond: 0.01 }
+            await seed({ pool: 2, cap: 10, lcap: 10, lrate: 0.01, msAgo: -300_000 })
 
             expect(await workerClaims(1, slow)).toBe(1)
             expect(await testSendClaims(1, slow)).toBe('granted')
             const claim = await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)
 
             expect(claim).toMatchObject({ granted: 0, reserved: true })
-            expect(claim.retryAfterMs).toBeGreaterThan(240_000)
+            expect(claim.retryAfterMs).toBeGreaterThan(340_000)
+        })
+
+        it('waits no longer than one full bucket of refill after a backward clock step of an hour', async () => {
+            const slow = { capacity: 10, refillPerSecond: 1 }
+            await seed({ pool: 0, cap: 10, lcap: 10, lrate: 1, msAgo: -3_600_000 })
+
+            const claim = await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)
+
+            expect(claim).toMatchObject({ granted: 0, reserved: true })
+            expect(claim.retryAfterMs).toBeLessThanOrEqual(11_000)
         })
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
