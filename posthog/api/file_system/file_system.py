@@ -63,7 +63,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.decorators import disallow_if_impersonated
-from posthog.exceptions import Conflict
+from posthog.exceptions import Conflict, InsufficientScope
 from posthog.helpers.trigram_search import MAX_SEARCH_LENGTH
 from posthog.models.file_system.constants import RETIRED_FILE_SYSTEM_TYPES, UNFILED_FILE_SYSTEM_TYPES
 from posthog.models.file_system.file_system import DEFAULT_SURFACE, FileSystem, join_path, split_path, surface_q
@@ -1421,6 +1421,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 carriers.append(group[0])
                 objects_to_delete.append((team_id, file_type, ref))
 
+        self._ensure_token_can_write(file_type for _, file_type, _ in objects_to_delete)
         self._ensure_can_change_pipelines((team_id, file_type) for team_id, file_type, _ in objects_to_delete)
         objects = [(file_type, ref, team_id) for team_id, file_type, ref in objects_to_delete]
         if (
@@ -1520,6 +1521,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # requests naming the same objects in opposite order would each hold one and block on the
         # other. Sorting means every request takes those locks in the same order instead.
         items = sorted(serializer.validated_data["items"], key=lambda item: (item["type"], item["ref"]))
+        self._ensure_token_can_write(item["type"] for item in items)
         undo_results: list[dict[str, str]] = []
 
         with transaction.atomic():
@@ -1544,6 +1546,20 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 undo_results.append({"type": item["type"], "ref": item["ref"]})
 
         return Response({"undone": undo_results}, status=status.HTTP_200_OK)
+
+    def _ensure_token_can_write(self, file_types: Iterable[str]) -> None:
+        """Deleting or restoring a file changes the object behind it, so a scoped token needs that object's own
+        write scope on top of `file_system:write`. A type's scope object is its first path segment, so
+        `hog_function/destination` needs `hog_function:write`."""
+        held_scopes = get_authenticator_scopes(self.request.successful_authenticator)
+        if held_scopes is None or "*" in held_scopes:
+            return
+        required_scopes = sorted({f"{file_type.split('/', 1)[0]}:write" for file_type in file_types})
+        if not required_scopes:
+            return
+        missing = scopes_missing_after_legacy_fallback(self.request, self, held_scopes, required_scopes)
+        if missing:
+            raise InsufficientScope(required_scopes, detail=f"API key missing required scope '{missing[0]}'")
 
     def _ensure_can_change_pipelines(self, targets: Iterable[tuple[int, str]]) -> None:
         """Each target is (team_id, file type). A sibling environment's file is checked against its own rules."""
