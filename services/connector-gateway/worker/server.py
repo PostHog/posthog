@@ -170,6 +170,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         self._state = state
         self._jwt_keys = jwt_keys
         metrics.CAPACITY.set(state.capacity)
+        metrics.TRANSPORT_TLS.set(1 if tls else 0)
 
     # pyarrow-stubs types the result as `Action`, but pyarrow reads each item as an (type, description) tuple.
     def list_actions(self, context: flight.ServerCallContext) -> list[flight.ActionType]:  # type: ignore[override]
@@ -353,7 +354,12 @@ def main() -> None:
     probes = ProbeServer(settings.http_host, settings.http_port, state)
     probes.start()
     state.mark_ready()
-    logger.info("connector_gateway_started", flight_port=server.port, http_port=probes.port, tls=tls is not None)
+    logger.info(
+        "connector_gateway_started",
+        flight_port=server.port,
+        http_port=probes.port,
+        transport="tls" if tls else "plaintext",
+    )
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())

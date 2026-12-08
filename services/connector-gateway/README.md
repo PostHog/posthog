@@ -55,10 +55,22 @@ Django reads the same variable into the `CONNECTOR_GATEWAY_JWT_SECRETS` setting.
 
 ### Transport
 
-Calls carry resolved credentials, so the Flight listener serves TLS only.
-Set `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `CONNECTOR_GATEWAY_TLS_KEY_FILE` (cert-manager provides them in the deployment).
-Set `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` as well to require a client certificate signed by that CA (mutual TLS).
-Without TLS files, the worker does not start, unless `CONNECTOR_GATEWAY_INSECURE_DEV=1` and `DEBUG=1` are both set for a local run.
+The default deployment serves plaintext gRPC inside the cluster.
+In-cluster TLS is deferred to an infra-wide review.
+Until then, two controls protect the hop:
+
+- Network policies let only the router pods reach the worker, and only web-django reach the router.
+- Every call carries a signed, short-lived token for that one request, which the router and the worker both check.
+
+TLS is optional and needs only config:
+
+- Set `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `CONNECTOR_GATEWAY_TLS_KEY_FILE` to serve TLS.
+- Set `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` as well to require a client certificate signed by that CA (mutual TLS).
+- A certificate without a key, a key without a certificate, or a client CA without both is a startup error.
+
+The transport changes nothing else.
+The worker refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`, and every call goes through the same token, body and header checks and the same capacity limits.
+The startup log line and the `connector_gateway_worker_transport_tls` gauge (1 for TLS, 0 for plaintext) show which transport the listener uses.
 
 ### Django settings
 
@@ -89,7 +101,6 @@ From the repo root:
 
 ```bash
 CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
-CONNECTOR_GATEWAY_INSECURE_DEV=1 DEBUG=1 \
 PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```
@@ -115,14 +126,14 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 | `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Required unless the dev flag is set.    |
 | `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Required with the certificate.                |
 | `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` | none      | When set, require a client certificate signed by this CA.                     |
-| `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | Serve plaintext for a local run. Refused unless `DEBUG` is on.                |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | A local-run flag. Off in every deployment. Refused unless `DEBUG` is on.      |
 
 ## Ports
 
-| Port   | Protocol              | Serves                                                                      |
-| ------ | --------------------- | --------------------------------------------------------------------------- |
-| `8815` | Arrow Flight over TLS | Connector calls and the `health` action                                     |
-| `8001` | HTTP                  | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
+| Port   | Protocol                                                 | Serves                                                                      |
+| ------ | -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `8815` | Arrow Flight (plaintext by default, TLS when configured) | Connector calls and the `health` action                                     |
+| `8001` | HTTP                                                     | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
 
 ## Metrics
 
@@ -131,6 +142,7 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 - `connector_gateway_in_flight`: calls that run now.
 - `connector_gateway_capacity`: calls that can run at the same time.
 - `connector_gateway_busy_total`: calls refused because every slot was in use.
+- `connector_gateway_worker_transport_tls`: 1 when the Flight listener serves TLS, 0 for plaintext.
 
 ## Image
 

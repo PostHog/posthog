@@ -441,3 +441,14 @@ def test_tls_listener_refuses_a_plaintext_client() -> None:
     finally:
         plaintext.close()
         gateway.server.shutdown()
+
+
+@pytest.mark.parametrize("tls", [False, True], ids=["plaintext", "tls"])
+def test_transport_gauge_reports_the_listener_transport(tls: bool) -> None:
+    certificates = make_certificates(require_client_cert=False)
+    gateway = start_gateway({ACTION: lambda request, deadline: "ok"}, tls=certificates.server if tls else None)
+    try:
+        assert _sample("connector_gateway_worker_transport_tls") == (1.0 if tls else 0.0)
+        assert gateway.call_request(build_request()).ok
+    finally:
+        gateway.server.shutdown()

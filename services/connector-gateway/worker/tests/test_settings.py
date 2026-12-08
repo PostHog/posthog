@@ -46,14 +46,29 @@ def test_from_env_defaults() -> None:
     assert (settings.flight_port, settings.http_port, settings.capacity) == (8815, 8001, 4)
 
 
-@pytest.mark.parametrize("debug", ["1", "true", "YES"])
-def test_insecure_dev_flag_allows_plaintext_with_debug(debug: str) -> None:
-    settings = WorkerSettings.from_env(
-        {"CONNECTOR_GATEWAY_JWT_SECRETS": "key", "CONNECTOR_GATEWAY_INSECURE_DEV": "1", "DEBUG": debug}
-    )
+KEYS_ENV = {"CONNECTOR_GATEWAY_JWT_SECRETS": "key"}
+CLIENT_CA_ENV = {"CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE": "/tls/ca.crt"}
 
-    assert settings.insecure_dev
-    assert not settings.tls_enabled
+
+@pytest.mark.parametrize(
+    "environ, tls_enabled, requires_client_cert",
+    [
+        (KEYS_ENV, False, False),
+        (TLS_ENV, True, False),
+        ({**TLS_ENV, **CLIENT_CA_ENV}, True, True),
+        # The local-run flag never changes the transport.
+        ({**KEYS_ENV, "CONNECTOR_GATEWAY_INSECURE_DEV": "1", "DEBUG": "1"}, False, False),
+        ({**TLS_ENV, "CONNECTOR_GATEWAY_INSECURE_DEV": "true", "DEBUG": "YES"}, True, False),
+    ],
+    ids=["plaintext", "tls", "mutual tls", "insecure dev flag with debug", "insecure dev flag with tls"],
+)
+def test_transport_follows_the_tls_files(
+    environ: dict[str, str], tls_enabled: bool, requires_client_cert: bool
+) -> None:
+    settings = WorkerSettings.from_env(environ)
+
+    assert settings.tls_enabled is tls_enabled
+    assert (settings.tls_client_ca_file is not None) is requires_client_cert
 
 
 @pytest.mark.parametrize(
@@ -61,35 +76,32 @@ def test_insecure_dev_flag_allows_plaintext_with_debug(debug: str) -> None:
     [
         {**TLS_ENV, "CONNECTOR_GATEWAY_JWT_SECRETS": ""},
         {**TLS_ENV, "CONNECTOR_GATEWAY_JWT_SECRETS": " , "},
+        {},
         {**TLS_ENV, "CONNECTOR_GATEWAY_FLIGHT_PORT": "eighty"},
         {**TLS_ENV, "CONNECTOR_GATEWAY_CAPACITY": "0"},
         {**TLS_ENV, "CONNECTOR_GATEWAY_DRAIN_SECONDS": "-1"},
         {**TLS_ENV, "CONNECTOR_GATEWAY_DRAIN_SECONDS": "inf"},
         {**TLS_ENV, "CONNECTOR_GATEWAY_DRAIN_SECONDS": "nan"},
-        {"CONNECTOR_GATEWAY_JWT_SECRETS": "key"},
-        {"CONNECTOR_GATEWAY_JWT_SECRETS": "key", "CONNECTOR_GATEWAY_INSECURE_DEV": "1"},
-        {"CONNECTOR_GATEWAY_JWT_SECRETS": "key", "CONNECTOR_GATEWAY_INSECURE_DEV": "1", "DEBUG": "0"},
-        {"CONNECTOR_GATEWAY_JWT_SECRETS": "key", "CONNECTOR_GATEWAY_TLS_CERT_FILE": "/tls/tls.crt"},
-        {
-            "CONNECTOR_GATEWAY_JWT_SECRETS": "key",
-            "CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE": "/tls/ca.crt",
-            "CONNECTOR_GATEWAY_INSECURE_DEV": "1",
-            "DEBUG": "1",
-        },
+        {**KEYS_ENV, "CONNECTOR_GATEWAY_TLS_CERT_FILE": "/tls/tls.crt"},
+        {**KEYS_ENV, "CONNECTOR_GATEWAY_TLS_KEY_FILE": "/tls/tls.key"},
+        {**KEYS_ENV, **CLIENT_CA_ENV},
+        {**KEYS_ENV, "CONNECTOR_GATEWAY_INSECURE_DEV": "1"},
+        {**KEYS_ENV, "CONNECTOR_GATEWAY_INSECURE_DEV": "1", "DEBUG": "0"},
     ],
     ids=[
         "no keys",
         "blank keys",
+        "plaintext without keys",
         "port not a number",
         "no capacity",
         "negative drain",
         "infinite drain",
         "drain not a number",
-        "no tls",
+        "certificate without key",
+        "key without certificate",
+        "client ca without certificate and key",
         "insecure dev without debug",
         "insecure dev with debug off",
-        "certificate without key",
-        "client ca without certificate",
     ],
 )
 def test_from_env_rejects(environ: dict[str, str]) -> None:

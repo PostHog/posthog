@@ -22,7 +22,7 @@ ENV PYTHONPATH=/python-runtime:/code:/code/services/connector-gateway \
     DJANGO_SETTINGS_MODULE=posthog.settings.connector_gateway \
     OPT_OUT_CAPTURE=1
 
-# The listener serves TLS only. The deployment mounts the cert-manager certificate and sets
+# The listener serves plaintext gRPC unless the deployment mounts a certificate and sets
 # CONNECTOR_GATEWAY_TLS_CERT_FILE and CONNECTOR_GATEWAY_TLS_KEY_FILE (and CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE for mutual TLS).
 WORKDIR /code
 USER posthog

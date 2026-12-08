@@ -30,12 +30,13 @@ class WorkerSettings:
     capacity: int = DEFAULT_CAPACITY
     drain_seconds: float = DEFAULT_DRAIN_SECONDS
     jwt_keys: list[str] = field(repr=False)
-    # PEM files for the Flight listener. Calls carry resolved credentials, so the worker serves TLS only,
-    # unless `insecure_dev` is set for a local run.
+    # PEM files for the Flight listener. With neither set, the listener is plaintext gRPC, and the network policy
+    # and the per-call token protect the hop. With both set, it serves TLS.
     tls_cert_file: str | None = None
     tls_key_file: str | None = None
     # When set, the worker also requires a client certificate signed by this CA (mutual TLS).
     tls_client_ca_file: str | None = None
+    # A local-run flag. It never changes the transport or the token checks, and every deployment leaves it off.
     insecure_dev: bool = False
     debug: bool = False
 
@@ -61,11 +62,6 @@ class WorkerSettings:
             raise SettingsError("CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE needs a TLS certificate and key")
         if self.insecure_dev and not self.debug:
             raise SettingsError(f"{INSECURE_DEV_NAME} is for local runs only and needs DEBUG")
-        if not self.tls_enabled and not self.insecure_dev:
-            raise SettingsError(
-                "the worker serves TLS only: set CONNECTOR_GATEWAY_TLS_CERT_FILE and CONNECTOR_GATEWAY_TLS_KEY_FILE, "
-                f"or {INSECURE_DEV_NAME}=1 with DEBUG=1 for a local run"
-            )
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> "WorkerSettings":
