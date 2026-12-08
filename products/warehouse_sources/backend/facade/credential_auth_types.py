@@ -1007,6 +1007,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "planning-center": "credentials",
     "platform-sh": "credentials",
     "plausible": "credentials",
+    "pleo": "token",
     "plivo": "credentials",
     "plunk": "credentials",
     "pluralsight-flow": "credentials",

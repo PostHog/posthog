@@ -1003,6 +1003,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "PlanningCenter": "planning-center",
     "PlatformSh": "platform-sh",
     "Plausible": "plausible",
+    "Pleo": "pleo",
     "Plivo": "plivo",
     "Plunk": "plunk",
     "PluralsightFlow": "pluralsight-flow",

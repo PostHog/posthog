@@ -995,6 +995,7 @@ Planhat,api_key,,,,,planhat
 PlanningCenter,application_id secret,,,,,planning-center
 PlatformSh,api_token platform,,,,,platform-sh
 Plausible,api_key site_id host,,,custom_property_keys,,plausible
+Pleo,api_key,,,,,pleo
 Plivo,auth_id auth_token,,,,,plivo
 Plunk,api_key base_url,,,,,plunk
 PluralsightFlow,workspace api_key,,,,,pluralsight-flow
