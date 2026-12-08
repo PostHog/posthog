@@ -10753,14 +10753,18 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
             ("hidden_through_prerequisite", "hidden", True, 400),
             ("visible", "visible", False, 201),
             ("visible_through_prerequisite", "visible", True, 201),
-            ("missing", "missing", False, 201),
+            ("missing", "missing", False, 400),
+            ("deleted", "deleted", False, 400),
         ]
     )
     @patch("posthog.tasks.calculate_cohort.insert_cohort_from_feature_flag.delay")
     def test_static_cohort_from_flag_needs_access_to_cohorts_it_targets(
         self, _name: str, target: str, through_prerequisite: bool, expected_status: int, _delay: MagicMock
     ) -> None:
-        cohort_id = {"hidden": self.hidden.pk, "visible": self.visible.pk, "missing": 999999}[target]
+        if target == "deleted":
+            self.visible.deleted = True
+            self.visible.save()
+        cohort_id = {"hidden": self.hidden.pk, "missing": 999999}.get(target, self.visible.pk)
         flag = FeatureFlag.objects.create(
             team=self.team,
             key="targets-cohort",

@@ -369,7 +369,8 @@ def queried_access_controlled_resources(
 def _may_read_cohort_membership(value: object, test_account_filters: object = None) -> bool:
     """Whether a query may read cohort membership. Any string value that mentions a cohort counts, so HogQL such as
     `IN COHORT`, `cohort()` or `cohort_people` counts in any expression field, and so does a cohort property filter or
-    breakdown. A saved action counts because its steps can filter on a cohort. Field names are not read, because default fields such as
+    breakdown. A saved action counts because its steps can filter on a cohort, and an insight selection counts because its
+    insight can apply a cohort through the test-account filters. Field names are not read, because default fields such as
     `cohortLabelStartIndex` name no cohort."""
     if isinstance(value, BaseModel):
         value = value.__dict__
@@ -377,7 +378,7 @@ def _may_read_cohort_membership(value: object, test_account_filters: object = No
         # HogQL drops a `\0` escape from a quoted name, so `co\0hort` names `cohort`. Every other escape decodes to a
         # character that is not a letter.
         lowered = value.replace("\\0", "").lower()
-        return "cohort" in lowered or "matchesaction" in lowered
+        return any(name in lowered for name in ("cohort", "matchesaction", "matchesinsight"))
     if isinstance(value, (list, tuple)):
         return any(_may_read_cohort_membership(item, test_account_filters) for item in value)
     if not isinstance(value, dict):

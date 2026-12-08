@@ -428,6 +428,13 @@ class TestQueriedAccessControlledResources(BaseTest):
         )
         assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) == {"cohort"}
 
+    def test_expression_with_insight_selection_partitions_on_cohort(self):
+        # The selection's insight can apply a cohort through the team's test-account filters.
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="in_selection", expression="matchesInsight('{}')"
+        )
+        assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) == {"cohort"}
+
     def test_expression_reading_a_membership_view_partitions_on_cohort(self):
         DataWarehouseSavedQuery.objects.create(
             team=self.team,

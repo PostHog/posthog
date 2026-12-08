@@ -2851,8 +2851,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
 
         The flags service evaluates the flag with every cohort, including those of its prerequisite flags, so the filled
         cohort would list members of cohorts the caller can't view. The error does not name the cohort, because a
-        prerequisite flag's targeting can be hidden from the caller. An id with no cohort row has no members to expose, so
-        it does not block the fill.
+        prerequisite flag's targeting can be hidden from the caller. The flags service fails to evaluate a cohort that is
+        deleted or missing, so the fill is refused up front.
         """
         from products.feature_flags.backend.facade.api import cohort_ids_referenced_by_flag  # noqa: PLC0415
 
@@ -2870,6 +2870,11 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             raise ValidationError(
                 "This flag targets a cohort you don't have access to, so a cohort can't be filled from it.",
                 code="cohort_access_denied",
+            )
+        if len(cohorts) < len(cohort_ids) or any(cohort.deleted for cohort in cohorts):
+            raise ValidationError(
+                "This flag targets a cohort that was deleted or doesn't exist, so a cohort can't be filled from it.",
+                code="cohort_does_not_exist",
             )
 
     def _stored_criteria_key(self) -> str:
