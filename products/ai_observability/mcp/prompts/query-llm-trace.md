@@ -12,6 +12,8 @@ Use cases:
 
 CRITICAL: This tool requires a `traceId`. Get the trace ID from `query-llm-traces-list` results first.
 
+This tool has no app. To show the trace to the person, render `llma-trace-get` with the trace's `id`, and its `createdAt` as `timestamp_hint`: it draws the PostHog AI Trace app.
+
 # Response shape
 
 The response contains a single trace in JSON format with:
