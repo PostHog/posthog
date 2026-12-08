@@ -61,6 +61,8 @@ describe('emailPreviewDocument', () => {
         ['quoted', '<meta name="referrer" content="unsafe-url">'],
         ['unquoted, after its content', '<META content=unsafe-url name=Referrer>'],
         ['with a closing bracket in a value', '<meta content="a>b" name="referrer">'],
+        ['after a tag whose attribute name holds a quote', '<meta a"b><meta name="referrer" content="unsafe-url">'],
+        ['with a space around its equals sign', '<meta content = "a>b" name = referrer>'],
     ])('removes a %s referrer policy before the dashboard parses the email', (_name, tag) => {
         const parse = jest.spyOn(DOMParser.prototype, 'parseFromString')
         try {
