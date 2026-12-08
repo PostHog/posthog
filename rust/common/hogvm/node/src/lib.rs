@@ -323,17 +323,31 @@ pub fn execute_filters(
     globals: JsUnknown,
     options: Option<ExecuteFiltersOptions>,
 ) -> NapiResult<Vec<filters::FilterResult>> {
-    run_registered_filters(handles, options, || {
-        // The same strict conversion as a `Value` argument, run once the event budget started so its cost counts.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { Value::from_napi_value(env.raw(), globals.raw()) }
-    })
+    run_registered_filters(
+        handles,
+        options,
+        || {
+            // The same strict conversion as a `Value` argument, run once the event budget started so its cost counts.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { Value::from_napi_value(env.raw(), globals.raw()) }
+        },
+        || discard_exception_left_by_a_getter(env),
+    )
+}
+
+/// A getter that threw during conversion leaves its exception pending, and Node throws it in place of the results.
+#[cfg(not(feature = "noop"))]
+fn discard_exception_left_by_a_getter(env: Env) {
+    let mut exception = std::ptr::null_mut();
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { napi::sys::napi_get_and_clear_last_exception(env.raw(), &mut exception) };
 }
 
 pub fn run_registered_filters(
     handles: Vec<u32>,
     options: Option<ExecuteFiltersOptions>,
     globals: impl FnOnce() -> NapiResult<Value>,
+    discard_conversion_error: impl FnOnce(),
 ) -> NapiResult<Vec<filters::FilterResult>> {
     let (timeout_ms, budget_ms) = match options {
         Some(o) => (o.timeout_ms, o.budget_ms),
@@ -349,7 +363,10 @@ pub fn run_registered_filters(
     let globals = match (globals(), budget.filter(filters::EventBudget::is_spent)) {
         (Ok(globals), _) => globals,
         // A conversion that fails after it spent the budget counts as the budget, so the shadow excludes it.
-        (Err(_), Some(spent)) => return Ok(handles.iter().map(|_| spent.spent()).collect()),
+        (Err(_), Some(spent)) => {
+            discard_conversion_error();
+            return Ok(handles.iter().map(|_| spent.spent()).collect());
+        }
         (Err(error), None) => return Err(error),
     };
     catching_panics(|| {
@@ -396,7 +413,7 @@ mod tests {
             timeout_ms: Some(timeout_ms),
             budget_ms: None,
         };
-        let results = run_registered_filters(handles.clone(), Some(options), || Ok(globals))
+        let results = run_registered_filters(handles.clone(), Some(options), || Ok(globals), || {})
             .expect("no panic");
         handles.into_iter().for_each(release_program);
         results
@@ -414,8 +431,9 @@ mod tests {
         let three = register_program(json!(["_H", 1, 32, "abc", 38]));
         release_program(released);
 
-        let results = run_registered_filters(vec![three, released, one], None, || Ok(json!({})))
-            .expect("no panic");
+        let results =
+            run_registered_filters(vec![three, released, one], None, || Ok(json!({})), || {})
+                .expect("no panic");
 
         assert_eq!(results[0].result_type.as_deref(), Some("String(3)"));
         assert!(results[1]
@@ -489,8 +507,9 @@ mod tests {
             budget_ms: Some(20.0),
         };
 
-        let results = run_registered_filters(vec![forever, next], Some(options), || Ok(json!({})))
-            .expect("no panic");
+        let results =
+            run_registered_filters(vec![forever, next], Some(options), || Ok(json!({})), || {})
+                .expect("no panic");
 
         let errors: Vec<&str> = results
             .iter()
@@ -515,7 +534,9 @@ mod tests {
                 budget_ms: Some(budget_ms),
             };
 
-            assert!(run_registered_filters(vec![], Some(options), || Ok(json!({}))).is_err());
+            assert!(
+                run_registered_filters(vec![], Some(options), || Ok(json!({})), || {}).is_err()
+            );
         }
     }
 
@@ -528,12 +549,18 @@ mod tests {
             budget_ms: Some(1.0),
         };
 
-        let results = run_registered_filters(vec![one], Some(options), || {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            Ok(json!({}))
-        })
+        let results = run_registered_filters(
+            vec![one],
+            Some(options),
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(json!({}))
+            },
+            || {},
+        )
         .expect("no panic");
 
+        let discarded = std::cell::Cell::new(false);
         let failed_after_the_budget = run_registered_filters(
             vec![one],
             Some(ExecuteFiltersOptions {
@@ -544,8 +571,13 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 Err(napi::Error::from_reason("unconvertible"))
             },
+            || discarded.set(true),
         )
         .expect("a spent budget, not the conversion error");
+        assert!(
+            discarded.get(),
+            "the pending conversion error was left for Node to throw"
+        );
 
         for result in [&results[0], &failed_after_the_budget[0]] {
             assert_eq!(result.error.as_deref(), Some("Event budget of 1 ms spent"));

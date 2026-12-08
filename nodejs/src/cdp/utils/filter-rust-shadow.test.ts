@@ -24,7 +24,9 @@ jest.mock('../hog-transformations/rust-vm', () => {
             return nextHandle++
         },
         releaseProgram: () => undefined,
-        executeFilters: (handles: number[], _globals: unknown, options?: { budgetMs?: number }) => {
+        executeFilters: (handles: number[], globals: unknown, options?: { budgetMs?: number }) => {
+            const readEveryPropertyLikeTheConversion = JSON.stringify
+            readEveryPropertyLikeTheConversion(globals)
             clockMs += rustCostMs
             const overBudget = options?.budgetMs !== undefined && options.budgetMs < rustCostMs
             return handles.map((_handle, index) =>
@@ -75,6 +77,13 @@ describe('the Rust filter shadow', () => {
         })
     const globals = (properties: Record<string, unknown> = {}): HogFunctionFilterGlobals =>
         convertToHogFunctionFilterGlobal(event(properties))
+    const withElementsChain = (elementsChain: string): HogFunctionFilterGlobals => {
+        const invocationGlobals = event()
+        return convertToHogFunctionFilterGlobal({
+            ...invocationGlobals,
+            event: { ...invocationGlobals.event, elements_chain: elementsChain },
+        })
+    }
 
     const counts = async (name: string, labelOf: (labels: Record<string, unknown>) => string) => {
         const result: Record<string, number> = {}
@@ -222,6 +231,16 @@ describe('the Rust filter shadow', () => {
             { filterGlobals: globals({ big: 'x'.repeat(4 * 1024 * 1024 + 1) }) },
             'too_large',
         ],
+        [
+            'globals whose text is over the cap only in UTF-8 bytes',
+            { filterGlobals: globals({ big: '€'.repeat(Math.ceil((4 * 1024 * 1024) / 3) + 1) }) },
+            'too_large',
+        ],
+        [
+            'an elements chain that takes longer to parse than the budget allows',
+            { filterGlobals: withElementsChain('a'.repeat(64 * 1024 + 1)) },
+            'too_large',
+        ],
     ])('leaves out %s without running Rust', async (_case, options, reason) => {
         const { outcomes } = await shadow({ matched: true }, options)
 
@@ -256,8 +275,15 @@ describe('the Rust filter shadow', () => {
         expect(outcomes).toEqual({ 'agree/none': 1 })
     })
 
-    it('counts the filters of an event whose globals fail to read as a platform error', async () => {
-        const filterGlobals = globals()
+    it.each([
+        ['as a platform error', {}, 'rust_error/platform'],
+        [
+            'by their size, without reading them',
+            { many: Array.from({ length: 10_001 }, (_, i) => i) },
+            'excluded/too_large',
+        ],
+    ])('counts the filters of an event whose globals fail to read %s', async (_case, properties, outcome) => {
+        const filterGlobals = globals(properties)
         Object.defineProperty(filterGlobals, 'elements_chain_href', {
             enumerable: true,
             get: () => {
@@ -267,7 +293,7 @@ describe('the Rust filter shadow', () => {
 
         const { outcomes } = await shadow({ matched: true }, { filterGlobals })
 
-        expect(outcomes).toEqual({ 'rust_error/platform': 1 })
+        expect(outcomes).toEqual({ [outcome]: 1 })
     })
 
     it('stops running Rust for an event once its filters spent the event budget', async () => {

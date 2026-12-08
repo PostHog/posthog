@@ -111,7 +111,9 @@ const MAX_REGISTERED_FILTER_PROGRAMS = 5000
 const MAX_GLOBALS_DEPTH = 128
 // The binding cannot stop converting the globals at the event budget, so their size is capped well below it.
 const MAX_GLOBALS_VALUES = 10_000
-const MAX_GLOBALS_TEXT_LENGTH = 4 * 1024 * 1024
+const MAX_GLOBALS_TEXT_BYTES = 4 * 1024 * 1024
+// Converting the globals reads the elements_chain_* getters, which run four regex passes over the chain.
+const MAX_ELEMENTS_CHAIN_LENGTH = 64 * 1024
 
 // The two VMs draw their own random numbers and read the clock at different times.
 const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
@@ -126,8 +128,7 @@ const handles = new LRUCache<string, number>({
 // One log line per function and outcome an hour, so one popular filter cannot flood the logs.
 const loggedDisagreements = new LRUCache<string, true>({ max: 10_000, ttl: 60 * 60 * 1000 })
 
-// The destination and workflow pipelines build their own filter globals from one shared event object. Keyed by
-// that object, an event gets one sample and one Rust time budget, and the state goes when the event does.
+// Both pipelines build filter globals from one shared event object, so keying by it gives an event one sample and one budget.
 const eventOfGlobals = new WeakMap<HogFunctionFilterGlobals, object>()
 const sampledEvents = new WeakMap<object, boolean>()
 const rustSpentByEvent = new WeakMap<object, number>()
@@ -385,17 +386,21 @@ function referencesAny(bytecode: unknown[], functionNames: string[]): boolean {
     )
 }
 
-/** Walks iteratively, so a deep value cannot overflow the JS stack either. */
-function unconvertibleGlobals(globals: unknown): 'too_deep' | 'too_large' | undefined {
+// Walks iteratively, leaves the elements chain getters unread, and counts text in the UTF-8 bytes that napi copies.
+function unconvertibleGlobals(globals: HogFunctionFilterGlobals): 'too_deep' | 'too_large' | undefined {
+    if (typeof globals.elements_chain === 'string' && globals.elements_chain.length > MAX_ELEMENTS_CHAIN_LENGTH) {
+        return 'too_large'
+    }
     const pending: [unknown, number][] = [[globals, 0]]
     let values = 1
-    let textLength = 0
+    let textBytes = 0
+    const overTextCap = (text: string): boolean => {
+        textBytes += text.length > MAX_GLOBALS_TEXT_BYTES ? text.length : Buffer.byteLength(text, 'utf8')
+        return textBytes > MAX_GLOBALS_TEXT_BYTES
+    }
     while (pending.length > 0) {
         const [current, depth] = pending.pop()!
-        if (typeof current === 'string') {
-            textLength += current.length
-        }
-        if (textLength > MAX_GLOBALS_TEXT_LENGTH) {
+        if (typeof current === 'string' && overTextCap(current)) {
             return 'too_large'
         }
         if (current === null || typeof current !== 'object') {
@@ -405,15 +410,17 @@ function unconvertibleGlobals(globals: unknown): 'too_deep' | 'too_large' | unde
             return 'too_deep'
         }
         for (const key in current) {
-            if (!Object.hasOwn(current, key)) {
+            const property = Object.getOwnPropertyDescriptor(current, key)
+            if (property === undefined) {
                 continue
             }
             values += 1
-            textLength += key.length
-            if (values > MAX_GLOBALS_VALUES) {
+            if (values > MAX_GLOBALS_VALUES || overTextCap(key)) {
                 return 'too_large'
             }
-            pending.push([(current as Record<string, unknown>)[key], depth + 1])
+            if ('value' in property) {
+                pending.push([property.value, depth + 1])
+            }
         }
     }
     return undefined

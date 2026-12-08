@@ -583,12 +583,15 @@ describe('hog-function-filtering', () => {
             defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = eventBudgetMs
         })
 
-        const readSlowly = (ms: number): object => ({
+        const readSlowly = (ms: number, thenFail = false): object => ({
             ...events.pageview,
             get slow() {
                 const until = performance.now() + ms
                 while (performance.now() < until) {
                     continue
+                }
+                if (thenFail) {
+                    throw new Error('unreadable')
                 }
                 return 1
             },
@@ -604,6 +607,12 @@ describe('hog-function-filtering', () => {
             [
                 'globals that spend the budget while Rust converts them',
                 readSlowly(5),
+                1,
+                /^Event budget of 1 ms spent$/,
+            ],
+            [
+                'globals that fail to convert after they spent the budget',
+                readSlowly(5, true),
                 1,
                 /^Event budget of 1 ms spent$/,
             ],
