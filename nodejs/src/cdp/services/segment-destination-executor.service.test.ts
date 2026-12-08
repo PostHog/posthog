@@ -404,5 +404,81 @@ describe('SegmentDestinationExecutorService', () => {
             expect('company' in requestBody.dataFields).toBe(expectEmptyValues)
             expect('phoneNumber' in requestBody.dataFields).toBe(expectEmptyValues)
         })
+
+        it.each([
+            ['inherited key constructor', 'constructor'],
+            ['inherited key toString', 'toString'],
+            ['inherited key __proto__', '__proto__'],
+            ['non-string action name', 123],
+            ['null action name', null],
+        ])('rejects %s as internal_partner_action without invoking fetch', async (_label, badAction) => {
+            const fn = createHogFunction({
+                name: 'Plugin test',
+                template_id: 'segment-actions-amplitude',
+            })
+            const invocation = createExampleSegmentInvocation(fn, {
+                ...amplitudeInputs,
+                internal_partner_action: badAction,
+            })
+
+            const result = await service.execute(invocation)
+
+            expect(result.error).toBeDefined()
+            expect(String(result.error)).toContain('not found')
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+
+        it('rejects an inherited prototype key as template_id', async () => {
+            const fn = createHogFunction({
+                name: 'Plugin test',
+                template_id: 'constructor',
+            })
+            const invocation = createExampleSegmentInvocation(fn, amplitudeInputs)
+
+            const result = await service.execute(invocation)
+
+            expect(result.error).toBeDefined()
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+
+        it('rejects an action outside template presets when CDP_SEGMENT_PRESET_ACTION_MODE is enforce', async () => {
+            const presetActions = new Set(
+                (amplitudePlugin.template.mapping_templates ?? [])
+                    .map(
+                        (mapping) =>
+                            mapping.inputs_schema?.find((input) => input.key === 'internal_partner_action')?.default
+                    )
+                    .filter((value): value is string => typeof value === 'string')
+            )
+            const nonPresetAction = Object.keys(amplitudePlugin.destination.actions).find(
+                (key) => !presetActions.has(key)
+            )
+            expect(nonPresetAction).toBeDefined()
+
+            const previous = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
+            process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'enforce'
+            try {
+                const fn = createHogFunction({
+                    name: 'Plugin test',
+                    template_id: 'segment-actions-amplitude',
+                })
+                const invocation = createExampleSegmentInvocation(fn, {
+                    ...amplitudeInputs,
+                    internal_partner_action: nonPresetAction,
+                })
+
+                const result = await service.execute(invocation)
+
+                expect(result.error).toBeDefined()
+                expect(String(result.error)).toContain('not allowed for template')
+                expect(mockFetch).not.toHaveBeenCalled()
+            } finally {
+                if (previous === undefined) {
+                    delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
+                } else {
+                    process.env.CDP_SEGMENT_PRESET_ACTION_MODE = previous
+                }
+            }
+        })
     })
 })

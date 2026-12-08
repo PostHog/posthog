@@ -1,7 +1,8 @@
-import { Histogram } from 'prom-client'
+import { Counter, Histogram } from 'prom-client'
 import { ReadableStream } from 'stream/web'
 
 import { parseJSON } from '~/common/utils/json-parse'
+import { logger } from '~/common/utils/logger'
 import { FetchOptions, FetchResponse, Response } from '~/common/utils/request'
 
 import { LegacyPluginLogger } from '../legacy-plugins/types'
@@ -32,6 +33,36 @@ const pluginExecutionDuration = new Histogram({
     // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200],
 })
+
+const segmentUnlistedPartnerActionTotal = new Counter({
+    name: 'cdp_segment_unlisted_partner_action_total',
+    help: 'Number of Segment destination executions referencing an action outside template presets',
+    labelNames: ['mode'],
+})
+
+type SegmentPresetActionMode = 'off' | 'warn' | 'enforce'
+
+const resolveSegmentPresetActionMode = (): SegmentPresetActionMode => {
+    const raw = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
+    if (raw === 'off' || raw === 'warn' || raw === 'enforce') {
+        return raw
+    }
+    return 'warn'
+}
+
+const SEGMENT_PRESET_ACTIONS_BY_TEMPLATE_ID = new Map<string, ReadonlySet<string>>(
+    Object.entries(SEGMENT_DESTINATIONS_BY_ID).map(([templateId, plugin]) => [
+        templateId,
+        new Set(
+            (plugin.template.mapping_templates ?? [])
+                .map(
+                    (mapping) =>
+                        mapping.inputs_schema?.find((input) => input.key === 'internal_partner_action')?.default
+                )
+                .filter((value): value is string => typeof value === 'string')
+        ),
+    ])
+)
 
 class SegmentFetchError extends Error {
     constructor(message?: string) {
@@ -178,7 +209,10 @@ export class SegmentDestinationExecutorService {
             : null
 
         try {
-            const segmentDestination = segmentDestinationId ? SEGMENT_DESTINATIONS_BY_ID[segmentDestinationId] : null
+            const segmentDestination =
+                segmentDestinationId && Object.hasOwn(SEGMENT_DESTINATIONS_BY_ID, segmentDestinationId)
+                    ? SEGMENT_DESTINATIONS_BY_ID[segmentDestinationId]
+                    : null
 
             if (!segmentDestination) {
                 throw new Error(`Segment destination ${segmentDestinationId} not found`)
@@ -194,10 +228,30 @@ export class SegmentDestinationExecutorService {
                 addLog('debug', 'config', config)
             }
 
-            const action = segmentDestination.destination.actions[config.internal_partner_action]
+            const actionName = config.internal_partner_action
+            const action =
+                typeof actionName === 'string' && Object.hasOwn(segmentDestination.destination.actions, actionName)
+                    ? segmentDestination.destination.actions[actionName]
+                    : undefined
 
             if (!action) {
-                throw new Error(`Action ${config.internal_partner_action} not found`)
+                throw new Error(typeof actionName === 'string' ? `Action ${actionName} not found` : 'Action not found')
+            }
+
+            const presetMode = resolveSegmentPresetActionMode()
+            const allowedPresetActions = SEGMENT_PRESET_ACTIONS_BY_TEMPLATE_ID.get(segmentDestination.template.id)
+            if (presetMode !== 'off' && allowedPresetActions && !allowedPresetActions.has(actionName)) {
+                segmentUnlistedPartnerActionTotal.inc({ mode: presetMode })
+                logger.warn('Segment destination executed action outside template presets', {
+                    mode: presetMode,
+                    templateId: segmentDestination.template.id,
+                    actionName,
+                })
+                if (presetMode === 'enforce') {
+                    throw new Error(
+                        `Action ${actionName} is not allowed for template ${segmentDestination.template.id}`
+                    )
+                }
             }
 
             await action.perform(
