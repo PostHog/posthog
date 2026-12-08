@@ -8,7 +8,6 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote_plus
 
 import pytest
 from posthog.test.base import PostHogTestCase, _selective_flush, run_clickhouse_statement_in_parallel
@@ -37,6 +36,7 @@ from posthog.clickhouse.client.connection import default_client
 from posthog.clickhouse.client.deferred_setup import clickhouse_test_setup
 from posthog.cloud_utils import is_ci
 from posthog.test import flush_lock_guard
+from posthog.test.postgres_url import postgres_url
 
 logger = logging.getLogger(__name__)
 
@@ -320,14 +320,7 @@ def run_persons_sqlx_migrations(keepdb: bool = False):
             f"Refusing to run persons migrations against '{persons_db_name}', which is not a test database. "
             "Add a pytest.mark.django_db marker to the test module."
         )
-    db_user = db_config["USER"]
-    db_password = db_config["PASSWORD"]
-    db_host = db_config["HOST"]
-    db_port = db_config["PORT"]
-
-    # URL encode password to handle special characters
-    password_part = f":{quote_plus(db_password)}" if db_password else ""
-    database_url = f"postgres://{db_user}{password_part}@{db_host}:{db_port}/{persons_db_name}"
+    database_url = postgres_url(db_config, persons_db_name)
 
     # Get path to migrations (relative to this file)
     # conftest.py is at posthog/conftest.py, go up one level to repo root
@@ -397,16 +390,7 @@ def _django_db_setup(django_db_keepdb, django_db_blocker):
     # only PERSONS_DB_{WRITER,READER}_URL from the environment, never Django settings. Derive the
     # URL from the DEFAULT connection's config (the persons DB lives on the same server, just a
     # different database) so this no longer depends on the persons_db Django alias.
-    _default_db = connection.settings_dict
-    _persons_user = quote_plus(_default_db.get("USER") or "")
-    _persons_password = f":{quote_plus(_default_db['PASSWORD'])}" if _default_db.get("PASSWORD") else ""
-    # HOST/PORT can be empty strings in Django's config (empty HOST means Unix socket);
-    # fall back to localhost:5432 so the URL is always well-formed for psycopg.
-    _persons_host = _default_db.get("HOST") or "localhost"
-    _persons_port = _default_db.get("PORT") or "5432"
-    _persons_db_url = (
-        f"postgres://{_persons_user}{_persons_password}@{_persons_host}:{_persons_port}/{test_persons_db_name}"
-    )
+    _persons_db_url = postgres_url(connection.settings_dict, test_persons_db_name)
     os.environ["PERSONS_DB_WRITER_URL"] = _persons_db_url
     os.environ["PERSONS_DB_READER_URL"] = _persons_db_url
 

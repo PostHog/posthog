@@ -26,5 +26,7 @@ PERSONHOG_ROUTER_PORT = 15052
 """Non-default port; the harness points PERSONHOG_ADDR at this router."""
 
 FLAGS_SERVICE_PORT = 13001
+"""Non-default port so a dev-stack feature-flags service on 3001 never collides."""
 
 FLAGS_SERVICE_REDIS_URL = "redis://localhost:6379/6"
+"""The dev compose Redis, on a DB index no dev service uses, so the feature-flags service never reads a dev team's cached flags."""

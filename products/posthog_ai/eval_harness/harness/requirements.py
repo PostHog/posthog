@@ -20,6 +20,7 @@ class Infra(enum.Enum):
     """The personhog replica/router pair person reads route through."""
 
     FLAGS_SERVICE = "flags_service"
+    """The feature-flags service that Django's flag test evaluation calls."""
 
     LIVE_SERVER = "live_server"
     """The Django live server sandboxes and the MCP server call back into."""

@@ -16,7 +16,6 @@ import contextlib
 import subprocess
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from urllib.parse import quote
 
 from django.conf import settings
 from django.core.management import call_command
@@ -30,6 +29,7 @@ from redis.exceptions import (
 
 from posthog.models.team.team import Team
 from posthog.storage.gateway_credential_cache import GATEWAY_CREDENTIAL_SECRET_KEY_CACHE_TTL
+from posthog.test.postgres_url import postgres_url
 
 from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness.long_lived_subprocess import LongLivedSubprocessManager, SubprocessStartupError
@@ -599,6 +599,19 @@ def start_personhog() -> Callable[[], None]:
 
 
 def start_flags_service() -> Callable[[], None]:
+    """Start the Rust feature-flags service against the eval test databases.
+
+    Django's flag test evaluation calls this service. Eval team ids overlap with dev team
+    ids, so its caches must never hold a dev team's flags. The service has no switch to turn
+    its caches off, so they point at Redis DB 6 and at a bucket that doesn't exist, and every
+    flag read falls through to the test database. Don't point the bucket at
+    ``settings.OBJECT_STORAGE_BUCKET``: that would serve dev flags for overlapping team ids.
+
+    ``AWS_*`` variables from the shell are dropped so a dev profile or session token can't
+    send the S3 client to real AWS. Only the local object storage credentials are passed. Each
+    read misses the empty bucket, so one 500 ms attempt keeps that miss from slowing every
+    flag request.
+    """
     persons_url = os.environ.get("PERSONS_DB_WRITER_URL")
     if not persons_url:
         raise SubprocessStartupError(
@@ -659,11 +672,7 @@ def start_flags_service() -> Callable[[], None]:
 
 def _default_test_database_url() -> str:
     database = connections["default"].settings_dict
-    user = quote(database.get("USER") or "", safe="")
-    password = f":{quote(database['PASSWORD'], safe='')}" if database.get("PASSWORD") else ""
-    host = database.get("HOST") or "localhost"
-    port = database.get("PORT") or "5432"
-    return f"postgres://{user}{password}@{host}:{port}/{database['NAME']}"
+    return postgres_url(database, database["NAME"])
 
 
 def build_local_skills(*, set_bind_mount_env: bool, output_dir: Path | None = None) -> Path:
