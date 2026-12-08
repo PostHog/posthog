@@ -28,17 +28,12 @@ export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element 
 
     const visible = !!overrun && dismissedAt !== overrun.at && readLogoutScoped<string>(dismissKey) !== overrun.at
     const shownAt = visible ? overrun.at : null
-    const intervalSeconds = overrun?.interval_seconds
-    const durationSeconds = overrun?.duration_seconds
 
     useEffect(() => {
         if (shownAt) {
-            posthog.capture(SCHEDULE_OVERRUN_NOTICE_SHOWN_EVENT, {
-                interval_seconds: intervalSeconds,
-                duration_seconds: durationSeconds,
-            })
+            posthog.capture(SCHEDULE_OVERRUN_NOTICE_SHOWN_EVENT)
         }
-    }, [shownAt, intervalSeconds, durationSeconds])
+    }, [shownAt])
 
     if (!visible || !overrun) {
         return null
