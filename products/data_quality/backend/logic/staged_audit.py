@@ -7,7 +7,7 @@ from uuid import UUID
 from posthog.hogql import ast
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.s3_table import S3Table
-from posthog.hogql.errors import BaseHogQLError
+from posthog.hogql.errors import BaseHogQLError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 
@@ -42,6 +42,7 @@ def build_staged_database(
 
     None means there is no materialized table to repoint. Callers must not fall back to the
     unmodified database, which reads the live view and so rules on data the publish would not write.
+    Raises TableAccessDeniedError when ``user`` is denied the view.
     """
     summary = data_modeling_facade.get_saved_query_summary(team.pk, saved_query_id)
     if summary is None:
@@ -56,6 +57,10 @@ def build_staged_database(
     )
     try:
         table = database.get_table(summary.name)
+    except TableAccessDeniedError:
+        if bypass_warehouse_access_control:
+            return None
+        raise
     except Exception:
         return None
     if not isinstance(table, S3Table):

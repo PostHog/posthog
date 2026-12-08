@@ -36,6 +36,9 @@ from posthog.models.user import User
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.security.backend.facade.api import access_refused as security_access_refused
+from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
+from products.security.backend.facade.enums import Surface as SecuritySurface
 
 from ..facade.enums import CheckRunStatus, SubjectStatus, SubjectType, SuiteRunTrigger
 from ..models import DataQualityCheck, DataQualitySuiteRun
@@ -55,6 +58,8 @@ FAILING_STATUSES = (CheckRunStatus.FAILED, CheckRunStatus.ERRORED)
 STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was not audited."
 
 MAX_CACHED_DATABASES = 4
+
+AUTOMATED_RUN_CALL_SITE = "data_quality_automated_run"
 
 NO_PERSON_TO_RUN_AS = (
     "This check needs a person with access to this project to run it, and none is recorded. "
@@ -182,6 +187,8 @@ def _can_still_query_the_project(author: User, team: Team) -> bool:
         return False
     if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(author, team.organization):
         return False
+    if _an_access_rule_blocks(author):
+        return False
     subject = Subject(user_id=author.id)
     return all(
         authorization.check(
@@ -192,6 +199,15 @@ def _can_still_query_the_project(author: User, team: Team) -> bool:
                 ),
             ]
         )
+    )
+
+
+def _an_access_rule_blocks(author: User) -> bool:
+    return security_access_refused(
+        SecuritySubject(email=author.email, user_uuid=str(author.uuid), ip=None),
+        SecuritySurface.APP,
+        call_site=AUTOMATED_RUN_CALL_SITE,
+        enforce=True,
     )
 
 

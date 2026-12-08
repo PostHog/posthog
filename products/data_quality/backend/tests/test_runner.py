@@ -4,6 +4,8 @@ from uuid import uuid4
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.core.cache import cache
+
 from parameterized import parameterized
 
 from posthog.hogql import ast
@@ -65,7 +67,7 @@ class TestCheckRunner(BaseTest):
             columns={"customer_id": "String"},
             credential=credential,
             format=DataWarehouseTable.TableFormat.DeltaS3Wrapper,
-            url_pattern="http://localhost:19000/bucket/team_1_model_x/modeling/orders",
+            url_pattern=f"http://localhost:19000/bucket/{self.view.folder_path}/{self.view.normalized_name}",
             queryable_folder="query_1000000000000",
         )
         self.view.is_materialized = True
@@ -493,6 +495,7 @@ class TestCheckRunner(BaseTest):
             ("without_project_access", "lose_project_access", False),
             ("without_query_access", "lose_query_access", False),
             ("outside_the_verified_domains", "enforce_verified_domains", False),
+            ("blocked_by_an_access_rule", "block_the_account", False),
         ]
     )
     def test_an_automated_check_runs_only_as_an_author_who_can_still_access_the_project(
@@ -517,22 +520,30 @@ class TestCheckRunner(BaseTest):
 
     @parameterized.expand(
         [
-            ("no_author_holds_it", CheckSeverity.ERROR, False, None, 1),
-            ("no_author_on_a_warning_does_not", CheckSeverity.WARN, False, None, 0),
-            ("author_denied_a_table_holds_it", CheckSeverity.ERROR, True, TableAccessDeniedError("customers"), 1),
-            ("query_error_does_not", CheckSeverity.ERROR, True, RuntimeError("ClickHouse unavailable"), 0),
+            ("no_author_holds_it", CheckSeverity.ERROR, None, None, 1),
+            ("no_author_on_a_warning_does_not", CheckSeverity.WARN, None, None, 0),
+            ("author_denied_a_table_holds_it", CheckSeverity.ERROR, "", TableAccessDeniedError("customers"), 1),
+            ("author_denied_the_view_holds_it", CheckSeverity.ERROR, "deny_the_view", None, 1),
+            ("query_error_does_not", CheckSeverity.ERROR, "", RuntimeError("ClickHouse unavailable"), 0),
         ]
     )
     def test_a_staged_audit_counts_a_check_nobody_may_run_as_blocking_the_publish(
-        self, _name: str, severity: CheckSeverity, has_author: bool, query_error: Exception | None, blocking: int
+        self,
+        _name: str,
+        severity: CheckSeverity,
+        author_change: str | None,
+        query_error: Exception | None,
+        blocking: int,
     ) -> None:
         self._materialize_view()
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION
         )
-        check = self._referencing_check(
-            CheckType.CUSTOM_SQL, author=self.user if has_author else None, severity=severity
-        )
+        author = None
+        if author_change is not None:
+            author = User.objects.create_and_join(self.organization, "author@posthog.com", None)
+            self._change_author(author, author_change)
+        check = self._referencing_check(CheckType.CUSTOM_SQL, author=author, severity=severity)
 
         with patch(RUNNER_QUERY, side_effect=query_error):
             outcome = _run_batch(
@@ -554,6 +565,32 @@ class TestCheckRunner(BaseTest):
             User.objects.filter(id=author.id).update(is_active=False)
         elif change == "remove_from_organization":
             OrganizationMembership.objects.filter(organization=self.organization, user=author).delete()
+        elif change == "block_the_account":
+            blocked = patch(
+                "products.data_quality.backend.logic.runner.security_access_refused",
+                side_effect=lambda subject, *args, **kwargs: subject.user_uuid == str(author.uuid),
+            )
+            blocked.start()
+            self.addCleanup(blocked.stop)
+        elif change == "deny_the_view":
+            self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+            self.organization.save(update_fields=["available_product_features"])
+            enforcement = patch(
+                "posthog.hogql.database.database.feature_enabled_or_false",
+                side_effect=lambda name, *args, **kwargs: name == "hogql-warehouse-access-control",
+            )
+            enforcement.start()
+            self.addCleanup(enforcement.stop)
+            cache.clear()
+            create_access_control(
+                team_id=self.team.id,
+                resource="warehouse_view",
+                resource_id=str(self.view.id),
+                organization_member_id=OrganizationMembership.objects.get(
+                    organization=self.organization, user=author
+                ).id,
+                access_level="none",
+            )
         elif change == "enforce_verified_domains":
             self.organization.enforce_verified_domains = True
             self.organization.save(update_fields=["enforce_verified_domains"])
