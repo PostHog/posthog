@@ -20,7 +20,7 @@ use crate::sinks::registry::OutputTable;
 use checks::run_boot_checks;
 use fallback::Fallback;
 
-pub use settings::{CHECK_VAR, FALLBACK_BROKERS_VAR};
+pub use settings::{ARMING_VALUE, ARMING_VAR, CHECK_VAR, FALLBACK_BROKERS_VAR};
 
 pub async fn build(
     config: &Config,
@@ -30,7 +30,7 @@ pub async fn build(
     let primary = primary_table(config)?;
     let fallback = Fallback::resolve(config, producer_configs)?;
     let producers = start_producers(&primary, &fallback, producer_configs, liveness)?;
-    run_boot_checks(&fallback, |name| producers.get(*name)).await?;
+    run_boot_checks(&fallback, &primary, |name| producers.get(*name)).await?;
     let output = select_output(
         &primary,
         &fallback,
@@ -75,7 +75,12 @@ fn start_producers(
         .map(|(name, config)| (*name, config.clone()))
         .collect();
 
-    let active_producers = primary.producers();
+    let active_producers = match fallback {
+        Fallback::Active { table } => table.producers(),
+        Fallback::NotApplicable | Fallback::NotConfigured | Fallback::Standby { .. } => {
+            primary.producers()
+        }
+    };
     let liveness = liveness
         .map(|handle| {
             active_producers
@@ -128,22 +133,31 @@ mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::env;
+    use super::tables::fallback_table;
+    use super::test_support::{env, fallback_config};
     use super::*;
+    use crate::ordering::OrderingGuarantee;
+    use crate::outputs::{PreparedEvent, PublishPrepared, Target};
+    use crate::pipeline::Address;
+    use crate::sinks::kafka::KafkaSinkBase;
+    use crate::sinks::producer::MockKafkaProducer;
+    use crate::sinks::registry::test_outputs;
     use rstest::rstest;
 
     const MOCK_CLUSTER: &str = "<mock cluster>";
 
-    fn config(mode: &str, check: &str) -> Config {
+    fn config(mode: &str, arming: &str, check: &str) -> Config {
         envconfig::Envconfig::init_from_hashmap(&env(&[
             ("REDIS_URL", "redis://localhost:6379/"),
             ("CAPTURE_MODE", mode),
+            (ARMING_VAR, arming),
             (CHECK_VAR, check),
         ]))
         .unwrap()
     }
 
     #[rstest]
+    #[case::armed_without_a_cluster(&[(ARMING_VAR, ARMING_VALUE)], &[], FALLBACK_BROKERS_VAR)]
     #[case::strict_without_a_cluster(
         &[(CHECK_VAR, "strict")],
         &[],
@@ -196,11 +210,149 @@ mod tests {
         let producer_configs =
             crate::producers::load_all(&env(&[(FALLBACK_BROKERS_VAR, "127.0.0.1:1")])).unwrap();
 
-        let (_, producers) = build(&config(mode, "bogus"), &producer_configs, None)
+        let config = config(mode, "not-the-sentinel", "bogus");
+        let (_, producers) = build(&config, &producer_configs, None)
             .await
             .expect("other modes must boot whatever the fallback settings say");
 
         assert!(producers.contains(ProducerName::Ingestion));
         assert!(!producers.contains(ProducerName::Fallback));
+    }
+
+    struct RouteCase {
+        address: Address,
+        primary_topic: &'static str,
+        fallback_topic: &'static str,
+    }
+
+    fn analytics_family_routes() -> Vec<RouteCase> {
+        use crate::pipeline::{AiLane, AnalyticsLane, BasicLane, PipelineLane};
+        let route = |address, primary_topic, fallback_topic| RouteCase {
+            address,
+            primary_topic,
+            fallback_topic,
+        };
+        vec![
+            route(
+                Address::Lane(PipelineLane::Analytics(AnalyticsLane::Main)),
+                "events_plugin_ingestion",
+                "ws_events",
+            ),
+            route(
+                Address::Lane(PipelineLane::Analytics(AnalyticsLane::Overflow)),
+                "events_plugin_ingestion_overflow",
+                "events_plugin_ingestion_overflow",
+            ),
+            route(
+                Address::Lane(PipelineLane::Analytics(AnalyticsLane::Historical)),
+                "events_plugin_ingestion_historical",
+                "events_plugin_ingestion_historical",
+            ),
+            route(
+                Address::Lane(PipelineLane::Heatmaps(BasicLane::Main)),
+                "heatmaps",
+                "heatmaps_ingestion",
+            ),
+            route(
+                Address::Lane(PipelineLane::Warnings(BasicLane::Main)),
+                "client_ingestion_warning",
+                "ingestion-clientwarnings-main-1",
+            ),
+            route(
+                Address::Lane(PipelineLane::ErrorTracking(BasicLane::Main)),
+                "error_tracking_events",
+                "ingestion-errortracking-main",
+            ),
+            route(
+                Address::Lane(PipelineLane::Ai(AiLane::Main)),
+                "ai_events",
+                "ws_ai",
+            ),
+            route(
+                Address::Lane(PipelineLane::Ai(AiLane::Overflow)),
+                "ai_events_overflow",
+                "events_plugin_ingestion_ai_overflow",
+            ),
+            route(Address::Dlq, "events_plugin_ingestion_dlq", "ws_dlq"),
+            route(
+                Address::Custom("admin_topic".to_string()),
+                "admin_topic",
+                "admin_topic",
+            ),
+        ]
+    }
+
+    #[rstest]
+    #[case::normal(Target::Primary)]
+    #[case::armed(Target::Fallback)]
+    #[tokio::test]
+    async fn every_address_publishes_to_the_active_targets_topic(#[case] active: Target) {
+        let primary_table = test_outputs();
+        let fallback_table = fallback_table(
+            &fallback_config(&[
+                ("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC", "ws_events"),
+                ("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC", "ws_ai"),
+                ("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", "ws_dlq"),
+            ]),
+            true,
+        );
+        let (primary, fallback) = (MockKafkaProducer::new(), MockKafkaProducer::new());
+        let output = Output::select(
+            Output::single(KafkaSinkBase::with_producer(primary.clone(), primary_table)),
+            Output::single(KafkaSinkBase::with_producer(
+                fallback.clone(),
+                fallback_table,
+            )),
+            active,
+        );
+        let cases = analytics_family_routes();
+        let events = cases
+            .iter()
+            .map(|case| PreparedEvent {
+                uuid: uuid::Uuid::now_v7(),
+                address: case.address.clone(),
+                partition_key: "token:user".to_string(),
+                ordering: OrderingGuarantee::PerDistinctId,
+                payload: bytes::Bytes::from_static(b"{}"),
+                headers: common_types::CapturedEventHeaders {
+                    token: Some("token".to_string()),
+                    distinct_id: Some("user".to_string()),
+                    session_id: None,
+                    timestamp: None,
+                    event: Some("event".to_string()),
+                    uuid: None,
+                    now: None,
+                    force_disable_person_processing: None,
+                    historical_migration: None,
+                    skip_heatmap_processing: None,
+                    dlq_reason: None,
+                    dlq_step: None,
+                    dlq_timestamp: None,
+                    content_encoding: None,
+                    legacy_property_splice: None,
+                },
+            })
+            .collect();
+
+        output.publish_prepared(events).await;
+
+        let (active_producer, idle_producer) = match active {
+            Target::Primary => (&primary, &fallback),
+            Target::Fallback => (&fallback, &primary),
+        };
+        let topics: Vec<String> = active_producer
+            .get_records()
+            .iter()
+            .map(|record| record.topic.to_string())
+            .collect();
+        let expected: Vec<&str> = cases
+            .iter()
+            .map(|case| match active {
+                Target::Primary => case.primary_topic,
+                Target::Fallback => case.fallback_topic,
+            })
+            .collect();
+        assert_eq!(topics, expected);
+        assert!(idle_producer.get_records().is_empty());
     }
 }

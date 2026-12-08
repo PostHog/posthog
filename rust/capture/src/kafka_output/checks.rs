@@ -21,8 +21,11 @@ const OUTPUT_TOPIC_READY: &str = "capture_kafka_output_topic_ready";
 
 const TOPIC_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// While armed, the idle primary only warns: arming means its cluster is
+/// degraded, and its failure must not block the switch.
 pub(super) async fn run_boot_checks<P: KafkaProducer + 'static>(
     fallback: &Fallback,
+    primary: &OutputTable,
     producer: impl Fn(&ProducerName) -> Arc<P>,
 ) -> anyhow::Result<()> {
     match fallback {
@@ -33,6 +36,12 @@ pub(super) async fn run_boot_checks<P: KafkaProducer + 'static>(
                 CheckMode::Strict => OnCheckFailure::RefuseBoot,
             };
             check_target(&table.map_producers(producer), Target::Fallback, on_failure).await
+        }
+        Fallback::Active { table } => {
+            let primary = primary.map_producers(&producer);
+            check_target(&primary, Target::Primary, OnCheckFailure::Warn).await?;
+            let fallback = table.map_producers(&producer);
+            check_target(&fallback, Target::Fallback, OnCheckFailure::RefuseBoot).await
         }
     }
 }
@@ -76,27 +85,52 @@ mod tests {
     use crate::kafka_output::tables::fallback_table;
     use crate::kafka_output::test_support::fallback_config;
     use crate::sinks::producer::MockKafkaProducer;
+    use crate::sinks::registry::test_outputs;
     use rstest::rstest;
 
-    async fn check(missing_topics: &[&str], check: CheckMode) -> anyhow::Result<()> {
-        let producer =
-            Arc::new(MockKafkaProducer::new().with_missing_topics(missing_topics.iter().copied()));
-        let fallback = Fallback::Standby {
-            check,
-            table: Box::new(fallback_table(&fallback_config(&[]), true)),
+    struct Missing<'a> {
+        on_primary: &'a [&'a str],
+        on_fallback: &'a [&'a str],
+    }
+
+    fn missing_on_fallback<'a>(topics: &'a [&'a str]) -> Missing<'a> {
+        Missing {
+            on_primary: &[],
+            on_fallback: topics,
+        }
+    }
+
+    async fn check(missing: Missing<'_>, armed: bool, check: CheckMode) -> anyhow::Result<()> {
+        let cluster = |topics: &[&str]| {
+            Arc::new(MockKafkaProducer::new().with_missing_topics(topics.iter().copied()))
         };
-        run_boot_checks(&fallback, |_| Arc::clone(&producer)).await
+        let (primary_producer, fallback_producer) =
+            (cluster(missing.on_primary), cluster(missing.on_fallback));
+        let table = Box::new(fallback_table(&fallback_config(&[]), true));
+        let fallback = if armed {
+            Fallback::Active { table }
+        } else {
+            Fallback::Standby { check, table }
+        };
+        run_boot_checks(&fallback, &test_outputs(), |name| match name {
+            ProducerName::Ingestion => Arc::clone(&primary_producer),
+            ProducerName::Fallback => Arc::clone(&fallback_producer),
+        })
+        .await
     }
 
     #[rstest]
-    #[case::warn(CheckMode::Warn, true)]
-    #[case::strict(CheckMode::Strict, false)]
+    #[case::idle_warn(false, CheckMode::Warn, true)]
+    #[case::idle_strict(false, CheckMode::Strict, false)]
+    #[case::armed_warn(true, CheckMode::Warn, false)]
+    #[case::armed_strict(true, CheckMode::Strict, false)]
     #[tokio::test]
     async fn a_missing_fallback_topic_warns_or_refuses_boot(
+        #[case] armed: bool,
         #[case] mode: CheckMode,
         #[case] boots: bool,
     ) {
-        let result = check(&["heatmaps_ingestion"], mode).await;
+        let result = check(missing_on_fallback(&["heatmaps_ingestion"]), armed, mode).await;
 
         assert_eq!(result.is_ok(), boots, "{result:?}");
         if let Err(err) = result {
@@ -109,11 +143,23 @@ mod tests {
     }
 
     #[rstest]
-    #[case(CheckMode::Warn)]
-    #[case(CheckMode::Strict)]
+    #[case(false, CheckMode::Warn)]
+    #[case(false, CheckMode::Strict)]
+    #[case(true, CheckMode::Warn)]
+    #[case(true, CheckMode::Strict)]
     #[tokio::test]
-    async fn a_complete_fallback_passes_every_mode(#[case] mode: CheckMode) {
-        check(&[], mode).await.unwrap();
+    async fn a_complete_fallback_passes_every_mode(#[case] armed: bool, #[case] mode: CheckMode) {
+        check(missing_on_fallback(&[]), armed, mode).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_topic_on_the_idle_primary_does_not_block_the_switch() {
+        let missing = Missing {
+            on_primary: &["events_plugin_ingestion", "heatmaps"],
+            on_fallback: &[],
+        };
+
+        check(missing, true, CheckMode::Strict).await.unwrap();
     }
 
     #[tokio::test]
@@ -122,9 +168,13 @@ mod tests {
         let snapshotter = recorder.snapshotter();
         let _guard = metrics::set_default_local_recorder(&recorder);
 
-        check(&["heatmaps_ingestion"], CheckMode::Warn)
-            .await
-            .unwrap();
+        check(
+            missing_on_fallback(&["heatmaps_ingestion"]),
+            false,
+            CheckMode::Warn,
+        )
+        .await
+        .unwrap();
 
         let mut not_ready: Vec<(String, f64)> = snapshotter
             .snapshot()
