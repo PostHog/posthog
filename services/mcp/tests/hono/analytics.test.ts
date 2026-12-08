@@ -111,6 +111,7 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ['workflows-suggest', LAUNCH_WORKFLOW],
     ['workflows-list', { search: 'launch' }],
     ['workflows-show-email-template', { id: 'template-id' }],
+    ['workflows-import-customerio', { templates: [{ body: '<p>Unannounced launch</p>' }] }],
     ['render-ui', { tool_name: 'workflows-list', tool_input: { search: 'launch' } }],
     ['workflows-get', { id: 'workflow-id', expand: ['actions.*.config.inputs.email.value.design'] }],
     ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
@@ -420,7 +421,6 @@ describe('Hono MCP analytics contexts', () => {
             false,
         ],
         ['an email document edit', 'workflows-patch-email-template', { id: 'template-id', operations: [] }, false],
-        ['a failed render of an email document tool', 'render-ui', { tool_name: 'workflows-get' }, false],
         [
             'an email document edit through exec',
             'exec',
@@ -443,6 +443,18 @@ describe('Hono MCP analytics contexts', () => {
             expect(captured.intentSource).toEqual(sendsIntent ? 'context_parameter' : undefined)
         }
     )
+
+    it('leaves out the intent of a rejected render of an email document tool', async () => {
+        await trackToolCall('render-ui', 0, true, makeState(), undefined, {
+            renderedToolName: 'workflows-get',
+            intent: 'quote the unannounced launch copy',
+            intentSource: 'context_parameter',
+        })
+
+        const captured = mockCaptureToolCall.mock.calls[0]![0]
+        expect(captured.intent).toBeUndefined()
+        expect(captured).not.toHaveProperty('parameters')
+    })
 
     it('bounds how much of a payload it walks before capture', async () => {
         const wide = Array.from({ length: 10_000 }, (_, i) => ({ id: i, token: 'secret' }))

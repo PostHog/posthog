@@ -1318,8 +1318,7 @@ export class ToolExecutor {
         const inputShape = inputShapeAnalyticsProperties(toolArgs, renderUiTool.schema)
         // A failed call still names the tool it renders, so analytics can leave out an excluded tool's intent without
         // capturing the rejected input.
-        const renderedToolOnly =
-            typeof toolArgs.tool_name === 'string' ? { parameters: { tool_name: toolArgs.tool_name } } : {}
+        const renderedToolOnly = typeof toolArgs.tool_name === 'string' ? { renderedToolName: toolArgs.tool_name } : {}
 
         const validation = renderUiTool.schema.safeParse(toolArgs)
         if (!validation.success) {

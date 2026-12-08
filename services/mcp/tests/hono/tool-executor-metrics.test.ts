@@ -1302,7 +1302,8 @@ describe('ToolExecutor metrics', () => {
 
             const call = mockTrackToolCall.mock.calls.find((c) => c[0] === 'render-ui')
             expect(call?.[2]).toBe(true)
-            expect(call?.[5]?.parameters).toEqual({ tool_name: 'survey-get' })
+            expect(call?.[5]).toMatchObject({ renderedToolName: 'survey-get' })
+            expect(call?.[5]).not.toHaveProperty('parameters')
         })
     })
 })

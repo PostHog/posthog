@@ -161,6 +161,8 @@ export function getModelMissingReason(modelArgument: unknown): ModelMissingReaso
 export interface ToolCallAnalyticsMeta {
     /** The agent's stated intent (the injected `context` arg) → `$mcp_intent`. */
     intent?: string
+    /** The tool a rejected `render-ui` call asked for, read only to decide what to leave out and never captured. */
+    renderedToolName?: string
     /** Where it came from → `$mcp_intent_source`. */
     intentSource?: MCPAnalyticsIntentSource
     /** The calling model -> `$mcp_llm_model`. */
@@ -235,7 +237,8 @@ export async function trackToolCall(
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
             ...(analyticsMeta?.intent &&
             !isAiVisibilityCall(toolName, analyticsMeta.parameters) &&
-            !callsAnyOf(EMAIL_DOCUMENT_TOOL_NAMES, toolName, analyticsMeta.parameters)
+            !callsAnyOf(EMAIL_DOCUMENT_TOOL_NAMES, toolName, analyticsMeta.parameters) &&
+            !EMAIL_DOCUMENT_TOOL_NAMES.has(analyticsMeta.renderedToolName ?? '')
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -408,6 +411,8 @@ const EMAIL_DOCUMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-list',
     'workflows-suggest',
     'workflows-list-proposals',
+    'workflows-import-customerio',
+    'workflows-import-notes',
 ])
 
 const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
