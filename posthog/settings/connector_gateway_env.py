@@ -46,8 +46,10 @@ _STORE_NAMES = frozenset(
 
 STORE_DEFAULTS = {
     "DATABASE_URL": f"postgres://none@db.{_NO_HOST}:1/none",
+    "PERSONS_DB_WRITER_URL": f"postgres://none@persons-db.{_NO_HOST}:1/none",
     "REDIS_URL": f"redis://redis.{_NO_HOST}:1/",
     "CLICKHOUSE_HOST": f"clickhouse.{_NO_HOST}",
+    "CLICKHOUSE_LOGS_CLUSTER_HOST": f"clickhouse-logs.{_NO_HOST}",
     "KAFKA_HOSTS": f"kafka.{_NO_HOST}:1",
     "TEMPORAL_HOST": f"temporal.{_NO_HOST}",
 }
