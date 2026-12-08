@@ -187,7 +187,7 @@ export function ExperimentActionBar({
                                         onPress={onPress}
                                         accessibilityRole="button"
                                         accessibilityLabel={label}
-                                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
+                                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                                         style={styles.button}
                                         testID={`experiment-${key}`}
                                     >

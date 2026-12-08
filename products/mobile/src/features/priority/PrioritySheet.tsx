@@ -61,7 +61,7 @@ function PriorityRow({ priority, selected, busy, disabled, onPress }: RowProps):
             accessibilityRole="radio"
             accessibilityLabel={priority}
             accessibilityState={{ checked: selected, disabled, busy }}
-            pressedBackground={colors.subtleFill}
+            pressedBackground={colors.background}
             style={styles.row}
             testID={`priority-${priority}`}
         >

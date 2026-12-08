@@ -28,10 +28,6 @@ use the app's Appearance setting. Light uses the gradient artwork. Dark uses the
 The checked-in artwork comes from `@posthog/brand`. With `rsvg-convert` installed, run
 `pnpm brand:generate app` from `products/mobile` to refresh the in-app SVGs and dark splash PNG.
 
-## Page cards
-
-Page content uses a white card on a warm off-white background in light mode. Each card has 20pt continuous corners and a broad neutral shadow. Dark mode uses the dark surface and a stronger shadow. Use `pageCardStyle(colors)` for the outer surface of a content card. Grouped rows share a card and keep their internal dividers. Floating controls use Liquid Glass.
-
 ## Tokens
 
 The app follows the device's light or dark setting unless the Appearance setting in Settings picks Light or Dark; `useColorSchemeName` combines that override (`appearanceStore`) with the device scheme.
@@ -95,8 +91,8 @@ When iPhone Duo displays its native rail, Chat opens from the compose button bes
 when blur is unavailable. Android uses a stronger fill over colored content. Its floating composer uses an opaque fill because its native screen cannot blur the tab underneath.
 The floating composer shows its available tools and Expand action as soon as it opens. Send stays in place while its
 enabled state changes, and the glass keeps the same rim when the text field receives focus. The scrim dims the full
-page behind the composer, including its navigation controls.
-More opens from the header capsule with
+page behind the composer, including the header and its fade.
+The header backdrop covers the title row and fades below it. More opens from the header capsule with
 the existing project, status, and account actions. Rows, cards, charts and messages keep their solid surfaces.
 Shared Back and segmented controls, sheets and floating menus use the same material when the flag is enabled.
 A decorative `GlassBackdrop` passes touches through and stays out of the accessibility tree. Controls with glass
@@ -133,9 +129,17 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   `bottomOffset(insets, designBottom)` swap those for the device's insets. The web build has no
   insets, so `useScreenInsets` uses the prototype's values there.
   A minimum 12pt top inset keeps floating controls away from the edge when the native status area moves to a side.
-- **Page titles.** The title and any accompanying status scroll with the page. Pushed pages have a 46pt navigation row and a 20pt gap before the title block. Back, More and other navigation buttons float over the content as it scrolls.
-- **Header controls.** Glass buttons float over scrolling content. The system status area keeps the page background behind the clock and indicators. On Android, `ScreenBlur` places the header outside its content blur target so the buttons can sample what scrolls beneath them.
-
+- **Page titles.** Pushed pages share a 46pt navigation row and a 20pt gap before their title block.
+  Their header backdrop ends 8pt after the navigation row. `screenLayout` supplies these offsets to every page.
+  As the title scrolls under navigation, `ScreenChrome` fades in a smaller copy centered between the controls.
+  The title truncates before either control and stays out of the accessibility tree; the content title remains the heading.
+  This pattern covers Settings, browse lists, dashboards, insights, web analytics, scrollable full-screen charts,
+  Errors, issues, Sessions, recordings, reports and full reports. Tab titles stay in their shared navigation row.
+- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. In Liquid Glass, blur and tint begin softening 24pt before the end of the header row. The fade ends 8pt below the row, within the existing gap before the content at rest. Other headers start their fade at the end of the row. A tab’s status line leaves the fade in the same place.
+  `ScreenBlur` keeps each screen's content inside an Android `BlurTargetView` and its header outside that target.
+  Glass inside an Android blur target uses a themed fill when it would sample itself. Overlays that render outside
+  that target can still blur it. Reports and chat bodies can pass their existing target explicitly.
+  Loading, empty and error states retain the same backdrop.
 - **Text wrapping.** The prototype sets `text-wrap: pretty`. iOS gets the same behavior from
   `lineBreakStrategyIOS="standard"`, and web from the CSS property (`prettyWrap`).
   Android wraps greedily.
@@ -224,7 +228,7 @@ Optional recovery actions sit below the message and wrap on narrow screens.
 | `ReportByline`, `HeadlineTitle`       | `features/report/`                                         | The byline (source glyph and label · "Since …") and the 22pt headline with its number in the accent color, shared by the report screen and the full report                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `TextLinkRow`                         | `features/report/TextLinkRow.tsx`                          | Quiet 15pt ink link with a 14pt secondary chevron, or the external-link mark when it opens the browser. 32pt tall, so the hit slop reaches 44pt. No button chrome                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `ReportMarkdown`                      | `features/report/details/ReportMarkdown.tsx`               | The full report's markdown, on the shared parser in `lib/markdownIt.ts`. `summary` is 16pt ink with 17pt headings (`type.sectionHeader`); `signal` is 15pt. Fenced blocks are `MonoBlock`s, images are dropped, and `[label](chart:id)` reads as its label (`chartRefs.ts`)                                                                                                                                                                                                                                                                                                                                                         |
-| `MonoBlock`, `SignalCard`             | `features/report/details/`                                 | A fenced block on the trace's dark card (`type.mono`); a raised card per signal: source glyph, label, time and ticket number, then the content and Watch session                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `MonoBlock`, `SignalCard`             | `features/report/details/`                                 | A fenced block on the trace's dark card (`type.mono`); a white bordered card per signal: source glyph, label, time and ticket number, then the content and Watch session                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `Sparkline`                           | `ui/chart/Sparkline.tsx`                                   | SVG trend line for Number and Chart pins. The scale is not zero-based                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `SparkBars`                           | `ui/chart/SparkBars.tsx`                                   | Zero-based SVG bars for the Errors cards and the issue chart. Each chart scales to its own peak                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `OptionCard`                          | `ui/OptionCard.tsx`                                        | A sheet's single-choice rows with an icon and a check. The Inbox sort and the Errors sort use it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -247,7 +251,8 @@ In Live filters, dragging down from an editor returns to the filter list with th
   All four parts share one animation clock, and the logo stays still with reduced motion enabled.
   The native launch screen fades into this animation once the animated splash lays out.
   The splash stays above the app until the session is ready and, when the app opens on the inbox, until the inbox loads, with an eight-second timeout.
-- **Tabs header** (`features/tabs/TabsHeader.tsx`): The tabs layout draws the navigation buttons. The logo and title sit inside each tab’s scrolling content. Home is titled "Live", after the screen it shows.
+- **Tabs header** (`features/tabs/TabsHeader.tsx`): Home, Inbox, Chats and Views share one header that the
+  tabs layout draws once, like the bottom bar. Home is titled "Live", after the screen it shows.
   Home's metrics card and the Chats and Views search fields start at the same position, 4pt below the shared content offset.
   The logomark and the tab's title sit at the same spot on every tab, 7.5pt inside the content gutter.
   This puts the logomark halfway between the Home metrics card's outer edge and its text.
@@ -260,7 +265,6 @@ In Live filters, dragging down from an editor returns to the filter list with th
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
   pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
-  Reports share one inset card. Row separators start under the titles, and each source icon sits on a quiet neutral tile.
   The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
   The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
   The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
@@ -283,7 +287,8 @@ In Live filters, dragging down from an editor returns to the filter list with th
   Created is a `SegmentedPill` (Any, 24h, 3d, 7d, 14d), and Sources are wrapping chips with a checkbox, outlined in ink when on. The list fades out at the bottom of the sheet.
   A choice applies at once, Clear resets them all, and a blue dot on the button shows that a filter or sort is on.
   Loading, empty, "No reports match these filters" (with Clear filters) and error states are separate screens.
-- **Chats**: the mobile port of the web app's Chats pane. A pill-shaped search field above the list filters titles on the device. Each day label (Today, Yesterday, a weekday, a date, Earlier) heads its own inset group. Rows use the Inbox layout:
+- **Chats**: the mobile port of the web app's Chats pane. A search field above the list filters titles on the device. Rows are grouped
+  under day labels (Today, Yesterday, a weekday, a date, Earlier) and use the inbox row geometry:
   a chat bubble tile for a PostHog AI chat, a branch tile for a report hand-off or another session,
   and an origin label, a status dot and the time under the title. A row opens the chat sheet on that
   task: the agent's thread, its PR card, and a pending decision above the composer. The nav pill
@@ -295,7 +300,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   the observation card, impact tiles, charts, activity, and the action bar.
   The report and full report wrap their scrolling content in `BlurTargetView` and pass its ref to the top chrome.
   Android uses this target to blur content behind the header; iOS uses its native background blur.
-- **Full report** (`report/[id]/details`): a floating Back button,
+- **Full report** (`report/[id]/details`): top chrome with Back only and the headline as its scroll title,
   a "Full report" eyebrow, the headline and the byline, the whole summary, then "Signals" with a count and one card per
   signal, newest first, and "Open in PostHog" at the end (hidden in demo mode).
   Charts stay on the report screen, so the summary's chart references read as their labels and a paragraph of references only is dropped.
@@ -329,6 +334,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   On shorter displays, they sit as close to the middle as the Privacy policy and Terms links allow.
   The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
+  A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
   Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
   Start page and Appearance use the same radio rows (`SettingsRadioRow`).
   The Project row shows the active project and organization and opens the same picker as More.
@@ -409,7 +415,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   A page holds 20 rows, with a Load more footer.
   Loading, the error, sign-in, the empty state of each segment and "no matches" with Clear search are separate screens.
   More (pushed screen only) holds Open on web. Pin and Unpin stay hidden while navigation pins are retired.
-- **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, with the experiment name in the scrolling content.
+- **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, and the name as the scroll title.
   The header has a status chip, the name, a clock byline and a flag byline with the method.
   The chip colors are green (Running), orange (Paused), blue (Exposure frozen), gray (Draft) and purple (Complete).
   The cards follow in this order:

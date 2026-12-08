@@ -25,7 +25,7 @@ export function ProjectSwitcher(): ReactElement {
                         setOpen(true)
                     }}
                     accessibilityHint="Switch project"
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={styles.row}
                     testID="settings-switch-project"
                 >

@@ -2,9 +2,8 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import { LiveDot } from '@/ui/LiveDot'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { fonts, type } from '@/ui/tokens'
+import { fonts, radii, type } from '@/ui/tokens'
 
 import { formatCount } from './detailModel'
 
@@ -71,9 +70,11 @@ export function WatchingCard({ total, history, updated, live }: WatchingCardProp
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         marginTop: 12,
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.blueLight,
         backgroundColor: colors.blueHighlight,
         gap: 8,
     },

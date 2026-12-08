@@ -3,7 +3,6 @@ import { ActivityIndicator, ScrollView, Switch, Text, TextInput, View } from 're
 
 import { track } from '@/lib/analytics'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useTheme } from '@/ui/theme'
 import { inputReset, radii, type } from '@/ui/tokens'
 
@@ -283,7 +282,7 @@ export function ClassicFormPanel({
 }
 
 const useStyles = createStyles(({ colors }) => ({
-    panel: { ...pageCardStyle(colors), margin: 10, padding: 12, gap: 8 },
+    panel: { margin: 10, padding: 12, borderWidth: 1, borderColor: colors.hairline, borderRadius: radii.card, gap: 8 },
     scroll: { maxHeight: 300 },
     questions: { gap: 20 },
     question: { gap: 8 },

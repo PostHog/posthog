@@ -4,7 +4,6 @@ import { ActivityIndicator, FlatList, Text, View } from 'react-native'
 import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
 import { useNow } from '@/lib/useNow'
 import type { BrowseRow } from '@/model/views'
-import { groupPosition } from '@/ui/GroupedListRow'
 import { SearchIcon } from '@/ui/icons/SearchIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -16,10 +15,12 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
+
 import { trackViewsErrorShown } from '../analytics'
 import { type BrowseListState, useBrowseDashboards, useBrowseInsights, useBrowseSearch } from '../browseHooks'
 import { usePinFlows } from '../list/usePinFlows'
-import { ViewRow } from '../list/ViewRow'
+import { groupPosition, ViewRow } from '../list/ViewRow'
 import { RowMenu } from '../list/ViewsMenu'
 import { relativeDay } from '../list/viewMeta'
 import { usePinActions, usePinnedKeys } from '../pinHooks'
@@ -57,6 +58,7 @@ export function BrowseListScreen({ kind }: { kind: BrowseKind }): ReactElement {
     const router = useRouter()
     const insets = useScreenInsets()
     const access = useViewsAccess()
+    const scrollTitle = useScrollTitle(COPY[kind].title)
     const goBack = (): void => {
         if (router.canGoBack()) {
             router.back()
@@ -66,7 +68,9 @@ export function BrowseListScreen({ kind }: { kind: BrowseKind }): ReactElement {
     }
     return (
         <View style={styles.screen} testID={`views-browse-${kind}-screen`}>
-            <ScreenBlur chrome={<ScreenChrome onBack={goBack} backTestID="views-browse-back" />}>
+            <ScreenBlur
+                chrome={<ScreenChrome onBack={goBack} backTestID="views-browse-back" title={scrollTitle.title} />}
+            >
                 {access.state !== 'ok' ? (
                     <View
                         style={[
@@ -80,9 +84,9 @@ export function BrowseListScreen({ kind }: { kind: BrowseKind }): ReactElement {
                         <ViewsReauthState access={access} />
                     </View>
                 ) : kind === 'dashboards' ? (
-                    <DashboardsList />
+                    <DashboardsList scrollTitle={scrollTitle} />
                 ) : (
-                    <InsightsList />
+                    <InsightsList scrollTitle={scrollTitle} />
                 )}
             </ScreenBlur>
         </View>
@@ -90,15 +94,23 @@ export function BrowseListScreen({ kind }: { kind: BrowseKind }): ReactElement {
 }
 
 // One component per kind, so each screen reads only its own list.
-function DashboardsList(): ReactElement {
-    return <BrowseList kind="dashboards" list={useBrowseDashboards()} />
+function DashboardsList({ scrollTitle }: { scrollTitle: ScrollTitleState }): ReactElement {
+    return <BrowseList kind="dashboards" list={useBrowseDashboards()} scrollTitle={scrollTitle} />
 }
 
-function InsightsList(): ReactElement {
-    return <BrowseList kind="insights" list={useBrowseInsights()} />
+function InsightsList({ scrollTitle }: { scrollTitle: ScrollTitleState }): ReactElement {
+    return <BrowseList kind="insights" list={useBrowseInsights()} scrollTitle={scrollTitle} />
 }
 
-function BrowseList({ kind, list }: { kind: BrowseKind; list: BrowseListState }): ReactElement {
+function BrowseList({
+    kind,
+    list,
+    scrollTitle,
+}: {
+    kind: BrowseKind
+    list: BrowseListState
+    scrollTitle: ScrollTitleState
+}): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const router = useRouter()
@@ -191,12 +203,14 @@ function BrowseList({ kind, list }: { kind: BrowseKind; list: BrowseListState })
     return (
         <>
             <FlatList
+                onScroll={scrollTitle.onScroll}
+                scrollEventThrottle={16}
                 data={rows}
                 keyExtractor={keyOf}
                 renderItem={renderItem}
                 ListHeaderComponent={
                     <View style={styles.listHeader}>
-                        <Text style={styles.title} accessibilityRole="header">
+                        <Text style={styles.title} accessibilityRole="header" onLayout={scrollTitle.onTitleLayout}>
                             {copy.title}
                         </Text>
                         <SearchField
@@ -289,7 +303,7 @@ const useStyles = createStyles(({ colors }) => ({
     },
     content: {
         flexGrow: 1,
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     listHeader: {
         gap: 14,

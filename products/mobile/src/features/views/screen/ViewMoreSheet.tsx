@@ -58,7 +58,7 @@ export function ViewMoreSheet({
                             navPin.onToggle()
                         }}
                         style={styles.row}
-                        pressedBackground={colors.subtleFill}
+                        pressedBackground={colors.background}
                         accessibilityLabel={navPin.pinned ? 'Unpin from navigation' : 'Pin to navigation'}
                         testID={navPin.pinned ? 'view-nav-unpin' : 'view-nav-pin'}
                     >
@@ -81,7 +81,7 @@ export function ViewMoreSheet({
                     }}
                     disabled={!safe}
                     style={styles.row}
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     testID="view-open-web"
                 >
                     <ExternalLinkIcon size={20} color={safe ? colors.ink : colors.disabled} />

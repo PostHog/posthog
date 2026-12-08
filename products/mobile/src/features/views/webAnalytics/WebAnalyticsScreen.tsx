@@ -7,8 +7,7 @@ import { changeNavPin } from '@/features/tabs/navPinActions'
 import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import { type NavChrome, useIsNavPinned } from '@/features/tabs/navPinStore'
 import { TabHeaderPublisher } from '@/features/tabs/TabHeaderPublisher'
-import { TabPageHeading } from '@/features/tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '@/features/tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
 import { useTabVisit } from '@/features/tabs/useTabVisit'
 import type { ViewEntry, WebTileId } from '@/model/views'
 import { useChartListMotion } from '@/ui/chart/selection/ChartSelectionProvider'
@@ -17,6 +16,7 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { layout, lineHeight, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
+import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { ViewRangeControl } from '../range/ViewRangeControl'
 import { RefreshFailedBanner } from '../screen/RefreshFailedBanner'
@@ -53,6 +53,7 @@ export function WebAnalyticsScreen({ from, chrome }: { from: ViewEntry; chrome: 
     const visit = useTabVisit(tab)
     const screen = useWebAnalyticsScreen({ from, chrome, visit })
     const scrollRef = useRef<ScrollViewInstance>(null)
+    const scrollTitle = useScrollTitle('Web analytics')
     const back = useViewBack()
     const insets = useScreenInsets()
     const tabBottom = useTabBottomOffset()
@@ -65,13 +66,21 @@ export function WebAnalyticsScreen({ from, chrome }: { from: ViewEntry; chrome: 
     const { refresh } = screen
     let body: ReactElement
     if (allowed) {
-        body = <WebAnalyticsBody scrollRef={scrollRef} chrome={chrome} screen={screen} toasts={toasts} onBack={back} />
+        body = (
+            <WebAnalyticsBody
+                scrollRef={scrollRef}
+                chrome={chrome}
+                scrollTitle={scrollTitle}
+                screen={screen}
+                toasts={toasts}
+                onBack={back}
+            />
+        )
     } else if (tab) {
         body = (
-            <View style={[styles.fill, { paddingTop: topOffset(insets, TABS_PAGE_TOP), paddingBottom: tabBottom }]}>
-                <View style={styles.content}>
-                    <TabPageHeading tab="web_analytics" />
-                </View>
+            <View
+                style={[styles.fill, { paddingTop: topOffset(insets, TABS_HEADER_BOTTOM), paddingBottom: tabBottom }]}
+            >
                 <ViewsReauthState access={screen.access} />
             </View>
         )
@@ -81,7 +90,15 @@ export function WebAnalyticsScreen({ from, chrome }: { from: ViewEntry; chrome: 
     return (
         <ViewScreenFrame
             overlayHost={!tab}
-            chrome={tab ? null : <ViewChrome onBack={back} onMore={allowed ? () => setMoreOpen(true) : undefined} />}
+            chrome={
+                tab ? null : (
+                    <ViewChrome
+                        title={scrollTitle.title}
+                        onBack={back}
+                        onMore={allowed ? () => setMoreOpen(true) : undefined}
+                    />
+                )
+            }
         >
             {tab ? (
                 <TabHeaderPublisher
@@ -122,12 +139,14 @@ function WebAnalyticsBody({
     screen,
     toasts,
     onBack,
+    scrollTitle,
 }: {
     scrollRef: Ref<ScrollViewInstance>
     chrome: NavChrome
     screen: WebAnalyticsScreenState
     toasts: Toasts
     onBack: () => void
+    scrollTitle: ScrollTitleState
 }): ReactElement {
     const colors = useColors()
     const styles = useStyles()
@@ -141,8 +160,7 @@ function WebAnalyticsBody({
     const { refresh } = screen
     const overview = screen.overview.data
     const tab = chrome === 'tab'
-    const contentTop = topOffset(insets, tab ? TABS_PAGE_TOP : SCREEN_CONTENT_TOP)
-    const refreshTop = tab ? topOffset(insets, TABS_HEADER_BOTTOM) : contentTop
+    const contentTop = topOffset(insets, tab ? TABS_HEADER_BOTTOM : SCREEN_CONTENT_TOP)
     const contentBottom = tab ? tabBottom : bottomOffset(insets, 48)
     const contentStyle = [styles.content, { paddingTop: contentTop, paddingBottom: contentBottom }]
     const rangeDetail = overview ? resolvedRangeText(overview.resolvedRange, 'day') : null
@@ -164,16 +182,15 @@ function WebAnalyticsBody({
             trailing={tab ? liveChip : undefined}
         />
     )
+    // On a tab the shared tabs header draws the title and the status line, so only the range stays in the content.
     const title = tab ? (
-        <>
-            <TabPageHeading tab="web_analytics" />
-            <View style={styles.tabTitle}>
-                {rangeControl}
-                {rangeDetail ? <Text style={styles.rangeText}>{rangeDetail}</Text> : null}
-            </View>
-        </>
+        <View style={styles.tabTitle}>
+            {rangeControl}
+            {rangeDetail ? <Text style={styles.rangeText}>{rangeDetail}</Text> : null}
+        </View>
     ) : (
         <ViewTitle
+            onTitleLayout={scrollTitle.onTitleLayout}
             title="Web analytics"
             accessories={liveChip}
             statusText={refresh.status.text}
@@ -200,7 +217,10 @@ function WebAnalyticsBody({
             <ScrollView
                 ref={scrollRef}
                 contentContainerStyle={[contentStyle, !overview && styles.grow]}
-                onScroll={motion.onScroll}
+                onScroll={(event) => {
+                    motion.onScroll()
+                    scrollTitle.onScroll(event)
+                }}
                 scrollEventThrottle={16}
                 refreshControl={
                     <RefreshControl
@@ -209,7 +229,7 @@ function WebAnalyticsBody({
                         tintColor={colors.tertiary}
                         progressBackgroundColor={colors.surface}
                         colors={[colors.tertiary]}
-                        progressViewOffset={refreshTop}
+                        progressViewOffset={contentTop}
                     />
                 }
                 testID={overview ? 'web-analytics-scroll' : undefined}
@@ -281,7 +301,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     tabTitle: {
         paddingHorizontal: 6,

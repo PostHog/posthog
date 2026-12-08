@@ -16,13 +16,13 @@ import { Eyebrow } from '@/ui/Eyebrow'
 import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { BarChartIcon } from '@/ui/icons/BarChartIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { ScreenChrome } from '@/ui/ScreenChrome'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { useChartPreferences } from '../chartPreferencesStore'
 import { useInsightChartModel } from '../InsightChart'
@@ -68,6 +68,7 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
     const styles = useStyles()
     const { colors, shadows } = useTheme()
     const glass = useMobileLiquidGlass()
+    const scrollTitle = useScrollTitle(snapshot?.name ?? '')
     const preferredLayout = useChartPreferences((state) => state.barLayout)
     const setBarLayout = useChartPreferences((state) => state.setBarLayout)
     const barLayout = snapshot ? snapshotBarLayout(snapshot, preferredLayout) : 'grouped'
@@ -84,6 +85,7 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
                 <ScreenChrome
                     onBack={back}
                     backTestID="chart-fullscreen-back"
+                    title={scrollTitle.title}
                     right={
                         showLayout ? (
                             <Pressable44
@@ -105,7 +107,7 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
             }
         >
             {snapshot && insightRenderState(snapshot) !== 'pending' ? (
-                <FullScreenBody snapshot={snapshot} queryKey={key} barLayout={barLayout} />
+                <FullScreenBody scrollTitle={scrollTitle} snapshot={snapshot} queryKey={key} barLayout={barLayout} />
             ) : (
                 <StateView
                     title="This chart isn't loaded"
@@ -122,10 +124,12 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
 function FullScreenBody({
     snapshot,
     queryKey,
+    scrollTitle,
     barLayout,
 }: {
     snapshot: InsightSnapshot
     queryKey: QueryKey
+    scrollTitle: ScrollTitleState
     barLayout: BarLayout
 }): ReactElement {
     const styles = useStyles()
@@ -149,7 +153,7 @@ function FullScreenBody({
     }
     const header = (
         <View style={styles.header}>
-            <View style={styles.titleBlock}>
+            <View onLayout={scrollTitle.onTitleLayout} style={styles.titleBlock}>
                 <Eyebrow>{`Insight · ${snapshot.kindLabel}`}</Eyebrow>
                 <Text style={styles.title} numberOfLines={2} accessibilityRole="header">
                     {snapshot.name}
@@ -226,7 +230,10 @@ function FullScreenBody({
     return (
         <ScrollView
             contentContainerStyle={[styles.gutter, padding]}
-            onScroll={motion.onScroll}
+            onScroll={(event) => {
+                motion.onScroll()
+                scrollTitle.onScroll(event)
+            }}
             scrollEventThrottle={16}
             testID="chart-fullscreen"
         >
@@ -315,7 +322,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     gutter: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     header: {
         gap: 4,
@@ -334,8 +341,11 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.secondary,
     },
     card: {
-        ...pageCardStyle(colors),
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     number: {
         fontSize: 40,

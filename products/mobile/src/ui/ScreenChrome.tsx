@@ -1,38 +1,79 @@
-import type { ReactElement, ReactNode } from 'react'
-import { View } from 'react-native'
+import { type ReactElement, type ReactNode, type RefObject, useState } from 'react'
+import { View, type ViewInstance } from 'react-native'
+import Animated, { useAnimatedStyle } from 'react-native-reanimated'
+
 import { BackChip } from './BackChip'
+import { HeaderBackdrop } from './HeaderBackdrop'
 import { NativeScreenChrome } from './NativeScreenChrome'
-import { StatusBarBackground } from './StatusBarBackground'
 import { screenLayout } from './screenLayout'
+import { scrollTitleOpacity } from './scrollTitleOpacity'
 import { createStyles } from './theme'
-import { layout } from './tokens'
+import { layout, type } from './tokens'
 import { useNativeRail } from './useNativeRail'
 import { topOffset, useScreenInsets } from './useScreenInsets'
+import type { ScrollTitle } from './useScrollTitle'
 
 export interface ScreenChromeProps {
     onBack: () => void
     backTestID: string
+    title?: ScrollTitle
     right?: ReactNode
     nativeActions?: ReactNode
+    hideNativeTitle?: boolean
+    blurTarget?: RefObject<ViewInstance | null>
 }
 
-export function ScreenChrome({ onBack, backTestID, right, nativeActions }: ScreenChromeProps): ReactElement {
+export function ScreenChrome(props: ScreenChromeProps): ReactElement {
     const nativeRail = useNativeRail()
+    return (
+        <>
+            {nativeRail ? <NativeScreenChrome {...props} /> : null}
+            <CustomScreenChrome {...props} nativeRail={nativeRail} />
+        </>
+    )
+}
+
+function CustomScreenChrome({
+    onBack,
+    backTestID,
+    title,
+    right,
+    nativeRail,
+    blurTarget,
+}: ScreenChromeProps & { nativeRail: boolean }): ReactElement {
     const styles = useStyles()
     const insets = useScreenInsets()
-    if (nativeRail) {
-        return <NativeScreenChrome onBack={onBack} backTestID={backTestID} nativeActions={nativeActions} />
-    }
+    const [leftWidth, setLeftWidth] = useState(0)
+    const [rightWidth, setRightWidth] = useState(0)
+    const top = topOffset(insets, screenLayout.top)
+    const sideInset = layout.detailGutter + Math.max(leftWidth, rightWidth) + 8
+    const titleStyle = useAnimatedStyle(() => ({
+        opacity: title ? scrollTitleOpacity(title.scrollY.value, title.revealEnd) : 0,
+    }))
     return (
-        <View style={[styles.chrome, { paddingTop: topOffset(insets, screenLayout.top) }]}>
-            <StatusBarBackground />
-            <BackChip onPress={onBack} testID={backTestID} />
-            {right}
+        <View style={[styles.chrome, { paddingTop: top }]}>
+            <HeaderBackdrop fadeStart={top + screenLayout.rowHeight} blurTarget={blurTarget} />
+            <View onLayout={(event) => setLeftWidth(event.nativeEvent.layout.width)}>
+                {nativeRail ? null : <BackChip onPress={onBack} testID={backTestID} />}
+            </View>
+            <View onLayout={(event) => setRightWidth(event.nativeEvent.layout.width)}>{nativeRail ? null : right}</View>
+            <Animated.View
+                style={[styles.titleSlot, { top, left: sideInset, right: sideInset }, titleStyle]}
+                pointerEvents="none"
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                aria-hidden
+                testID="screen-chrome-title"
+            >
+                <Animated.Text style={styles.title} numberOfLines={1}>
+                    {title?.text}
+                </Animated.Text>
+            </Animated.View>
         </View>
     )
 }
 
-const useStyles = createStyles(() => ({
+const useStyles = createStyles(({ colors }) => ({
     chrome: {
         position: 'absolute',
         top: 0,
@@ -45,5 +86,15 @@ const useStyles = createStyles(() => ({
         paddingHorizontal: layout.detailGutter,
         paddingBottom: screenLayout.bottomPadding,
         pointerEvents: 'box-none',
+    },
+    titleSlot: {
+        position: 'absolute',
+        height: screenLayout.rowHeight,
+        justifyContent: 'center',
+    },
+    title: {
+        ...type.sectionHeader,
+        color: colors.ink,
+        textAlign: 'center',
     },
 }))

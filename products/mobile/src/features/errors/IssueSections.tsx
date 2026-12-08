@@ -1,4 +1,5 @@
 import { Fragment, type ReactElement, type ReactNode } from 'react'
+import type { LayoutChangeEvent } from 'react-native'
 import { Text, View } from 'react-native'
 
 import type { ErrorsWindow, IssueReleaseApi, IssueSort } from '@/api/errorTracking'
@@ -14,7 +15,6 @@ import { GitBranchIcon } from '@/ui/icons/GitBranchIcon'
 import { InboxIcon } from '@/ui/icons/InboxIcon'
 import { PlayIcon } from '@/ui/icons/PlayIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { SegmentedPill } from '@/ui/SegmentedPill'
 import { createStyles, useColors } from '@/ui/theme'
 import { fonts, iconSizes, lineHeight, radii, type } from '@/ui/tokens'
@@ -61,6 +61,7 @@ export function Section({
 }
 
 interface IssueHeaderProps {
+    onTitleLayout?: (event: LayoutChangeEvent) => void
     eyebrow: string
     status: string
     badge: IssueBadge | null
@@ -75,6 +76,7 @@ interface IssueHeaderProps {
 }
 
 export function IssueHeader({
+    onTitleLayout,
     eyebrow,
     status,
     badge,
@@ -95,7 +97,7 @@ export function IssueHeader({
     ].filter(Boolean)
     return (
         <View>
-            <View>
+            <View onLayout={onTitleLayout}>
                 <View style={styles.eyebrowRow}>
                     <Eyebrow>{eyebrow}</Eyebrow>
                     <StatusChip status={status} />
@@ -613,10 +615,13 @@ const useStyles = createStyles(({ colors }) => ({
         gap: 8,
     },
     tile: {
-        ...pageCardStyle(colors),
         flex: 1,
         minWidth: 0,
         padding: 12,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         gap: 2,
     },
     tileValue: {
@@ -640,7 +645,10 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.secondary,
     },
     card: {
-        ...pageCardStyle(colors),
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         overflow: 'hidden',
     },
     cardHead: {
@@ -716,8 +724,10 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.secondary,
     },
     trace: {
-        ...pageCardStyle(colors),
         backgroundColor: colors.terminal,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.terminalBorder,
         paddingTop: 13,
         paddingHorizontal: 15,
         gap: 8,

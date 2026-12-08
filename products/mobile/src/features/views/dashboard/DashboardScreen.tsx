@@ -6,8 +6,9 @@ import { ChartCanvasBudget, useCanvasBudgetViewport } from '@/ui/chart/budget/Ch
 import { useChartListMotion } from '@/ui/chart/selection/ChartSelectionProvider'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import { layout, space, type } from '@/ui/tokens'
+import { layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 import { dashboardStatusText } from '../freshness'
 import { PinButton } from '../PinButton'
 import { dashboardCompareRow } from '../range/compareRow'
@@ -37,6 +38,7 @@ interface DashboardScreenProps {
 
 export function DashboardScreen({ dashboardRef, from, displayMode }: DashboardScreenProps): ReactElement {
     const screen = useDashboardScreen(dashboardRef, { from, displayMode })
+    const scrollTitle = useScrollTitle(screen.dashboard.data?.name ?? '')
     const back = useViewBack()
     const { scope } = useViewsContext()
     const [moreOpen, setMoreOpen] = useState(false)
@@ -46,11 +48,22 @@ export function DashboardScreen({ dashboardRef, from, displayMode }: DashboardSc
     const dashboard = screen.dashboard.data
     return (
         <ViewScreenFrame
-            chrome={<ViewChrome onBack={back} onMore={allowed && dashboard ? () => setMoreOpen(true) : undefined} />}
+            chrome={
+                <ViewChrome
+                    title={scrollTitle.title}
+                    onBack={back}
+                    onMore={allowed && dashboard ? () => setMoreOpen(true) : undefined}
+                />
+            }
         >
             {allowed ? (
                 <ChartCanvasBudget active={focused}>
-                    <DashboardBody screen={screen} dashboardRef={dashboardRef} onBack={back} />
+                    <DashboardBody
+                        scrollTitle={scrollTitle}
+                        screen={screen}
+                        dashboardRef={dashboardRef}
+                        onBack={back}
+                    />
                 </ChartCanvasBudget>
             ) : (
                 <ViewsReauthState access={screen.access} />
@@ -66,6 +79,7 @@ export function DashboardScreen({ dashboardRef, from, displayMode }: DashboardSc
 }
 
 interface DashboardBodyProps {
+    scrollTitle: ScrollTitleState
     screen: DashboardScreenState
     dashboardRef: string
     onBack: () => void
@@ -84,7 +98,7 @@ function useViewableItems(
     }).current
 }
 
-function DashboardBody({ screen, dashboardRef, onBack }: DashboardBodyProps): ReactElement {
+function DashboardBody({ screen, dashboardRef, onBack, scrollTitle }: DashboardBodyProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const insets = useScreenInsets()
@@ -139,7 +153,14 @@ function DashboardBody({ screen, dashboardRef, onBack }: DashboardBodyProps): Re
             data={tiles}
             keyExtractor={(tile) => String(tile.view.tileId)}
             renderItem={renderItem}
-            ListHeaderComponent={<DashboardHeader screen={screen} dashboard={dashboard} dashboardRef={dashboardRef} />}
+            ListHeaderComponent={
+                <DashboardHeader
+                    onTitleLayout={scrollTitle.onTitleLayout}
+                    screen={screen}
+                    dashboard={dashboard}
+                    dashboardRef={dashboardRef}
+                />
+            }
             ListEmptyComponent={
                 <Text style={styles.empty}>This dashboard has no tiles yet. Add insights to it on the web.</Text>
             }
@@ -147,7 +168,10 @@ function DashboardBody({ screen, dashboardRef, onBack }: DashboardBodyProps): Re
             contentContainerStyle={contentStyle}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={screen.viewabilityConfig}
-            onScroll={motion.onScroll}
+            onScroll={(event) => {
+                motion.onScroll()
+                scrollTitle.onScroll(event)
+            }}
             scrollEventThrottle={16}
             initialNumToRender={INITIAL_VISIBLE_ROWS}
             windowSize={5}
@@ -172,6 +196,7 @@ function TileGap(): ReactElement {
 }
 
 interface DashboardHeaderProps {
+    onTitleLayout: ScrollTitleState['onTitleLayout']
     screen: DashboardScreenState
     dashboard: DashboardView
     dashboardRef: string
@@ -179,7 +204,7 @@ interface DashboardHeaderProps {
 
 const NO_TILE = { itemKey: null, queryKey: null }
 
-function DashboardHeader({ screen, dashboard, dashboardRef }: DashboardHeaderProps): ReactElement {
+function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: DashboardHeaderProps): ReactElement {
     const styles = useStyles()
     const { status, blocked, hint } = screen.refresh
     // The dashboard response has no resolved dates, so the header uses those of the first tile that follows the range.
@@ -203,6 +228,7 @@ function DashboardHeader({ screen, dashboard, dashboardRef }: DashboardHeaderPro
     return (
         <View>
             <ViewTitle
+                onTitleLayout={onTitleLayout}
                 title={dashboard.name}
                 accessories={
                     <PinButton
@@ -231,13 +257,13 @@ function DashboardHeader({ screen, dashboard, dashboardRef }: DashboardHeaderPro
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     grow: {
         flexGrow: 1,
     },
     gap: {
-        height: space[16],
+        height: 10,
     },
     empty: {
         ...type.bodySmall,

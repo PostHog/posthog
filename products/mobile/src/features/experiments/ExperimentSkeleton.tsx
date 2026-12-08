@@ -1,7 +1,8 @@
 import type { ReactElement } from 'react'
 import { type DimensionValue, View } from 'react-native'
-import { pageCardStyle } from '@/ui/pageCardStyle'
+
 import { createStyles } from '@/ui/theme'
+import { radii } from '@/ui/tokens'
 
 function Bar({ width, height = 14 }: { width: DimensionValue; height?: number }): ReactElement {
     const styles = useStyles()
@@ -56,9 +57,11 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.sunken,
     },
     card: {
-        ...pageCardStyle(colors),
         gap: 10,
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
     },
     cells: {
         flexDirection: 'row',

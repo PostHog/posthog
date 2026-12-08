@@ -2,6 +2,7 @@ import { getCalendars, getLocales } from 'expo-localization'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { type ReactElement, useState } from 'react'
 import { ActivityIndicator, Linking, ScrollView, Text, View } from 'react-native'
+
 import { useDemoMode } from '@/demo/demoMode'
 import { currentDefaultPageHref } from '@/features/settings/defaultPageStore'
 import { track } from '@/lib/analytics'
@@ -13,7 +14,6 @@ import { EnvironmentRibbon } from '@/ui/EnvironmentRibbon'
 import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { PostHogLogo } from '@/ui/icons/PostHogLogo'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
@@ -309,7 +309,10 @@ const useStyles = createStyles(({ colors }) => ({
         marginBottom: 28,
     },
     card: {
-        ...pageCardStyle(colors),
+        backgroundColor: colors.surface,
+        borderRadius: radii.softCard,
+        borderWidth: 1,
+        borderColor: colors.hairline,
         padding: 24,
     },
     titleRow: {

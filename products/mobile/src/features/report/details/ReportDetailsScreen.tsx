@@ -1,7 +1,8 @@
+import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
-import { type ReactElement, useEffect, useRef } from 'react'
-import { Text, View } from 'react-native'
-import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated'
+import { type ReactElement, useEffect, useRef, useState } from 'react'
+import { Text, View, type ViewInstance } from 'react-native'
+import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
 import { useDataMode } from '@/demo/demoMode'
 import { track } from '@/lib/analytics'
 import { isReportId } from '@/lib/ids'
@@ -14,9 +15,10 @@ import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
+import { headlineText } from '../Headline'
 import { useReport } from '../hooks'
 import { ReportCharts } from '../metrics/ReportCharts'
-import { TopChrome } from '../TopChrome'
+import { HEADLINE_GAP, TopChrome } from '../TopChrome'
 import { useReportReadTracking } from '../useReportReadTracking'
 import { DetailsFooter } from './DetailsFooter'
 import { DetailsHeader } from './DetailsHeader'
@@ -118,43 +120,59 @@ interface DetailsBodyProps {
 function DetailsBody({ report, refreshing, onBack }: DetailsBodyProps): ReactElement {
     const styles = useStyles()
     const insets = useScreenInsets()
+    const [headlineBottom, setHeadlineBottom] = useState(0)
+    const blurTarget = useRef<ViewInstance>(null)
+    const scrollY = useSharedValue(0)
     const reading = useReportReadTracking(report.id, 'mobile_report_details_read')
     const { maxScrollY } = reading
     const onScroll = useAnimatedScrollHandler((event) => {
+        scrollY.value = event.contentOffset.y
         maxScrollY.value = Math.max(maxScrollY.value, event.contentOffset.y)
     })
     return (
         <>
-            <Animated.ScrollView
-                style={styles.scroll}
-                contentContainerStyle={[
-                    styles.content,
-                    {
-                        paddingTop: topOffset(insets, SCREEN_CONTENT_TOP),
-                        paddingBottom: bottomOffset(insets, CONTENT_BOTTOM),
-                    },
-                ]}
-                onScroll={onScroll}
-                onLayout={reading.onLayout}
-                onContentSizeChange={reading.onContentSizeChange}
-                scrollEventThrottle={16}
-                testID="report-details-scroll"
-            >
-                <DetailsHeader report={report} />
-                {hasReportDetail(report) ? (
-                    <>
-                        {report.summary ? <DetailsSummary summary={report.summary} reportId={report.id} /> : null}
-                        <ReportCharts charts={report.charts} reportId={report.id} accent={report.accent} />
-                        <SignalsSection signals={report.signals} reportId={report.id} />
-                    </>
-                ) : (
-                    <Text style={styles.empty} testID="report-details-empty">
-                        This report has no more detail yet.
-                    </Text>
-                )}
-                {report.webUrl ? <DetailsFooter webUrl={report.webUrl} reportId={report.id} /> : null}
-            </Animated.ScrollView>
-            <TopChrome refreshing={refreshing} onBack={onBack} withPager={false} />
+            <BlurTargetView ref={blurTarget} style={styles.scroll}>
+                <Animated.ScrollView
+                    style={styles.scroll}
+                    contentContainerStyle={[
+                        styles.content,
+                        {
+                            paddingTop: topOffset(insets, SCREEN_CONTENT_TOP),
+                            paddingBottom: bottomOffset(insets, CONTENT_BOTTOM),
+                        },
+                    ]}
+                    onScroll={onScroll}
+                    onLayout={reading.onLayout}
+                    onContentSizeChange={reading.onContentSizeChange}
+                    scrollEventThrottle={16}
+                    testID="report-details-scroll"
+                >
+                    <DetailsHeader report={report} onHeadlineBottom={setHeadlineBottom} />
+                    {hasReportDetail(report) ? (
+                        <>
+                            {report.summary ? <DetailsSummary summary={report.summary} reportId={report.id} /> : null}
+                            <ReportCharts charts={report.charts} reportId={report.id} accent={report.accent} />
+                            <SignalsSection signals={report.signals} reportId={report.id} />
+                        </>
+                    ) : (
+                        <Text style={styles.empty} testID="report-details-empty">
+                            This report has no more detail yet.
+                        </Text>
+                    )}
+                    {report.webUrl ? <DetailsFooter webUrl={report.webUrl} reportId={report.id} /> : null}
+                </Animated.ScrollView>
+            </BlurTargetView>
+            <TopChrome
+                refreshing={refreshing}
+                blurTarget={blurTarget}
+                onBack={onBack}
+                withPager={false}
+                title={{
+                    text: headlineText(report.headline),
+                    scrollY,
+                    revealEnd: headlineBottom > 0 ? headlineBottom + HEADLINE_GAP : 0,
+                }}
+            />
         </>
     )
 }

@@ -20,21 +20,19 @@ import { ChartSelectionProvider, useChartListMotion } from '@/ui/chart/selection
 import type { ChartTooltipPoint } from '@/ui/chart/types'
 import { useDisplayRegions } from '@/ui/displayRegionContext'
 import { Eyebrow } from '@/ui/Eyebrow'
-import { type GroupPosition, groupPosition } from '@/ui/GroupedListRow'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { SearchField } from '@/ui/SearchField'
 import { StateView } from '@/ui/StateView'
 import { createStyles, useColors } from '@/ui/theme'
-import { layout, space, type } from '@/ui/tokens'
+import { layout, type } from '@/ui/tokens'
 import { useSceneDimensions } from '@/ui/useSceneDimensions'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
 import { NavPinMenu } from '../../tabs/NavPinMenu'
 import { changeNavPin } from '../../tabs/navPinActions'
 import { type NavPin, useNavPinStore } from '../../tabs/navPinStore'
 import { useNavToasts } from '../../tabs/navToasts'
-import { TabPageHeading } from '../../tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '../../tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '../../tabs/TabsHeader'
 import { useTabHeader } from '../../tabs/tabHeaderStore'
 import {
     type EditPinsEntry,
@@ -75,7 +73,7 @@ import { PinHint } from './PinHint'
 import { PinScrollAnchor, pinAnchorOffset } from './PinScrollAnchor'
 import { usePinDrag } from './usePinDrag'
 import { usePinFlows } from './usePinFlows'
-import { ViewRow } from './ViewRow'
+import { type GroupPosition, groupPosition, ViewRow } from './ViewRow'
 import { PinMenu, RowMenu } from './ViewsMenu'
 import { ViewsSkeleton } from './ViewsSkeleton'
 import { pinTargetFor, relativeDay, viewTypeLabel } from './viewMeta'
@@ -155,10 +153,9 @@ function ViewsReauth({ access }: { access: ViewsAccess }): ReactElement {
     })
     return (
         <View style={styles.screen} testID="views-screen">
-            <View style={[styles.fill, { paddingTop: topOffset(insets, TABS_PAGE_TOP), paddingBottom: tabBottom }]}>
-                <View style={styles.content}>
-                    <TabPageHeading tab="views" />
-                </View>
+            <View
+                style={[styles.fill, { paddingTop: topOffset(insets, TABS_HEADER_BOTTOM), paddingBottom: tabBottom }]}
+            >
                 <ViewsReauthState access={access} />
             </View>
         </View>
@@ -176,7 +173,6 @@ function ViewsBody(): ReactElement {
     const tabBottom = useTabBottomOffset()
     const now = useNow()
     const context = useViewsContext()
-    const headingTop = topOffset(insets, TABS_PAGE_TOP)
     const contentTop = topOffset(insets, TABS_HEADER_BOTTOM)
     const list = useViewsList()
     const { width } = useSceneDimensions()
@@ -719,7 +715,7 @@ function ViewsBody(): ReactElement {
                                             column === 0 && {
                                                 flexGrow: 0,
                                                 flexShrink: 0,
-                                                flexBasis: fold.x - layout.detailGutter - 16,
+                                                flexBasis: fold.x - layout.inboxGutter - 16,
                                             },
                                         !pin.last && styles.pinGap,
                                     ]}
@@ -878,7 +874,7 @@ function ViewsBody(): ReactElement {
             <EditPinsList
                 scrollRef={editScrollRef}
                 pins={pins}
-                contentTop={headingTop}
+                contentTop={contentTop}
                 contentBottom={contentBottom}
                 onReorder={(shortcutIds) => {
                     edit.noteChange()
@@ -902,17 +898,13 @@ function ViewsBody(): ReactElement {
         )
     } else if (loading) {
         body = (
-            <View style={[styles.content, { paddingTop: headingTop }]}>
-                <TabPageHeading tab="views" />
+            <View style={[styles.content, { paddingTop: contentTop }]}>
                 <ViewsSkeleton />
             </View>
         )
     } else if (listFailed) {
         body = (
-            <View style={[styles.fill, { paddingTop: headingTop }]}>
-                <View style={styles.content}>
-                    <TabPageHeading tab="views" />
-                </View>
+            <View style={[styles.fill, { paddingTop: contentTop }]}>
                 <StateView
                     icon={<WarningIcon size={28} color={colors.tertiary} />}
                     title="Couldn't load your views"
@@ -951,17 +943,14 @@ function ViewsBody(): ReactElement {
                     renderSectionHeader={renderSectionHeader}
                     stickySectionHeadersEnabled={false}
                     ListHeaderComponent={
-                        <>
-                            <TabPageHeading tab="views" />
-                            <View style={styles.search}>
-                                <SearchField
-                                    value={text}
-                                    onChangeText={setText}
-                                    placeholder="Search views"
-                                    testID="views-search"
-                                />
-                            </View>
-                        </>
+                        <View style={styles.search}>
+                            <SearchField
+                                value={text}
+                                onChangeText={setText}
+                                placeholder="Search views"
+                                testID="views-search"
+                            />
+                        </View>
                     }
                     keyboardShouldPersistTaps="handled"
                     keyboardDismissMode="on-drag"
@@ -981,7 +970,7 @@ function ViewsBody(): ReactElement {
                     initialNumToRender={INITIAL_VISIBLE_ROWS}
                     windowSize={5}
                     removeClippedSubviews={Platform.OS === 'android' && !drag.dragged}
-                    contentContainerStyle={[styles.content, { paddingTop: headingTop, paddingBottom: contentBottom }]}
+                    contentContainerStyle={[styles.content, { paddingTop: contentTop, paddingBottom: contentBottom }]}
                     refreshControl={
                         <RefreshControl
                             enabled={!drag.dragged}
@@ -1143,7 +1132,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     // The same top margin as the Chats search field, so the field sits at one spot across the two tabs.
     search: {
@@ -1174,7 +1163,7 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.blue,
     },
     pinGap: {
-        marginBottom: space[16],
+        marginBottom: 8,
     },
     note: {
         ...type.meta,

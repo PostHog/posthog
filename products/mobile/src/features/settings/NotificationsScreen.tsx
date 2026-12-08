@@ -9,6 +9,7 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles } from '@/ui/theme'
 import { layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { NotificationPreferencesGroup } from './NotificationPreferencesGroup'
 import { PushStatusGroup } from './PushStatusGroup'
@@ -17,6 +18,7 @@ export function NotificationsScreen(): ReactElement {
     const styles = useStyles()
     const router = useRouter()
     const insets = useScreenInsets()
+    const scrollTitle = useScrollTitle('Notifications')
     const signedIn = useAuthStore((state) => state.signedIn)
     return (
         <View style={styles.screen} testID="notifications-screen">
@@ -25,15 +27,18 @@ export function NotificationsScreen(): ReactElement {
                     styles.content,
                     { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP), paddingBottom: bottomOffset(insets, 48) },
                 ]}
+                onScroll={scrollTitle.onScroll}
+                scrollEventThrottle={16}
                 testID="notifications-scroll"
             >
-                <Text style={styles.title} accessibilityRole="header">
+                <Text style={styles.title} accessibilityRole="header" onLayout={scrollTitle.onTitleLayout}>
                     Notifications
                 </Text>
                 {signedIn ? <PushStatusGroup /> : null}
                 <NotificationPreferencesGroup />
             </ScrollView>
             <ScreenChrome
+                title={scrollTitle.title}
                 onBack={() => (router.canGoBack() ? router.back() : router.replace('/settings'))}
                 backTestID="notifications-back"
             />

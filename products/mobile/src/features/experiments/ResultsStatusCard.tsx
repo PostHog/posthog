@@ -2,9 +2,8 @@ import type { ReactElement } from 'react'
 import { ActivityIndicator, Text, View } from 'react-native'
 
 import { Dot } from '@/ui/Dot'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, type ThemeColors, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import type { StatusCardModel, StatusTone } from './detailModel'
 
@@ -66,10 +65,13 @@ export function ResultsStatusCard({ model }: { model: StatusCardModel }): ReactE
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         marginTop: 12,
         paddingHorizontal: 14,
         paddingVertical: 12,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         gap: 8,
     },
     line: {

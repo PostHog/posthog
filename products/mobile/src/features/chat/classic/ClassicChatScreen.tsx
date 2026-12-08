@@ -1,5 +1,14 @@
+import { BlurTargetView } from 'expo-blur'
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Keyboard, ScrollView, Text, type TextInputInstance, View } from 'react-native'
+import {
+    ActivityIndicator,
+    Keyboard,
+    ScrollView,
+    Text,
+    type TextInputInstance,
+    View,
+    type ViewInstance,
+} from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
 import Animated, { useAnimatedStyle } from 'react-native-reanimated'
 
@@ -10,7 +19,6 @@ import { conversationWebUrl } from '@/model/adapters/chats'
 import { READING_WIDTH } from '@/ui/adaptiveLayout'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 import { useScreenInsets } from '@/ui/useScreenInsets'
@@ -78,6 +86,7 @@ export function ClassicChatScreen({
     )
     const scope = useProjectScope()
     const insets = useScreenInsets()
+    const blurTarget = useRef<ViewInstance>(null)
     const input = useRef<TextInputInstance>(null)
     const draft = useChatDraft(chat.id, undefined, false, 'conversation')
     const [sending, setSending] = useState(false)
@@ -175,7 +184,11 @@ export function ClassicChatScreen({
         >
             <OverlayHost>
                 {floating ? <GlassComposerBackdrop onClose={close} /> : null}
-                <View style={styles.content} pointerEvents={floating ? 'box-none' : undefined}>
+                <BlurTargetView
+                    ref={blurTarget}
+                    style={styles.content}
+                    pointerEvents={floating ? 'box-none' : undefined}
+                >
                     <Animated.View
                         style={[styles.fill, keyboardStyle]}
                         pointerEvents={floating ? 'box-none' : undefined}
@@ -306,9 +319,10 @@ export function ClassicChatScreen({
                             )}
                         </ChatAccessGate>
                     </Animated.View>
-                </View>
+                </BlurTargetView>
                 {floating ? null : (
                     <ChatHeader
+                        blurTarget={blurTarget}
                         webUrl={conversationWebUrl(scope, chat.id)}
                         onBack={close}
                         onNewChat={() => {
@@ -331,9 +345,11 @@ const useStyles = createStyles(({ colors }) => ({
     content: { flex: 1, width: '100%', maxWidth: READING_WIDTH, alignSelf: 'center' },
     recovery: { margin: 10 },
     approval: {
-        ...pageCardStyle(colors),
         margin: 10,
         padding: 12,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        borderRadius: radii.card,
         gap: 8,
     },
     label: { ...type.bodyStrong, color: colors.ink },

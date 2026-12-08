@@ -15,6 +15,7 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { AppearanceGroup } from './AppearanceGroup'
 import { readAppVersion } from './appInfo'
@@ -45,6 +46,7 @@ export function SettingsScreen(): ReactElement {
     const setDemo = useDemoMode((state) => state.setEnabled)
     const version = useMemo(readAppVersion, [])
     const sessionHost = signedIn ? host : null
+    const scrollTitle = useScrollTitle('Settings')
 
     const goBack = (): void => {
         if (router.canGoBack()) {
@@ -63,7 +65,7 @@ export function SettingsScreen(): ReactElement {
 
     return (
         <View style={styles.screen} testID="settings-screen">
-            <ScreenBlur chrome={<ScreenChrome onBack={goBack} backTestID="settings-back" />}>
+            <ScreenBlur chrome={<ScreenChrome title={scrollTitle.title} onBack={goBack} backTestID="settings-back" />}>
                 <ScrollView
                     contentContainerStyle={[
                         styles.content,
@@ -72,9 +74,11 @@ export function SettingsScreen(): ReactElement {
                             paddingBottom: bottomOffset(insets, 48),
                         },
                     ]}
+                    onScroll={scrollTitle.onScroll}
+                    scrollEventThrottle={16}
                     testID="settings-scroll"
                 >
-                    <Text style={styles.title} accessibilityRole="header">
+                    <Text style={styles.title} accessibilityRole="header" onLayout={scrollTitle.onTitleLayout}>
                         Settings
                     </Text>
                     <EnvironmentRibbon host={sessionHost} style={styles.ribbon} />

@@ -19,7 +19,6 @@ import type { ChartTooltipPoint } from '@/ui/chart/types'
 import { COMPACT_CHART_HEIGHT } from '@/ui/chart/variant'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors, useTheme } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -417,7 +416,10 @@ function ProgressLine({ active }: { active: boolean }): ReactElement | null {
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        borderRadius: radii.option,
         overflow: 'hidden',
     },
     head: {

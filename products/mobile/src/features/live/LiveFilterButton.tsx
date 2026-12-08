@@ -24,7 +24,7 @@ export function LiveFilterButton({ count, onPress }: FilterButtonProps): ReactEl
         <Pressable44
             onPress={onPress}
             accessibilityLabel={filterLabel(count)}
-            pressedBackground={colors.subtleFill}
+            pressedBackground={colors.background}
             style={styles.button}
             testID="live-filter-button"
         >

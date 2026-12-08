@@ -132,7 +132,7 @@ function DiagramView({ code, fallback, cacheKey, dark }: DiagramViewProps): Reac
 
 const useStyles = createStyles(({ colors }) => ({
     frame: {
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
         borderRadius: 12,
         overflow: 'hidden',
     },

@@ -18,7 +18,7 @@ import { MailOpenIcon } from '@/ui/icons/MailOpenIcon'
 import { MailUnreadIcon } from '@/ui/icons/MailUnreadIcon'
 import type { IconProps } from '@/ui/icons/types'
 import { createStyles, useTheme } from '@/ui/theme'
-import { iconSizes, motion, type } from '@/ui/tokens'
+import { iconSizes, layout, motion, type } from '@/ui/tokens'
 
 import { commitDistance, rowOffset, type SwipeDirection } from './swipeToRead'
 
@@ -41,7 +41,7 @@ const BLOCK_PRESS_AFTER_SWIPE = Platform.OS === 'web'
 const PRESS_GRACE_MS = 100
 
 /**
- * The action's look for one frame. Idle, it sits ACTION_INSET from the card edge. Armed, it rides with its far edge
+ * The action's look for one frame. Idle, it sits ACTION_INSET from the screen edge. Armed, it rides with its far edge
  * ACTION_INSET inside the row's edge. `commitDistance` is at least ACTION_WIDTH + 2 * ACTION_INSET (104pt), so the
  * armed action never moves under the row. Update both together.
  */
@@ -262,7 +262,12 @@ function SwipeAction({ label, Icon }: { label: string; Icon: ComponentType<IconP
 }
 
 const useStyles = createStyles(({ colors, swipeColors }) => ({
-    container: { overflow: 'hidden' },
+    // The list content is inset by the gutter, so the row reaches into it and the underlay runs edge to edge.
+    container: {
+        marginHorizontal: -layout.inboxGutter,
+        overflow: 'hidden',
+        backgroundColor: colors.background,
+    },
     underlay: {
         position: 'absolute',
         top: 0,
@@ -272,7 +277,8 @@ const useStyles = createStyles(({ colors, swipeColors }) => ({
         pointerEvents: 'none',
     },
     foreground: {
-        backgroundColor: colors.surface,
+        paddingHorizontal: layout.inboxGutter,
+        backgroundColor: colors.background,
     },
     action: {
         position: 'absolute',

@@ -51,7 +51,7 @@ export function QueuedMessages({
                     accessibilityLabel="Send now"
                     accessibilityHint={sendNowDisabledReason}
                     accessibilityState={{ disabled, busy: sendNowPending }}
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={[styles.sendNow, held && styles.sendNowHeld, disabled && styles.sendNowDisabled]}
                     testID="chat-queue-send-now"
                 >
@@ -188,7 +188,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.tile,
         borderWidth: 1,
         borderColor: colors.hairline,
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
     },
     rowText: {
         ...type.metaSmall,

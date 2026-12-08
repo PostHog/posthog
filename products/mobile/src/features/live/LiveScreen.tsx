@@ -6,8 +6,7 @@ import type { ProjectScope } from '@/api/reports'
 import { useInternalUsersFilter } from '@/features/settings/internalUsersPreference'
 import type { NavChrome } from '@/features/tabs/navPinStore'
 import { TabHeaderPublisher } from '@/features/tabs/TabHeaderPublisher'
-import { TabPageHeading } from '@/features/tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '@/features/tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
 import { HeaderMenu } from '@/features/views/screen/HeaderMenu'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack, ViewScreenFrame } from '@/features/views/screen/ViewScreenFrame'
@@ -32,10 +31,11 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, layout, radii, space, type } from '@/ui/tokens'
+import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { useOverlayBack } from '@/ui/useOverlayBack'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
+import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 import {
     trackLiveBreakdownChanged,
     trackLiveEventSheetOpened,
@@ -61,12 +61,13 @@ import { useLivePreference } from './livePreference'
 
 /** A pushed screen has no bottom bar, so the toast sits low. */
 const TOAST_BOTTOM = 48
-const LIVE_TAB_CONTENT_TOP = TABS_PAGE_TOP + 4
+const LIVE_TAB_CONTENT_TOP = TABS_HEADER_BOTTOM + 4
 
 export function LiveScreen({ from, chrome }: { from: ViewEntry; chrome: NavChrome }): ReactElement {
     const styles = useStyles()
     const { access, scope, identity } = useViewsContext()
     const internalUsersFilter = useInternalUsersFilter()
+    const scrollTitle = useScrollTitle('Live')
     const back = useViewBack()
     const insets = useScreenInsets()
     const tabBottom = useTabBottomOffset()
@@ -95,6 +96,7 @@ export function LiveScreen({ from, chrome }: { from: ViewEntry; chrome: NavChrom
                 key={`${identity}|${internalUsersFilter}`}
                 chrome={chrome}
                 scope={scope}
+                scrollTitle={scrollTitle}
                 toasts={toasts}
                 internalUsersFilter={internalUsersFilter}
                 filterCount={filterCount}
@@ -107,9 +109,6 @@ export function LiveScreen({ from, chrome }: { from: ViewEntry; chrome: NavChrom
                 style={[styles.fill, { paddingTop: topOffset(insets, LIVE_TAB_CONTENT_TOP), paddingBottom: tabBottom }]}
             >
                 <TabHeaderPublisher tab="live" status={null} />
-                <View style={styles.content}>
-                    <TabPageHeading tab="live" />
-                </View>
                 <ViewsReauthState access={access} />
             </View>
         )
@@ -122,6 +121,7 @@ export function LiveScreen({ from, chrome }: { from: ViewEntry; chrome: NavChrom
             chrome={
                 tab ? null : (
                     <ViewChrome
+                        title={scrollTitle.title}
                         accessory={allowed ? <LiveFilterButton count={filterCount} onPress={openFilters} /> : null}
                         nativeAccessory={
                             allowed ? liveNativeFilterButton({ count: filterCount, onPress: openFilters }) : null
@@ -165,6 +165,7 @@ export function LiveScreen({ from, chrome }: { from: ViewEntry; chrome: NavChrom
 interface LiveBodyProps {
     chrome: NavChrome
     scope: ProjectScope | null
+    scrollTitle: ScrollTitleState
     toasts: Toasts
     internalUsersFilter: boolean | undefined
     filterCount: number
@@ -174,6 +175,7 @@ interface LiveBodyProps {
 function LiveBody({
     chrome,
     scope,
+    scrollTitle,
     toasts,
     internalUsersFilter,
     filterCount,
@@ -240,7 +242,6 @@ function LiveBody({
     const mixed = audience === 'mixed'
     const hasMobile = mobile || mixed
     const contentTop = topOffset(insets, tab ? LIVE_TAB_CONTENT_TOP : SCREEN_CONTENT_TOP)
-    const refreshTop = tab ? topOffset(insets, TABS_HEADER_BOTTOM + 4) : contentTop
     const contentBottom = tab ? tabBottom : bottomOffset(insets, 48)
 
     const openEvent = useCallback(
@@ -425,7 +426,7 @@ function LiveBody({
                     <View
                         style={[
                             styles.cards,
-                            paneGap > 0 ? { width: inboxExtent - layout.detailGutter } : styles.primary,
+                            paneGap > 0 ? { width: inboxExtent - layout.inboxGutter } : styles.primary,
                         ]}
                     >
                         {stats}
@@ -469,6 +470,8 @@ function LiveBody({
                 importantForAccessibility={wide && sheetOpen ? 'no-hide-descendants' : 'auto'}
                 ref={scroll}
                 contentContainerStyle={[styles.content, { paddingTop: contentTop, paddingBottom: contentBottom }]}
+                onScroll={scrollTitle.onScroll}
+                scrollEventThrottle={16}
                 refreshControl={
                     <RefreshControl
                         refreshing={false}
@@ -476,20 +479,20 @@ function LiveBody({
                         tintColor="transparent"
                         style={styles.refreshControl}
                         // Android's native indicator ignores transparency, so keep it above the visible scroll area.
-                        progressViewOffset={Platform.OS === 'android' ? -1000 : refreshTop}
+                        progressViewOffset={Platform.OS === 'android' ? -1000 : contentTop}
                     />
                 }
                 testID="live-scroll"
             >
-                {tab ? (
-                    <TabPageHeading tab="live" />
-                ) : (
+                {/* On a tab the shared tabs header draws the title. */}
+                {tab ? null : (
                     <LiveTitle
                         status={feed.status}
                         refreshing={feed.reading && feed.screenActive}
                         state={state}
                         screenActive={feed.screenActive}
                         updatedAt={feed.updatedAt}
+                        onTitleLayout={scrollTitle.onTitleLayout}
                         audience={detectedAudience}
                     />
                 )}
@@ -527,11 +530,11 @@ function LiveBody({
                     accessibilityViewIsModal
                     style={[
                         styles.inspector,
-                        { paddingTop: refreshTop, paddingBottom: contentBottom, gap: paneGap || space[16] },
+                        { paddingTop: contentTop, paddingBottom: contentBottom, gap: paneGap || 12 },
                     ]}
                     testID="live-event-inspector"
                 >
-                    <ScrollView style={{ flexGrow: 0, width: inboxExtent - layout.detailGutter }}>
+                    <ScrollView style={{ flexGrow: 0, width: inboxExtent - layout.inboxGutter }}>
                         <LiveEventsCard
                             events={inspection?.events ?? null}
                             onOpen={openEvent}
@@ -572,15 +575,24 @@ interface LiveTitleProps {
     state: LiveProjectState | null
     screenActive: boolean
     updatedAt: number | null
+    onTitleLayout: ScrollTitleState['onTitleLayout']
 }
 
 /** The pushed screen's title block. */
-function LiveTitle({ audience, status, refreshing, state, screenActive, updatedAt }: LiveTitleProps): ReactElement {
+function LiveTitle({
+    audience,
+    status,
+    refreshing,
+    state,
+    screenActive,
+    updatedAt,
+    onTitleLayout,
+}: LiveTitleProps): ReactElement {
     const styles = useStyles()
     const on = status === 'live' && state !== 'quiet' && state !== 'not_set_up'
     return (
         <View style={styles.titleBlock}>
-            <View>
+            <View onLayout={onTitleLayout}>
                 <Eyebrow>
                     {audience === 'mobile'
                         ? 'Mobile analytics'
@@ -638,13 +650,13 @@ const useStyles = createStyles(({ colors }) => ({
         bottom: 0,
         flexDirection: 'row',
         backgroundColor: colors.background,
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     fill: {
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     filterBanner: {
         flexDirection: 'row',
@@ -669,7 +681,7 @@ const useStyles = createStyles(({ colors }) => ({
         opacity: 0,
     },
     cards: {
-        gap: space[16],
+        gap: 12,
     },
     titleBlock: {
         paddingHorizontal: 6,

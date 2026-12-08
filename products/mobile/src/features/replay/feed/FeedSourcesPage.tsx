@@ -12,7 +12,6 @@ import { RecordingIcon } from '@/ui/icons/RecordingIcon'
 import { SparklesIcon } from '@/ui/icons/SparklesIcon'
 import type { IconProps } from '@/ui/icons/types'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 import { useScreenInsets } from '@/ui/useScreenInsets'
@@ -449,13 +448,16 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.onInk,
     },
     row: {
-        ...pageCardStyle(colors),
         flexDirection: 'row',
         alignItems: 'flex-start',
         gap: 12,
         paddingVertical: 12,
         paddingHorizontal: 12,
         marginBottom: 8,
+        borderRadius: radii.card,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.hairline,
     },
     rowSkeleton: {
         height: 98,

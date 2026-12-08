@@ -34,7 +34,7 @@ export function ModePage({ runtimeAdapter, current, onPick, onBack }: ModePagePr
                             accessibilityLabel={option.label}
                             accessibilityHint={option.description}
                             accessibilityState={{ checked: selected }}
-                            pressedBackground={colors.subtleFill}
+                            pressedBackground={colors.background}
                             style={styles.row}
                             testID={`handoff-mode-${option.value}`}
                         >

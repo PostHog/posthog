@@ -4,7 +4,6 @@ import { Text, View } from 'react-native'
 import type { ErrorsWindow, IssueSort } from '@/api/errorTracking'
 import { SparkBars } from '@/ui/chart/SparkBars'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -134,10 +133,13 @@ const LABEL_LINE = 16
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         paddingTop: 12,
         paddingHorizontal: 14,
         paddingBottom: 6,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     head: {
         minHeight: 22,

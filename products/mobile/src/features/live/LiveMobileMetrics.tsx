@@ -76,6 +76,6 @@ export function LiveMobileMetrics({
 }
 
 const useStyles = createStyles(({ colors }) => ({
-    body: { gap: 14 },
+    body: { gap: 8 },
     heading: { ...type.bodySmallStrong, color: colors.ink, paddingHorizontal: 6, marginTop: 4 },
 }))

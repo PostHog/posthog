@@ -63,7 +63,7 @@ function renderTabBar(props: BottomTabBarProps): ReactElement {
     return <TabBar {...props} />
 }
 
-// The tab bar and toolbar are absolutely positioned, so the navigator lays the scenes out full height and the lists
+// BottomBar and TabsHeader are absolutely positioned, so the navigator lays the scenes out full height and the lists
 // pad under both. The bar and the header draw after the scenes, so screen menus and sheets go through the host to draw
 // above them. The header has no zIndex for the same reason: drawing order alone puts it between the two.
 function CustomTabsLayout(): ReactElement {

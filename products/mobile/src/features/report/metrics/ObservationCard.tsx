@@ -11,9 +11,8 @@ import { MetricChart } from '@/ui/chart/MetricChart'
 import { Eyebrow } from '@/ui/Eyebrow'
 import { MonoText } from '@/ui/MonoText'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { fonts, lineHeight, type } from '@/ui/tokens'
+import { fonts, lineHeight, radii, type } from '@/ui/tokens'
 
 import { metricSourceLabel, valueFormatter } from './metricFooter'
 import { OpenInsightLink } from './OpenInsightLink'
@@ -132,9 +131,12 @@ const VALUE_SIZE = 28
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         marginTop: 24,
         padding: 14,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radii.card,
+        backgroundColor: colors.surface,
     },
     title: {
         ...type.bodySmallStrong,

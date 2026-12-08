@@ -1,6 +1,7 @@
+import { BlurTargetView } from 'expo-blur'
 import { usePathname } from 'expo-router'
 import { type ReactElement, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { TextInputInstance } from 'react-native'
+import type { TextInputInstance, ViewInstance } from 'react-native'
 import { Keyboard, ScrollView, View } from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
 import Animated, { useAnimatedStyle } from 'react-native-reanimated'
@@ -120,6 +121,7 @@ export function ChatScreen({
     const contentInset = aiIncident ? 0 : headerInset
     const demo = useDataMode() === 'demo'
     const keyboard = useReanimatedKeyboardAnimation()
+    const blurTarget = useRef<ViewInstance>(null)
     const archiveActions = useArchiveChat()
     const activeArchiveTarget = useRef(session.taskId)
     useEffect(() => {
@@ -644,7 +646,8 @@ export function ChatScreen({
             <OverlayHost>
                 {floating ? <GlassComposerBackdrop onClose={close} /> : null}
                 <View style={floating ? styles.fill : styles.page} pointerEvents={floating ? 'box-none' : undefined}>
-                    <View
+                    <BlurTargetView
+                        ref={blurTarget}
                         pointerEvents={floating ? 'box-none' : undefined}
                         style={[
                             styles.body,
@@ -769,12 +772,13 @@ export function ChatScreen({
                                 </ChatAccessGate>
                             </View>
                         </Animated.View>
-                    </View>
+                    </BlurTargetView>
                     {floating ? null : (
                         <ChatHeader
                             compact={compact}
                             key={session.taskId ?? 'new'}
                             webUrl={demo ? undefined : taskWebUrl(scope, session.taskId)}
+                            blurTarget={blurTarget}
                             onBack={close}
                             onNewChat={startNewChat}
                             newChatDisabledReason={newChatDisabledReason}

@@ -9,7 +9,6 @@ import type { PullRequestView } from '@/model/types'
 import { Dot } from '@/ui/Dot'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, radii, type } from '@/ui/tokens'
 
@@ -184,7 +183,10 @@ export function PullRequestCard({
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
+        borderRadius: radii.card,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.hairline,
         overflow: 'hidden',
     },
     heading: {

@@ -25,6 +25,8 @@ export function NativeScreenChrome({ onBack, nativeActions }: ScreenChromeProps)
                     headerShown: true,
                     gestureEnabled: !dismiss,
                     headerTransparent: true,
+                    headerStyle: { backgroundColor: colors.background },
+                    headerLargeStyle: { backgroundColor: colors.background },
                     headerShadowVisible: false,
                     scrollEdgeEffects: { top: 'hidden' },
                     headerTitle: '',

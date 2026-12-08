@@ -9,7 +9,6 @@ import Animated, {
     withTiming,
 } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
-import { TabPageHeading } from '@/features/tabs/TabPageHeading'
 
 import { haptic } from '@/lib/haptics'
 import type { PinDisplayMode, PinView } from '@/model/views'
@@ -17,7 +16,6 @@ import { Eyebrow } from '@/ui/Eyebrow'
 import { GripIcon } from '@/ui/icons/GripIcon'
 import { MinusIcon } from '@/ui/icons/MinusIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useTheme } from '@/ui/theme'
 import { layout, motion, radii, type } from '@/ui/tokens'
 
@@ -83,7 +81,6 @@ export function EditPinsList({
             contentContainerStyle={[styles.content, { paddingTop: contentTop, paddingBottom: contentBottom }]}
             testID="edit-pins-sheet"
         >
-            <TabPageHeading tab="views" />
             <View style={styles.sectionHeader}>
                 <Eyebrow>Pinned</Eyebrow>
             </View>
@@ -253,7 +250,7 @@ function EditRow({
 
 const useStyles = createStyles(({ colors }) => ({
     content: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     sectionHeader: {
         minHeight: 28,
@@ -274,13 +271,16 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.surface,
     },
     row: {
-        ...pageCardStyle(colors),
         height: ROW_HEIGHT,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 10,
         paddingLeft: 10,
         paddingRight: 4,
+        borderRadius: radii.option,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     remove: {
         width: 26,

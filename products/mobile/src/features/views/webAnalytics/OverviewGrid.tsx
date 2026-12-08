@@ -5,9 +5,8 @@ import { formatMetricValue } from '@/model/adapters/metric'
 import { isWebTrendMetric } from '@/model/adapters/webAnalytics'
 import type { NumberDelta, WebOverviewMetric, WebTrendMetric } from '@/model/views'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import { DeltaPill } from '../DeltaPill'
 
@@ -147,11 +146,14 @@ const useStyles = createStyles(({ colors }) => ({
         opacity: 0.5,
     },
     card: {
-        ...pageCardStyle(colors),
         flex: 1,
         minWidth: 0,
         gap: 6,
         padding: 12,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         alignItems: 'flex-start',
     },
     cardWide: {

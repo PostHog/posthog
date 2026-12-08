@@ -5,7 +5,6 @@ import { useBootGate } from '@/auth/bootGate'
 import { track } from '@/lib/analytics'
 import { useNow } from '@/lib/useNow'
 import type { InboxItem } from '@/model/types'
-import { groupPosition } from '@/ui/GroupedListRow'
 import { FilterIcon } from '@/ui/icons/FilterIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { LoadingView, StateView } from '@/ui/StateView'
@@ -14,8 +13,7 @@ import { iconSizes, layout } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
 import { apiErrorKind } from '../report/reportAnalytics'
-import { TabPageHeading } from '../tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '../tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '../tabs/TabsHeader'
 import { useTabHeader } from '../tabs/tabHeaderStore'
 import { useFeatureAccess } from '../views/useViewsAccess'
 import { ViewsReauthState } from '../views/ViewsReauthState'
@@ -138,16 +136,13 @@ export function InboxScreen(): ReactElement {
         filter: { active: !isDefaultInboxFilters(filters), onPress: openFilters },
     })
 
-    // The heading scrolls with the list. Keep the refresh spinner below the pinned controls.
-    const contentTop = topOffset(insets, TABS_PAGE_TOP)
-    const refreshTop = topOffset(insets, TABS_HEADER_BOTTOM)
+    // The header floats over the list, so the content starts below it and the pull-to-refresh spinner shows under it.
+    const contentTop = topOffset(insets, TABS_HEADER_BOTTOM)
 
-    const rowCount = query.data?.length ?? 0
     const renderItem = useCallback(
-        ({ item, index }: { item: InboxItem; index: number }) => (
+        ({ item }: { item: InboxItem }) => (
             <InboxRow
                 paired={paired}
-                position={groupPosition(index, rowCount)}
                 item={item}
                 now={now}
                 onOpen={openReport}
@@ -155,7 +150,7 @@ export function InboxScreen(): ReactElement {
                 onSetRead={setRead}
             />
         ),
-        [paired, now, openReport, openRowMenu, setRead, rowCount]
+        [paired, now, openReport, openRowMenu, setRead]
     )
 
     const empty =
@@ -199,7 +194,6 @@ export function InboxScreen(): ReactElement {
                     data={access.state === 'ok' ? (query.data ?? []) : []}
                     keyExtractor={keyFor}
                     renderItem={renderItem}
-                    ListHeaderComponent={<TabPageHeading tab="inbox" />}
                     ListEmptyComponent={empty ?? undefined}
                     ListFooterComponent={
                         <InboxListFooter
@@ -220,7 +214,7 @@ export function InboxScreen(): ReactElement {
                             tintColor={colors.tertiary}
                             colors={[colors.tertiary]}
                             progressBackgroundColor={colors.surface}
-                            progressViewOffset={refreshTop}
+                            progressViewOffset={contentTop}
                         />
                     }
                 />
@@ -256,6 +250,6 @@ const useStyles = createStyles(({ colors }) => ({
     },
     content: {
         flexGrow: 1,
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
 }))

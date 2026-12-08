@@ -22,13 +22,13 @@ import { ChevronUpIcon } from '@/ui/icons/ChevronUpIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { ScreenBlur } from '@/ui/ScreenBlur'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, layout, radii, space, type } from '@/ui/tokens'
+import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { AboutNumberSheet } from './AboutNumberSheet'
 import { type AboutCopy, type AboutWhat, metricAboutCopy, targetAboutCopy } from './aboutCopy'
@@ -415,6 +415,7 @@ function ExperimentLoaded({
         lastAbout.current = aboutCopy
     }
 
+    const scrollTitle = useScrollTitle(title)
     const menuItems = experimentMenuItems(experiment, {
         onOpenSheet: actions.open,
         onOpenWeb: openWeb,
@@ -581,7 +582,9 @@ function ExperimentLoaded({
 
     return (
         <>
-            <ScreenBlur chrome={<ViewChrome onBack={onBack} onMore={() => setMenuOpen(true)} />}>
+            <ScreenBlur
+                chrome={<ViewChrome title={scrollTitle.title} onBack={onBack} onMore={() => setMenuOpen(true)} />}
+            >
                 <ScrollView
                     style={styles.fill}
                     contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
@@ -595,9 +598,12 @@ function ExperimentLoaded({
                             progressViewOffset={topOffset(insets, SCREEN_CONTENT_TOP)}
                         />
                     }
+                    onScroll={scrollTitle.onScroll}
+                    scrollEventThrottle={16}
                     testID="experiment-scroll"
                 >
                     <ExperimentHeader
+                        onTitleLayout={scrollTitle.onTitleLayout}
                         eyebrow={viewer.projectName ? `Experiment · ${viewer.projectName}` : 'Experiment'}
                         status={status}
                         name={title}
@@ -658,8 +664,11 @@ const useStyles = createStyles(({ colors }) => ({
         paddingBottom: 28,
     },
     note: {
-        ...pageCardStyle(colors),
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     noteText: {
         ...type.metaSmall,
@@ -689,7 +698,7 @@ const useStyles = createStyles(({ colors }) => ({
     },
     secondaryCards: {
         marginTop: 10,
-        gap: space[16],
+        gap: 10,
     },
     webRow: {
         marginTop: 10,

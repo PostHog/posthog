@@ -2,9 +2,8 @@ import { Fragment, type ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { fonts, type } from '@/ui/tokens'
+import { fonts, radii, type } from '@/ui/tokens'
 
 import { useVariantColor, VariantSwatch } from './DetailSection'
 import { type ExposureModel, formatCount, sampleRatioText } from './detailModel'
@@ -78,10 +77,13 @@ export function ExposuresCard({ model }: { model: ExposureModel }): ReactElement
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         paddingHorizontal: 14,
         paddingTop: 14,
         paddingBottom: 6,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     warning: {
         flexDirection: 'row',

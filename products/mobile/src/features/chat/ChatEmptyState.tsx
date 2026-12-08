@@ -67,7 +67,7 @@ export function ChatEmptyState({
                     <Pressable44
                         key={prompt}
                         onPress={() => pick(prompt, index)}
-                        pressedBackground={colors.subtleFill}
+                        pressedBackground={colors.background}
                         style={styles.chip}
                     >
                         <Text style={styles.chipText} numberOfLines={2}>

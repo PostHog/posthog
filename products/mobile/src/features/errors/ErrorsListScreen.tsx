@@ -7,8 +7,7 @@ import { changeNavPin } from '@/features/tabs/navPinActions'
 import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import { useIsNavPinned } from '@/features/tabs/navPinStore'
 import { TabHeaderPublisher } from '@/features/tabs/TabHeaderPublisher'
-import { TabPageHeading } from '@/features/tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '@/features/tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
 import { HeaderMenu } from '@/features/views/screen/HeaderMenu'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
@@ -32,6 +31,7 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
+import { useScrollTitle } from '@/ui/useScrollTitle'
 import {
     type ErrorsChrome,
     trackErrorsErrorShown,
@@ -84,6 +84,7 @@ function ErrorsListBody({ chrome }: { chrome: ErrorsChrome }): ReactElement {
     const router = useRouter()
     const insets = useScreenInsets()
     const tabBottom = useTabBottomOffset()
+    const scrollTitle = useScrollTitle('Errors')
     const access = useFeatureAccess('errors')
     const context = useErrorsContext()
     const viewer = useViewer()
@@ -150,14 +151,14 @@ function ErrorsListBody({ chrome }: { chrome: ErrorsChrome }): ReactElement {
         trackErrorsFilterChanged({ filter: value })
     }
 
-    const contentTop = topOffset(insets, chrome === 'tab' ? TABS_PAGE_TOP : SCREEN_CONTENT_TOP)
-    const refreshTop = chrome === 'tab' ? topOffset(insets, TABS_HEADER_BOTTOM) : contentTop
+    const contentTop = topOffset(insets, chrome === 'tab' ? TABS_HEADER_BOTTOM : SCREEN_CONTENT_TOP)
     const contentBottom = chrome === 'tab' ? tabBottom : bottomOffset(insets, STACK_BOTTOM)
 
+    // A pushed screen draws its own title; on a tab the shared tabs header draws it, as plain text.
     const stackTitle =
         chrome === 'stack' ? (
             <View style={styles.titleBlock}>
-                <Text style={styles.title} accessibilityRole="header">
+                <Text style={styles.title} accessibilityRole="header" onLayout={scrollTitle.onTitleLayout}>
                     Errors
                 </Text>
                 {showStatus ? (
@@ -182,9 +183,7 @@ function ErrorsListBody({ chrome }: { chrome: ErrorsChrome }): ReactElement {
                     </View>
                 ) : null}
             </View>
-        ) : (
-            <TabPageHeading tab="errors" />
-        )
+        ) : null
     const header = (
         <View style={styles.header}>
             {stackTitle}
@@ -286,6 +285,8 @@ function ErrorsListBody({ chrome }: { chrome: ErrorsChrome }): ReactElement {
         body = (
             <FlatList
                 ref={listRef}
+                onScroll={scrollTitle.onScroll}
+                scrollEventThrottle={16}
                 data={rows}
                 keyExtractor={keyOf}
                 renderItem={({ item }) => (
@@ -320,7 +321,7 @@ function ErrorsListBody({ chrome }: { chrome: ErrorsChrome }): ReactElement {
                         tintColor={colors.tertiary}
                         progressBackgroundColor={colors.surface}
                         colors={[colors.tertiary]}
-                        progressViewOffset={refreshTop}
+                        progressViewOffset={contentTop}
                     />
                 }
                 testID="errors-list"
@@ -341,7 +342,7 @@ function ErrorsListBody({ chrome }: { chrome: ErrorsChrome }): ReactElement {
             <ErrorsSortSheet visible={sortOpen} sort={sort} onSelect={changeSort} onClose={() => setSortOpen(false)} />
             {chrome === 'stack' ? (
                 <>
-                    <ViewChrome onBack={goBack} onMore={() => setMenuOpen(true)} />
+                    <ViewChrome title={scrollTitle.title} onBack={goBack} onMore={() => setMenuOpen(true)} />
                     <HeaderMenu
                         visible={menuOpen}
                         onClose={() => setMenuOpen(false)}
@@ -414,7 +415,7 @@ const useStyles = createStyles(({ colors }) => ({
         flex: 1,
     },
     content: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     header: {
         gap: 14,
@@ -491,7 +492,7 @@ const useStyles = createStyles(({ colors }) => ({
         height: CARD_GAP,
     },
     skeleton: {
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
         gap: CARD_GAP,
     },
 }))

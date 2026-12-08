@@ -309,7 +309,7 @@ export function HandoffSheet({
                         onPress={() => void runExternalAction('copy')}
                         disabled={disabled}
                         accessibilityState={{ busy: activeAction === 'copy', disabled }}
-                        pressedBackground={glass ? undefined : colors.subtleFill}
+                        pressedBackground={glass ? undefined : colors.background}
                         pressedStyle={glass ? glassPressStyle : undefined}
                         style={[styles.copy, !glass && styles.solidCopy]}
                         accessibilityLabel={copied ? 'Copied' : 'Copy prompt'}
@@ -353,7 +353,7 @@ const useStyles = createStyles(({ colors }) => ({
         paddingVertical: 8,
         paddingHorizontal: 12,
         borderRadius: radii.card,
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
         borderWidth: 1,
         borderColor: colors.border,
     },

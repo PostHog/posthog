@@ -3,7 +3,6 @@ import { ActivityIndicator, Text, View } from 'react-native'
 
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, radii, type } from '@/ui/tokens'
 
@@ -100,12 +99,15 @@ export function AiOrgNotice({
 
 const useStyles = createStyles(({ colors }) => ({
     notice: {
-        ...pageCardStyle(colors),
         marginHorizontal: 16,
         marginTop: 8,
         marginBottom: 8,
         padding: 16,
         gap: 6,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.background,
     },
     title: {
         ...type.bodyStrong,

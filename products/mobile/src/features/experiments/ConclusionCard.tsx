@@ -2,9 +2,8 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import { Dot } from '@/ui/Dot'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import { CONCLUSION_COPY, conclusionColor } from './conclusionCopy'
 import type { ConclusionModel } from './detailModel'
@@ -35,9 +34,12 @@ export function ConclusionCard({ model }: { model: ConclusionModel }): ReactElem
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         marginTop: 12,
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         gap: 8,
     },
     top: {

@@ -4,7 +4,6 @@ import { Text, View } from 'react-native'
 import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
 import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import type { NavPin } from '@/features/tabs/navPinStore'
-import { GroupFrame, type GroupPosition } from '@/ui/GroupedListRow'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { DashboardIcon } from '@/ui/icons/DashboardIcon'
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
@@ -15,7 +14,9 @@ import { RecordingIcon } from '@/ui/icons/RecordingIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
+
 import { useMenuTrigger } from './useMenuTrigger'
+import { GroupFrame, type GroupPosition } from './ViewRow'
 
 export type BrowseEntry = 'dashboards' | 'insights' | 'web' | 'replay' | 'errors' | 'experiments'
 

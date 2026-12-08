@@ -9,9 +9,8 @@ import type { EvidenceBlock } from '@/model/types'
 import { PlayIcon } from '@/ui/icons/PlayIcon'
 import { MonoText } from '@/ui/MonoText'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 type ReplayBlock = Extract<EvidenceBlock, { kind: 'replay' }>
 
@@ -44,7 +43,7 @@ export function ReplayRow({ block, reportId }: { block: ReplayBlock; reportId: s
             accessibilityRole="button"
             accessibilityLabel={`See the moment, ${countLabel}`}
             style={styles.row}
-            pressedBackground={colors.pressed}
+            pressedStyle={styles.pressed}
         >
             <View style={styles.left}>
                 <View style={styles.play}>
@@ -64,13 +63,19 @@ export function ReplayRow({ block, reportId }: { block: ReplayBlock; reportId: s
 
 const useStyles = createStyles(({ colors }) => ({
     row: {
-        ...pageCardStyle(colors),
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 10,
-        paddingVertical: 13,
-        paddingHorizontal: 15,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radii.card,
+        backgroundColor: colors.surface,
+        paddingVertical: 12,
+        paddingHorizontal: 14,
+    },
+    pressed: {
+        borderColor: colors.disabled,
     },
     left: {
         flex: 1,

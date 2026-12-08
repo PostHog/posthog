@@ -5,8 +5,7 @@ import { changeNavPin } from '@/features/tabs/navPinActions'
 import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import { useIsNavPinned } from '@/features/tabs/navPinStore'
 import { TabHeaderPublisher } from '@/features/tabs/TabHeaderPublisher'
-import { TabPageHeading } from '@/features/tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '@/features/tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
 import { HeaderMenu } from '@/features/views/screen/HeaderMenu'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
@@ -26,6 +25,7 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
+import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { useReplayContext, useSessionList } from './hooks'
 import {
@@ -65,6 +65,7 @@ function ReplayListBody({ chrome }: { chrome: 'tab' | 'stack' }): ReactElement {
     const router = useRouter()
     const insets = useScreenInsets()
     const tabBottom = useTabBottomOffset()
+    const scrollTitle = useScrollTitle('Sessions')
     const back = useViewBack()
     const now = useNow()
     const toasts = useToasts()
@@ -106,20 +107,17 @@ function ReplayListBody({ chrome }: { chrome: 'tab' | 'stack' }): ReactElement {
     const webUrl = navListWebUrl(scope, 'replay')
     const safeWebUrl = webUrl ? safeHttpsUrl(webUrl) : undefined
 
-    const contentTop = topOffset(insets, chrome === 'tab' ? TABS_PAGE_TOP : SCREEN_CONTENT_TOP)
-    const refreshTop = chrome === 'tab' ? topOffset(insets, TABS_HEADER_BOTTOM) : contentTop
+    const contentTop = topOffset(insets, chrome === 'tab' ? TABS_HEADER_BOTTOM : SCREEN_CONTENT_TOP)
     const contentBottom = chrome === 'tab' ? tabBottom : bottomOffset(insets, STACK_BOTTOM)
     const header =
         chrome === 'stack' ? (
             <View style={styles.titleBlock}>
-                <Text style={styles.title} accessibilityRole="header">
+                <Text style={styles.title} accessibilityRole="header" onLayout={scrollTitle.onTitleLayout}>
                     Sessions
                 </Text>
                 {status ? <Text style={styles.status}>{status}</Text> : null}
             </View>
-        ) : (
-            <TabPageHeading tab="replay" />
-        )
+        ) : null
 
     let body: ReactElement
     if (mode === 'demo') {
@@ -176,6 +174,8 @@ function ReplayListBody({ chrome }: { chrome: 'tab' | 'stack' }): ReactElement {
         body = (
             <FlatList
                 ref={listRef}
+                onScroll={scrollTitle.onScroll}
+                scrollEventThrottle={16}
                 data={rows}
                 keyExtractor={keyOf}
                 renderItem={({ item }) => <SessionListRow row={item} now={now} onOpen={openSession} />}
@@ -219,7 +219,7 @@ function ReplayListBody({ chrome }: { chrome: 'tab' | 'stack' }): ReactElement {
                         tintColor={colors.tertiary}
                         progressBackgroundColor={colors.surface}
                         colors={[colors.tertiary]}
-                        progressViewOffset={refreshTop}
+                        progressViewOffset={contentTop}
                     />
                 }
                 testID="replay-list"
@@ -239,7 +239,7 @@ function ReplayListBody({ chrome }: { chrome: 'tab' | 'stack' }): ReactElement {
             {body}
             {chrome === 'stack' ? (
                 <>
-                    <ViewChrome onBack={back} onMore={() => setMenuOpen(true)} />
+                    <ViewChrome title={scrollTitle.title} onBack={back} onMore={() => setMenuOpen(true)} />
                     <HeaderMenu
                         visible={menuOpen}
                         onClose={() => setMenuOpen(false)}

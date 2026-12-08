@@ -1,9 +1,8 @@
 import { Children, Fragment, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { Text, View } from 'react-native'
 
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 interface SettingsGroupProps {
     title: string
@@ -49,7 +48,10 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 4,
     },
     card: {
-        ...pageCardStyle(colors),
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radii.card,
         overflow: 'hidden',
     },
     separator: {

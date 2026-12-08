@@ -3,7 +3,6 @@ import { Text, View } from 'react-native'
 
 import { CloseIcon } from '@/ui/icons/CloseIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, radii, type } from '@/ui/tokens'
 
@@ -42,10 +41,13 @@ export function ChatErrorNotice({ message, onDismiss, actions, testID }: ChatErr
 
 const useStyles = createStyles(({ colors }) => ({
     notice: {
-        ...pageCardStyle(colors),
         paddingLeft: 12,
         paddingRight: 4,
         paddingVertical: 4,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radii.card,
+        backgroundColor: colors.background,
     },
     row: {
         flexDirection: 'row',

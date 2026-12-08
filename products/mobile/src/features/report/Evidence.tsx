@@ -38,6 +38,6 @@ const styles = StyleSheet.create({
         marginTop: 20,
     },
     next: {
-        marginTop: 16,
+        marginTop: 10,
     },
 })

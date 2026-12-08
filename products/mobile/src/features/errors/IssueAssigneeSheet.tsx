@@ -73,7 +73,7 @@ export function IssueAssigneeSheet({
                     accessibilityRole="button"
                     accessibilityLabel={mine ? 'Unassign me' : 'Assign to me'}
                     accessibilityState={{ disabled: pending || !canAssign, busy: pending }}
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={styles.row}
                     testID={mine ? 'issue-unassign-me' : 'issue-assign-me'}
                 >
@@ -100,7 +100,7 @@ export function IssueAssigneeSheet({
                     disabled={!onOpenWeb}
                     accessibilityRole="button"
                     accessibilityLabel="Assign a teammate on the web"
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={styles.row}
                     testID="issue-assign-web"
                 >

@@ -10,7 +10,6 @@ import { SQL_TABLE_MAX_ROWS, sqlRowsText } from '@/ui/chart/sqlCellFormat'
 import type { ChartAccessibilityAction, ChartCanvasSlot } from '@/ui/chart/types'
 import { ExpandIcon } from '@/ui/icons/ExpandIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -281,8 +280,11 @@ const useStyles = createStyles(({ colors }) => ({
         justifyContent: 'center',
     },
     card: {
-        ...pageCardStyle(colors),
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     noData: {
         justifyContent: 'center',

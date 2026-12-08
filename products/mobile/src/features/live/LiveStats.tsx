@@ -5,9 +5,8 @@ import { useReducedMotion } from 'react-native-reanimated'
 import { groupThousands } from '@/model/adapters/text'
 import { InfoIcon } from '@/ui/icons/InfoIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 const TWEEN_MS = 300
 const FLASH_MS = 600
@@ -173,10 +172,13 @@ const useStyles = createStyles(({ colors }) => ({
     countRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
     loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
-        ...pageCardStyle(colors),
         flexDirection: 'row',
         paddingVertical: 12,
         paddingHorizontal: 4,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     stat: {
         flex: 1,

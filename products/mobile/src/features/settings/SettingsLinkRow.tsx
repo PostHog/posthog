@@ -21,7 +21,7 @@ export function SettingsLinkRow({ label, onPress, testID }: SettingsLinkRowProps
             onPress={onPress}
             accessibilityRole="link"
             accessibilityHint="Opens in your browser"
-            pressedBackground={colors.subtleFill}
+            pressedBackground={colors.background}
             style={styles.row}
             testID={testID}
         >

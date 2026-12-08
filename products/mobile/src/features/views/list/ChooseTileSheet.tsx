@@ -141,7 +141,7 @@ function TileSheet({ target, visible, onClose, onChoose }: TileSheetProps): Reac
                 <Pressable44
                     onPress={close}
                     accessibilityLabel="Done"
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={styles.done}
                     testID="choose-tile-done"
                 >
@@ -235,7 +235,7 @@ function TileOption({ dashboardRef, tile, selected, onPick, reason }: TileOption
             accessibilityRole="radio"
             accessibilityLabel={`${title}, ${meta}`}
             accessibilityState={{ checked: selected, disabled: !eligible }}
-            pressedBackground={colors.subtleFill}
+            pressedBackground={colors.background}
             style={[styles.option, !eligible && styles.optionDisabled, selected && styles.optionSelected]}
             testID={`choose-tile-${tile.tileId}`}
         >
@@ -374,7 +374,7 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 11,
     },
     optionDisabled: {
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
     },
     thumb: {
         width: 52,
@@ -382,7 +382,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: 8,
         borderWidth: 1,
         borderColor: colors.hairline,
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
         alignItems: 'center',
         justifyContent: 'center',
     },

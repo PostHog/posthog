@@ -5,9 +5,8 @@ import { ArrowDownIcon } from '@/ui/icons/ArrowDownIcon'
 import { ArrowUpIcon } from '@/ui/icons/ArrowUpIcon'
 import { CheckCircleIcon } from '@/ui/icons/CheckCircleIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { fonts, type } from '@/ui/tokens'
+import { fonts, radii, type } from '@/ui/tokens'
 
 import type { AboutWhat } from './aboutCopy'
 import { VariantSwatch } from './DetailSection'
@@ -310,10 +309,13 @@ function StatCell({
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         paddingHorizontal: 12,
         paddingTop: 14,
         paddingBottom: 12,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
     },
     head: {
         flexDirection: 'row',

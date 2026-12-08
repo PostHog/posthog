@@ -2,9 +2,8 @@ import type { ReactElement, ReactNode } from 'react'
 import { Text, View } from 'react-native'
 
 import type { Freshness } from '@/model/views'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import { TileSkeleton } from '../screen/ViewSkeleton'
 import type { ItemErrorKind } from '../viewsCache'
@@ -106,8 +105,11 @@ export function WebCard({
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         overflow: 'hidden',
     },
     head: {

@@ -51,7 +51,7 @@ function ModelRow({ option, selected, isDefault, onPress }: ModelRowProps): Reac
             accessibilityRole="radio"
             accessibilityLabel={option.display_name}
             accessibilityState={{ checked: selected }}
-            pressedBackground={colors.subtleFill}
+            pressedBackground={colors.background}
             style={[styles.row, selected && styles.rowSelected]}
             testID={`handoff-model-${option.model}`}
         >
@@ -113,7 +113,7 @@ export function ModelPage({
                                             onPress={() => onPickEffort(effort)}
                                             accessibilityRole="radio"
                                             accessibilityState={{ checked: effort === selectedEffort }}
-                                            pressedBackground={selected ? colors.inkHover : colors.subtleFill}
+                                            pressedBackground={selected ? colors.inkHover : colors.background}
                                             style={[styles.effort, selected && styles.effortSelected]}
                                             testID={`handoff-effort-${effort}`}
                                         >
@@ -161,7 +161,7 @@ export function ModelPage({
             {pinned ? (
                 <Pressable44
                     onPress={onResetModel}
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={styles.reset}
                     testID="handoff-model-reset"
                 >
@@ -243,7 +243,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.card,
     },
     rowSelected: {
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
     },
     rowLabel: {
         ...type.body,

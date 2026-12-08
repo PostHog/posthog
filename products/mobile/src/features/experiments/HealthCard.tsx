@@ -3,9 +3,8 @@ import { Text, View } from 'react-native'
 
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
 import { InfoIcon } from '@/ui/icons/InfoIcon'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import type { HealthItem } from './detailModel'
 
@@ -50,7 +49,10 @@ export function HealthCard({ items }: { items: readonly HealthItem[] }): ReactEl
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         overflow: 'hidden',
     },
     row: {

@@ -2,9 +2,8 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import { formatCount, type ProgressModel, progressLabel } from './detailModel'
 
@@ -51,10 +50,13 @@ export function ProgressCard({ progress, onPress }: { progress: ProgressModel; o
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         paddingHorizontal: 14,
         paddingTop: 14,
         paddingBottom: 16,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         gap: 12,
     },
     label: {

@@ -10,15 +10,17 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { ScreenChrome } from '@/ui/ScreenChrome'
 import { screenLayout } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
+import type { ScrollTitle } from '@/ui/useScrollTitle'
 
 interface ViewChromeProps {
     accessory?: ReactNode
     nativeAccessory?: ReactNode
     onBack: () => void
     onMore?: () => void
+    title?: ScrollTitle
 }
 
-export function ViewChrome({ onBack, onMore, accessory, nativeAccessory }: ViewChromeProps): ReactElement {
+export function ViewChrome({ onBack, onMore, title, accessory, nativeAccessory }: ViewChromeProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const glass = useMobileLiquidGlass()
@@ -26,6 +28,7 @@ export function ViewChrome({ onBack, onMore, accessory, nativeAccessory }: ViewC
         <ScreenChrome
             onBack={onBack}
             backTestID="view-back"
+            title={title}
             nativeActions={
                 Platform.OS === 'ios' ? (
                     <>
@@ -47,7 +50,7 @@ export function ViewChrome({ onBack, onMore, accessory, nativeAccessory }: ViewC
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.button}
                         testID="view-more"
                     >

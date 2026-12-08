@@ -5,9 +5,8 @@ import type { PostHogStatus } from '@/features/status/usePostHogStatus'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 export function AiIncidentNotice({ incident }: { incident: NonNullable<PostHogStatus['aiIncident']> }): ReactElement {
     const styles = useStyles()
@@ -34,7 +33,6 @@ export function AiIncidentNotice({ incident }: { incident: NonNullable<PostHogSt
 
 const useStyles = createStyles(({ colors }) => ({
     notice: {
-        ...pageCardStyle(colors),
         marginHorizontal: 16,
         marginBottom: 6,
         paddingHorizontal: 12,
@@ -43,6 +41,10 @@ const useStyles = createStyles(({ colors }) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
+        backgroundColor: colors.background,
+        borderColor: colors.hairline,
+        borderWidth: 1,
+        borderRadius: radii.card,
     },
     text: { ...type.meta, flex: 1, color: colors.ink },
 }))

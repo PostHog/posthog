@@ -2,9 +2,8 @@ import type { ReactElement, ReactNode } from 'react'
 import { ActivityIndicator, Text, View } from 'react-native'
 
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 interface LiveCardProps {
     title?: string
@@ -90,10 +89,13 @@ const useStyles = createStyles(({ colors }) => ({
         justifyContent: 'center',
     },
     card: {
-        ...pageCardStyle(colors),
-        overflow: 'hidden',
         gap: 12,
         padding: 14,
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
+        overflow: 'hidden',
     },
     flush: {
         paddingHorizontal: 0,

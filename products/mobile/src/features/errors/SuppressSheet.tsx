@@ -49,7 +49,7 @@ export function SuppressSheet({ visible, pending, onClose, onConfirm }: Suppress
                     onPress={onClose}
                     accessibilityRole="button"
                     accessibilityLabel="Cancel"
-                    pressedBackground={colors.subtleFill}
+                    pressedBackground={colors.background}
                     style={[styles.button, styles.cancel]}
                     testID="suppress-cancel"
                 >

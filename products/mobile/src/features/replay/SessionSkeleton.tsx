@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { type DimensionValue, View } from 'react-native'
-import { pageCardStyle } from '@/ui/pageCardStyle'
+
 import { createStyles } from '@/ui/theme'
 import { radii } from '@/ui/tokens'
 
@@ -52,10 +52,12 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.sunken,
     },
     card: {
-        ...pageCardStyle(colors),
         gap: 10,
         marginVertical: 8,
         padding: 16,
+        borderRadius: radii.softCard,
+        borderWidth: 1,
+        borderColor: colors.hairline,
     },
     row: {
         flexDirection: 'row',

@@ -6,9 +6,8 @@ import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { FlagIcon } from '@/ui/icons/FlagIcon'
 import { GlobeIcon } from '@/ui/icons/GlobeIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { fonts, iconSizes, type } from '@/ui/tokens'
+import { fonts, iconSizes, radii, type } from '@/ui/tokens'
 
 import type { RolloutModel } from './detailModel'
 
@@ -109,7 +108,10 @@ export function OpenOnWebRow({
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         overflow: 'hidden',
     },
     row: {

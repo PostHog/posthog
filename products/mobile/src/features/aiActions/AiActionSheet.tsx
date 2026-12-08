@@ -145,7 +145,7 @@ const useStyles = createStyles(({ colors }) => ({
     request: {
         ...type.body,
         color: colors.ink,
-        backgroundColor: colors.subtleFill,
+        backgroundColor: colors.background,
         minHeight: 96,
         maxHeight: 160,
         borderWidth: 1,

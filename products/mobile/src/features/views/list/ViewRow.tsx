@@ -1,9 +1,8 @@
-import { memo, type ReactElement } from 'react'
-import { Text, View } from 'react-native'
+import { memo, type ReactElement, type ReactNode } from 'react'
+import { Text, View, type ViewStyle } from 'react-native'
 
 import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
 import type { ViewRef } from '@/model/views'
-import { GroupFrame, type GroupPosition } from '@/ui/GroupedListRow'
 import { PinIcon } from '@/ui/icons/PinIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
@@ -13,6 +12,29 @@ import { useMenuTrigger } from './useMenuTrigger'
 import { ViewIcon } from './viewMeta'
 
 export const VIEW_ROW_HEIGHT = 58
+
+/** Where a row sits in its rounded group, so the group reads as one card. */
+export type GroupPosition = 'only' | 'first' | 'middle' | 'last'
+
+export function groupPosition(index: number, count: number): GroupPosition {
+    if (count <= 1) {
+        return 'only'
+    }
+    return index === 0 ? 'first' : index === count - 1 ? 'last' : 'middle'
+}
+
+const CORNERS: Record<GroupPosition, ViewStyle> = {
+    only: { borderRadius: radii.option, borderTopWidth: 1, borderBottomWidth: 1 },
+    first: { borderTopLeftRadius: radii.option, borderTopRightRadius: radii.option, borderTopWidth: 1 },
+    middle: {},
+    last: { borderBottomLeftRadius: radii.option, borderBottomRightRadius: radii.option, borderBottomWidth: 1 },
+}
+
+/** The white, bordered frame of one row in a group, with the divider above every row but the first. */
+export function GroupFrame({ position, children }: { position: GroupPosition; children: ReactNode }): ReactElement {
+    const styles = useStyles()
+    return <View style={[styles.frame, CORNERS[position]]}>{children}</View>
+}
 
 interface ViewRowProps<T extends ViewRef> {
     view: T
@@ -71,7 +93,7 @@ function ViewRowInner<T extends ViewRef>({
                         onPress={() => onTogglePin(view)}
                         accessibilityLabel={pinned ? `Unpin ${view.name}` : `Pin ${view.name}`}
                         accessibilityState={{ checked: pinned }}
-                        pressedBackground={colors.subtleFill}
+                        pressedBackground={colors.background}
                         hitSlop={0}
                         style={styles.pinButton}
                         testID={`${testID}-pin`}
@@ -87,6 +109,13 @@ function ViewRowInner<T extends ViewRef>({
 export const ViewRow = memo(ViewRowInner) as typeof ViewRowInner
 
 const useStyles = createStyles(({ colors }) => ({
+    frame: {
+        overflow: 'hidden',
+        backgroundColor: colors.surface,
+        borderColor: colors.hairline,
+        borderLeftWidth: 1,
+        borderRightWidth: 1,
+    },
     row: {
         height: VIEW_ROW_HEIGHT - 1,
         flexDirection: 'row',

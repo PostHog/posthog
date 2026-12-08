@@ -22,11 +22,8 @@ export const lightColors = {
     pressed: '#ECECE9',
     segmentEmpty: '#DADAD5',
     background: '#F6F6F3',
-    /** A quiet control highlight or inset field on a card. */
-    subtleFill: '#F6F6F3',
     /** Cards, pills, sheets, floating cards, text fields and menus. */
     surface: '#FFFFFF',
-    pageCardShadow: 'rgba(0,0,0,0.17)',
     onInk: '#FFFFFF',
     onAccent: '#FFFFFF',
     /** Literal white in both schemes: initials on avatar colors and the brand lockup only. */
@@ -93,9 +90,7 @@ export const darkColors: ThemeColors = {
     pressed: '#2B2E37',
     segmentEmpty: '#3F4046',
     background: '#1D1F27',
-    subtleFill: '#1D1F27',
     surface: '#23262E',
-    pageCardShadow: 'rgba(0,0,0,0.31)',
     onInk: '#1D1F27',
     onAccent: '#1D1F27',
     white: '#FFFFFF',

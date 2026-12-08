@@ -51,7 +51,7 @@ export function SegmentedPill({
                             accessibilityState={{ selected: segment.selected, disabled: segment.disabled }}
                             disabled={segment.disabled}
                             onPress={segment.onPress}
-                            pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
+                            pressedBackground={glass ? colors.pressOverlay : colors.background}
                             pressedStyle={glass && segment.selected ? glassPressStyle : undefined}
                             testID={segment.testID}
                             style={[

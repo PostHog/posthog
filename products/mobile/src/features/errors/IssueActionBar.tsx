@@ -70,7 +70,7 @@ export function IssueActionBar({
                                 accessibilityRole="button"
                                 accessibilityLabel={label}
                                 accessibilityState={{ disabled: pending, busy: pending }}
-                                pressedBackground={glass ? colors.pressOverlay : colors.subtleFill}
+                                pressedBackground={glass ? colors.pressOverlay : colors.background}
                                 style={styles.button}
                                 testID={`issue-${key}`}
                             >

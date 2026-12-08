@@ -10,9 +10,8 @@ import { Sparkline } from '@/ui/chart/Sparkline'
 import { Eyebrow } from '@/ui/Eyebrow'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { InboxIcon } from '@/ui/icons/InboxIcon'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import { trackLiveMeanwhileOpened } from './analytics'
 import { LiveMeanwhileRow } from './LiveMeanwhileRow'
@@ -125,7 +124,10 @@ const useStyles = createStyles(({ colors }) => ({
         marginTop: 8,
     },
     card: {
-        ...pageCardStyle(colors),
+        borderRadius: radii.card,
+        borderWidth: 1,
+        borderColor: colors.hairline,
+        backgroundColor: colors.surface,
         overflow: 'hidden',
     },
     divider: {

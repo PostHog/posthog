@@ -8,7 +8,7 @@ import { useToasts, ViewsToast } from '@/features/views/ViewsToast'
 import { track } from '@/lib/analytics'
 import { useNow } from '@/lib/useNow'
 import type { ChatListItem } from '@/model/types'
-import { groupedRowLayout, groupPosition } from '@/ui/GroupedListRow'
+import { Eyebrow } from '@/ui/Eyebrow'
 import { ArchiveIcon } from '@/ui/icons/ArchiveIcon'
 import { ChatBubbleIcon } from '@/ui/icons/ChatBubbleIcon'
 import { SearchIcon } from '@/ui/icons/SearchIcon'
@@ -23,8 +23,7 @@ import { topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenIn
 import { ChatErrorNotice } from '../chat/ChatErrorNotice'
 import { toChatError } from '../chat/chatErrors'
 import type { ChatSheetEntry } from '../chat/chatSheetEvents'
-import { TabPageHeading } from '../tabs/TabPageHeading'
-import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '../tabs/TabsHeader'
+import { TABS_HEADER_BOTTOM } from '../tabs/TabsHeader'
 import { useTabHeader } from '../tabs/tabHeaderStore'
 import { ChatRow } from './ChatRow'
 import { ChatRowMenu, type ChatRowMenuTarget } from './ChatRowMenu'
@@ -166,28 +165,19 @@ export function ChatsScreen(): ReactElement {
         }
     }, [loadErrorCode])
 
-    // Keep the native refresh indicator below the pinned controls.
-    const contentTop = topOffset(insets, TABS_PAGE_TOP)
-    const refreshTop = topOffset(insets, TABS_HEADER_BOTTOM)
+    // The header floats over the list, so the content starts below it and the pull-to-refresh spinner shows under it.
+    const contentTop = topOffset(insets, TABS_HEADER_BOTTOM)
 
     const renderItem = useCallback(
-        ({ item, index, section }: { item: ChatListItem; index: number; section: ChatSection }) => (
-            <ChatRow
-                item={item}
-                position={groupPosition(index, section.data.length)}
-                now={now}
-                onOpen={openChat}
-                onLongPress={openRowMenu}
-            />
+        ({ item }: { item: ChatListItem }) => (
+            <ChatRow item={item} now={now} onOpen={openChat} onLongPress={openRowMenu} />
         ),
         [now, openChat, openRowMenu]
     )
     const renderSectionHeader = useCallback(
         ({ section }: { section: ChatSection }) => (
             <View style={styles.sectionHeader}>
-                <Text style={styles.sectionLabel} accessibilityRole="header">
-                    {section.label}
-                </Text>
+                <Eyebrow>{section.label}</Eyebrow>
             </View>
         ),
         [styles]
@@ -242,13 +232,7 @@ export function ChatsScreen(): ReactElement {
                     }
                 />
             ) : null}
-            <SearchField
-                value={search}
-                onChangeText={setSearch}
-                placeholder="Search chats"
-                testID="chats-search"
-                shape="pill"
-            />
+            <SearchField value={search} onChangeText={setSearch} placeholder="Search chats" testID="chats-search" />
         </View>
     ) : null
 
@@ -261,12 +245,7 @@ export function ChatsScreen(): ReactElement {
                 renderItem={renderItem}
                 renderSectionHeader={renderSectionHeader}
                 stickySectionHeadersEnabled={false}
-                ListHeaderComponent={
-                    <>
-                        <TabPageHeading tab="chats" />
-                        {listHeader}
-                    </>
-                }
+                ListHeaderComponent={listHeader ?? undefined}
                 ListEmptyComponent={empty ?? undefined}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
@@ -278,7 +257,7 @@ export function ChatsScreen(): ReactElement {
                         tintColor={colors.tertiary}
                         progressBackgroundColor={colors.surface}
                         colors={[colors.tertiary]}
-                        progressViewOffset={refreshTop}
+                        progressViewOffset={contentTop}
                     />
                 }
             />
@@ -295,17 +274,16 @@ const useStyles = createStyles(({ colors }) => ({
     },
     content: {
         flexGrow: 1,
-        paddingHorizontal: layout.detailGutter,
+        paddingHorizontal: layout.inboxGutter,
     },
     retry: { ...type.meta, color: colors.ink, padding: 8 },
     search: {
         marginTop: 4,
         marginBottom: 4,
     },
-    sectionLabel: { ...type.bodySmallStrong, color: colors.secondary },
     sectionHeader: {
         paddingTop: 20,
-        paddingBottom: 8,
-        paddingHorizontal: groupedRowLayout.padding,
+        paddingBottom: 4,
+        paddingHorizontal: 2,
     },
 }))

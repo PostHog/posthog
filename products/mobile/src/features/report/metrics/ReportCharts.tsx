@@ -7,9 +7,8 @@ import type { Accent, ReportChartView } from '@/model/types'
 import { CHART_DEFAULT_HEIGHT } from '@/ui/chart/chartMath'
 import { MetricChart } from '@/ui/chart/MetricChart'
 import { Eyebrow } from '@/ui/Eyebrow'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
-import { type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import { valueFormatter } from './metricFooter'
 import { OpenInsightLink } from './OpenInsightLink'
@@ -105,9 +104,12 @@ const useStyles = createStyles(({ colors }) => ({
         marginTop: 24,
     },
     card: {
-        ...pageCardStyle(colors),
-        marginTop: 16,
+        marginTop: 10,
         padding: 14,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radii.card,
+        backgroundColor: colors.surface,
     },
     title: {
         ...type.bodySmallStrong,

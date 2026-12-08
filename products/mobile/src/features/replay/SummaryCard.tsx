@@ -8,7 +8,6 @@ import { LockIcon } from '@/ui/icons/LockIcon'
 import { SparklesIcon } from '@/ui/icons/SparklesIcon'
 import { MonoText } from '@/ui/MonoText'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, prettyWrap, radii, type } from '@/ui/tokens'
 
@@ -225,10 +224,13 @@ function CardButton({ label, icon, onPress, disabled = false, testID }: CardButt
 
 const useStyles = createStyles(({ colors }) => ({
     card: {
-        ...pageCardStyle(colors),
         marginTop: 20,
         padding: 16,
         gap: 10,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radii.softCard,
+        backgroundColor: colors.surface,
     },
     loading: {
         minHeight: 64,
