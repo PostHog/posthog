@@ -118,6 +118,16 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert converted.html == '<a href="">Unsubscribe</a>'
         assert "PostHog removed Brevo's unsubscribe link" in " ".join(converted.notes)
 
+    def test_notes_name_tags_without_the_templates_literals(self) -> None:
+        converted = convert_email(
+            "Subject",
+            '{{ "secret-literal" | upper }}{% if params.C > "secret-code" %}x{% endif %}{{ params.K | aes_256:"secret" }}',
+        )
+
+        notes = " ".join(converted.notes)
+        assert "secret" not in notes
+        assert "{{ … }}" in notes and "{% if %}" in notes and "{{ params.K | aes_256 }}" in notes
+
     def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
         assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"
 
@@ -203,7 +213,8 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         hidden = hidden or source[: source.index("%}") + 2]
 
         assert converted.text == expected
-        assert converted.hidden_conditions == (hidden,)
+        # A note names only the tag's keyword, never its comparison or literals.
+        assert converted.hidden_conditions == ("{% " + hidden.removeprefix("{%").split()[0] + " %}",)
 
     @parameterized.expand(
         [
@@ -286,8 +297,8 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
 
         assert converted.notes == (
             "PostHog can't convert {{ mirror }}, so it shows as text. Replace it with Liquid or remove it.",
-            "PostHog can't convert {% if params.N == 1 %}, so it hid the section it controls. Rewrite it in Liquid "
-            "to show the section again.",
+            "PostHog can't convert {% if %}, so it hid the section it controls. Rewrite it in Liquid to show the "
+            "section again.",
             "PostHog converted the if conditions to Liquid. Send yourself a test to check each one.",
             "{{ update_profile }} now opens the PostHog preferences page.",
         )

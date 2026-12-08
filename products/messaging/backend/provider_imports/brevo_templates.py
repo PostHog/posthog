@@ -249,7 +249,7 @@ class _Converter:
                 self._feed_printed(tag.block_body, tag.end)
             elif tag.block:
                 # The block prints nothing, so the text after it continues from where it started.
-                self.hidden_conditions.append(_without_arguments(tag.source))
+                self.hidden_conditions.append(_tag_name(tag.source))
                 liquid = f"{{% if false %}}{self._shown_block(tag)}{{% endif %}}"
                 self._fed = tag.end
             elif condition is not None:
@@ -259,7 +259,7 @@ class _Converter:
             else:
                 output = self._output(tag.output) if tag.output is not None else None
                 if output is None:
-                    self.unsupported.append(_without_arguments(tag.source))
+                    self.unsupported.append(_tag_name(tag.source))
                     printed = self._as_text(tag.source)
                     liquid = _literal(printed)
                     self._feed_printed(printed, tag.end)
@@ -404,7 +404,7 @@ class _Converter:
             keyword, argument = _statement_parts(tag.statement)
             if keyword not in ("if", "elif", "else", "endif"):
                 continue
-            shown = _without_arguments(tag.source)
+            shown = _tag_name(tag.source)
             if keyword == "if":
                 blocks.append(_Block(opening=shown))
             elif not blocks:
@@ -663,6 +663,21 @@ def _tag_end(text: str, start: int, closer: str) -> int | None:
         elif character == "{" and text[index + 1 : index + 2] in ("{", "%"):
             return None
     return None
+
+
+# A value's path, which names an attribute or param rather than holding the template's own text.
+_PLAIN_PATH = re.compile(r"[A-Za-z_][\w.-]{0,200}")
+
+
+def _tag_name(source: str) -> str:
+    """The tag for a note: a value's path and its filter names, or a statement's keyword. A note is kept in the run and
+    the template's description, so no argument, comparison or literal from the template goes into it."""
+    if source.startswith("{%") and source.endswith("%}") and len(source) >= 4:
+        return f"{{% {_statement_parts(source[2:-2].removeprefix('-').removesuffix('-'))[0]} %}}"
+    shown = _without_arguments(source)
+    if shown.startswith("{{") and not _PLAIN_PATH.fullmatch(_split_filters(source[2:-2])[0].strip()):
+        return "{{ … }}"
+    return shown
 
 
 def _without_arguments(source: str) -> str:
