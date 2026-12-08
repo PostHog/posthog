@@ -149,6 +149,7 @@ describe('surveyNotificationModalLogic', () => {
     it.each([
         ['dotted access', 'Answer: {event.properties.$survey_response_q1}'],
         ['plain text', 'Reads $survey_response_q1 today'],
+        ['a key no question id can produce', "Answer: {event.properties['$survey_response_q1|x']}"],
     ])('leaves a copied response key written as %s unchanged', (_, message) => {
         expect(
             remapSurveyResponseProperties(message, {

@@ -150,8 +150,10 @@ function collectsResponses<Q extends SurveyQuestionForNotification>(question: Q)
     return !!question.id && question.type !== SurveyQuestionType.Link
 }
 
+const QUESTION_ID_WITH_RESPONSE_TOKEN = '[\\w.-]+'
+
 export function hasResponseToken<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
-    return collectsResponses(question) && /^[\w.-]+$/.test(question.id)
+    return collectsResponses(question) && new RegExp(`^${QUESTION_ID_WITH_RESPONSE_TOKEN}$`).test(question.id)
 }
 
 function getQuestionLine(question: QuestionWithResponseToken, index: number): string {
@@ -510,7 +512,7 @@ function getSurveyResponseKeysInOrder(value: unknown): string[] {
 
     const collectKeys = (candidate: unknown): void => {
         if (typeof candidate === 'string') {
-            const responseKeyRegex = /\$survey_response_[^'"\]\s,}:\\{]+/g
+            const responseKeyRegex = new RegExp(`\\$survey_response_${QUESTION_ID_WITH_RESPONSE_TOKEN}`, 'g')
             for (const match of candidate.matchAll(responseKeyRegex)) {
                 const key = match[0]
                 if (!seenKeys.has(key)) {
