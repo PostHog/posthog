@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 from posthog.test.base import (
     APIBaseTest,
@@ -603,7 +604,7 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             is_active=True,
         )
 
-        headers = {}
+        headers: dict[str, Any] = {}
         if psak_scopes is not None:
             from products.endpoints.backend.tests.test_endpoint_psak_auth import _make_psak
 
