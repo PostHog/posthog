@@ -100,6 +100,11 @@ def organization_wallet(org_id: str, start: date, end: date) -> contracts.Organi
     return logic.organization_wallet(org_id, start, end)
 
 
+def organization_ledger(org_id: str, limit: int, cursor: str | None) -> contracts.OrganizationLedgerPage:
+    """One page of the organization's ledger entries, newest first. Raises `contracts.OrganizationWalletUnavailable`."""
+    return logic.organization_ledger(org_id, limit, cursor)
+
+
 def change_log_tools() -> list[contracts.ChangeLogTool]:
     return logic.change_log_tools()
 

@@ -230,6 +230,90 @@ def get_org_spend(org_id: str, start: date, end: date) -> OrgSpend:
 
 
 @dataclasses.dataclass(frozen=True)
+class OrgLedgerRow:
+    when: str
+    kind: str
+    team_id: int | None
+    amount_usd: str
+    list_cost_usd: str | None
+    charge_kind: str
+    pool_type: str
+    reference: str | None
+
+
+@dataclasses.dataclass(frozen=True)
+class OrgLedgerPage:
+    rows: list[OrgLedgerRow]
+    next_cursor: str | None
+
+
+def _org_ledger_row(row: Any) -> OrgLedgerRow:
+    # A value of the wrong type is named by its type alone, so the wallet never renders its contents.
+    if not isinstance(row, dict):
+        raise AIGatewayInternalError(
+            f"organization ledger response had a row that is not an object, got {type(row).__name__}"
+        )
+    for field in ("when", "kind", "amount_usd"):
+        if not isinstance(row.get(field), str):
+            raise AIGatewayInternalError(f"organization ledger response had a row with no {field}")
+    team_id = row.get("team_id")
+    if team_id is not None and (isinstance(team_id, bool) or not isinstance(team_id, int)):
+        raise AIGatewayInternalError(
+            f"organization ledger response had a team_id that is not an integer, got {type(team_id).__name__}"
+        )
+    for field in ("list_cost_usd", "charge_kind", "pool_type", "reference"):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            raise AIGatewayInternalError(
+                f"organization ledger response had a {field} that is not a string, got {type(row[field]).__name__}"
+            )
+    return OrgLedgerRow(
+        when=row["when"],
+        kind=row["kind"],
+        team_id=team_id,
+        amount_usd=row["amount_usd"],
+        list_cost_usd=row.get("list_cost_usd"),
+        charge_kind=row.get("charge_kind") or "",
+        pool_type=row.get("pool_type") or "",
+        reference=row.get("reference"),
+    )
+
+
+def get_org_ledger(org_id: str, limit: int, cursor: str | None) -> OrgLedgerPage:
+    """One page of an organization's ledger entries, newest first. `cursor` is the previous page's `next_cursor`."""
+    url, token = _config()
+    params = {"limit": str(limit)}
+    if cursor:
+        params["cursor"] = cursor
+    try:
+        response = httpx.get(
+            f"{url}/internal/accounts/{org_id}/ledger",
+            headers=_auth_headers(token, {INTERNAL_ACTOR_HEADER: ADMIN_ACTOR}),
+            params=params,
+            timeout=INTERNAL_API_TIMEOUT_SECONDS,
+            trust_env=False,
+        )
+    except httpx.HTTPError as exc:
+        raise AIGatewayInternalError(f"organization ledger read failed: {exc}") from exc
+    if response.status_code >= 400:
+        raise AIGatewayInternalError(f"organization ledger read failed: {_error_detail(response)}")
+    try:
+        data: Any = response.json()
+    except ValueError as exc:
+        raise AIGatewayInternalError(f"organization ledger read failed: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AIGatewayInternalError("organization ledger response was not an object")
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        raise AIGatewayInternalError("organization ledger response had no rows")
+    next_cursor = data.get("next_cursor")
+    if next_cursor is not None and not isinstance(next_cursor, str):
+        raise AIGatewayInternalError(
+            f"organization ledger response had a next_cursor that is not a string, got {type(next_cursor).__name__}"
+        )
+    return OrgLedgerPage(rows=[_org_ledger_row(row) for row in rows], next_cursor=next_cursor or None)
+
+
+@dataclasses.dataclass(frozen=True)
 class AdminAction:
     seq: int
     when: str
