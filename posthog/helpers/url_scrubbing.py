@@ -42,7 +42,7 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, and a quote can hide where it ends, so the rest of the line goes too.
-_LINE_END = re.compile(r"[\r\n]|\Z")
+_LINE_END = re.compile(r"[\r\n]")
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
@@ -115,7 +115,8 @@ def _redact_assignments(text: str) -> str:
         if custom_scheme:
             end = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            end = _LINE_END.search(text, value.end()).start()
+            line_end = _LINE_END.search(text, value.end())
+            end = line_end.start() if line_end else len(text)
         else:
             end = value.end()
         parts.append((scheme if authorization else "") + REDACTED)
