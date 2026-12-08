@@ -1979,13 +1979,13 @@ def _stored_action_emails(workflow: Any, *, from_draft: bool) -> dict[Any, dict 
     actions = draft.get("actions") if from_draft and isinstance(draft, dict) else getattr(workflow, "actions", None)
     emails: dict[Any, dict | None] = {}
     for stored in actions if isinstance(actions, list) else []:
-        if isinstance(stored, dict) and stored.get("id") and stored["id"] not in emails:
+        if isinstance(stored, dict) and isinstance(stored.get("id"), str) and stored["id"] not in emails:
             emails[stored["id"]] = _document_email_value({**stored, "type": _DOCUMENT_EMAIL_ACTION_TYPES[0]})
     return emails
 
 
 def _stored_action_email_value(workflow: Any, action_id: Any, *, from_draft: bool) -> dict | None:
-    return _stored_action_emails(workflow, from_draft=from_draft).get(action_id) if action_id else None
+    return _stored_action_emails(workflow, from_draft=from_draft).get(action_id) if isinstance(action_id, str) else None
 
 
 def _needs_document_render(value: dict) -> bool:
@@ -2034,7 +2034,8 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         depth_problem = email_document_size_problem(value, check_size=False)
         if depth_problem:
             raise serializers.ValidationError({"actions": depth_problem})
-        previous = stored_emails.get(step.get("id"))
+        step_id = step.get("id")
+        previous = stored_emails.get(step_id) if isinstance(step_id, str) else None
         pending.setdefault(_prerender_key(value, previous, fingerprints), (value, previous))
     _refuse_too_many_document_renders(len(pending))
     prerendered: dict[str, Any] = {}
@@ -2047,14 +2048,18 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         except serializers.ValidationError as error:
             prerendered[key] = error
             continue
-        _charge_rendered_email(budget, rendered)
-        prerendered[key] = rendered
+        size = _rendered_size(rendered)
+        _charge_rendered_email(budget, size)
+        prerendered[key] = (rendered, size)
     return prerendered
 
 
-def _charge_rendered_email(context: dict, email: dict) -> None:
+def _rendered_size(email: dict) -> int:
+    return sum(len(json.dumps(email.get(key), default=str)) for key in ("html", "text", "design"))
+
+
+def _charge_rendered_email(context: dict, size: int) -> None:
     """Every step stores its own copy of a render, so a save's rendered emails share one size budget."""
-    size = sum(len(json.dumps(email.get(key), default=str)) for key in ("html", "text", "design"))
     context["_rendered_email_bytes"] = context.get("_rendered_email_bytes", 0) + size
     if context["_rendered_email_bytes"] > MAX_RENDERED_EMAIL_BYTES_PER_SAVE:
         raise serializers.ValidationError(
@@ -2651,7 +2656,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 getattr(self.root, "instance", None) or self.context.get("instance"),
                 from_draft=bool(self.context.get("email_base_is_draft")),
             )
-        return self.context["_stored_emails"].get(action_id) if action_id else None
+        return self.context["_stored_emails"].get(action_id) if isinstance(action_id, str) else None
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
@@ -2667,14 +2672,15 @@ class HogFlowActionSerializer(serializers.Serializer):
             if prerendered is not None and _needs_document_render(email):
                 # A locked write takes the render made before the lock; one that no longer matches means the
                 # workflow moved in between.
-                rendered = prerendered.get(
+                hit = prerendered.get(
                     _prerender_key(email, previous_email, self.context.setdefault("_stored_fingerprints", {}))
                 )
-                if rendered is None:
+                if hit is None:
                     raise StaleWorkflowUpdateError()
-                if isinstance(rendered, serializers.ValidationError):
-                    raise serializers.ValidationError(rendered.detail)
-                _charge_rendered_email(self.context, rendered)
+                if isinstance(hit, serializers.ValidationError):
+                    raise serializers.ValidationError(hit.detail)
+                rendered, size = hit
+                _charge_rendered_email(self.context, size)
                 email.clear()
                 email.update(deepcopy(rendered))
             else:
@@ -2697,8 +2703,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                         _check_render_deadline(self.context)
                         try:
                             render_document_email(email, previous_email, error_key="inputs")
-                            _charge_rendered_email(self.context, email)
-                            rendered_documents[key] = deepcopy(email)
+                            size = _rendered_size(email)
+                            _charge_rendered_email(self.context, size)
+                            rendered_documents[key] = (deepcopy(email), size)
                         except serializers.ValidationError as error:
                             rendered_documents[key] = error
                             raise
@@ -2706,7 +2713,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                         cached = rendered_documents[key]
                         if isinstance(cached, serializers.ValidationError):
                             raise serializers.ValidationError(cached.detail)
-                        _charge_rendered_email(self.context, cached)
+                        cached, size = cached
+                        _charge_rendered_email(self.context, size)
                         email.clear()
                         email.update(deepcopy(cached))
 
@@ -5380,7 +5388,7 @@ def _render_action_email_operations(
     edited_email = edit_document_email(value, operations)
     if edited_email is not None:
         _charge_rendered_email(
-            {}, {"html": edited_email.html, "text": edited_email.text, "design": edited_email.design}
+            {}, _rendered_size({"html": edited_email.html, "text": edited_email.text, "design": edited_email.design})
         )
         return _RenderedActionEmailDesign(
             base_design=design, design=edited_email.design, html=edited_email.html, text=edited_email.text
