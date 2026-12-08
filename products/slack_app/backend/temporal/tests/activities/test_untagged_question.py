@@ -253,15 +253,26 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
 
     @parameterized.expand(
         [
-            ("a post that tags another app", "<@U0OTHERAPP> how many people signed up last week?", None),
+            ("a post that tags another app", "<@U0OTHERAPP> how many people signed up last week?", None, 0),
             (
                 "a post that asks a person",
                 "<@U0SAM> how many people signed up last week?",
                 "<@U0SAM|Sam> how many people signed up last week?",
+                0,
+            ),
+            (
+                "a person Slack cannot look up",
+                "<@U0GONE> how many people signed up last week?",
+                "<@U0GONE|Unknown> how many people signed up last week?",
+                1,
             ),
         ]
     )
-    def test_the_classifier_reads_who_a_post_tags(self, _name, text, expected_message):
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_the_classifier_reads_who_a_post_tags(
+        self, _name, text, expected_message, expected_slack_lookups, mock_webclient_class
+    ):
+        mock_webclient_class.return_value.users_info.side_effect = RuntimeError("ratelimited")
         for slack_user_id, display_name, is_bot in [("U0OTHERAPP", "Other agent", True), ("U0SAM", "Sam", False)]:
             SlackUserProfileCache.objects.create(
                 integration=self.integration,
@@ -285,6 +296,7 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
 
         sent = client.decide.call_args.kwargs["state"]["message"] if client.decide.called else None
         assert sent == expected_message
+        assert mock_webclient_class.return_value.users_info.call_count == expected_slack_lookups
 
     @parameterized.expand(
         [
