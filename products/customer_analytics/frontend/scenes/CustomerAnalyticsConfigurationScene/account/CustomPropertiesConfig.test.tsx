@@ -94,7 +94,7 @@ describe('CustomPropertiesConfig', () => {
         const popup = await findByLabelText('Full description')
         expect(popup).toHaveClass('ph-no-capture')
         expect(within(popup).getByText(longDescription)).toBeInTheDocument()
-        expect(popup).not.toContainElement(document.activeElement)
+        expect(popup.contains(document.activeElement)).toBe(false)
     })
 
     it.each([false, true])('focuses the scroll area on keyboard open (rail: %s)', async (railEnabled) => {
