@@ -259,7 +259,7 @@ export interface RawOrganization {
 }
 
 // NOTE: We don't need to list all options here - only the ones we use
-export type OrganizationAvailableFeature = 'group_analytics' | 'data_pipelines' | 'zapier'
+export type OrganizationAvailableFeature = 'group_analytics' | 'data_pipelines' | 'zapier' | 'property_access_control'
 
 /** Event schema with enforcement enabled. Only includes required properties since optional properties are not validated. */
 export interface EventSchemaEnforcement {

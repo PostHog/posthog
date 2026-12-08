@@ -9,6 +9,7 @@ import { HogInputsService } from '../services/hog-inputs.service'
 import { HogFunctionType } from '../types'
 import { MAX_LOG_LENGTH } from '../utils'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { HiddenPropertiesStripper } from './hidden-properties'
 import { buildHogFunctionInvocations, cloneInvocation, createInvocation } from './invocation-utils'
 
 describe('Invocation utils', () => {
@@ -33,7 +34,9 @@ describe('Invocation utils', () => {
             const globals = createHogExecutionGlobals({ groups: {} })
             expect(globals.source).toBeUndefined()
 
-            const { invocations } = await buildHogFunctionInvocations(hogInputsService, [fn], globals)
+            const { invocations } = await buildHogFunctionInvocations(hogInputsService, [fn], globals, {
+                stripper: null,
+            })
 
             expect(invocations).toHaveLength(1)
             expect(invocations[0].state.globals.source).toEqual({
@@ -53,12 +56,15 @@ describe('Invocation utils', () => {
             const notMatched = await buildHogFunctionInvocations(
                 hogInputsService,
                 [fn],
-                createHogExecutionGlobals({ groups: {} })
+                createHogExecutionGlobals({ groups: {} }),
+                { stripper: null }
             )
             expect(notMatched.invocations).toHaveLength(0)
             expect(notMatched.metrics.map((m) => m.metric_name)).toEqual(['filtered'])
 
-            const matched = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals())
+            const matched = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals(), {
+                stripper: null,
+            })
             expect(matched.invocations).toHaveLength(1)
             expect(matched.metrics).toHaveLength(0)
         })
@@ -119,7 +125,8 @@ describe('Invocation utils', () => {
                 const notMatched = await buildHogFunctionInvocations(
                     hogInputsService,
                     [fn],
-                    autocaptureGlobals(chain(notMatching))
+                    autocaptureGlobals(chain(notMatching)),
+                    { stripper: null }
                 )
                 expect(notMatched.invocations).toHaveLength(0)
                 expect(notMatched.metrics.map((m) => m.metric_name)).toEqual(['filtered'])
@@ -127,7 +134,8 @@ describe('Invocation utils', () => {
                 const matched = await buildHogFunctionInvocations(
                     hogInputsService,
                     [fn],
-                    autocaptureGlobals(chain(matching))
+                    autocaptureGlobals(chain(matching)),
+                    { stripper: null }
                 )
                 expect(matched.invocations).toHaveLength(1)
                 expect(matched.metrics).toHaveLength(0)
@@ -177,7 +185,8 @@ describe('Invocation utils', () => {
                 const results = await buildHogFunctionInvocations(
                     hogInputsService,
                     [mappingFunction()],
-                    pageviewGlobals()
+                    pageviewGlobals(),
+                    { stripper: null }
                 )
 
                 expect(results.invocations).toHaveLength(2)
@@ -193,7 +202,8 @@ describe('Invocation utils', () => {
                 const results = await buildHogFunctionInvocations(
                     hogInputsService,
                     [mappingFunction()],
-                    createHogExecutionGlobals({ event: { event: 'test' } as any })
+                    createHogExecutionGlobals({ event: { event: 'test' } as any }),
+                    { stripper: null }
                 )
 
                 // Only the unfiltered mapping survives
@@ -205,7 +215,8 @@ describe('Invocation utils', () => {
                 const { invocations } = await buildHogFunctionInvocations(
                     hogInputsService,
                     [mappingFunction()],
-                    pageviewGlobals()
+                    pageviewGlobals(),
+                    { stripper: null }
                 )
 
                 // The first mapping overrides url; both inherit the top-level headers
@@ -225,7 +236,9 @@ describe('Invocation utils', () => {
                     mappings: [],
                 })
 
-                const results = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals())
+                const results = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals(), {
+                    stripper: null,
+                })
 
                 expect(results.invocations).toHaveLength(0)
                 expect(results.metrics).toHaveLength(0)
@@ -246,7 +259,9 @@ describe('Invocation utils', () => {
                 ...HOG_FILTERS_EXAMPLES.no_filters,
             })
 
-            const results = await buildHogFunctionInvocations(hogInputsService, [broken, healthy], pageviewGlobals())
+            const results = await buildHogFunctionInvocations(hogInputsService, [broken, healthy], pageviewGlobals(), {
+                stripper: null,
+            })
 
             expect(results.invocations.map((i) => i.functionId)).toEqual([healthy.id])
             expect(results.metrics).toMatchObject([
@@ -309,7 +324,9 @@ describe('Invocation utils', () => {
                 }),
             ]
 
-            const results = await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())
+            const results = await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals(), {
+                stripper: null,
+            })
 
             expect(results.invocations).toHaveLength(0)
             expect(await inputsErrors('legacy')).toBe(before.legacy + 1)
@@ -329,7 +346,12 @@ describe('Invocation utils', () => {
                 new Error('Unsupported unit for dateDiff: super secret')
             )
 
-            const { logs, buildFailures } = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals())
+            const { logs, buildFailures } = await buildHogFunctionInvocations(
+                hogInputsService,
+                [fn],
+                pageviewGlobals(),
+                { stripper: null }
+            )
 
             expect(logs[0].message).toContain('Unsupported unit for dateDiff: ***REDACTED***')
             expect(logs[0].message).not.toContain('super secret')
@@ -349,7 +371,9 @@ describe('Invocation utils', () => {
                 new Error(`Global variable not found: missing.${'x'.repeat(MAX_LOG_LENGTH)}`)
             )
 
-            const { logs } = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals())
+            const { logs } = await buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals(), {
+                stripper: null,
+            })
 
             expect(logs[0].message.length).toBeLessThan(MAX_LOG_LENGTH + 100)
             expect(logs[0].message).toContain('(truncated)')
@@ -369,8 +393,109 @@ describe('Invocation utils', () => {
             )
             jest.spyOn(hogInputsService, 'buildInputsWithGlobals').mockRejectedValue(outage)
 
-            await expect(buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals())).rejects.toBe(outage)
+            await expect(
+                buildHogFunctionInvocations(hogInputsService, [fn], pageviewGlobals(), { stripper: null })
+            ).rejects.toBe(outage)
             jest.restoreAllMocks()
+        })
+
+        describe('hidden properties', () => {
+            const EVENT = 1
+            const PERSON = 2
+            const GROUP = 3
+            const stripper = new HiddenPropertiesStripper(
+                [
+                    { name: 'secret', type: EVENT, group_type_index: null },
+                    { name: 'email', type: PERSON, group_type_index: null },
+                    { name: 'arr', type: GROUP, group_type_index: 0 },
+                ],
+                { person_display_name_properties: null }
+            )
+            const globals = () =>
+                createHogExecutionGlobals({
+                    groups: {},
+                    event: {
+                        event: '$groupidentify',
+                        properties: {
+                            secret: 's3cret',
+                            kept: 'yes',
+                            $set: { email: 'jane@example.com' },
+                            $group_type: 'organization',
+                            $group_set: { arr: 1000, name: 'Acme' },
+                        },
+                    } as any,
+                })
+            const fn = (
+                allowed: HogFunctionType['allowed_hidden_properties'],
+                filters = HOG_FILTERS_EXAMPLES.no_filters
+            ) =>
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...filters,
+                    allowed_hidden_properties: allowed,
+                })
+
+            it.each([
+                [
+                    'an empty allow list receives none of them',
+                    [],
+                    { kept: 'yes', $set: {}, $group_type: 'organization', $group_set: { name: 'Acme' } },
+                ],
+                [
+                    'no allow list receives all of them',
+                    null,
+                    {
+                        secret: 's3cret',
+                        kept: 'yes',
+                        $set: { email: 'jane@example.com' },
+                        $group_type: 'organization',
+                        $group_set: { arr: 1000, name: 'Acme' },
+                    },
+                ],
+                [
+                    'an allowed property is kept',
+                    [{ name: 'secret', type: 'event', group_type_index: null }],
+                    {
+                        secret: 's3cret',
+                        kept: 'yes',
+                        $set: {},
+                        $group_type: 'organization',
+                        $group_set: { name: 'Acme' },
+                    },
+                ],
+            ])('%s', async (_name, allowed, expected) => {
+                const { invocations } = await buildHogFunctionInvocations(
+                    hogInputsService,
+                    [fn(allowed as any)],
+                    globals(),
+                    {
+                        stripper,
+                    }
+                )
+
+                expect(invocations).toHaveLength(1)
+                expect(invocations[0].state.globals.event.properties).toEqual(expected)
+            })
+
+            it('runs filters on the stripped data', async () => {
+                const filters = {
+                    filters: {
+                        properties: [{ key: 'secret', value: 's3cret', operator: 'exact', type: 'event' }],
+                        bytecode: ['_H', 1, 32, 's3cret', 32, 'secret', 32, 'properties', 1, 2, 11],
+                    },
+                }
+                const results = await buildHogFunctionInvocations(
+                    hogInputsService,
+                    [fn([], filters as any), fn(null, filters as any)],
+                    globals(),
+                    { stripper }
+                )
+
+                expect(
+                    results.invocations.map((invocation) => invocation.hogFunction.allowed_hidden_properties)
+                ).toEqual([null])
+            })
         })
     })
 

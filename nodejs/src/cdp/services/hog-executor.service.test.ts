@@ -492,7 +492,7 @@ describe('Hog Executor', () => {
                 ),
                 [hogFunction],
                 createHogExecutionGlobals({ project: { id: hogFunction.team_id, name: 'test', url: 'http://test' } }),
-                { markInputsRebuildable }
+                { markInputsRebuildable, stripper: null }
             )
             return invocations
         }

@@ -28,6 +28,7 @@ import {
     sanitizeLogMessage,
 } from '../utils'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { HiddenPropertiesStripSpec, HiddenPropertiesStripper } from './hidden-properties'
 import { bytecodeContractOf, classifyHogError } from './hog-error-classification'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from './hog-function-filtering'
 import { rebuildableInputsSource } from './rebuildable-inputs'
@@ -76,7 +77,14 @@ export async function buildHogFunctionInvocations(
     hogInputsService: HogInputsService,
     hogFunctions: HogFunctionType[],
     triggerGlobals: HogFunctionInvocationGlobals,
-    { markInputsRebuildable = false }: { markInputsRebuildable?: boolean } = {}
+    {
+        markInputsRebuildable = false,
+        stripper,
+    }: {
+        markInputsRebuildable?: boolean
+        /** Removes the hidden properties each function may not receive, before its filters run. Required, so a new caller can't skip it by accident. */
+        stripper: HiddenPropertiesStripper | null
+    }
 ): Promise<{
     invocations: CyclotronJobInvocationHogFunction[]
     metrics: MinimalAppMetric[]
@@ -88,8 +96,30 @@ export async function buildHogFunctionInvocations(
     const invocations: CyclotronJobInvocationHogFunction[] = []
     const buildFailures: InvocationBuildFailure[] = []
 
-    // TRICKY: The frontend generates filters matching the Clickhouse event type so we are converting back
-    const filterGlobals = convertToHogFunctionFilterGlobal(triggerGlobals)
+    // Functions with the same allow list share one stripped copy, and its filter globals.
+    const strippedBySpec = new Map<HiddenPropertiesStripSpec, HogFunctionInvocationGlobals>()
+    const filterGlobalsCache = new Map<HogFunctionInvocationGlobals, HogFunctionFilterGlobals>()
+    const globalsFor = (hogFunction: HogFunctionType): HogFunctionInvocationGlobals => {
+        const spec = stripper?.specFor(hogFunction)
+        if (!stripper || !spec) {
+            return triggerGlobals
+        }
+        let globals = strippedBySpec.get(spec)
+        if (!globals) {
+            globals = stripper.strip(triggerGlobals, hogFunction)
+            strippedBySpec.set(spec, globals)
+        }
+        return globals
+    }
+    const filterGlobalsFor = (globals: HogFunctionInvocationGlobals): HogFunctionFilterGlobals => {
+        let filterGlobals = filterGlobalsCache.get(globals)
+        if (!filterGlobals) {
+            // TRICKY: The frontend generates filters matching the Clickhouse event type so we are converting back
+            filterGlobals = convertToHogFunctionFilterGlobal(globals)
+            filterGlobalsCache.set(globals, filterGlobals)
+        }
+        return filterGlobals
+    }
 
     const _filterHogFunction = async (
         hogFunction: HogFunctionType,
@@ -127,12 +157,13 @@ export async function buildHogFunctionInvocations(
         mapping?: HogFunctionMappingType
     ): Promise<CyclotronJobInvocationHogFunction | null> => {
         try {
+            const globals = globalsFor(hogFunction)
             const globalsWithSource = {
-                ...triggerGlobals,
+                ...globals,
                 source: {
                     id: hogFunction.id,
                     name: hogFunction.name ?? `Hog function: ${hogFunction.id}`,
-                    url: `${triggerGlobals.project.url}/functions/${hogFunction.id}/configuration/`,
+                    url: `${globals.project.url}/functions/${hogFunction.id}/configuration/`,
                 },
             }
 
@@ -200,6 +231,7 @@ export async function buildHogFunctionInvocations(
 
     await Promise.all(
         hogFunctions.map(async (hogFunction) => {
+            const filterGlobals = filterGlobalsFor(globalsFor(hogFunction))
             // We always check the top level filters
             if (!(await _filterHogFunction(hogFunction, hogFunction.filters, filterGlobals))) {
                 return

@@ -18,6 +18,7 @@ import { createInputsFailureResult, createInvocation } from '../utils/invocation
 import { HogExecutorAsyncService } from './hog-executor-async.service'
 import { InvocationResultsService } from './invocation-results.service'
 import { GroupsManagerService } from './managers/groups-manager.service'
+import { HiddenPropertiesManagerService } from './managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from './managers/hog-function-manager.service'
 import { HogWatcherService } from './monitoring/hog-watcher.service'
 
@@ -49,7 +50,8 @@ export class BatchExportHogFunctionService {
         private hogExecutorAsync: HogExecutorAsyncService,
         private hogWatcher: HogWatcherService,
         private invocationResultsService: InvocationResultsService,
-        private hogWatcherMirror: HogWatcherService
+        private hogWatcherMirror: HogWatcherService,
+        private hiddenPropertiesManager: HiddenPropertiesManagerService
     ) {
         this.promiseScheduler = new PromiseScheduler()
     }
@@ -84,8 +86,9 @@ export class BatchExportHogFunctionService {
             throw new NotFoundError('Missing hog function with id: ' + params.hog_function_id)
         }
 
-        const globals = this.buildRequestGlobals(clickhouse_event as RawClickHouseEvent, hogFunction, team)
-        await this.groupsManager.addGroupsToGlobals(globals)
+        const requestGlobals = this.buildRequestGlobals(clickhouse_event as RawClickHouseEvent, hogFunction, team)
+        await this.groupsManager.addGroupsToGlobals(requestGlobals)
+        const globals = (await this.hiddenPropertiesManager.getStripper(team.id)).strip(requestGlobals, hogFunction)
 
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
         try {

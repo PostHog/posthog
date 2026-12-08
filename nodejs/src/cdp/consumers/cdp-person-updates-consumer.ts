@@ -34,6 +34,7 @@ export class CdpPersonUpdatesConsumer extends CdpConsumerBase {
         this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
             organizationAdmission: this.organizationAdmission,
             hogFunctionManager: this.hogFunctionManager,
+            hiddenPropertiesManager: this.hiddenPropertiesManager,
             hogInputsService: this.hogInputsService,
             hogWatcher: this.hogWatcher,
             hogWatcherMirror: this.hogWatcherMirror,

@@ -29,6 +29,7 @@ const HOG_FUNCTION_FIELDS = [
     'batch_export_id',
     'created_at',
     'updated_at',
+    'allowed_hidden_properties',
     // Only the transformer reads the source, so other types skip the text.
     "CASE WHEN type = 'transformation' THEN hog END AS hog",
 ]

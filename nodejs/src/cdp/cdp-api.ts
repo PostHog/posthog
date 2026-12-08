@@ -61,6 +61,7 @@ import { WorkflowStepResumeSchema } from './services/hogflows/step-resume.servic
 import { InvocationResultsService } from './services/invocation-results.service'
 import { IdempotentJobQueue, JobQueue } from './services/job-queue/job-queue.interface'
 import { GroupsManagerService } from './services/managers/groups-manager.service'
+import { HiddenPropertiesManagerService } from './services/managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
@@ -200,6 +201,7 @@ export class CdpApi {
     private segmentDestinationExecutorService: SegmentDestinationExecutorService
 
     private hogFunctionManager: HogFunctionManagerService
+    private hiddenPropertiesManager: HiddenPropertiesManagerService
     private hogFlowManager: HogFlowManagerService
 
     private hogFlowExecutor: HogFlowExecutorService
@@ -241,6 +243,7 @@ export class CdpApi {
         const services = createCdpCoreServices(config, deps, 'cdp-api-redis')
 
         this.hogFunctionManager = services.hogFunctionManager
+        this.hiddenPropertiesManager = services.hiddenPropertiesManager
         this.hogFlowManager = services.hogFlowManager
         this.recipientTokensService = services.recipientTokensService
         this.hogExecutorAsync = services.hogExecutorAsync
@@ -279,7 +282,8 @@ export class CdpApi {
             this.hogExecutorAsync,
             this.hogWatcher,
             this.invocationResultsService,
-            this.hogWatcherMirror
+            this.hogWatcherMirror,
+            this.hiddenPropertiesManager
         )
         this.batchResolverProducer = batchResolverProducer
         this.rescheduleJwt = new ScopedServiceJwt(
@@ -707,7 +711,9 @@ export class CdpApi {
                     invocations,
                     logs: filterLogs,
                     metrics: filterMetrics,
-                } = await buildHogFunctionInvocations(this.hogInputsService, [compoundConfiguration], triggerGlobals)
+                } = await buildHogFunctionInvocations(this.hogInputsService, [compoundConfiguration], triggerGlobals, {
+                    stripper: await this.hiddenPropertiesManager.getStripper(team.id),
+                })
 
                 // Add metrics to the logs
                 filterMetrics.forEach((metric) => {
