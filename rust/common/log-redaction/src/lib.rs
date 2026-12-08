@@ -397,10 +397,10 @@ fn ends_in_quote_gap(separator: &str) -> bool {
 
 fn starts_credential_field(value: &str) -> bool {
     value.split_once([':', '=']).is_some_and(|(name, _)| {
-        !name.is_empty()
+        (1..=48).contains(&name.len())
             && name
                 .chars()
-                .all(|c| c.is_alphanumeric() || "_.-".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
             && is_credential_name(name)
     })
 }

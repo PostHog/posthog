@@ -4,6 +4,7 @@
         ["sent cookie=ZmFrZS1jb29raWU= for replay", "sent cookie=[REDACTED] for replay"],
         ["password=b' Authorization: Basic ZmFrZTpmYWtl'", "password=b' Authorization: Basic [REDACTED]'"],
         ["api_token: fake-apiKEY= sent", "api_token: [REDACTED] sent"],
+        ["password=\" integration_service_instance_with_a_very_long_name_access_token:fake-opaque\"", "password=\" [REDACTED]\""],
         ["Cookie: theme=\"cut \"password\": fake-secret sent", "Cookie: theme=\"cut \"password\": [REDACTED] sent"],
         ["https://user@example.com/a", "https://example.com/a"],
         [" \nhttps://user:pw@example.com/x", " \nhttps://example.com/x"],

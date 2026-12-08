@@ -70,7 +70,7 @@ const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const FIELD_START = /^\s+[\w.-]+[:=]/
-const FIELD_NAME = /^([\w.-]+)[:=]/
+const FIELD_NAME = /^([A-Za-z0-9_.-]{1,48})[:=]/
 const QUOTE_GAP = /["']\s+$/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
