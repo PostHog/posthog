@@ -1073,7 +1073,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         require_pipeline_log_access(
             # The project the alert is saved in, which a token in the request body can make differ from get_team().
-            team_id=self.context["team_id"],
+            team_id=self.instance.team_id if self.instance is not None else self.context["team_id"],
             user=request.user if request is not None else None,
             filters=filters,
         )

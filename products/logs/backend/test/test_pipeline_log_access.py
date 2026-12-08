@@ -360,6 +360,31 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == 403, response.json()
 
+    def test_restricted_member_cannot_edit_a_pipeline_log_alert_by_naming_its_project_in_the_form(self) -> None:
+        restricted = Team.objects.create(organization=self.organization, name="Restricted project")
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            alert = self.client.post(
+                f"/api/projects/{restricted.pk}/logs/alerts/",
+                {
+                    "name": "Pipeline alert",
+                    "filters": {"serviceNames": [_PIPELINE]},
+                    "threshold_count": 0,
+                    "threshold_operator": "above",
+                    "window_minutes": 5,
+                },
+                format="json",
+            )
+            assert alert.status_code == 201, alert.json()
+            set_member_property_access(team=restricted, membership=self.organization_membership, access="restricted")
+
+            response = self.client.patch(
+                f"/api/projects/@current/logs/alerts/{alert.json()['id']}/",
+                {"threshold_count": "5", "api_key": restricted.api_token},
+                format="multipart",
+            )
+
+        assert response.status_code == 403, response.json()
+
     @parameterized.expand([("logs",), ("platform",)])
     def test_restricted_member_cannot_swap_a_filter_value_for_an_equal_one_of_another_type(self, api: str) -> None:
         def message_contains(value: object) -> dict[str, Any]:
