@@ -1767,6 +1767,7 @@ class TestManifestRequestHosts(SimpleTestCase):
             ("token_url_onto_data_host", "https://api.example.com", "https://api.example.com/token"),
             ("token_url_new_port", "https://api.example.com", "https://auth.example.com:8443/token"),
             ("base_url_new_port", "https://api.example.com:8443", "https://auth.example.com/token"),
+            ("token_url_new_path", "https://api.example.com", "https://auth.example.com/tenant-b/token"),
         ]
     )
     def test_moved_destination_on_known_host_counts_as_new(self, _name, base_url, token_url):
@@ -1868,6 +1869,23 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         assert client_config["follow_redirects_within_allowed_hosts"] is True
         assert client_config["allow_redirects"] is False
         assert client_config["base_url"] == manifest["client"]["base_url"]
+
+    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.rest_api_resources")
+    def test_manifest_allowed_hosts_narrow_the_sync_allowlist(self, mock_resources):
+        mock_resources.return_value = [_fake_resource("users")]
+        manifest = _minimal_manifest()
+        manifest["client"]["allowed_hosts"] = []
+        manifest["resources"].append({"name": "other", "endpoint": {"path": "https://data.other.example.net/x"}})
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        CustomSource().source_for_pipeline(CustomSourceConfig(manifest_json=json.dumps(manifest)), inputs)
+
+        assert mock_resources.call_args.args[0]["client"]["allowed_hosts"] == ["https://api.example.com"]
 
     @parameterized.expand(
         [("default_unordered", None, None), ("explicit_asc", "asc", "asc"), ("explicit_desc", "desc", "desc")]
@@ -2033,9 +2051,10 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
         assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
         assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
 
-    def test_sync_honors_manifest_redirect_opt_out(self):
+    @parameterized.expand([("boolean", False), ("string", "false")])
+    def test_sync_honors_manifest_redirect_opt_out(self, _name, opt_out):
         manifest = _minimal_manifest()
-        manifest["client"]["allow_redirects"] = False
+        manifest["client"]["allow_redirects"] = opt_out
         inputs = MagicMock(
             team_id=999,
             schema_name="users",

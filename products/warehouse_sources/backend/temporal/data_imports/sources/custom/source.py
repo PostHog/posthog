@@ -884,10 +884,25 @@ def _url_origin(url: str) -> str | None:
     return f"{scheme}://{netloc}{port}"
 
 
-def _manifest_token_origin(manifest_json: Any) -> str | None:
+def _manifest_token_endpoint(manifest_json: Any) -> str | None:
+    """The OAuth2 token endpoint as the HTTP client reaches it: origin, path and query."""
     manifest = _parsed_manifest(manifest_json)
     token_url = _manifest_oauth2_token_url(manifest.get("client")) if manifest is not None else None
-    return _url_origin(token_url) if token_url is not None else None
+    origin = _url_origin(token_url) if token_url is not None else None
+    if token_url is None or origin is None:
+        return None
+    parsed = parse_url(token_url.lstrip())
+    return f"{origin}{parsed.path or ''}{'?' + parsed.query if parsed.query else ''}"
+
+
+def _sync_allowed_origins(manifest: dict[str, Any]) -> list[str]:
+    """The data origins, narrowed to the manifest's own ``client.allowed_hosts`` when it sets one."""
+    origins = _manifest_data_origins(manifest)
+    manifest_hosts = manifest["client"].get("allowed_hosts")
+    if not isinstance(manifest_hosts, list):
+        return origins
+    keep = {str(host).lower() for host in manifest_hosts} | {_url_hostname(manifest["client"]["base_url"])}
+    return [origin for origin in origins if _url_hostname(origin) in keep]
 
 
 def _manifest_data_origins(manifest: dict[str, Any]) -> list[str]:
@@ -1074,9 +1089,11 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         parsed_new, parsed_existing = _parsed_manifest(new_manifest), _parsed_manifest(existing_manifest)
         new_origins = set(_manifest_data_origins(parsed_new)) if parsed_new is not None else set()
         existing_origins = set(_manifest_data_origins(parsed_existing)) if parsed_existing is not None else set()
-        # The token endpoint receives the client secret, so moving it counts even onto a data origin.
-        new_token_origin = _manifest_token_origin(new_manifest)
-        token_moved = new_token_origin is not None and new_token_origin != _manifest_token_origin(existing_manifest)
+        # The token endpoint receives the client secret, so any change to it counts, even on a known origin.
+        new_token_endpoint = _manifest_token_endpoint(new_manifest)
+        token_moved = new_token_endpoint is not None and new_token_endpoint != _manifest_token_endpoint(
+            existing_manifest
+        )
         return bool(new_origins - existing_origins) or token_moved
 
     def has_preserved_row_backed_credentials(self, source_model, incoming_job_inputs):
@@ -1602,9 +1619,10 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                         # Every request, paginator next links and redirects included, stays on the
                         # origins the credential re-entry check compares on edit. A manifest that
                         # turns redirects off gets none followed.
-                        "allowed_hosts": _manifest_data_origins(manifest),
+                        "allowed_hosts": _sync_allowed_origins(manifest),
                         "allow_redirects": False,
-                        "follow_redirects_within_allowed_hosts": manifest["client"].get("allow_redirects") is not False,
+                        "follow_redirects_within_allowed_hosts": manifest["client"].get("allow_redirects", True)
+                        is True,
                     },
                     "resources": engine_resources,
                 },
