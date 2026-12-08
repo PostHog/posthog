@@ -41,7 +41,7 @@ from products.messaging.backend.facade.customerio import (
 )
 from products.messaging.backend.presentation.provider_key_budget import (
     is_sendable_key,
-    one_legacy_customerio_import,
+    one_import_start,
     project_key_check,
     spend_person_key_check,
 )
@@ -215,10 +215,11 @@ class MessageCategoryViewSet(
             request.user.id,
             self.team_id,
             "session" if isinstance(request.successful_authenticator, SessionAuthentication) else "token",
+            "start",
         )
         try:
             with (
-                one_legacy_customerio_import(self.team_id),
+                one_import_start(self.team_id, "customerio"),
                 project_key_check(
                     self.team_id,
                     "start",

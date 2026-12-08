@@ -329,12 +329,10 @@ class TestProviderImportsAPI(APIBaseTest):
         url = f"{self._url()}domain_setup_check/"
 
         mine = [self.client.post(url, check).status_code for _ in range(4)]
-        refused_start = self.client.post(self._url(), {**check, "steps": ["suppressions"]})
         self.client.force_login(self._create_user("teammate@example.com"))
         teammate = self.client.post(url, check)
 
         assert mine == [400, 400, 400, 429]
-        assert refused_start.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert teammate.status_code == status.HTTP_400_BAD_REQUEST
 
     @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=3))
@@ -404,7 +402,7 @@ class TestProviderImportsAPI(APIBaseTest):
             team_id=self.team.id, kind="customerio-app", sensitive_config__app_api_key="re_key\r\nX-Injected: 1"
         ).exists()
 
-    @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
+    @patch.object(provider_key_budget, "PERSON_START_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_token_has_its_own_budget_apart_from_its_owner_in_the_app(
         self, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
@@ -420,10 +418,10 @@ class TestProviderImportsAPI(APIBaseTest):
         start = {"provider": "customerio", "steps": ["suppressions"]}
 
         by_token = [self.client.post(self._url(), start, headers=token).status_code for _ in range(2)]
-        in_the_app = self.client.post(f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "k"})
+        in_the_app = self.client.post(self._url(), start)
 
         assert by_token == [409, 429]
-        assert in_the_app.status_code == status.HTTP_400_BAD_REQUEST, in_the_app.json()
+        assert in_the_app.status_code == status.HTTP_409_CONFLICT, in_the_app.json()
 
     def test_a_second_start_waits_out_the_key_check_of_the_first(
         self, mock_client_class: MagicMock, _start_workflow: MagicMock
@@ -441,6 +439,37 @@ class TestProviderImportsAPI(APIBaseTest):
         first = self.client.post(self._url(), start)
 
         assert (first.status_code, second) == (status.HTTP_201_CREATED, [status.HTTP_409_CONFLICT])
+
+    def test_a_person_starts_only_a_few_imports_an_hour(
+        self, mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        mock_client_class.return_value.get_subscription_topics.side_effect = CustomerIOAPIError(
+            "Customer.io API error", status_code=401
+        )
+        start = {"provider": "customerio", "steps": ["suppressions"], "api_key": "rejected-key"}
+
+        statuses = [self.client.post(self._url(), start).status_code for _ in range(6)]
+
+        assert statuses == [400] * 5 + [429]
+
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
+    def test_ordinary_starts_cannot_use_up_the_budget_for_sending_domain_imports(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        ordinary = {"provider": "resend", "steps": ["suppressions"], "api_key": "re_key"}
+        with_domains = {"provider": "resend", "steps": ["suppressions", "domain_setup"], "api_key": "re_key"}
+
+        with patch(
+            "products.messaging.backend.presentation.views.provider_imports.start_provider_import",
+            side_effect=ProviderImportRejected("Resend rejected this API key.", "invalid_credentials"),
+        ):
+            ordinary_starts = [self.client.post(self._url(), ordinary).status_code for _ in range(2)]
+            domain_start = self.client.post(self._url(), with_domains)
+
+        assert ordinary_starts == [400, 429]
+        assert domain_start.status_code == status.HTTP_400_BAD_REQUEST, domain_start.json()
 
     @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_person_has_a_separate_budget_in_each_project(

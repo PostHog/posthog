@@ -17,6 +17,8 @@ from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
 # These are Redis token buckets rather than DRF throttles, because the DRF throttles follow the global rate limit
 # switch, and a self-hosted or local install often runs with it off. The provider call happens either way.
 PERSON_BUDGET = Budget(burst=20, per_hour=1200)
+# Well below the project's budget, so one person can't use up the starts for everyone else.
+PERSON_START_BUDGET = Budget(burst=5, per_hour=20)
 PROJECT_BUDGET = Budget(burst=60, per_hour=60)
 # A worker that dies mid-import never releases its claim, so the claim expires on its own.
 CLAIM_SECONDS = 15 * 60
@@ -42,20 +44,28 @@ def is_sendable_key(key: str) -> bool:
     return bool(key) and not any(ord(character) < 0x20 or ord(character) == 0x7F for character in key)
 
 
-def spend_person_key_check(user_id: int | None, team_id: int, credential: str) -> None:
+def spend_person_key_check(
+    user_id: int | None, team_id: int, credential: str, purpose: Literal["domain_check", "start"]
+) -> None:
     # Per project and per credential, so a token can't use up its owner's budget in the app or in another project.
-    _spend(f"messaging_provider_key_check_rate:user:{user_id}:team:{team_id}:{credential}", PERSON_BUDGET)
+    _spend(
+        f"messaging_provider_key_check_rate:user:{user_id}:team:{team_id}:{credential}:{purpose}",
+        PERSON_START_BUDGET if purpose == "start" else PERSON_BUDGET,
+    )
 
 
 @contextmanager
 def project_key_check(
-    team_id: int, purpose: Literal["domain_check", "start"], provider_not_reached: Callable[[Exception], bool]
+    team_id: int,
+    purpose: Literal["domain_check", "start", "domain_setup_start"],
+    provider_not_reached: Callable[[Exception], bool],
 ) -> Iterator[None]:
     """Charge the project for one provider call. When `provider_not_reached` says an error stopped the request on a
     local check, before the provider saw the key, the charge is given back.
 
-    Domain checks and import starts each have their own budget, because a domain check only needs read access, and
-    a token with read access must not be able to stop the project's editors from starting imports."""
+    Domain checks, import starts and starts that add sending domains each have their own budget. A domain check only
+    needs read access, and a start without domains doesn't need integration access, so neither can stop the imports
+    that need more access."""
     key = f"messaging_provider_key_check_rate:team:{team_id}:{purpose}"
     _spend(key, PROJECT_BUDGET)
     try:
@@ -85,18 +95,10 @@ def one_at_a_time(key: str, busy_message: str) -> Iterator[None]:
             logger.warning("messaging_provider_import_claim_release_failed", key=key)
 
 
-def one_legacy_customerio_import(team_id: int) -> AbstractContextManager[None]:
-    """The legacy Customer.io import reads every suppression on a web worker while the request waits, so a project
-    runs one at a time."""
-    return one_at_a_time(
-        f"messaging_legacy_customerio_import:{team_id}",
-        "A Customer.io import is already running for this project. Wait for it to finish.",
-    )
-
-
 def one_import_start(team_id: int, provider: str) -> AbstractContextManager[None]:
     """The active-run check comes before the key check, so two starts at once could both reach the provider. A start
-    holds this claim until its run exists, and the second start gets the same 409 an active run gives."""
+    holds this claim until its run exists, and the second start gets the same 409 an active run gives. The legacy
+    Customer.io import holds the same claim, because both write the project's one Customer.io key."""
     return one_at_a_time(
         f"messaging_provider_import_start:{team_id}:{provider}",
         "An import from this tool is already starting for this project. Wait for it, then follow its progress.",

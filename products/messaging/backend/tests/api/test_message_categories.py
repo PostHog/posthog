@@ -523,6 +523,35 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
         mock_service_class.assert_not_called()
 
+    @patch("products.messaging.backend.services.customerio_import_service.CustomerIOClient")
+    @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_waits_for_a_background_import_checking_its_key(
+        self, _service_class, _start_workflow, client_class
+    ):
+        legacy: list[int] = []
+
+        def the_legacy_import_starts_while_the_key_is_checked(*args, **kwargs):
+            if not legacy:
+                legacy.append(
+                    self.client.post(
+                        self._url("import_from_customerio"), {"app_api_key": "legacy_key"}, format="json"
+                    ).status_code
+                )
+            return MagicMock()
+
+        client_class.side_effect = the_legacy_import_starts_while_the_key_is_checked
+
+        background = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_provider_imports/",
+            {"provider": "customerio", "steps": ["suppressions"], "api_key": "background_key"},
+        )
+
+        assert (background.status_code, legacy) == (201, [409])
+        assert Integration.objects.get(team=self.team, kind="customerio-app").sensitive_config == {
+            "app_api_key": "background_key"
+        }
+
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(
             self._url("import_from_customerio"),
