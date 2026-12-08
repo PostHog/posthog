@@ -32,7 +32,12 @@ from products.managed_warehouse.backend.facade.access import (
     enable_customer_warehouse_access,
     is_internal_warehouse,
 )
-from products.managed_warehouse.backend.facade.contracts import ControlPlaneStorage
+from products.managed_warehouse.backend.facade.backends import (
+    BACKENDS_READ_TIMEOUT_SECONDS,
+    parse_backends,
+    remember_backends,
+)
+from products.managed_warehouse.backend.facade.contracts import ControlPlaneStorage, WarehouseBackends
 from products.managed_warehouse.backend.facade.feature_flags import DATA_WAREHOUSE_SCENE_FLAG, MANAGED_TRINO_QUERY_FLAG
 from products.managed_warehouse.backend.presentation import hogtower
 
@@ -83,8 +88,29 @@ class PresentedTrinoStatus(TypedDict):
     # The Trino catalog is a hoglake catalog that hoglake has created. Only then do hoglake
     # credentials reach anything: a DuckLake catalog has no hoglake behind it.
     hoglake: bool
-    # A DuckLake-backed organization's Trino logins can also read the shared hoglake catalog, read-only.
-    shared_hoglake_access: bool
+
+
+class PresentedDuckLakeBackend(TypedDict):
+    enabled: bool
+    state: str
+    ready: bool
+    status_message: str
+    trino_catalog: str
+
+
+class PresentedHoglakeBackend(TypedDict):
+    enabled: bool
+    state: str
+    ready: bool
+    write_ready: bool
+    status_message: str
+    trino_catalog: str
+    deletion_protected: bool
+
+
+class PresentedBackends(TypedDict):
+    ducklake: PresentedDuckLakeBackend | None
+    hoglake: PresentedHoglakeBackend | None
 
 
 _TRINO_LIFECYCLE_STATES = frozenset({"pending", "provisioning", "ready", "failed"})
@@ -1187,12 +1213,72 @@ def status_for(organization_id: UUID | str) -> Response:
         # backfill job. The UI reads status when viewing a warehouse, so a deploy
         # heals each org the first time its status is fetched.
         _reconcile_bucket_from_status(organization_id, resp.data)
+        # The raw object carries connection details. The status endpoint presents the parsed one from the cache this
+        # fills, so a poll of the scene also keeps the import decision current.
+        remember_backends(str(organization_id), parse_backends(resp.data.pop("backends", None)))
         if isinstance(resp.data.get("connection"), dict):
             resp.data["connection"] = _present_connection(resp.data["connection"])
         # Internal infra detail — reconciled above, not part of the UI-facing
         # WarehouseStatusResponse schema. Backend callers use cp_bucket_for instead.
         _strip_bucket_fields(resp.data)
     return resp
+
+
+def cp_backends_for(organization_id: UUID | str) -> WarehouseBackends | None:
+    """The backends the control plane reports for the organization, with no feature-flag gate.
+
+    None when the control plane has no such object (duckgres, or an older hogtower), has no warehouse for the
+    organization, or cannot answer. The wait is short because the callers sit on the data-import load path.
+    """
+    if not hogtower.is_configured():
+        return None
+    resp = _request(
+        "GET", organization_id, "/warehouse/status", timeout=BACKENDS_READ_TIMEOUT_SECONDS, require_enabled=False
+    )
+    if resp.status_code != 200 or not isinstance(resp.data, dict):
+        return None
+    response_org = resp.data.get("org_id")
+    if response_org is not None and str(response_org) != str(organization_id):
+        logger.warning(
+            "refusing_backends_for_mismatched_organization",
+            requested_organization_id=str(organization_id),
+            response_org_id=str(response_org),
+        )
+        return None
+    return parse_backends(resp.data.get("backends"))
+
+
+def present_backends(backends: WarehouseBackends | None) -> PresentedBackends | None:
+    """Customer-safe per-backend status. None when the control plane does not report backends.
+
+    The DuckLake connection details are left out: the Data ops scene shows them from the Trino and Postgres status.
+    """
+    if backends is None:
+        return None
+    ducklake = backends.ducklake
+    hoglake = backends.hoglake
+    return PresentedBackends(
+        ducklake=PresentedDuckLakeBackend(
+            enabled=ducklake.enabled,
+            state=ducklake.state,
+            ready=ducklake.ready,
+            status_message=ducklake.status_message[:500],
+            trino_catalog=ducklake.trino_catalog,
+        )
+        if ducklake
+        else None,
+        hoglake=PresentedHoglakeBackend(
+            enabled=hoglake.enabled,
+            state=hoglake.state,
+            ready=hoglake.ready,
+            write_ready=hoglake.write_ready,
+            status_message=hoglake.status_message[:500],
+            trino_catalog=hoglake.trino_catalog,
+            deletion_protected=hoglake.deletion_protected,
+        )
+        if hoglake
+        else None,
+    )
 
 
 def _present_trino_connection(trino_status: dict) -> PresentedTrinoConnection | None:
@@ -1216,16 +1302,12 @@ def trino_status_for(organization_id: UUID | str) -> PresentedTrinoStatus:
     The control plane's Trino status is an operator payload. Only the lifecycle state, the ready
     time, and the connection target leave this function.
     """
-    unavailable = PresentedTrinoStatus(
-        state="unavailable", ready_at=None, connection=None, hoglake=False, shared_hoglake_access=False
-    )
+    unavailable = PresentedTrinoStatus(state="unavailable", ready_at=None, connection=None, hoglake=False)
     resp = _request("GET", organization_id, "/trino", timeout=10)
     if not status.is_success(resp.status_code) or not isinstance(resp.data, dict):
         return unavailable
     if resp.data.get("enabled") is not True:
-        return PresentedTrinoStatus(
-            state="not_enabled", ready_at=None, connection=None, hoglake=False, shared_hoglake_access=False
-        )
+        return PresentedTrinoStatus(state="not_enabled", ready_at=None, connection=None, hoglake=False)
 
     trino_status = resp.data.get("status")
     if not isinstance(trino_status, dict):
@@ -1256,7 +1338,6 @@ def trino_status_for(organization_id: UUID | str) -> PresentedTrinoStatus:
         ready_at=ready_at if isinstance(ready_at, str) else None,
         connection=_present_trino_connection(trino_status) if state == "ready" else None,
         hoglake=backend == "hoglake" and resp.data.get("hoglake_initialized") is True,
-        shared_hoglake_access=resp.data.get("shared_hoglake_access") is True,
     )
 
 

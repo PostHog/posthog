@@ -1312,15 +1312,68 @@ export interface WarehouseTrinoStatusApi {
     ready_at: string | null
     /** Whether the organization's Trino catalog is backed by hoglake. Hoglake credentials reach nothing otherwise. */
     hoglake: boolean
-    /** Whether the organization's Trino logins can also read the `hoglake` catalog, read-only, next to their own catalog. */
-    shared_hoglake_access: boolean
-    /**
-     * Schema in the shared `hoglake` catalog that holds this project's events and warehouse source imports. Null unless `shared_hoglake_access` is true.
-     * @nullable
-     */
-    readonly shared_hoglake_schema: string | null
     /** Trino connection target. Null until Trino is ready and reachable. */
     connection: WarehouseTrinoConnectionApi | null
+}
+
+export interface WarehouseDuckLakeBackendStatusApi {
+    /** Whether the DuckLake backend is enabled for the organization. */
+    enabled: boolean
+    /** Lifecycle state of the DuckLake backend, such as `ready`. */
+    state: string
+    /** Whether the DuckLake backend is ready to serve queries. */
+    ready: boolean
+    /** Detail for the current state. Empty when there is nothing to add. */
+    status_message: string
+    /** Name of the Trino catalog of the DuckLake backend. */
+    trino_catalog: string
+}
+
+/**
+ * * `pending` - pending
+ * * `provisioned` - provisioned
+ * * `ready` - ready
+ * * `failed` - failed
+ */
+export type WarehouseHoglakeBackendStateEnumApi =
+    (typeof WarehouseHoglakeBackendStateEnumApi)[keyof typeof WarehouseHoglakeBackendStateEnumApi]
+
+export const WarehouseHoglakeBackendStateEnumApi = {
+    Pending: 'pending',
+    Provisioned: 'provisioned',
+    Ready: 'ready',
+    Failed: 'failed',
+} as const
+
+export interface WarehouseHoglakeBackendStatusApi {
+    /** Whether the Hoglake backend is enabled for the organization. */
+    enabled: boolean
+    /** Lifecycle state of the Hoglake backend.
+     *
+     * * `pending` - pending
+     * * `provisioned` - provisioned
+     * * `ready` - ready
+     * * `failed` - failed */
+    state: WarehouseHoglakeBackendStateEnumApi
+    /** Whether the Hoglake backend is ready to serve queries. */
+    ready: boolean
+    /** Whether data can be written to the Hoglake backend. Imports are registered in it only when this is true. */
+    write_ready: boolean
+    /** Detail for the current state. Empty when there is nothing to add. */
+    status_message: string
+    /** Name of the Trino catalog of the Hoglake backend. */
+    trino_catalog: string
+    /** Whether the Hoglake backend refuses to be deleted. */
+    deletion_protected: boolean
+    /** Schema in the Hoglake catalog that holds this project's events and warehouse source imports. */
+    schema: string
+}
+
+export interface WarehouseBackendsStatusApi {
+    /** The DuckLake backend. Null when the organization has none. */
+    ducklake: WarehouseDuckLakeBackendStatusApi | null
+    /** The Hoglake backend. Null when the organization has none. */
+    hoglake: WarehouseHoglakeBackendStatusApi | null
 }
 
 export interface WarehouseStatusResponseApi {
@@ -1359,6 +1412,8 @@ export interface WarehouseStatusResponseApi {
     connection?: WarehouseConnectionApi | null
     /** Trino status for organizations on the Trino Data ops variant, once the warehouse is ready. Null otherwise. */
     trino?: WarehouseTrinoStatusApi | null
+    /** The backends the organization has, each with its own status. Null when the control plane does not report them. */
+    backends?: WarehouseBackendsStatusApi | null
     /** Whether this project already has a warehouse backfill configured. When true, its table name is fixed and the enable form should not be shown. */
     has_backfill: boolean
     /**

@@ -20,6 +20,7 @@ import type {
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 import { dataWarehouseSceneLogic } from '../dataWarehouseSceneLogic'
+import { HoglakeBackendDetails } from './HoglakeBackendDetails'
 import { HoglakeCredentials } from './HoglakeCredentials'
 import { MyHoglakeCredentials } from './MyHoglakeCredentials'
 import { TrinoConnectionDetails } from './TrinoConnectionDetails'
@@ -363,7 +364,6 @@ export function SettingsTab(): JSX.Element {
                               <TrinoConnectionDetails
                                   connection={warehouseStatus.trino.connection}
                                   schemaName={teamSchemaName}
-                                  sharedHoglakeSchema={warehouseStatus.trino.shared_hoglake_schema}
                               />
                           ) : (
                               <p className="text-muted text-xs mb-0">
@@ -373,6 +373,10 @@ export function SettingsTab(): JSX.Element {
                         : isReady &&
                           teamOnboarded &&
                           warehouseStatus?.connection && <ConnectionDetails connection={warehouseStatus.connection} />}
+
+                    {isReady && warehouseStatus?.backends?.hoglake && (
+                        <HoglakeBackendDetails hoglake={warehouseStatus.backends.hoglake} />
+                    )}
 
                     {/* Hoglake credentials reach only a hoglake catalog: a DuckLake one has nothing behind them. */}
                     {isTrino && isReady && trinoStatus?.state === 'ready' && warehouseStatus?.trino?.hoglake && (

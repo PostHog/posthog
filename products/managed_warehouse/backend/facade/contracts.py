@@ -59,6 +59,10 @@ __all__ = [
     "DuckLakeTableReplacement",
     "HoglakeBackfillCatalog",
     "TrinoBackend",
+    "DuckLakeBackendStatus",
+    "HoglakeBackendState",
+    "HoglakeBackendStatus",
+    "WarehouseBackends",
     "DuckgresConnectionRefused",
     "DuckgresOrganizationUnavailable",
     "DuckgresQueryServerConfig",
@@ -535,6 +539,40 @@ class DuckLakeTableLayoutError(ValueError):
 
 # The connector behind an organization's managed Trino catalog. The backend is fixed when the warehouse is created.
 TrinoBackend = Literal["ducklake", "hoglake"]
+
+HoglakeBackendState = Literal["pending", "provisioned", "ready", "failed"]
+
+
+@frozen
+class DuckLakeBackendStatus:
+    """The per-organization DuckLake backend, as the control plane reports it."""
+
+    enabled: bool
+    state: str
+    ready: bool
+    status_message: str
+    trino_catalog: str
+
+
+@frozen
+class HoglakeBackendStatus:
+    """The shared Hoglake backend of an organization, as the control plane reports it."""
+
+    enabled: bool
+    state: HoglakeBackendState
+    ready: bool
+    write_ready: bool
+    status_message: str
+    trino_catalog: str
+    deletion_protected: bool
+
+
+@frozen
+class WarehouseBackends:
+    """The backends an organization has attached. A backend that is not attached is None."""
+
+    ducklake: DuckLakeBackendStatus | None = None
+    hoglake: HoglakeBackendStatus | None = None
 
 
 class DuckLakeBackfillCatalog(Protocol):

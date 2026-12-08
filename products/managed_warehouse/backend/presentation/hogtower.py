@@ -194,6 +194,10 @@ def _status(call: _Call) -> TranslatedResponse:
             "database": connection.get("database") or warehouse.get("database_name", ""),
             "username": connection.get("username") or "root",
         }
+    # Passed on as sent: the facade parses it, and a hogtower that has no such object leaves the key out.
+    backends = resp.body.get("backends", warehouse.get("backends"))
+    if isinstance(backends, dict):
+        out["backends"] = backends
     data_store = _dict(warehouse.get("data_store"))
     if data_store.get("bucket_name"):
         out["bucket"] = data_store["bucket_name"]
@@ -328,19 +332,12 @@ def _delete_team(call: _Call, team_id: str) -> TranslatedResponse:
 # --- Trino ------------------------------------------------------------------------------
 
 
-def _shared_hoglake_access(tenancy: dict[str, Any], org_id: str) -> bool:
-    """The flag counts only when the tenancy row belongs to the organization that was asked about."""
-    return str(tenancy.get("org_id")) == str(org_id) and tenancy.get("shared_hoglake_access") is True
-
-
-def _tenancy_detail(tenancy: dict[str, Any], org_id: str) -> dict[str, Any]:
+def _tenancy_detail(tenancy: dict[str, Any]) -> dict[str, Any]:
     detail: dict[str, Any] = {}
     if tenancy.get("backend"):
         detail["backend"] = tenancy["backend"]
     if "hoglake_initialized" in tenancy:
         detail["hoglake_initialized"] = tenancy["hoglake_initialized"] is True
-    if "shared_hoglake_access" in tenancy:
-        detail["shared_hoglake_access"] = _shared_hoglake_access(tenancy, org_id)
     return detail
 
 
@@ -362,7 +359,7 @@ def _trino(call: _Call) -> TranslatedResponse:
         # which backend the catalog is and whether hoglake's catalog exists yet.
         detail = dict(live)
         if isinstance(tenancy, dict):
-            detail.update(_tenancy_detail(tenancy, call.org_id))
+            detail.update(_tenancy_detail(tenancy))
         return TranslatedResponse(resp.status_code, detail)
     if not isinstance(tenancy, dict) or tenancy.get("enabled") is not True:
         out: dict[str, Any] = {"enabled": False}
@@ -385,7 +382,6 @@ def _trino(call: _Call) -> TranslatedResponse:
             "enabled": True,
             "backend": tenancy.get("backend", ""),
             "hoglake_initialized": tenancy.get("hoglake_initialized") is True,
-            "shared_hoglake_access": _shared_hoglake_access(tenancy, call.org_id),
             "status": trino_status,
         },
     )
