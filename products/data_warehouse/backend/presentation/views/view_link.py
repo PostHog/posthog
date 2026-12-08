@@ -26,6 +26,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.data_modeling.backend.facade import api as modeling_api
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 MATCH_RATE_SAMPLE_SIZE = 10_000
@@ -41,6 +42,8 @@ NO_MATCHING_ROWS_MSG = (
 # query capacity; over-limit runs raise and fall back to null stats rather than sampling the joining
 # side, which would silently corrupt the match rate.
 MATCH_RATE_MAX_EXECUTION_TIME = 30
+
+JOIN_SIDES = (("source_table_name", "source_table_key"), ("joining_table_name", "joining_table_key"))
 
 
 class ViewLinkValidationMixin:
@@ -161,9 +164,31 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             team_id=self.context["team_id"],
         )
 
+        for table_field, key_field in JOIN_SIDES:
+            self._assert_user_can_read_key(validated_data[table_field], validated_data[key_field])
+
         view_link = DataWarehouseJoin.objects.create(**validated_data)
 
         return view_link
+
+    def update(self, instance, validated_data):
+        for table_field, key_field in JOIN_SIDES:
+            if table_field not in validated_data and key_field not in validated_data:
+                continue
+            table_name = validated_data.get(table_field, getattr(instance, table_field))
+            key = validated_data.get(key_field, getattr(instance, key_field))
+            self._validate_join_key(key, table_name, self.context["team_id"])
+            self._assert_user_can_read_key(table_name, key)
+        return super().update(instance, validated_data)
+
+    def _assert_user_can_read_key(self, table_name: str, key: str) -> None:
+        team_id = self.context["team_id"]
+        probe = parse_select(
+            "SELECT {key} FROM {table}", placeholders={"key": parse_expr(key), "table": parse_expr(table_name)}
+        )
+        modeling_api.assert_user_can_read_query_properties(
+            probe.to_hogql(), team_id, cast(User, self.context["request"].user), database=self._database(team_id)
+        )
 
 
 class ViewLinkValidationSerializer(serializers.Serializer, ViewLinkValidationMixin):

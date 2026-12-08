@@ -28,7 +28,7 @@ from products.data_modeling.backend.facade.api import (
 )
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
-from products.data_tools.backend.facade.models import DataWarehouseExpression
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
 from products.data_warehouse.backend.presentation.views.saved_query.editing import QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
@@ -696,6 +696,40 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 created_by=self.user,
             )
             response = self.client.patch(f"{url}{stored.id}/", {"expression": expression}, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
+    @parameterized.expand(
+        [
+            ("create_on_the_denied_property", None, "properties.secret_field", status.HTTP_403_FORBIDDEN),
+            ("create_on_another_property", None, "properties.other_field", status.HTTP_201_CREATED),
+            (
+                "edit_onto_the_denied_property",
+                "properties.other_field",
+                "properties.secret_field",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("edit_keeping_the_key", "properties.secret_field", None, status.HTTP_200_OK),
+        ]
+    )
+    def test_join_keys_check_what_is_hidden_from_the_member(self, _name, stored_key, key, expected_status):
+        self._deny_event_property_to_editor("secret_field")
+        url = f"/api/environments/{self.team.pk}/warehouse_view_links/"
+        join = {
+            "source_table_name": "events",
+            "source_table_key": key,
+            "joining_table_name": "persons",
+            "joining_table_key": "id",
+            "field_name": "lookup",
+        }
+        if stored_key is None:
+            response = self.client.post(url, join, format="json")
+        else:
+            stored = DataWarehouseJoin.objects.create(
+                team=self.team, created_by=self.user, **{**join, "source_table_key": stored_key}
+            )
+            edit = {"configuration": {}} if key is None else {"source_table_key": key}
+            response = self.client.patch(f"{url}{stored.id}/", edit, format="json")
 
         self.assertEqual(response.status_code, expected_status, response.content)
 
