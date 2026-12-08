@@ -105,6 +105,7 @@ class TestHogFlowScheduleAPI(APIBaseTest):
         assert response.status_code == expected, response.json()
         if expected == status.HTTP_201_CREATED:
             ab_test = HogFlowSchedule.objects.get(hog_flow=workflow).ab_test
+            assert ab_test is not None
             assert ab_test["flag_key"] == f"broadcast-ab-{ab_test['batch_job_id']}"
             assert ab_test["mode"] == "pilot" and ab_test["experiment_id"]
         else:
