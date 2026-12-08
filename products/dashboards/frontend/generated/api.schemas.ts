@@ -340,15 +340,7 @@ export const BoardManagedByEnumApi = {
     Iac: 'iac',
 } as const
 
-/**
- * Mixin for serializers to add user access control fields
- */
 export interface BoardListItemApi {
-    /**
-     * The effective access level the user has for this object
-     * @nullable
-     */
-    readonly user_access_level: string | null
     /** The board's row id. Object access rules on the `dashboard` resource use it. */
     id: string
     /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -391,6 +383,11 @@ export interface BoardListItemApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
     /** The user who created the board, or null. */
     readonly created_by: UserBasicApi | null
     /**
@@ -424,15 +421,7 @@ export interface BoardCreateApi {
  */
 export type BoardDetailApiSpec = { [key: string]: unknown }
 
-/**
- * Mixin for serializers to add user access control fields
- */
 export interface BoardDetailApi {
-    /**
-     * The effective access level the user has for this object
-     * @nullable
-     */
-    readonly user_access_level: string | null
     /** The board's row id. Object access rules on the `dashboard` resource use it. */
     id: string
     /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -475,6 +464,11 @@ export interface BoardDetailApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
     /** The whole board document, upgraded to the current schema version. */
     spec: BoardDetailApiSpec
 }

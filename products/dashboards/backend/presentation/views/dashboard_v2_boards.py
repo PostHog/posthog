@@ -18,7 +18,6 @@ from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -84,7 +83,10 @@ def _access_ref(board: BoardSummary) -> ObjectAccessRef:
     )
 
 
-class BoardSummarySerializer(UserAccessControlSerializerMixin, serializers.Serializer):
+_ACCESS_LEVELS = ((Action.MANAGE_ACCESS, "manager"), (Action.EDIT, "editor"), (Action.VIEW, "viewer"))
+
+
+class BoardSummarySerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="The board's row id. Object access rules on the `dashboard` resource use it.")
     uid = serializers.CharField(help_text="Identifier of the board in URLs. Unique among the project's live boards.")
     title = serializers.CharField(help_text="The document's `title` when it was last saved.")
@@ -115,8 +117,24 @@ class BoardSummarySerializer(UserAccessControlSerializerMixin, serializers.Seria
         allow_null=True, help_text="ID of the user who last saved the board."
     )
 
-    def get_user_access_level(self, obj: Any) -> str | None:
-        return super().get_user_access_level(_access_ref(obj))
+    user_access_level = serializers.SerializerMethodField(
+        help_text="The effective access level the user has for this object"
+    )
+
+    def get_user_access_level(self, obj: BoardSummary) -> str | None:
+        request = self.context.get("request")
+        if request is None or not isinstance(request.user, User):
+            return None
+        allowed = authorization.permissions(
+            resource=Resource(
+                type=ResourceType.DASHBOARD, id=str(obj.id), project_id=obj.team_id, created_by_id=obj.created_by_id
+            ),
+            subject=Subject(user_id=request.user.id),
+        )
+        for granting, level in _ACCESS_LEVELS:
+            if granting in allowed:
+                return level
+        return "none"
 
 
 class BoardListItemSerializer(BoardSummarySerializer):
