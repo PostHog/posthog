@@ -141,9 +141,14 @@ def run_latency_percentiles_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     query = TraceSpansQuery(
-        dateRange=date_range, serviceNames=service_names, statusCodes=status_codes, filterGroup=filter_group
+        dateRange=date_range,
+        serviceNames=service_names,
+        statusCodes=status_codes,
+        filterGroup=filter_group,
+        sessionId=session_id,
     )
     runner = TraceSpansLatencyPercentilesQueryRunner(query, team)
     response = runner.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
