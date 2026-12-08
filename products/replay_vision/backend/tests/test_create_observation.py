@@ -263,8 +263,8 @@ class TestCreateObservationActivity:
         assert result == CreateObservationOutput(
             observation_id=existing.id,
             scanner_type=ScannerType.MONITOR,
-            # The conflict path returns a row the workflow goes on to use, so it answers this for
-            # real. Leaving it None would read as "recorded before the field existed" and send the
+            # The same return serves a reclaimed row, which the workflow goes on to use, so it answers
+            # this for real. None would read as "recorded before the field existed" and send the
             # workflow to its scanner-type fallback.
             watches_experiment=False,
         )
@@ -789,19 +789,7 @@ class TestCreateObservationActivity:
         def admit(session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = (
-                    create_observation_activity(
-                        CreateObservationInputs(
-                            scanner_id=scanner.id,
-                            team_id=scanner.team_id,
-                            session_id=session_id,
-                            triggered_by=ObservationTrigger.SCHEDULE,
-                            triggered_by_user_id=None,
-                            workflow_id=f"wf-{session_id}",
-                        )
-                    ).attempt_created_at
-                    is not None
-                )
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             except ApplicationError as e:
                 if e.type != SCANNER_ADMISSION_BUSY_ERROR_TYPE:
                     raise
@@ -832,19 +820,7 @@ class TestCreateObservationActivity:
         def admit(session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = (
-                    create_observation_activity(
-                        CreateObservationInputs(
-                            scanner_id=scanner.id,
-                            team_id=scanner.team_id,
-                            session_id=session_id,
-                            triggered_by=ObservationTrigger.SCHEDULE,
-                            triggered_by_user_id=None,
-                            workflow_id=f"wf-{session_id}",
-                        )
-                    ).attempt_created_at
-                    is not None
-                )
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             finally:
                 connections.close_all()
 
@@ -951,19 +927,7 @@ class TestCreateObservationActivity:
         def admit(scanner: ReplayScanner, session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = (
-                    create_observation_activity(
-                        CreateObservationInputs(
-                            scanner_id=scanner.id,
-                            team_id=scanner.team_id,
-                            session_id=session_id,
-                            triggered_by=ObservationTrigger.SCHEDULE,
-                            triggered_by_user_id=None,
-                            workflow_id=f"wf-{session_id}",
-                        )
-                    ).attempt_created_at
-                    is not None
-                )
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             finally:
                 connections.close_all()
 

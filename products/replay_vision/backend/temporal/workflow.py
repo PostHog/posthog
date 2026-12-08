@@ -256,7 +256,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             retry_policy=_CREATE_OBSERVATION_RETRY,
         )
         if create_result.observation_id is None or create_result.attempt_created_at is None:
-            return  # Either an existing observation owns this (scanner, session_id), or the org's monthly quota is exhausted.
+            return  # This run owns no row; see `CreateObservationOutput.attempt_created_at`.
 
         observation_id = create_result.observation_id
         scanner_type = create_result.scanner_type

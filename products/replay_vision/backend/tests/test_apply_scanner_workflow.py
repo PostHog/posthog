@@ -143,7 +143,7 @@ async def _run_workflow(
         patch("temporalio.workflow.execute_child_workflow", side_effect=mocks.execute_child_workflow),
         # `wf.logger` requires a real workflow event loop, which this direct-call harness skips.
         patch("temporalio.workflow.logger"),
-        patch("temporalio.workflow.now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
+        patch("temporalio.workflow.now", return_value=_ATTEMPT),
         # Outside a workflow `wf.patched` raises; False replays a history recorded before the patch.
         patch("temporalio.workflow.patched", return_value=patched),
     ):
