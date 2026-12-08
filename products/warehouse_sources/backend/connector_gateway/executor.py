@@ -1,6 +1,9 @@
 from collections.abc import Mapping
 from typing import Any, Optional, Protocol, runtime_checkable
 
+from products.batch_exports.backend.facade import api as batch_exports_api
+from products.batch_exports.backend.facade.contracts import DestinationTestStep
+from products.warehouse_sources.backend.connector_gateway import destination_checks
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
@@ -8,10 +11,11 @@ from products.warehouse_sources.backend.types import SourceKey
 
 
 class ConnectorExecutor(Protocol):
-    """The source calls that open a connection to the customer's system.
+    """The calls that open a connection to the customer's system.
 
-    Each method takes the source type and the parsed config instead of a source instance, so that
-    an implementation can run the call in a different process.
+    Each source method takes the source type and the parsed config instead of a source instance,
+    and each `destination_*` method takes the resolved destination config, so that an
+    implementation can run the call in a different process.
     """
 
     def validate_credentials(
@@ -72,6 +76,28 @@ class ConnectorExecutor(Protocol):
         self, source_type: SourceKey, config: Config, team_id: int, *, require_ssl: bool = False
     ) -> dict[str, Any] | None:
         """`None` when the source has no connection metadata call."""
+        ...
+
+    def destination_check_connection(
+        self, destination_type: str, config: Mapping[str, Any], team_id: int
+    ) -> str | None:
+        """Check that a writer can create tables in the destination.
+
+        `config` is the resolved connection config. Postgres holds `host`, `port`, `user`,
+        `password`, `ssl_mode`, `ssl_root_cert`, `database` and `schema`. MotherDuck holds
+        `access_token`, `database` and `schema`. Returns the `CheckFailure` value, or `None` when
+        the destination is usable. Raises `UnsupportedDestinationTypeError` for any other type.
+        """
+        ...
+
+    def destination_run_test_step(
+        self, destination_type: str, config: Mapping[str, object], team_id: int, *, step: int
+    ) -> DestinationTestStep:
+        """Run one step of a batch exports destination test, and return the step with its result.
+
+        `config` is the output of `resolve_destination_test_config`, which the caller runs first
+        because it reads the database.
+        """
         ...
 
 
@@ -180,6 +206,18 @@ class LocalExecutor:
         if not callable(fetch_metadata):
             return None
         return fetch_metadata(config, team_id, require_ssl=require_ssl)
+
+    def destination_check_connection(
+        self, destination_type: str, config: Mapping[str, Any], team_id: int
+    ) -> str | None:
+        return destination_checks.check_connection(destination_type, config, team_id)
+
+    def destination_run_test_step(
+        self, destination_type: str, config: Mapping[str, object], team_id: int, *, step: int
+    ) -> DestinationTestStep:
+        return batch_exports_api.execute_destination_test_step(
+            destination_type=destination_type, config=config, step=step
+        )
 
 
 def get_executor(team_id: int) -> ConnectorExecutor:
