@@ -217,6 +217,7 @@ def test_prepare_keeps_patches_and_paths_local() -> None:
     case.output = {
         "git_diff": "+token = 'secret'\n",
         "files_changed": ["config.py"],
+        "messages": [{"role": "assistant", "content": "tool output"}],
         "git_changes": summary,
         "answer": "Done",
     }
@@ -224,7 +225,7 @@ def test_prepare_keeps_patches_and_paths_local() -> None:
     payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
 
     assert payload["output"] == {"git_changes": summary, "answer": "Done"}
-    assert {"output.git_diff", "output.files_changed"} <= set(payload["metadata"]["omitted_fields"])
+    assert {"output.git_diff", "output.files_changed", "output.messages"} <= set(payload["metadata"]["omitted_fields"])
 
 
 @parameterized.expand(
