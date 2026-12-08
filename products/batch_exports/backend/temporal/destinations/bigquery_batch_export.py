@@ -569,18 +569,17 @@ async def verify_impersonated_service_account_ownership(
     team = await Team.objects.aget(id=team_id)
     organization_id = team.organization_id
 
-    attempt = 0
     initial_interval = 3
     backoff_factor = 2
 
-    while attempt < max_attempts:
+    for attempt in range(max_attempts):
         description = await get_service_account_description(service_account_email, our_credentials=our_credentials)
 
         if f"posthog:{organization_id}" in description:
             return
 
-        await asyncio.sleep(initial_interval * (backoff_factor**attempt))
-        attempt += 1
+        if attempt + 1 < max_attempts:
+            await asyncio.sleep(initial_interval * (backoff_factor**attempt))
 
     raise ServiceAccountOwnershipError(service_account_email, str(organization_id))
 

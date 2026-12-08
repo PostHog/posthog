@@ -4,7 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import requests
 import google.auth.exceptions
@@ -31,6 +31,7 @@ from products.batch_exports.backend.destination_tests.bigquery_create_dataset im
     get_iam_check_credentials,
 )
 from products.batch_exports.backend.temporal.destinations.bigquery_batch_export import (
+    BigQueryClient,
     GoogleCloudCredentialsError,
     ServiceAccountOwnershipError,
     impersonate_service_account,
@@ -298,18 +299,37 @@ async def test_impersonation_reports_posthog_refresh_failure_before_ownership_lo
 
 
 @pytest.mark.asyncio
-async def test_destination_checks_reject_unowned_service_account_before_impersonation() -> None:
+@pytest.mark.parametrize(
+    "caller,delays",
+    [("impersonation-step", []), ("iam-check", []), ("batch-export", [3, 6])],
+)
+async def test_unowned_service_account_is_rejected_before_impersonation(caller: str, delays: list[int]) -> None:
     integration = make_integration(has_key=False)
     error = ServiceAccountOwnershipError(integration.service_account_email, "test-organization")
+    get_service_account = AsyncMock(return_value=SimpleNamespace(description=""))
     with (
+        patch(
+            f"{BATCH_EXPORT_MODULE}.Team.objects.aget",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(organization_id="test-organization"),
+        ),
         patch(f"{BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials"),
-        patch(f"{BATCH_EXPORT_MODULE}.verify_impersonated_service_account_ownership", side_effect=error),
+        patch(f"{BATCH_EXPORT_MODULE}.iam_admin_v1.IAMAsyncClient") as iam,
+        patch.object(asyncio, "sleep", new_callable=AsyncMock) as sleep,
         patch(f"{BATCH_EXPORT_MODULE}.google.auth.impersonated_credentials.Credentials") as impersonated,
     ):
-        result = await BigQueryImpersonateServiceAccountTestStep("my-project", integration).run()
-        assert result == DestinationTestStepResult(status=Status.FAILED, message=str(error))
-        with pytest.raises(ServiceAccountOwnershipError):
-            await asyncio.to_thread(get_iam_check_credentials, integration, None)
+        iam.return_value.get_service_account = get_service_account
+        if caller == "impersonation-step":
+            result = await BigQueryImpersonateServiceAccountTestStep("my-project", integration).run()
+            assert result == DestinationTestStepResult(status=Status.FAILED, message=str(error))
+        else:
+            with pytest.raises(ServiceAccountOwnershipError):
+                if caller == "iam-check":
+                    await asyncio.to_thread(get_iam_check_credentials, integration, None)
+                else:
+                    await BigQueryClient.from_service_account_integration(integration)
+        assert get_service_account.await_count == len(delays) + 1
+        assert sleep.await_args_list == [call(seconds) for seconds in delays]
         impersonated.assert_not_called()
 
 

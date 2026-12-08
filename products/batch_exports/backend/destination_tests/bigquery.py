@@ -93,7 +93,7 @@ class BigQueryImpersonateServiceAccountTestStep(DestinationTestStep):
             )
 
         try:
-            their_credentials = await impersonate_service_account(self.integration)
+            their_credentials = await impersonate_service_account(self.integration, max_attempts=1)
             # This triggers an actual credential refresh
             their_credentials.refresh(google.auth.transport.requests.Request())
 
