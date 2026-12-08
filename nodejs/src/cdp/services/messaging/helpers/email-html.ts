@@ -1,6 +1,6 @@
 import { CyclotronJobInvocationHogFunction } from '~/cdp/types'
 
-import { addTrackingToEmail } from '../email-tracking.service'
+import { addTrackingToEmail } from './outbound-email-tracking'
 import { maybeAddPreheaderToEmail } from './preheader'
 import { EmailTrackingCodeSigner } from './tracking-code'
 import {

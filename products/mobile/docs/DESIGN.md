@@ -288,10 +288,10 @@ In Live filters, dragging down from an editor returns to the filter list with th
   passing, failing, pending, no checks and unavailable, with the local fetch time. A dot beside the
   check label is green for passing, red for failing, amber for pending or unavailable, blue while
   checking, and gray when no checks are reported. The label stays visible alongside the color.
-  Task status opens the
-  implementation chat. The Reassign / Resolve / Dismiss pill and the round ink Chat button to its right
-  show in every state; Chat starts report discussion.
-  Its compose icon matches the tabs' Chat button.
+  The footer promotes one suggested action and groups the remaining suggestions and report controls in
+  a menu with the project switcher's up/down chevron. The first prompt uses a neutral fill when hand-off is
+  available. Otherwise the suggested action uses the primary accent. The round Chat button on the right
+  opens report discussion and uses the same compose icon as the tabs' Chat button.
   Resolve and Dismiss open a sheet with the web
   inbox's reasons and an optional note, and after a confirmed verdict the screen goes back to the inbox.
   A 409 from the server (the report's status cannot take that verdict) stays in the sheet as an error. Undo is a separate action while an answer is in flight. Transient tool text

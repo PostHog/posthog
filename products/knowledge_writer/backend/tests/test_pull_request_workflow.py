@@ -59,7 +59,12 @@ def _pull_request(*, state: str = "open", merged_at: str | None = None, closed_a
     }
 
 
-MERGED = _pull_request(state="closed", merged_at=MERGED_AT, closed_at=MERGED_AT)
+MERGED = {**_pull_request(state="closed", merged_at=MERGED_AT, closed_at=MERGED_AT), "merged_by": {"login": "Octo"}}
+COMMITS_WITH_A_REVIEWER_EDIT = [
+    {"author": {"login": WRITER_APP_LOGIN}},
+    {"author": {"login": "Octo"}},
+    {"author": None},
+]
 APPROVAL = {"state": "APPROVED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"}
 COMMENT = {"state": "COMMENTED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"}
 
@@ -74,6 +79,7 @@ class DocsPullRequestGitHub:
         self.writes: list[tuple[str, str]] = []
         self.on_pull_request_read: Callable[[], object] = lambda: None
         self.head_committed_at = OPENED_AT
+        self.commits = COMMITS_WITH_A_REVIEWER_EDIT
 
     def __call__(self, method: str, path: str, **kwargs) -> MagicMock:
         if self.is_unavailable:
@@ -90,6 +96,8 @@ class DocsPullRequestGitHub:
             read = _replied(self.pull_request)
             self.on_pull_request_read()
             return read
+        if path == f"{PULL_REQUEST_PATH}/commits":
+            return _replied(self.commits)
         if path == f"{PULL_REQUEST_PATH}/reviews":
             return _replied(self.reviews)
         if path == f"/repos/{DOCS_REPOSITORY}/git/commits/{HEAD_SHA}":
@@ -160,6 +168,8 @@ def _start_writer_run_on_branch(team, user_id: int, head_branch: str) -> None:
             [],
             {
                 "close_reason": "merged",
+                "closed_by": "octo",
+                "commits_by_others": 2,
                 "merged": True,
                 "approved": True,
                 "hours_to_first_approval": 6.0,
@@ -173,7 +183,13 @@ def _start_writer_run_on_branch(team, user_id: int, head_branch: str) -> None:
             True,
             204,
             [("DELETE", f"/repos/{DOCS_REPOSITORY}/git/refs/heads/{WRITER_BRANCH}")],
-            {"close_reason": "closed_by_reviewer", "merged": False, "hours_open": 168.0},
+            {
+                "close_reason": "closed_by_reviewer",
+                "closed_by": "octo",
+                "commits_by_others": None,
+                "merged": False,
+                "hours_open": 168.0,
+            },
             id="closed_by_a_reviewer_deletes_its_branch",
         ),
         pytest.param(
@@ -184,6 +200,8 @@ def _start_writer_run_on_branch(team, user_id: int, head_branch: str) -> None:
             [("PATCH", PULL_REQUEST_PATH), ("DELETE", f"/repos/{DOCS_REPOSITORY}/git/refs/heads/{WRITER_BRANCH}")],
             {
                 "close_reason": "closed_stale",
+                "closed_by": WRITER_APP_LOGIN,
+                "commits_by_others": None,
                 "merged": False,
                 "approved": False,
                 "hours_to_first_approval": None,

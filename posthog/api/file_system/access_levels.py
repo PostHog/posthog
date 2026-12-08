@@ -24,6 +24,7 @@ from posthog.settings import EE_AVAILABLE
 
 from products.access_control.backend.facade.user_access_control import (
     ACCESS_CONTROL_RESOURCES,
+    RESOURCE_FALLBACK_MAP,
     RESOURCE_INHERITANCE_MAP,
     AccessControlLevel,
     UserAccessControl,
@@ -95,6 +96,15 @@ def _is_access_controlled_type(file_system_type: str) -> bool:
     """File system types double as AccessControl resource names; only these types can resolve
     to an access level at all (folders, SQL views, hog functions etc. have no access controls)."""
     return file_system_type in ACCESS_CONTROL_RESOURCES or file_system_type in RESOURCE_INHERITANCE_MAP
+
+
+# The types whose objects `entries_missing_access_level` can check in bulk. A type that falls back to a parent
+# object, such as a warehouse table to its source, makes the bulk check raise.
+BULK_CHECKABLE_TYPES: tuple[str, ...] = tuple(
+    file_system_type
+    for file_system_type in (*ACCESS_CONTROL_RESOURCES, *RESOURCE_INHERITANCE_MAP)
+    if file_system_type not in RESOURCE_FALLBACK_MAP
+)
 
 
 def _coerce_refs_for_lookup(model: Any, lookup_field: str, refs: list[str]) -> list[Any]:

@@ -8,7 +8,13 @@ import { ProjectTreeRef } from '~/types'
 
 import { productsItemName } from '../navbar/tabs/productsCatalog'
 import { getCustomIcon } from './customIconRegistry'
-import { getDefaultTreeData, getDefaultTreeProducts, iconForType, withProductShortcutHref } from './defaultTree'
+import {
+    getDefaultTreeData,
+    getDefaultTreeProducts,
+    iconForType,
+    withProductShortcutHref,
+    withProductShortcutHrefs,
+} from './defaultTree'
 import {
     DATA_SOURCE_SHORTCUT_TYPE,
     calculateMovePath,
@@ -35,6 +41,37 @@ describe('project tree utils', () => {
 
         expect(saved).toMatchObject({ ref: 'weekly', href, path: 'Logs' })
         expect(findProductShortcut({ path: 'Logs', href: '/logs' }, [saved])).toBeUndefined()
+    })
+
+    it.each([
+        ['a backend star with no href', { id: 'models', type: 'product', path: 'Models' }],
+        [
+            'a star saved with the old Models href',
+            { id: 'models', type: 'product', path: 'Models', href: urls.models() },
+        ],
+    ])('opens the data catalog from %s', (_case, entry) => {
+        const saved = withProductShortcutHref(entry)
+
+        expect(saved.href).toEqual(urls.dataCatalog())
+        expect(findProductShortcut({ path: 'Data catalog', href: urls.dataCatalog() }, [saved])).toBe(saved)
+    })
+
+    it.each([
+        [
+            'a Data catalog star',
+            [{ id: 'catalog', type: 'product', path: 'Data catalog', href: urls.dataCatalog() }],
+            ['catalog'],
+        ],
+        [
+            'another Models star',
+            [{ id: 'models-2', type: 'product', path: 'Models', href: urls.models() }],
+            ['models-2'],
+        ],
+    ])('keeps one Data catalog star when a Models star sits next to %s', (_case, others, expectedIds) => {
+        const stars = withProductShortcutHrefs([...others, { id: 'models', type: 'product', path: 'Models' }])
+
+        expect(stars.map((star) => star.id)).toEqual(expectedIds)
+        expect(stars.map((star) => star.href)).toEqual([urls.dataCatalog()])
     })
 
     describe('isFileSystemEntryTypeEnabled', () => {

@@ -81,7 +81,9 @@ class TestHoldedPagination:
                 {"start_date_from": ("1970-01-01",), "start_date_to": ("2099-12-31",), "limit": ("100",)},
             ),
             ("contacts", "/api/v2/contacts", {"limit": ("100",)}),
+            ("salary_records", "/api/v2/salary-records", {"limit": ("100",)}),
             ("warehouses", "/api/v2/warehouses", {}),
+            ("sales_channels", "/api/v2/sales-channels", {}),
             (
                 "accounting_accounts",
                 "/api/v2/accounting-accounts",

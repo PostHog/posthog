@@ -23,11 +23,24 @@ class PeecAIEndpoint(TypedDict):
     sort_mode: NotRequired[Literal["asc"]]
     # Top-level columns copied from nested objects, so they can be primary keys.
     lifted_ids: NotRequired[dict[str, tuple[str, str]]]
+    # A column holding a hash of the named fields, for rows that the API returns with no ID.
+    row_hash: NotRequired[tuple[str, tuple[str, ...]]]
 
 
 # The vendor recommends a per-model-channel breakdown, and a daily grain keeps rows mergeable by date.
 REPORT_PARAMS: dict[str, Any] = {"dimensions": ["date", "model_channel_id"]}
 MODEL_CHANNEL_ID: tuple[str, str] = ("model_channel", "id")
+AGENT_LOG_FIELDS = (
+    "bot_id",
+    "timestamp",
+    "request_method",
+    "request_host",
+    "request_path",
+    "response_status",
+    "user_agent",
+    "client_ip",
+    "referer",
+)
 
 
 ENDPOINTS: dict[str, PeecAIEndpoint] = {
@@ -110,6 +123,20 @@ ENDPOINTS: dict[str, PeecAIEndpoint] = {
         "primary_keys": ["chat_id", "query_index"],
         "lifted_ids": {"chat_id": ("chat", "id"), "query_index": ("query", "index")},
     },
+    "categories": {"path": "categories", "params": {}, "total_path": None, "paginated": False},
+    "facts": {"path": "facts", "params": {}, "total_path": "total_count"},
+    "source_tags": {"path": "source-tags", "params": {}, "total_path": "total_count"},
+    # Peec returns log lines oldest first. A line has no ID, so identical lines share one log_id.
+    "agent_logs": {
+        "path": "agent-analytics/logs",
+        "params": {},
+        "total_path": None,
+        "date_range": True,
+        "daily": True,
+        "sort_mode": "asc",
+        "primary_keys": ["log_id"],
+        "row_hash": ("log_id", AGENT_LOG_FIELDS),
+    },
 }
 
 # Daily rows keep changing while late chats for the day arrive, so re-read the two latest days.
@@ -118,8 +145,11 @@ INCREMENTAL_LOOKBACK_SECONDS = {
 }
 
 INCREMENTAL_FIELDS = {
-    name: [incremental_field("date", IncrementalFieldType.Date)]
-    for name in ("chats", "brand_report", "domain_report", "url_report", "search_fanout_queries")
+    **{
+        name: [incremental_field("date", IncrementalFieldType.Date)]
+        for name in ("chats", "brand_report", "domain_report", "url_report", "search_fanout_queries")
+    },
+    "agent_logs": [incremental_field("timestamp", IncrementalFieldType.DateTime)],
 }
 
 AUTH_ERRORS = {

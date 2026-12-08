@@ -17,6 +17,7 @@ import { initKeaTests } from '~/test/init'
 import { WizardRunsEmptyState } from '../components/run/WizardRunsEmptyState'
 import { wizardRegistryList, wizardRunsCreate } from '../generated/api'
 import type { WizardProgramApi, WizardRunApi } from '../generated/api.schemas'
+import { WIZARD_SPEND_AUDIT_PROGRAM_ID } from '../lib/wizardPrograms'
 import { wizardLibraryLogic } from './wizardLibraryLogic'
 import { wizardRunDetailsLogic } from './wizardRunDetailsLogic'
 import { wizardRunSyncLogic } from './wizardRunSyncLogic'
@@ -53,6 +54,13 @@ const localProgram: WizardProgramApi = {
     name: 'Local program',
     supported_environments: ['local'],
 }
+
+const spendAuditProgram: WizardProgramApi = {
+    ...program,
+    id: WIZARD_SPEND_AUDIT_PROGRAM_ID,
+    name: 'Spend audit',
+    supported_environments: ['cloud'],
+}
 function makeRun(overrides: Partial<WizardRunApi> = {}): WizardRunApi {
     return {
         id: 'run-new',
@@ -88,10 +96,10 @@ describe('wizardLibraryLogic', () => {
         jest.spyOn(console, 'error').mockImplementation()
         initKeaTests()
         mockWizardRegistryList.mockResolvedValue({
-            count: 2,
+            count: 3,
             next: null,
             previous: null,
-            results: [program, localProgram],
+            results: [program, localProgram, spendAuditProgram],
         })
         mockWizardRunsCreate.mockReset().mockResolvedValue(makeRun())
         jest.spyOn(posthog, 'capture').mockClear()
@@ -109,7 +117,7 @@ describe('wizardLibraryLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it('hides programs that only support local runs', () => {
+    it('hides local-only programs and the spend audit, which only the billing page starts', () => {
         expect(logic.values.filteredPrograms).toEqual([program])
     })
 
@@ -250,12 +258,27 @@ describe('wizardLibraryLogic', () => {
         }
     })
 
-    it('selects the retried program after the registry reloads', async () => {
+    it('never selects the spend audit when it is the first cloud program in the registry', async () => {
+        logic.unmount()
         mockWizardRegistryList.mockResolvedValue({
             count: 2,
             next: null,
             previous: null,
-            results: [program, localProgram],
+            results: [spendAuditProgram, program],
+        })
+        logic = wizardLibraryLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.selectedProgram?.id).toBe('posthog-integration')
+    })
+
+    it('selects the retried program after the registry reloads', async () => {
+        mockWizardRegistryList.mockResolvedValue({
+            count: 3,
+            next: null,
+            previous: null,
+            results: [program, localProgram, spendAuditProgram],
         })
         const run = makeRun({ id: 'run-old' })
 

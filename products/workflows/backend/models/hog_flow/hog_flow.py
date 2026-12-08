@@ -38,8 +38,9 @@ logger = structlog.get_logger(__name__)
 # Every action type the worker can execute. Must stay in sync with the `actionHandlers` registry in
 # nodejs/src/cdp/services/hogflows/hogflow-executor.service.ts (and the schemas mirroring it in
 # nodejs/src/cdp/schema/hogflow.ts and products/workflows/frontend/Workflows/hogflows/steps/types.ts).
-# A type absent here has no handler, so the run dies on reaching it with "Action type 'x' not
-# supported" - and unless that step sets on_error: continue, everything downstream never happens.
+# A type absent here has no handler, so the worker throws "Action type 'x' not supported" on
+# reaching it. The step does nothing and the run carries on down its continue edge, because
+# continuing is the default: only on_error: abort, or a step with no continue edge, ends the run.
 # Ordered longest-lived first so the generated API/MCP enum reads in a sensible order.
 SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "trigger",
@@ -54,6 +55,7 @@ SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "random_cohort_branch",
     "exit",
     SANDBOX_EMAIL_ACTION_TYPE,
+    "ab_test",
 ]
 
 
@@ -90,6 +92,7 @@ BILLABLE_ACTION_TYPES: Final[set[str]] = {
 PERSON_DEPENDENT_ACTION_TYPES: Final[set[str]] = {
     "wait_until_condition",
     "random_cohort_branch",
+    "ab_test",
 }
 
 # Trigger types that start a run with no person attached: a synced warehouse row and a Slack message

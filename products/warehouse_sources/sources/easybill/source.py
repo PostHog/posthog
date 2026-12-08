@@ -6,7 +6,7 @@ from products.warehouse_sources.sources.easybill.easybill import (
     easybill_source,
     validate_credentials as validate_easybill_credentials,
 )
-from products.warehouse_sources.sources.easybill.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.easybill.settings import ENDPOINTS, INCREMENTAL_FIELDS, SHOULD_SYNC_DEFAULTS
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -86,7 +86,7 @@ class EasybillSource(ResumableSource[EasybillSourceConfig, EasybillResumeConfig]
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULTS)
 
     def validate_credentials(
         self,
