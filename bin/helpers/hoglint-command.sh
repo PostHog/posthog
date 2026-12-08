@@ -1,5 +1,6 @@
 #!/bin/sh
-# Functions that find the hoglint the git hooks run. POSIX sh; sourced by the husky hooks after
+# Functions that find the hoglint the git hooks run, and that warm the pre-push hook's merge base in
+# the background. POSIX sh; sourced by the husky hooks after
 # bin/helpers/worktree-borrow.sh, whose posthog_main_repo they use. Sourcing has no side effects,
 # and nothing here exits or sets -e, because it runs inside the hook's shell.
 
@@ -92,19 +93,26 @@ posthog_hoglint_warm_take_lock() {
     mkdir "$1" 2>/dev/null
 }
 
-# The detached warm itself, started by posthog_hoglint_warm through `sh -c`. Arguments: hoglint,
-# its python, the merge base, the hoglint version, the trigger for the event's `git_hook`, and the
-# developer's POSTHOG_TELEMETRY_OPT_OUT. The watchdog is the pre-push hook's, with a longer
-# deadline, because nothing waits on this run. Only an exit the pre-push hook counts as judged
-# (0, 1 or 2) marks the merge base done, so a crash or a timeout lets the next trigger try again.
+# The detached warm itself, started by posthog_hoglint_warm through `sh -c` in the checkout's root.
+# Arguments: the merge base, the hoglint version, the trigger for the event's `git_hook`, and the
+# developer's POSTHOG_TELEMETRY_OPT_OUT. It looks for hoglint here and not in the hook, because each
+# `hoglint --version` it tries starts Python, which git would wait for. The watchdog is the pre-push
+# hook's, with a longer deadline, because nothing waits on this run. Only an exit the pre-push hook
+# counts as judged (0, 1 or 2) marks the merge base done, so a crash or a timeout lets the next
+# trigger try again.
 posthog_hoglint_warm_run() {
-    _ph_bin="$1"
-    _ph_python="$2"
-    _ph_base="$3"
-    posthog_hoglint_warm_paths "$_ph_base" "$4"
-    _ph_hook="warm-$5"
+    _ph_base="$1"
+    posthog_hoglint_warm_paths "$_ph_base" "$2"
+    _ph_hook="warm-$3"
+    _ph_opt_out="$4"
     _ph_timeout=300
-    _ph_opt_out="$6"
+    posthog_find_hoglint "$PWD" "$2"
+    if [ -z "$hoglint_bin" ]; then
+        rm -rf "$_ph_warm_lock"
+        return 0
+    fi
+    _ph_bin="$hoglint_bin"
+    _ph_python="$hoglint_python"
     _ph_json="$_ph_warm_lock/compare.json"
     _ph_started_ns="$("$_ph_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     _ph_status=0
@@ -144,7 +152,8 @@ posthog_hoglint_warm_run() {
 # hook's directory, which holds the path to this file. A rebase or merge in progress starts no
 # warm, because post-rewrite and post-merge run at its end. The run gets no terminal and no pipe
 # of git's, so git never waits on it; `nohup` keeps it alive when the terminal closes, and macOS
-# has no `setsid`. The hoglint it runs is the one the pre-push hook would find.
+# has no `setsid`. The run looks for the hoglint the pre-push hook would find, and ends at once
+# without one.
 posthog_hoglint_warm() {
     [ "${HOGLINT_WARM_DISABLED:-}" = "1" ] && return 0
     [ "${HOGLINT_PRE_PUSH_DISABLED:-}" = "1" ] && return 0
@@ -162,13 +171,12 @@ posthog_hoglint_warm() {
     posthog_hoglint_warm_lock_live "$_ph_warm_lock" && return 0
     _ph_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
     [ -n "$_ph_root" ] || return 0
-    posthog_find_hoglint "$_ph_root" "$_ph_version"
-    [ -n "$hoglint_bin" ] || return 0
     mkdir -p "$_ph_warm_dir" 2>/dev/null || return 0
     posthog_hoglint_warm_take_lock "$_ph_warm_lock" || return 0
-    (cd "$_ph_root" && exec nohup nice -n 19 sh -c '. "$1" && shift && posthog_hoglint_warm_run "$@"' sh \
-        "$2/../bin/helpers/hoglint-command.sh" "$hoglint_bin" "$hoglint_python" "$_ph_base" "$_ph_version" "$1" \
-        "${POSTHOG_TELEMETRY_OPT_OUT:-}") </dev/null >"$_ph_warm_log" 2>&1 &
+    (cd "$_ph_root" && exec nohup nice -n 19 sh -c \
+        '. "$1/worktree-borrow.sh" && . "$1/hoglint-command.sh" && shift && posthog_hoglint_warm_run "$@"' sh \
+        "$2/../bin/helpers" "$_ph_base" "$_ph_version" "$1" "${POSTHOG_TELEMETRY_OPT_OUT:-}") \
+        </dev/null >"$_ph_warm_log" 2>&1 &
     echo "$!" >"$_ph_warm_lock/pid" 2>/dev/null || true
     return 0
 }
