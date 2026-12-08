@@ -5,17 +5,23 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from posthog.constants import AvailableFeature
+from posthog.models.organization_domain import OrganizationDomain
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.data_modeling.backend.facade import api as data_modeling_facade
+from products.security.backend.facade.api import access_refused as security_access_refused
+from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
+from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.warehouse_sources.backend.facade import api as warehouse_facade
 
 from ..facade.enums import SubjectType
 
 if TYPE_CHECKING:
-    from posthog.models import Team
+    from posthog.models import Team, User
+
+AUTOMATED_RUN_CALL_SITE = "data_quality_automated_run"
 
 
 def can_access(team: "Team", subject: Subject | None, resource_type: ResourceType, action: Action) -> bool:
@@ -28,6 +34,42 @@ def can_access(team: "Team", subject: Subject | None, resource_type: ResourceTyp
 def can_edit_organization(team: "Team", subject: Subject | None) -> bool:
     return authorization.check(
         resource=Resource.organization(team.organization_id), action=Action.EDIT, subject=subject
+    )
+
+
+def can_still_query_the_project(author: "User", team: "Team") -> bool:
+    if not author.is_active:
+        return False
+    if team.organization.is_active is False or team.organization.is_pending_deletion:
+        return False
+    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(author, team.organization):
+        return False
+    if _an_access_rule_blocks(author, team):
+        return False
+    subject = Subject(user_id=author.id)
+    return all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(team.id), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=ResourceType.QUERY, project_id=team.id), action=Action.VIEW, subject=subject
+                ),
+            ]
+        )
+    )
+
+
+def _an_access_rule_blocks(author: "User", team: "Team") -> bool:
+    return security_access_refused(
+        SecuritySubject(
+            email=author.email,
+            user_uuid=str(author.uuid),
+            organization_ids=(str(team.organization_id),),
+            ip=None,
+        ),
+        SecuritySurface.APP,
+        call_site=AUTOMATED_RUN_CALL_SITE,
+        enforce=True,
     )
 
 

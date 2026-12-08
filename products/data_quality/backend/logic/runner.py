@@ -28,20 +28,13 @@ from posthog.hogql.query import execute_hogql_query, names_a_missing_column
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions_capture import capture_exception
-from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
 
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
-from products.security.backend.facade.api import access_refused as security_access_refused
-from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
-from products.security.backend.facade.enums import Surface as SecuritySurface
-
 from ..facade.enums import CheckRunStatus, SubjectStatus, SubjectType, SuiteRunTrigger
 from ..models import DataQualityCheck, DataQualitySuiteRun
+from .access import can_still_query_the_project
 from .compiler import compile_check, related_subject_ref
 from .contracts import CompiledCheck, Evaluation, SubjectRef
 from .registry import get_spec
@@ -59,11 +52,8 @@ STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was 
 
 MAX_CACHED_DATABASES = 4
 
-AUTOMATED_RUN_CALL_SITE = "data_quality_automated_run"
-
 NO_PERSON_TO_RUN_AS = (
-    "This check needs a person with access to this project to run it, and none is recorded. "
-    "Run it yourself, or edit its definition to become its author."
+    "No one with access to this project is set to run this check. Open the check and save it, and it will run as you."
 )
 
 tracer = trace.get_tracer(__name__)
@@ -177,45 +167,9 @@ def _authorize(
     if not _needs_a_principal(check, reads_only_its_subject):
         return SERVICE_AUTHORIZATION
     author = check.definition_author
-    if author is None or not _can_still_query_the_project(author, team):
+    if author is None or not can_still_query_the_project(author, team):
         return None
     return _Authorization(run_as=author, bypass=False)
-
-
-def _can_still_query_the_project(author: User, team: Team) -> bool:
-    if not author.is_active:
-        return False
-    if team.organization.is_active is False or team.organization.is_pending_deletion:
-        return False
-    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(author, team.organization):
-        return False
-    if _an_access_rule_blocks(author, team):
-        return False
-    subject = Subject(user_id=author.id)
-    return all(
-        authorization.check(
-            [
-                CheckRequest(resource=Resource.project(team.id), action=Action.VIEW, subject=subject),
-                CheckRequest(
-                    resource=Resource(type=ResourceType.QUERY, project_id=team.id), action=Action.VIEW, subject=subject
-                ),
-            ]
-        )
-    )
-
-
-def _an_access_rule_blocks(author: User, team: Team) -> bool:
-    return security_access_refused(
-        SecuritySubject(
-            email=author.email,
-            user_uuid=str(author.uuid),
-            organization_ids=(str(team.organization_id),),
-            ip=None,
-        ),
-        SecuritySurface.APP,
-        call_site=AUTOMATED_RUN_CALL_SITE,
-        enforce=True,
-    )
 
 
 def _needs_a_principal(check: DataQualityCheck, reads_only_its_subject: Callable[[], bool]) -> bool:

@@ -576,14 +576,14 @@ class TestCheckRunner(BaseTest):
             self.team.refresh_from_db()
         elif change == "block_the_account":
             blocked = patch(
-                "products.data_quality.backend.logic.runner.security_access_refused",
+                "products.data_quality.backend.logic.access.security_access_refused",
                 side_effect=lambda subject, *args, **kwargs: subject.user_uuid == str(author.uuid),
             )
             blocked.start()
             self.addCleanup(blocked.stop)
         elif change == "block_the_organization":
             blocked = patch(
-                "products.data_quality.backend.logic.runner.security_access_refused",
+                "products.data_quality.backend.logic.access.security_access_refused",
                 side_effect=lambda subject, *args, **kwargs: str(self.organization.id) in subject.organization_ids,
             )
             blocked.start()

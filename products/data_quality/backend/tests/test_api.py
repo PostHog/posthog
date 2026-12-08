@@ -19,6 +19,7 @@ from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog, Detail, log_activity
 from posthog.models.organization import Organization
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -916,13 +917,28 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.definition_author == editor
 
-    def test_re_creating_a_check_with_no_author_makes_the_requester_its_author(self) -> None:
+    @parameterized.expand(
+        [
+            ("re_create_with_no_author", "re_create", "remove"),
+            ("re_create_with_a_deactivated_author", "re_create", "deactivate"),
+            ("rename_with_a_deactivated_author", "rename", "deactivate"),
+        ]
+    )
+    def test_a_save_by_another_member_adopts_a_check_its_author_cannot_run(
+        self, _name: str, save: str, author_change: str
+    ) -> None:
         check = self._create_check()
-        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
-        requester = self._create_user("re-creator@example.com")
+        if author_change == "remove":
+            DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
+        else:
+            User.objects.filter(id=self.user.id).update(is_active=False)
+        requester = self._create_user("adopting-member@example.com")
         self.client.force_login(requester)
 
-        response = self.client.post(f"{self.url}/", self._payload())
+        if save == "re_create":
+            response = self.client.post(f"{self.url}/", self._payload())
+        else:
+            response = self.client.patch(f"{self.url}/{check.id}/", {"name": "renamed"})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         check.refresh_from_db()

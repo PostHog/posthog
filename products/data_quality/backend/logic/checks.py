@@ -29,6 +29,7 @@ from ..facade.contracts import CHECK_SUITE_WORKFLOW_NAME
 from ..facade.enums import SubjectHealth, SubjectStatus, SubjectType, SuiteRunStatus, SuiteRunTrigger
 from ..models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from . import posthog_tables
+from .access import can_still_query_the_project
 from .compiler import related_subject_ref
 from .contracts import SubjectRef
 from .errors import (
@@ -211,10 +212,27 @@ def upsert_check(
                 ensure_name_available(team.id, fields.get("name") or "")
                 raise
 
-    if existing.definition_author_id is None:
-        existing.definition_author = user
-        existing.save(update_fields=["definition_author", "updated_at"])
+    if existing.definition_author_id != user.id and _author_cannot_run(existing, team):
+        existing = _adopt(team, existing.id, fingerprint, user)
     return update_check(existing, **fields), False
+
+
+def _adopt(team: Team, check_id: UUID, fingerprint: str, user: User) -> DataQualityCheck:
+    with transaction.atomic():
+        locked = DataQualityCheck.objects.for_team(team.id).select_for_update().get(id=check_id)
+        if (
+            locked.fingerprint == fingerprint
+            and locked.definition_author_id != user.id
+            and _author_cannot_run(locked, team)
+        ):
+            locked.definition_author = user
+            locked.save(update_fields=["definition_author", "updated_at"])
+        return locked
+
+
+def _author_cannot_run(check: DataQualityCheck, team: Team) -> bool:
+    author = check.definition_author
+    return author is None or not can_still_query_the_project(author, team)
 
 
 def _find_by_fingerprint(
@@ -314,7 +332,7 @@ def _commit_edit(
         check.fingerprint = candidate.fingerprint
         changed |= {*_ASSERTION_FIELDS, "fingerprint"}
 
-    if _edits_the_assertion(requested) and check.definition_author_id != editor.id:
+    if check.definition_author_id != editor.id and (_edits_the_assertion(requested) or _author_cannot_run(check, team)):
         # An automated run of an edited definition authorizes as whoever last changed what it reads,
         # not as whoever created it years ago.
         check.definition_author = editor
