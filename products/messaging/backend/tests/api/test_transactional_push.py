@@ -30,6 +30,7 @@ from posthog.models.utils import generate_random_token_personal, generate_random
 from posthog.plugins.plugin_server_api import (
     WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE,
     TransactionalPushDeadlineExceeded,
+    TransactionalPushLookupsBusy,
     send_transactional_push,
     transactional_push_mac,
 )
@@ -866,7 +867,7 @@ class TestTransactionalPushDeadline(SimpleTestCase):
             for _ in range(2):
                 with self.assertRaises(TransactionalPushDeadlineExceeded):
                     send()
-            with self.assertRaises(requests.ConnectionError):
+            with self.assertRaises(TransactionalPushLookupsBusy):
                 send()
 
         assert len(lookups) == 2
@@ -1074,6 +1075,8 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         [
             ("refused_connection", requests.ConnectionError, PUSH_SEND_TIMEOUT_SECONDS, 1),
             ("own_deadline", TransactionalPushDeadlineExceeded, PUSH_SEND_TIMEOUT_SECONDS, 1),
+            # This process ran out of address lookups, which says nothing about the push service.
+            ("busy_address_lookups", TransactionalPushLookupsBusy, PUSH_SEND_TIMEOUT_SECONDS, 0),
             # Each call may run longer than the batch, so the batch's time limit is what cuts it short.
             ("batch_time_limit", TransactionalPushDeadlineExceeded, PUSH_BATCH_TIMEOUT_SECONDS + 1, 0),
         ]

@@ -567,12 +567,17 @@ TRANSACTIONAL_PUSH_MAX_DNS_LOOKUPS = 8
 _push_dns_lookups = threading.BoundedSemaphore(TRANSACTIONAL_PUSH_MAX_DNS_LOOKUPS)
 
 
+class TransactionalPushLookupsBusy(Exception):
+    """Every address lookup slot of this process is taken. Says nothing about the push service, so it must not count
+    toward the pause that every process shares."""
+
+
 def _resolve_within(host: str, port: int, deadline: float) -> tuple[Any, ...]:
     """The address of `host`, or DeadlineExceeded at `deadline`. A DNS lookup ignores socket timeouts, so it runs on a
     thread of its own that a stalled resolver can keep instead of the request."""
     slots = _push_dns_lookups
     if not slots.acquire(blocking=False):
-        raise requests.ConnectionError("Earlier lookups of the push service's address are still running")
+        raise TransactionalPushLookupsBusy("Earlier lookups of the push service's address are still running")
     found: list[Any] = []
 
     def resolve() -> None:
