@@ -47,14 +47,10 @@ WAREHOUSE_COLUMN_MASKING_KEY = os.getenv("WAREHOUSE_COLUMN_MASKING_KEY", "")
 # source loading.
 PREWARM_WAREHOUSE_SOURCE_REGISTRY = get_from_env("PREWARM_WAREHOUSE_SOURCE_REGISTRY", False, type_cast=str_to_bool)
 
-# The connector gateway router. `grpc://connector-gateway-router:8815` is plaintext gRPC, the default inside the
-# cluster; a `grpc+tls://` URL turns TLS on. Empty keeps every source connection call in this process. With a URL and
-# CONNECTOR_GATEWAY_JWT_SECRETS (below), the `connector-gateway-web` flag picks the teams whose calls go to the gateway.
+# The connector gateway router, as a plaintext gRPC URL inside the cluster: `grpc://<router-service>:8815`. Empty keeps
+# every source connection call in this process. With a URL and CONNECTOR_GATEWAY_JWT_SECRETS (below), the
+# `connector-gateway-web` flag picks the teams whose calls go to the gateway.
 CONNECTOR_GATEWAY_URL = get_from_env("CONNECTOR_GATEWAY_URL", "")
-# A PEM file with the CA certificate that signed the router's certificate, for a `grpc+tls://` URL. Empty means the
-# system roots. A path that cannot be read fails every gateway call, so the client never trusts the system roots instead.
-# Set with a `grpc://` URL, the calls stay in process, because the URL would send them in plaintext.
-CONNECTOR_GATEWAY_TLS_CA_FILE = get_from_env("CONNECTOR_GATEWAY_TLS_CA_FILE", "")
 
 # Default (connect, read) timeout in seconds for an HTTP request that an import source sends with no
 # timeout of its own. The read value is the longest silence between two socket reads, not a limit on
