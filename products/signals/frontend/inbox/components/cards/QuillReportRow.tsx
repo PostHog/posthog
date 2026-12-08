@@ -7,7 +7,7 @@ import { memo } from 'react'
 import { canResolveReport } from '@posthog/agent-contracts/signal-report-state'
 import { IconArrowRight, IconEllipsis } from '@posthog/icons'
 import { LemonTag, ProfilePicture, Tooltip } from '@posthog/lemon-ui'
-import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
+import { Button, Card, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { sourceIcon } from 'scenes/project-homepage/today/todayRowIcons'
@@ -148,7 +148,13 @@ export const QuillReportRow = memo(function QuillReportRow({
             ]
 
     return (
-        <li className="QuillReportRow group/report" data-selected={isSelected} data-attr="inbox-report-row">
+        <Card
+            size="sm"
+            role="listitem"
+            className="QuillReportRow group/report grid rounded-lg"
+            data-selected={isSelected}
+            data-attr="inbox-report-row"
+        >
             <span className="QuillReportRow__icons" title={sources.title || sources.line}>
                 {icons.map((icon, index) => (
                     // eslint-disable-next-line react/forbid-dom-props
@@ -267,6 +273,6 @@ export const QuillReportRow = memo(function QuillReportRow({
                     <IconArrowRight className="QuillReportRow__arrow" aria-hidden />
                 )}
             </div>
-        </li>
+        </Card>
     )
 })
