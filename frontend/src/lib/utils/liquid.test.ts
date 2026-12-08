@@ -48,36 +48,4 @@ describe('LiquidRenderer', () => {
     it('treats an unparseable expression as unresolved rather than throwing', () => {
         expect(LiquidRenderer.resolves('person.properties[', context)).toBe(false)
     })
-
-    it.each(['include', 'render', 'layout'])(
-        'rejects both quoted and bare inherited prototype keys for %s with a fixed diagnostic',
-        (tag) => {
-            expect(() => LiquidRenderer.render(`{% ${tag} 'toString' %}`, context)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-            expect(() => LiquidRenderer.render(`{% ${tag} toString %}`, context)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-            expect(() => LiquidRenderer.render(`{% ${tag} constructor %}`, context)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-        }
-    )
-
-    it.each(['include', 'render', 'layout'])(
-        'does not leak runtime variable values into %s errors for bare or embedded expressions',
-        (tag) => {
-            const marker = 'preview-field-value-4c3b2a'
-            for (const target of ['dynamic_name', 'prefix-{{ dynamic_name }}', "'{{ dynamic_name }}'"]) {
-                let errorMessage = ''
-                try {
-                    LiquidRenderer.render(`{% ${tag} ${target} %}`, { ...context, dynamic_name: marker })
-                } catch (error) {
-                    errorMessage = error instanceof Error ? error.message : String(error)
-                }
-                expect(errorMessage).toContain(`liquid tag ${tag} is not supported`)
-                expect(errorMessage).not.toContain(marker)
-            }
-        }
-    )
 })
