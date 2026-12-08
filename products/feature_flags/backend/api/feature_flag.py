@@ -7404,7 +7404,7 @@ class FeatureFlagViewSet(
         detail=False,
         required_scopes=["activity_log:read"],
     )
-    def all_activity(self, request: request.Request, **kwargs):
+    def all_activity(self, request: request.Request, **kwargs) -> Response:
         limit = request.validated_query_data["limit"]
         page = request.validated_query_data["page"]
 
