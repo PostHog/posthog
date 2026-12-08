@@ -482,13 +482,12 @@ class InsecureAgent extends Agent {
 const proxyUrl =
     process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy || ''
 
-// Only the local sidecar's ACL defines `destination`, the proxy-username role that may reach any customer host.
+// Only the local sidecar's ACL defines the destination role, so any other proxy keeps the configured user.
 const LOCAL_SIDECAR_HOST = '127.0.0.1'
-const DESTINATION_PROXY_ROLE = 'destination'
-const destinationProxyUrl = localSidecarUrlWithRole(proxyUrl, DESTINATION_PROXY_ROLE)
+const destinationProxyUrl = localSidecarUrlWithRole(proxyUrl, requestConfig.EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE)
 
 function localSidecarUrlWithRole(url: string, role: string): string | null {
-    if (!URL.canParse(url)) {
+    if (!role || !URL.canParse(url)) {
         return null
     }
     const sidecarUrl = new URL(url)

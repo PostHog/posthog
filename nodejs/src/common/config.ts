@@ -252,6 +252,9 @@ export type CommonConfig = BaseServerConfig & {
     // Takes the buildIntegerMatcherWithPercentage syntax: '2' for team 2 only, '2,*:0.1' for team 2 plus a tenth of
     // everyone else's requests, '*' for all.
     EXTERNAL_REQUEST_PROXY_TEAMS: string
+    // The proxy username that CDP destination calls send to the local egress sidecar on 127.0.0.1, whose ACL reads it
+    // as the client role. Set it only where the sidecar ACL defines that role. Empty keeps the configured proxy user.
+    EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE: string
     // New third-party connections per second, per team and destination IP, across the fleet. 0 turns the limit off.
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: number
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: number
@@ -299,6 +302,7 @@ export type ExternalRequestConfig = Pick<
     | 'EXTERNAL_REQUEST_CONNECTIONS'
     | 'EXTERNAL_REQUEST_H2_CONNECTIONS'
     | 'EXTERNAL_REQUEST_PROXY_TEAMS'
+    | 'EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED'
@@ -349,6 +353,7 @@ export function getExternalRequestConfig(): ExternalRequestConfig {
         EXTERNAL_REQUEST_CONNECTIONS: numberFromEnv('EXTERNAL_REQUEST_CONNECTIONS', 500),
         EXTERNAL_REQUEST_H2_CONNECTIONS: numberFromEnv('EXTERNAL_REQUEST_H2_CONNECTIONS', 8),
         EXTERNAL_REQUEST_PROXY_TEAMS: process.env.EXTERNAL_REQUEST_PROXY_TEAMS ?? '',
+        EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE: process.env.EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE ?? '',
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: numberFromEnv(
             'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND',
             0
@@ -534,6 +539,7 @@ export function getDefaultCommonConfig(): CommonConfig {
         EXTERNAL_REQUEST_CONNECTIONS: 500,
         EXTERNAL_REQUEST_H2_CONNECTIONS: 8,
         EXTERNAL_REQUEST_PROXY_TEAMS: '',
+        EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE: '',
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: 0,
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: 50,
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: false,

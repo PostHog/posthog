@@ -375,8 +375,9 @@ describe('secure HTTP/2 requests', () => {
 
         const basicAuth = (credentials: string): string => `Basic ${Buffer.from(credentials).toString('base64')}`
 
-        const loadWithProxyHost = (proxyHost: string): void => {
+        const loadWithProxy = (proxyHost: string, destinationRole: string): void => {
             process.env.HTTPS_PROXY = `http://pod-1:x@${proxyHost}:${serverPort(connectProxy)}`
+            process.env.EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE = destinationRole
             jest.resetModules()
             requestModule = require('./request') as RequestModule
             cdpFetch = require('~/cdp/utils/cdp-fetch') as CdpFetchModule
@@ -384,6 +385,7 @@ describe('secure HTTP/2 requests', () => {
 
         afterEach(() => {
             process.env.HTTPS_PROXY = `http://127.0.0.1:${serverPort(connectProxy)}`
+            delete process.env.EXTERNAL_REQUEST_DESTINATION_PROXY_ROLE
         })
 
         const sendBoth = async (options: Partial<import('./request').FetchOptions>): Promise<void> => {
@@ -407,7 +409,7 @@ describe('secure HTTP/2 requests', () => {
         ])(
             'sends a CDP destination call on the %s pool as role destination and any other call as the pod',
             async (_pool, options) => {
-                loadWithProxyHost('127.0.0.1')
+                loadWithProxy('127.0.0.1', 'destination')
 
                 await sendBoth(options)
 
@@ -416,13 +418,20 @@ describe('secure HTTP/2 requests', () => {
             10000
         )
 
-        it('keeps the configured proxy user when the proxy is not the local sidecar', async () => {
-            loadWithProxyHost('localhost')
+        it.each([
+            ['the role is not set', '127.0.0.1', ''],
+            ['the proxy is not the local sidecar', 'localhost', 'destination'],
+        ])(
+            'keeps the configured proxy user for a CDP destination call when %s',
+            async (_case, proxyHost, destinationRole) => {
+                loadWithProxy(proxyHost, destinationRole)
 
-            await sendBoth({})
+                await sendBoth({})
 
-            expect(proxyAuthorizations).toEqual([basicAuth('pod-1:x'), basicAuth('pod-1:x')])
-        }, 10000)
+                expect(proxyAuthorizations).toEqual([basicAuth('pod-1:x'), basicAuth('pod-1:x')])
+            },
+            10000
+        )
     })
 
     it('carries a burst to a cold origin on one session', async () => {
