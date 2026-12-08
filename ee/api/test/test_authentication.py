@@ -55,6 +55,7 @@ from posthog.api.saml_signature_screen import screen_saml_response
 from posthog.api.sso import SAML_BROWSER_COOKIE, CustomGoogleOAuth2, MultitenantSAMLAuth
 from posthog.api.test.test_code_based_verification import enable_code_sending, workflows_refuses_the_recipient
 from posthog.constants import AvailableFeature
+from posthog.helpers.impersonation import IMPERSONATION_BLOCKED_METRIC
 from posthog.helpers.sso import (
     GITHUB_EMAIL_LOOKUP_ERROR,
     IDP_AUTHENTICATION_TTL_SECONDS,
@@ -2190,13 +2191,21 @@ class TestEEAuthenticationAPI(APILicensedTest):
         request.user = self.user
         strategy = load_strategy(request)
 
-        with self.assertRaisesMessage(AuthFailed, IMPERSONATED_SOCIAL_LINK_ERROR):
+        metrics_client = MagicMock()
+        with (
+            patch("posthog.helpers.impersonation.posthoganalytics.default_client", metrics_client),
+            self.assertRaisesMessage(AuthFailed, IMPERSONATED_SOCIAL_LINK_ERROR),
+        ):
             social_identity_matches_session(
                 strategy,
                 backend=SimpleNamespace(name="github"),
                 details={"email": "github@example.com"},
                 user=self.user,
             )
+
+        metrics_client.metrics.count.assert_called_once_with(
+            IMPERSONATION_BLOCKED_METRIC, 1, attributes={"target": "social_link"}
+        )
 
     @parameterized.expand(
         [

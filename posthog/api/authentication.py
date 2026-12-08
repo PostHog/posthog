@@ -74,7 +74,7 @@ from posthog.geoip import get_geoip_properties
 from posthog.helpers.dev_login import is_dev_login_allowed
 from posthog.helpers.dev_oauth_connectors import seeded_dev_oauth_connector_links
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.helpers.impersonation import end_impersonation
+from posthog.helpers.impersonation import end_impersonation, record_impersonation_block
 from posthog.helpers.sso import (
     GITHUB_EMAIL_LOOKUP_ERROR,
     IDP_SSO_BACKENDS,
@@ -1727,6 +1727,7 @@ def social_identity_matches_session(
 
     # A provider identity linked here stays after impersonation ends and signs in as the user without it.
     if is_impersonated_session(request):
+        record_impersonation_block("social_link")
         raise AuthFailed(backend, IMPERSONATED_SOCIAL_LINK_ERROR)
 
     if social is not None or _is_signed_in_github_account_link(strategy, backend):

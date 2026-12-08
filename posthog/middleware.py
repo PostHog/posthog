@@ -59,6 +59,7 @@ from posthog.helpers.impersonation import (
     end_impersonation,
     get_original_user_from_session,
     get_original_user_id_from_session,
+    record_impersonation_block,
 )
 from posthog.helpers.sso import sso_failure_redirect_url
 from posthog.helpers.user_devices import set_known_device_cookie
@@ -2194,12 +2195,14 @@ class ImpersonationBlockedPathsMiddleware:
         if request.method in IMPERSONATION_SAFE_METHODS:
             return self.get_response(request)
 
-        if not self._is_path_blocked(request.path):
+        blocked_path = self._blocked_path(request.path)
+        if blocked_path is None:
             return self.get_response(request)
 
         if self._is_allowed_users_request(request):
             return self.get_response(request)
 
+        record_impersonation_block(blocked_path)
         return JsonResponse(
             {
                 "type": "authentication_error",
@@ -2209,11 +2212,14 @@ class ImpersonationBlockedPathsMiddleware:
             status=403,
         )
 
-    def _is_path_blocked(self, path: str) -> bool:
+    def _blocked_path(self, path: str) -> str | None:
         # The router also routes paths with no trailing slash or with a format suffix (.json) to the same viewset.
         normalized_path = _FORMAT_SUFFIX.sub("", path)
         normalized_path = normalized_path if normalized_path.endswith("/") else f"{normalized_path}/"
-        return any(normalized_path.startswith(blocked_path) for blocked_path in IMPERSONATION_BLOCKED_PATHS)
+        return next(
+            (blocked_path for blocked_path in IMPERSONATION_BLOCKED_PATHS if normalized_path.startswith(blocked_path)),
+            None,
+        )
 
     def _is_allowed_users_request(self, request: HttpRequest) -> bool:
         """

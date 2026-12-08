@@ -6,11 +6,27 @@ from django.contrib.auth import BACKEND_SESSION_KEY, SESSION_KEY, get_user_model
 from django.core.signing import TimestampSigner
 from django.http import HttpRequest
 
+import structlog
+import posthoganalytics
 from loginas import settings as la_settings
 from loginas.utils import is_impersonated_session, restore_original_login
 
 if TYPE_CHECKING:
     from posthog.models.user import User
+
+logger = structlog.get_logger(__name__)
+
+IMPERSONATION_BLOCKED_METRIC = "auth.impersonation.blocked"
+
+
+def record_impersonation_block(target: str) -> None:
+    client = posthoganalytics.default_client
+    if client is None:
+        return
+    try:
+        client.metrics.count(IMPERSONATION_BLOCKED_METRIC, 1, attributes={"target": target})
+    except Exception:
+        logger.warning("impersonation_block_metric_failed", exc_info=True)
 
 
 def is_impersonated(request: Optional[HttpRequest]) -> bool:

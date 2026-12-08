@@ -50,6 +50,7 @@ from posthog.api.test.test_team import create_team
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.client_build_middleware import ClientBuildSkewMiddleware
 from posthog.constants import AvailableFeature
+from posthog.helpers.impersonation import IMPERSONATION_BLOCKED_METRIC
 from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_restriction_denial
 from posthog.middleware import (
     ActivityLoggingMiddleware,
@@ -2249,22 +2250,27 @@ class TestImpersonationBlockedPathsMiddleware(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("register_begin", "/api/webauthn/register/begin/"),
-            ("register_complete", "/api/webauthn/register/complete/"),
-            ("credential_verify", "/api/webauthn/credentials/1/verify/"),
+            ("register_begin", "/api/webauthn/register/begin/", "/api/webauthn/register/"),
+            ("register_complete", "/api/webauthn/register/complete/", "/api/webauthn/register/"),
+            ("credential_verify", "/api/webauthn/credentials/1/verify/", "/api/webauthn/credentials/"),
         ]
     )
-    def test_impersonation_blocks_passkey_registration(self, _name: str, path: str):
+    def test_impersonation_blocks_passkey_registration(self, _name: str, path: str, blocked_path: str):
         self.login_as_other_user()
 
         assert self.client.get("/api/users/@me/").json()["email"] == "other-user@posthog.com"
 
-        response = self.client.post(path, data={}, content_type="application/json")
+        metrics_client = MagicMock()
+        with patch("posthog.helpers.impersonation.posthoganalytics.default_client", metrics_client):
+            response = self.client.post(path, data={}, content_type="application/json")
 
         assert response.status_code == 403, (
             f"expected 403 (impersonation block), got {response.status_code}: {response.content[:200]!r}"
         )
         assert response.json()["code"] == "impersonation_path_blocked"
+        metrics_client.metrics.count.assert_called_once_with(
+            IMPERSONATION_BLOCKED_METRIC, 1, attributes={"target": blocked_path}
+        )
 
 
 @override_settings(ADMIN_PORTAL_ENABLED=True)
