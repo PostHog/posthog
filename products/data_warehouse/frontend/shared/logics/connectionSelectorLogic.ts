@@ -5,6 +5,7 @@ import { ApiConfig } from 'lib/api'
 import type { PaginatedResponse } from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { urls } from 'scenes/urls'
 
 import type { ExternalDataSource } from '~/types'
@@ -337,6 +338,10 @@ export type connectionSelectorLogicType = MakeLogicType<
     connectionSelectorLogicMeta
 >
 
+function warehouseSourcesEnabled(): boolean {
+    return preflightLogic.findMounted()?.values.warehouseSourcesEnabled !== false
+}
+
 export const connectionSelectorLogic = kea<connectionSelectorLogicType>([
     path(['scenes', 'data-warehouse', 'editor', 'connectionSelectorLogic']),
     connect(() => ({
@@ -352,6 +357,9 @@ export const connectionSelectorLogic = kea<connectionSelectorLogicType>([
             null as ExternalDataSourceConnectionOptionApi[] | null,
             {
                 loadConnectionOptions: async (): Promise<ExternalDataSourceConnectionOptionApi[] | null> => {
+                    if (!warehouseSourcesEnabled()) {
+                        return []
+                    }
                     try {
                         // The projects route treats the path param as a team id (environments transition),
                         // so pass the current team id to keep per-environment scoping.
@@ -372,6 +380,9 @@ export const connectionSelectorLogic = kea<connectionSelectorLogicType>([
             null as DirectConnectionSourceOptionApi[] | null,
             {
                 loadDirectConnectionOptions: async (): Promise<DirectConnectionSourceOptionApi[]> => {
+                    if (!warehouseSourcesEnabled()) {
+                        return []
+                    }
                     try {
                         return await externalDataSourcesDirectConnectionOptionsList(
                             String(ApiConfig.getCurrentTeamId())
