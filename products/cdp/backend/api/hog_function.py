@@ -936,13 +936,13 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     mappings=attrs.get("mappings"),
                 )
                 if self._create_warnings:
-                    # Sizes who a later refusal of these creates would reach.
+                    # Sizes who a later refusal of these creates would reach. The source comes from headers a caller sets.
                     request = self.context.get("request")
                     logger.info(
                         "hog_function_create_alert_destination_advice",
                         team_id=team.id,
                         template_id=attrs.get("template_id"),
-                        source=get_event_source(request) if request else None,
+                        claimed_source=get_event_source(request) if request else None,
                     )
 
         return attrs
