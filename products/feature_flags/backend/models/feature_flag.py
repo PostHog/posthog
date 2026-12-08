@@ -425,6 +425,12 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
             "has_rollout_percentage": any(condition.get("rollout_percentage") for condition in self.conditions),
             "condition_rollout_percentages": [condition.get("rollout_percentage") for condition in self.conditions],
             "filter_count": filter_count,
+            "account_custom_property_filter_count": sum(
+                1
+                for condition in self.conditions
+                for prop in condition.get("properties", [])
+                if prop.get("type") == "account_custom_property"
+            ),
             "created_at": self.created_at,
             "aggregating_by_groups": self.aggregation_group_type_index is not None,
             "payload_count": payload_count,

@@ -36935,13 +36935,13 @@ export namespace Schemas {
      * A place that uses a custom property definition (read-only).
      */
     export interface CustomPropertyReference {
-      /** Id of the referring entity (e.g. the workflow id). */
+      /** Id of the referring workflow or feature flag. */
       readonly id: string;
-      /** Display name of the referring entity. */
+      /** Display name of the referring entity. The flag key for a feature flag. */
       readonly name: string;
-      /** Status of the referring entity (e.g. workflow status). */
+      /** Status of the referring entity: the workflow status, or 'active' or 'inactive' for a feature flag. */
       readonly status: string;
-      /** Kind of reference. Currently always 'workflow'. */
+      /** Kind of reference: 'workflow' for a workflow that sets this property, 'feature_flag' for a flag whose release conditions filter on it. */
       readonly type: string;
     }
 
@@ -37009,7 +37009,7 @@ export namespace Schemas {
       readonly created_by: number | null;
       /** @nullable */
       readonly updated_at: string | null;
-      /** Workflows that use this property, resolved by definition id when the caller can view workflows. */
+      /** Workflows and feature flags that use this property. Each kind is listed only when the caller can view it. */
       readonly references: readonly CustomPropertyReference[];
       /** Whether a workflow updates this property. Always returned, even when workflow details are hidden. */
       readonly has_workflow_reference: boolean;
@@ -97096,7 +97096,7 @@ export namespace Schemas {
       readonly created_by?: number | null;
       /** @nullable */
       readonly updated_at?: string | null;
-      /** Workflows that use this property, resolved by definition id when the caller can view workflows. */
+      /** Workflows and feature flags that use this property. Each kind is listed only when the caller can view it. */
       readonly references?: readonly CustomPropertyReference[];
       /** Whether a workflow updates this property. Always returned, even when workflow details are hidden. */
       readonly has_workflow_reference?: boolean;

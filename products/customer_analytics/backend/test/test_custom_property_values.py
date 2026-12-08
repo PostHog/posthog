@@ -45,6 +45,7 @@ from products.customer_analytics.backend.models import (
 )
 from products.customer_analytics.backend.models.custom_property_value import ACTIVE_VALUE_CONSTRAINT_NAME
 from products.customer_analytics.backend.test.factories import create_account, create_custom_property_definition
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
 LOGIC_MODULE = "products.customer_analytics.backend.logic.custom_property_values"
@@ -753,6 +754,64 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
         unused = next(v for v in page.results if v.name == "Unused")
         assert unused.references == []
         assert unused.has_workflow_reference is False
+
+    def _create_flag_filtering_on(self, definition_id: str, key: str, **fields) -> FeatureFlag:
+        return FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key=key,
+            filters={
+                "aggregation_group_type_index": 0,
+                "groups": [
+                    {
+                        "aggregation_group_type_index": 0,
+                        "properties": [
+                            {
+                                "key": definition_id,
+                                "type": "account_custom_property",
+                                "operator": "is_set",
+                                "value": "is_set",
+                            }
+                        ],
+                        "rollout_percentage": 100,
+                    }
+                ],
+            },
+            **fields,
+        )
+
+    @parameterized.expand([("list",), ("get",)])
+    def test_flag_references_list_the_visible_flags_that_filter_on_the_definition(self, read: str):
+        plan = create_custom_property_definition(team_id=self.team.id, name="Plan")
+        seats = create_custom_property_definition(team_id=self.team.id, name="Seats")
+        active = self._create_flag_filtering_on(str(plan.id), "plan-active")
+        inactive = self._create_flag_filtering_on(str(plan.id), "plan-inactive", active=False)
+        self._create_flag_filtering_on(str(plan.id), "plan-deleted", deleted=True)
+        self._create_flag_filtering_on(str(seats.id), "seats-flag")
+        hidden = self._create_flag_filtering_on(str(plan.id), "plan-hidden")
+        user = self._limited_workflow_user
+        AccessControl.objects.create(
+            team=self.team,
+            organization_member=OrganizationMembership.objects.get(organization=self.organization, user=user),
+            resource="feature_flag",
+            resource_id=str(hidden.id),
+            access_level="none",
+        )
+        access = contracts.CustomPropertyAccess(subject=Subject(user_id=user.pk))
+
+        view: contracts.CustomPropertyDefinitionView | None
+        with team_scope(self.team.id):
+            if read == "list":
+                page = facade.list_custom_property_definitions(self.team.id, page=PageRequest(limit=50), access=access)
+                view = next(v for v in page.results if v.id == plan.id)
+            else:
+                view = facade.get_custom_property_definition(self.team.id, str(plan.id), access=access)
+
+        assert view is not None
+        assert [(r.id, r.name, r.status, r.type) for r in view.references] == [
+            (str(active.id), "plan-active", "active", "feature_flag"),
+            (str(inactive.id), "plan-inactive", "inactive", "feature_flag"),
+        ]
 
     def test_reference_matches_id_not_name(self):
         # A workflow keyed by a stale/foreign id must not attach to a same-named definition.

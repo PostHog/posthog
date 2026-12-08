@@ -258,6 +258,39 @@ describe('preserveGroupTargetingFilters', () => {
         expect(merged?.groups?.[0]?.aggregation_group_type_index).toBeNull()
     })
 
+    it.each([
+        { name: 'echoes the type', type: 'account_custom_property' },
+        { name: 'omits the type', type: undefined },
+    ])('keeps group aggregation on a set whose account property $name', ({ type }) => {
+        const accountKey = '01a2567d-4c8a-7b8f-a1d1-e26a204627c0'
+        const existing = {
+            aggregation_group_type_index: 0,
+            groups: [
+                {
+                    aggregation_group_type_index: 0,
+                    properties: [
+                        { key: accountKey, type: 'account_custom_property', operator: 'exact', value: 'Enterprise' },
+                    ],
+                    rollout_percentage: 100,
+                },
+            ],
+        }
+        const incoming = {
+            groups: [
+                {
+                    properties: [{ key: accountKey, ...(type ? { type } : {}), operator: 'exact', value: 'Pro' }],
+                    rollout_percentage: 100,
+                },
+            ],
+        }
+
+        const merged = preserveGroupTargetingFilters(existing, incoming)
+
+        expect(merged?.groups?.[0]?.aggregation_group_type_index).toBe(0)
+        expect(merged?.groups?.[0]?.properties?.[0]?.type).toBe('account_custom_property')
+        expect(merged?.groups?.[0]?.properties?.[0]?.group_type_index).toBeUndefined()
+    })
+
     // The agent moves a set that aggregates on group type 0 to persons. The stored group property
     // filtered on that group type. A key that matches it must not resurrect it.
     it.each([

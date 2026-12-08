@@ -54,6 +54,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+from posthog.models.scoping import team_scope
 from posthog.models.signals import mute_selected_signals
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
@@ -73,12 +74,15 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import CohortErrorCode, get_friendly_error_message
+from products.customer_analytics.backend.facade.team_extension import TeamCustomerAnalyticsConfig
+from products.customer_analytics.backend.models import CustomPropertyDefinition
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.event_definitions.backend.models import PropertyDefinition
 from products.experiments.backend.facade.api import experiment_flag_ids
 from products.experiments.backend.facade.testing import create_experiment, update_experiment
 from products.feature_flags.backend.api.feature_flag import (
+    ACCOUNT_PROPERTY_CONDITIONS_FLAG,
     APPROVED_FLAG_CHANGE_REPLAY,
     FLAG_FILTERS_VIOLATION_COUNTER,
     FLAG_FILTERS_WRITE_COUNTER,
@@ -790,6 +794,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "condition_rollout_percentages": [65],
                 "has_filters": False,
                 "filter_count": 0,
+                "account_custom_property_filter_count": 0,
                 "created_at": instance.created_at,
                 "aggregating_by_groups": True,
                 "payload_count": 0,
@@ -1088,6 +1093,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "condition_rollout_percentages": [50],
                 "has_filters": False,
                 "filter_count": 0,
+                "account_custom_property_filter_count": 0,
                 "created_at": instance.created_at,
                 "aggregating_by_groups": False,
                 "payload_count": 0,
@@ -1149,6 +1155,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "condition_rollout_percentages": [None],
                 "has_filters": False,
                 "filter_count": 0,
+                "account_custom_property_filter_count": 0,
                 "created_at": instance.created_at,
                 "aggregating_by_groups": False,
                 "payload_count": 0,
@@ -1562,6 +1569,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "has_rollout_percentage": False,
                 "condition_rollout_percentages": [None],
                 "filter_count": 0,
+                "account_custom_property_filter_count": 0,
                 "created_at": instance.created_at,
                 "aggregating_by_groups": False,
                 "payload_count": 0,
@@ -1868,6 +1876,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "condition_rollout_percentages": [65],
                 "has_filters": True,
                 "filter_count": 1,
+                "account_custom_property_filter_count": 0,
                 "created_at": datetime.fromisoformat("2021-08-25T22:09:14.252000+00:00"),
                 "aggregating_by_groups": False,
                 "payload_count": 0,
@@ -3854,6 +3863,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "condition_rollout_percentages": [65],
                 "has_filters": True,
                 "filter_count": 1,
+                "account_custom_property_filter_count": 0,
                 "created_at": datetime.fromisoformat("2021-08-25T22:09:14.252000+00:00"),
                 "aggregating_by_groups": False,
                 "payload_count": 0,
@@ -6377,6 +6387,110 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, expected_status, response.content)
         if expected_status == 400:
             self.assertEqual(response.json()["code"], "cohort_access_denied")
+
+    @parameterized.expand(
+        [
+            ("allowed", {}, 201, None),
+            ("gate_off", {"gate": False}, 400, "account_property_conditions_unavailable"),
+            ("no_account_access", {"hide_accounts": True}, 400, "account_property_conditions_forbidden"),
+            ("no_account_group_type", {"account_group_type_index": None}, 400, "account_group_type_not_set"),
+            ("person_aggregation", {"aggregation": None}, 400, "cross_field.person_aggregation_property_type"),
+            ("other_group_type", {"aggregation": 1}, 400, "account_property_requires_account_aggregation"),
+            ("unknown_key", {"key": "01a2567d-0000-7000-8000-000000000000"}, 400, "account_property_not_found"),
+            ("other_team_key", {"other_team_key": True}, 400, "account_property_not_found"),
+            ("non_canonical_key", {"uppercase_key": True}, 400, "account_property_not_found"),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.feature_enabled_or_false")
+    def test_account_property_condition_validation(
+        self,
+        _name: str,
+        case: dict[str, Any],
+        expected_status: int,
+        expected_code: str | None,
+        mock_feature_enabled: MagicMock,
+    ) -> None:
+        mock_feature_enabled.side_effect = lambda flag, *args, **kwargs: (
+            case.get("gate", True) if flag == ACCOUNT_PROPERTY_CONDITIONS_FLAG else False
+        )
+        get_or_create_team_extension(self.team, TeamCustomerAnalyticsConfig)
+        TeamCustomerAnalyticsConfig.objects.filter(team=self.team).update(
+            account_group_type_index=case.get("account_group_type_index", 0)
+        )
+        definition_team = self.team
+        if case.get("other_team_key"):
+            definition_team = Team.objects.create(organization=self.organization, name="Other team")
+        with team_scope(definition_team.id):
+            definition = CustomPropertyDefinition.objects.create(team=definition_team, name="Plan")
+        key = case.get("key", str(definition.id))
+        if case.get("uppercase_key"):
+            key = key.upper()
+        if case.get("hide_accounts"):
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            ]
+            self.organization.save()
+            create_access_control(
+                team_id=self.team.id,
+                resource="customer_analytics",
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        aggregation = case.get("aggregation", 0)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {
+                "key": "account-flag",
+                "filters": {
+                    "aggregation_group_type_index": aggregation,
+                    "groups": [
+                        {
+                            "aggregation_group_type_index": aggregation,
+                            "properties": [
+                                {"key": key, "type": "account_custom_property", "operator": "exact", "value": "Pro"}
+                            ],
+                            "rollout_percentage": 100,
+                        }
+                    ],
+                },
+            },
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if expected_code:
+            assert response.json()["code"] == expected_code
+
+    @parameterized.expand([("gate_off",), ("property_deleted",)])
+    @patch("products.feature_flags.backend.api.feature_flag.feature_enabled_or_false", return_value=False)
+    def test_stored_account_property_condition_stays_editable(
+        self, change: str, _mock_feature_enabled: MagicMock
+    ) -> None:
+        get_or_create_team_extension(self.team, TeamCustomerAnalyticsConfig)
+        TeamCustomerAnalyticsConfig.objects.filter(team=self.team).update(account_group_type_index=0)
+        with team_scope(self.team.id):
+            definition = CustomPropertyDefinition.objects.create(team=self.team, name="Plan")
+        group: dict[str, Any] = {
+            "aggregation_group_type_index": 0,
+            "properties": [
+                {"key": str(definition.id), "type": "account_custom_property", "operator": "exact", "value": "Pro"}
+            ],
+            "rollout_percentage": 100,
+        }
+        filters = {"aggregation_group_type_index": 0, "groups": [group]}
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="account-flag", filters=filters)
+        if change == "property_deleted":
+            with team_scope(self.team.id):
+                definition.delete()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"filters": {**filters, "groups": [{**group, "rollout_percentage": 50}]}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.json()
 
     def test_system_write_targets_a_cohort_without_a_view_check(self) -> None:
         cohort = self._cohort_of_another_member()

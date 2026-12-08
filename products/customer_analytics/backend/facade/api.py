@@ -213,6 +213,11 @@ from products.customer_analytics.backend.models.custom_property_value import SOR
 from products.customer_analytics.backend.tasks.tasks import send_announcement
 from products.data_modeling.backend.facade import api as data_modeling_facade
 from products.data_modeling.backend.facade.contracts import SavedQuerySchedule
+from products.feature_flags.backend.facade.account_property_references import (
+    AccountPropertyFlagReference,
+    flags_referencing_account_properties,
+)
+from products.feature_flags.backend.facade.account_targeting import AccountTargeting
 from products.notebooks.backend.facade import (
     api as notebooks,
     contracts as notebook_contracts,
@@ -650,6 +655,33 @@ def get_account_group_type_name(team: Team) -> str | None:
         if mapping["group_type_index"] == group_type_index:
             return mapping["group_type"]
     return None
+
+
+def get_account_targeting(team: Team, definition_ids: Iterable[str]) -> AccountTargeting:
+    """The team's account group type, and which of `definition_ids` are its account custom properties.
+
+    A key that is not a canonical UUID string is never returned, because the flags service reads
+    values by the canonical form only.
+    """
+    candidates = {definition_id for definition_id in definition_ids if _is_canonical_uuid(definition_id)}
+    existing_ids = (
+        CustomPropertyDefinition.objects.for_team(team.id)
+        .filter(id__in=candidates, target_type=TargetType.ACCOUNT)
+        .values_list("id", flat=True)
+        if candidates
+        else []
+    )
+    return AccountTargeting(
+        account_group_type_index=team.customer_analytics_config.account_group_type_index,
+        account_definition_ids=frozenset(str(definition_id) for definition_id in existing_ids),
+    )
+
+
+def _is_canonical_uuid(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def count_accounts_for_audience(team: Team, filters: "AccountAudienceFilters") -> int:
@@ -1574,12 +1606,21 @@ def _custom_property_references_by_definition_id(
 
 def _to_custom_property_references(
     workflow_references: list[HogFlowReference],
+    flag_references: list[AccountPropertyFlagReference] | None = None,
 ) -> list[contracts.CustomPropertyReference]:
     return [
         contracts.CustomPropertyReference(
             id=reference.id, name=reference.name, status=reference.status, type="workflow"
         )
         for reference in workflow_references
+    ] + [
+        contracts.CustomPropertyReference(
+            id=str(reference.id),
+            name=reference.key,
+            status="active" if reference.active else "inactive",
+            type="feature_flag",
+        )
+        for reference in flag_references or []
     ]
 
 
@@ -1636,11 +1677,20 @@ def _visible_workflow_references(
     return filter_hog_flow_references_by_access_level(team_id, references, access.subject)
 
 
+def _visible_flag_references(
+    team_id: int, access: contracts.CustomPropertyAccess | None, definition_id: str | None = None
+) -> dict[str, list[AccountPropertyFlagReference]]:
+    if access is None or not _has_custom_property_scope(ResourceType.FEATURE_FLAG, access, Action.VIEW):
+        return {}
+    return flags_referencing_account_properties(team_id, subject=access.subject, definition_id=definition_id)
+
+
 def _to_custom_property_definition_views(
     team_id: int, page: list[CustomPropertyDefinition], access: contracts.CustomPropertyAccess
 ) -> list[contracts.CustomPropertyDefinitionView]:
     workflow_references = _custom_property_references_by_definition_id(team_id)
     references = _visible_workflow_references(team_id, workflow_references, access)
+    flag_references = _visible_flag_references(team_id, access)
     sources: list[CustomPropertySource] = []
     for d in page:
         try:
@@ -1651,7 +1701,7 @@ def _to_custom_property_definition_views(
     return [
         _to_custom_property_definition_view(
             d,
-            _to_custom_property_references(references.get(str(d.id), [])),
+            _to_custom_property_references(references.get(str(d.id), []), flag_references.get(str(d.id))),
             has_workflow_reference=bool(workflow_references.get(str(d.id))),
             access=access,
             enrichment_by_source_id=enrichment,
@@ -1702,9 +1752,10 @@ def _definition_view_with_workflow_references(
     definition_id = str(definition.id)
     workflow_references = _custom_property_references_by_definition_id(team_id, definition_id=definition_id)
     visible_references = _visible_workflow_references(team_id, workflow_references, access)
+    flag_references = _visible_flag_references(team_id, access, definition_id=definition_id)
     return _to_custom_property_definition_view(
         definition,
-        _to_custom_property_references(visible_references.get(definition_id, [])),
+        _to_custom_property_references(visible_references.get(definition_id, []), flag_references.get(definition_id)),
         has_workflow_reference=bool(workflow_references.get(definition_id)),
         access=access,
     )

@@ -118,7 +118,7 @@ from products.access_control.backend.facade.api import (
 )
 from products.access_control.backend.facade.contracts import RestrictedPropertyNames, UserNotOrganizationMemberError
 from products.access_control.backend.facade.list_access import list_access_filter
-from products.access_control.backend.facade.user_access_control import ListAccessFilter
+from products.access_control.backend.facade.user_access_control import ListAccessFilter, UserAccessControl
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -179,6 +179,7 @@ from products.feature_flags.backend.facade import (
     edits as flag_edits,
     filters as flag_filters,
 )
+from products.feature_flags.backend.facade.account_targeting import get_account_targeting
 from products.feature_flags.backend.facade.config import (
     ConfigFormatError,
     ConfigV1,
@@ -446,6 +447,7 @@ REALTIME_COHORT_NOT_READY_ERROR_CODE = "realtime_cohort_not_ready"
 # period so we can notify affected customers before flipping it on per-org, then
 # to 100%. Remove the gate and make enforcement unconditional once fully rolled out.
 ENFORCE_FEATURE_FLAG_WRITE_SCOPE_FLAG = "enforce-feature-flag-write-scope-cross-resource"
+ACCOUNT_PROPERTY_CONDITIONS_FLAG = "flag-account-property-conditions"
 
 ENCRYPTED_VERSION_HISTORY_UNAVAILABLE = "Version history is not available for flags with encrypted payloads."
 ENCRYPTED_HISTORICAL_EVALUATION_UNAVAILABLE = (
@@ -1481,6 +1483,11 @@ def _validate_blast_radius_property_types(condition: object) -> None:
                     "filters": f"Property type '{prop_type}' isn't supported in release conditions. "
                     f"Use one of: {supported}."
                 }
+            )
+        # HogQL has no account custom property filter for the persons and groups this query reads.
+        if prop_type == "account_custom_property":
+            raise exceptions.ValidationError(
+                {"filters": "Reach estimates aren't available for account property conditions yet."}
             )
 
 
@@ -3314,6 +3321,8 @@ class FeatureFlagSerializer(
                     if p.get("operator") in ("regex", "not_regex") and isinstance(p.get("value"), str):
                         existing_patterns.add(p["value"])
 
+        self._validate_account_custom_property_filters(merged, stored_filters)
+
         cohort_conditions: list[_FlagFilterProperty] = []
         for located in _iter_flag_filter_properties(merged.get("groups")):
             if located.prop.get("operator") in ("regex", "not_regex"):
@@ -3384,6 +3393,75 @@ class FeatureFlagSerializer(
         cohort_id = self._added_hidden_cohort(write["filters"] or {}, locked.filters or {})
         if cohort_id is not None:
             raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
+
+    def _validate_account_custom_property_filters(self, merged: dict, stored_filters: Mapping[str, Any]) -> None:
+        """Reject account custom property filters that the flags service cannot evaluate.
+
+        A filter key the stored flag already holds passes the gate, access and existence checks, so
+        a flag stays editable after the gate is turned off or the property is deleted. The flags
+        service evaluates a filter on a deleted property as if no account had a value for it.
+        """
+        account_filters = [
+            located
+            for located in _iter_flag_filter_properties(merged.get("groups"))
+            if located.prop.get("type") == "account_custom_property"
+        ]
+        if not account_filters:
+            return
+        stored_keys = {
+            str(located.prop.get("key"))
+            for located in _iter_flag_filter_properties(stored_filters.get("groups"))
+            if located.prop.get("type") == "account_custom_property"
+        }
+        new_filters = [located for located in account_filters if str(located.prop.get("key")) not in stored_keys]
+        team = self.context["get_team"]()
+        request = self.context.get("request")
+        if new_filters:
+            self._check_account_property_conditions_allowed(team, request)
+        targeting = get_account_targeting(team, [str(located.prop.get("key")) for located in new_filters])
+        if targeting.account_group_type_index is None:
+            raise serializers.ValidationError(
+                "Choose an account group type in Customer analytics settings to use account property conditions.",
+                code="account_group_type_not_set",
+            )
+        for located in account_filters:
+            group = merged["groups"][located.group_index]
+            if group.get("aggregation_group_type_index") != targeting.account_group_type_index:
+                raise serializers.ValidationError(
+                    f"{located.path}: Account properties only work in condition sets that match by accounts.",
+                    code="account_property_requires_account_aggregation",
+                )
+        for located in new_filters:
+            if str(located.prop.get("key")) not in targeting.account_definition_ids:
+                raise serializers.ValidationError(
+                    f"{located.path}.key: This account property doesn't exist. Pick another property or remove the condition.",
+                    code="account_property_not_found",
+                )
+
+    @staticmethod
+    def _check_account_property_conditions_allowed(team: Team, request: Any) -> None:
+        user = getattr(request, "user", None)
+        if (
+            user is None
+            or user.is_anonymous
+            or not feature_enabled_or_false(
+                ACCOUNT_PROPERTY_CONDITIONS_FLAG,
+                user.distinct_id,
+                groups={"organization": str(team.organization_id)},
+                group_properties={"organization": {"id": str(team.organization_id)}},
+                only_evaluate_locally=False,
+                send_feature_flag_events=False,
+            )
+        ):
+            raise serializers.ValidationError(
+                "Account property conditions aren't available for this project yet.",
+                code="account_property_conditions_unavailable",
+            )
+        if not UserAccessControl(user=user, team=team).check_access_level_for_resource("account", "viewer"):
+            raise serializers.ValidationError(
+                "You need view access to accounts to add account property conditions.",
+                code="account_property_conditions_forbidden",
+            )
 
     def _validate_condition_cohorts(
         self,

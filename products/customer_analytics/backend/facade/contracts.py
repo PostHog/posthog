@@ -40,6 +40,7 @@ CUSTOM_PROPERTY_ACCESS_SCOPES = {
     (ResourceType.WAREHOUSE_VIEW, Action.VIEW): "warehouse_view:read",
     (ResourceType.WAREHOUSE_VIEW, Action.EDIT): "warehouse_view:write",
     (ResourceType.HOG_FLOW, Action.VIEW): "hog_flow:read",
+    (ResourceType.FEATURE_FLAG, Action.VIEW): "feature_flag:read",
 }
 
 
@@ -1204,7 +1205,8 @@ class CustomerProfileConfigView:
 @stdlib_dataclass(frozen=True)
 class CustomPropertyReference:
     """A place that uses a custom property definition. ``type`` discriminates the kind of
-    referrer (``workflow`` for now); ``id``/``name``/``status`` identify the referring entity."""
+    referrer: a ``workflow`` that sets the property, or a ``feature_flag`` whose release conditions
+    filter on it. ``id``/``name``/``status`` identify the referring entity."""
 
     id: str
     name: str

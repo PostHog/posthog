@@ -1745,10 +1745,18 @@ class MeetingSerializer(DataclassSerializer):
 class CustomPropertyReferenceSerializer(DataclassSerializer):
     """A place that uses a custom property definition (read-only)."""
 
-    id = serializers.CharField(read_only=True, help_text="Id of the referring entity (e.g. the workflow id).")
-    name = serializers.CharField(read_only=True, help_text="Display name of the referring entity.")
-    status = serializers.CharField(read_only=True, help_text="Status of the referring entity (e.g. workflow status).")
-    type = serializers.CharField(read_only=True, help_text="Kind of reference. Currently always 'workflow'.")
+    id = serializers.CharField(read_only=True, help_text="Id of the referring workflow or feature flag.")
+    name = serializers.CharField(
+        read_only=True, help_text="Display name of the referring entity. The flag key for a feature flag."
+    )
+    status = serializers.CharField(
+        read_only=True,
+        help_text="Status of the referring entity: the workflow status, or 'active' or 'inactive' for a feature flag.",
+    )
+    type = serializers.CharField(
+        read_only=True,
+        help_text="Kind of reference: 'workflow' for a workflow that sets this property, 'feature_flag' for a flag whose release conditions filter on it.",
+    )
 
     class Meta:
         dataclass = CustomPropertyReference
@@ -2165,7 +2173,7 @@ class CustomPropertyDefinitionSerializer(DataclassSerializer):
     references = CustomPropertyReferenceSerializer(
         many=True,
         read_only=True,
-        help_text="Workflows that use this property, resolved by definition id when the caller can view workflows.",
+        help_text="Workflows and feature flags that use this property. Each kind is listed only when the caller can view it.",
     )
     has_workflow_reference = serializers.BooleanField(
         read_only=True,

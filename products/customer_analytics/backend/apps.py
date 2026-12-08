@@ -1,4 +1,10 @@
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
 from django.apps import AppConfig
+
+if TYPE_CHECKING:
+    from posthog.models.team import Team
 
 
 class CustomerAnalyticsConfig(AppConfig):
@@ -13,6 +19,20 @@ class CustomerAnalyticsConfig(AppConfig):
         self._register_person_property_hooks()
         self._register_account_property_hooks()
         self._register_workflows_account_audience()
+        self._register_flag_account_targeting()
+
+    def _register_flag_account_targeting(self) -> None:
+        from products.feature_flags.backend.facade.account_targeting import (
+            AccountTargeting,
+            register_account_targeting_provider,
+        )
+
+        def _account_targeting(team: "Team", definition_ids: Iterable[str]) -> AccountTargeting:
+            from products.customer_analytics.backend.facade import api  # noqa: PLC0415
+
+            return api.get_account_targeting(team, definition_ids)
+
+        register_account_targeting_provider(_account_targeting)
 
     def _register_workflows_account_audience(self) -> None:
         """Give the workflows batch trigger its account-audience implementation without

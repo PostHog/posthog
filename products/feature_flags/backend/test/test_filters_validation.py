@@ -124,6 +124,43 @@ class TestFiltersValidation(SimpleTestCase):
                 [],
             ),
             (
+                "account_property_in_group_aggregation",
+                {
+                    "groups": [
+                        {
+                            "aggregation_group_type_index": 0,
+                            "properties": [
+                                {
+                                    "key": "01a2567d-4c8a-7b8f-a1d1-e26a204627c0",
+                                    "type": "account_custom_property",
+                                    "operator": "exact",
+                                    "value": "x",
+                                }
+                            ],
+                        }
+                    ]
+                },
+                [],
+            ),
+            (
+                "account_property_in_person_aggregation",
+                {
+                    "groups": [
+                        {
+                            "properties": [
+                                {
+                                    "key": "01a2567d-4c8a-7b8f-a1d1-e26a204627c0",
+                                    "type": "account_custom_property",
+                                    "operator": "exact",
+                                    "value": "x",
+                                }
+                            ]
+                        }
+                    ]
+                },
+                ["cross_field.person_aggregation_property_type"],
+            ),
+            (
                 "flag_property_wrong_operator",
                 {"groups": [{"properties": [{"key": "1", "type": "flag", "operator": "exact", "value": True}]}]},
                 ["cross_field.flag_property_requires_flag_evaluates_to"],
@@ -377,18 +414,17 @@ class TestFiltersValidation(SimpleTestCase):
         ]
         assert check_groups_non_empty_for_create({"groups": [{"properties": []}]}) == []
 
-    def test_group_is_the_only_property_type_outside_person_aggregation(self) -> None:
-        assert set(FEATURE_FLAG_PROPERTY_TYPES) - set(PERSON_AGGREGATED_PROPERTY_TYPES) == {"group"}, (
+    def test_group_aggregated_types_are_the_complement_of_person_aggregation(self) -> None:
+        assert set(FEATURE_FLAG_PROPERTY_TYPES) - set(PERSON_AGGREGATED_PROPERTY_TYPES) == {
+            "group",
+            "account_custom_property",
+        }, (
             "services/mcp/src/tools/featureFlags/preserveGroupTargeting.ts encodes the person-aggregation rule as "
-            "`type !== 'group'` (in isPersonAggregatedType). That is the complement of "
-            "PERSON_AGGREGATED_PROPERTY_TYPES only while 'group' is the sole type outside it. A group-side type "
-            "that slips through as person-aggregated lets that merge helper silently clear a flag's group "
-            "targeting. If the new type belongs under person aggregation, add it to "
-            "PERSON_AGGREGATED_PROPERTY_TYPES and the TypeScript needs no change. If the difference came out "
-            "empty instead, 'group' was added to PERSON_AGGREGATED_PROPERTY_TYPES, and the merge helper's "
-            "`!== 'group'` check no longer separates the two aggregations at all; that change needs its own "
-            "review, not a wider tuple here. Otherwise update the merge helper and "
-            "services/mcp/tests/unit/preserve-group-targeting.test.ts, then this assertion."
+            "the complement of GROUP_AGGREGATED_PROPERTY_TYPES (in isPersonAggregatedType). A group-side type that "
+            "slips through as person-aggregated lets that merge helper silently clear a flag's group targeting. If "
+            "the new type belongs under person aggregation, add it to PERSON_AGGREGATED_PROPERTY_TYPES and the "
+            "TypeScript needs no change. Otherwise add it to GROUP_AGGREGATED_PROPERTY_TYPES in the merge helper "
+            "and cover it in services/mcp/tests/unit/preserve-group-targeting.test.ts, then update this assertion."
         )
 
     @parameterized.expand([("serde_guard", set()), ("structural", {"*"})])

@@ -63,7 +63,10 @@ FEATURE_FLAG_OPERATOR_ALIASES: dict[str, str] = {
 # The Rust PropertyType enum also accepts "person_metadata"; the locked inventory in #50084
 # deliberately excludes it. If the audit shows stored flags using it, amend the inventory in
 # the issue thread before adding it here.
-FEATURE_FLAG_PROPERTY_TYPES: tuple[str, ...] = ("person", "cohort", "group", "flag")
+# The flags service reads "account_custom_property" filters from the customer analytics tables. Django
+# must accept them only after every flags service replica can parse them, because one filter that
+# Rust cannot parse marks every response of the team as erroring.
+FEATURE_FLAG_PROPERTY_TYPES: tuple[str, ...] = ("person", "cohort", "group", "flag", "account_custom_property")
 
 FEATURE_FLAG_OPERATOR_CHOICES: list[str] = sorted(op for op in FEATURE_FLAG_SUPPORTED_OPERATORS if op is not None)
 
@@ -280,7 +283,11 @@ class FlagPropertySerializer(DropsUnknownKeysMixin, serializers.Serializer):
     )
     type = serializers.ChoiceField(
         choices=FEATURE_FLAG_PROPERTY_TYPES,
-        help_text="Property filter type. One of 'person', 'cohort', 'group', or 'flag'.",
+        help_text=(
+            "Property filter type. One of 'person', 'cohort', 'group', 'flag', or 'account_custom_property'. "
+            "An 'account_custom_property' filter's key is the id of a customer analytics account custom "
+            "property, and it is only valid in a condition aggregated by the team's account group type."
+        ),
     )
     operator = serializers.ChoiceField(
         choices=FEATURE_FLAG_OPERATOR_CHOICES,

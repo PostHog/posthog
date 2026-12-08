@@ -174,6 +174,10 @@ def check_property_types_match_aggregation(filters: Mapping[str, Any]) -> list[V
                             message="Person-aggregated conditions can only use person, cohort, and flag properties.",
                         )
                     )
+            elif prop.get("type") == "account_custom_property":
+                # Which group type is the account group type is team configuration, which the
+                # serializer checks. This tier sees only the filters.
+                continue
             elif prop.get("type") != "group":
                 violations.append(
                     Violation(

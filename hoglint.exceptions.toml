@@ -98,3 +98,11 @@ reason = "The hourly workflow A/B test auto-ship task needs a beat entry, and th
 owners = ["team-workflows"]
 scope = "prod"
 review_by = 2027-06-30
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "customer_analytics", "dst.package" = "feature_flags" }
+reason = "Customer analytics registers the account targeting read into the feature flags hook, and lists the flags that filter on a custom property through the feature flags facade. Both point the intended direction. The loop back runs through feature flags' imports of alerts, which imports notebooks, which imports customer analytics. Exit: one of those imports moves behind a declaration."
+owners = ["team-analytics", "team-feature-flags"]
+scope = "prod"
+review_by = 2027-03-01

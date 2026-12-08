@@ -134,14 +134,17 @@ function isPresentType(type: unknown): type is string {
     return typeof type === 'string' && type.length > 0
 }
 
+// An account custom property implies group aggregation without naming the group type index.
+const GROUP_AGGREGATED_PROPERTY_TYPES: ReadonlySet<string> = new Set(['group', 'account_custom_property'])
+
 /**
- * `!== 'group'` is the complement of PERSON_AGGREGATED_PROPERTY_TYPES in filters_validation.py.
- * It holds only while 'group' is the sole type outside that tuple. A Python test asserts that:
+ * The complement of GROUP_AGGREGATED_PROPERTY_TYPES is PERSON_AGGREGATED_PROPERTY_TYPES in
+ * filters_validation.py. A Python test asserts that the two sets split the backend's property types:
  * products/feature_flags/backend/test/test_filters_validation.py. The complement also accepts a
  * stored type the backend tuples omit, such as `person_metadata`, which a hardcoded list drops.
  */
 function isPersonAggregatedType(type: unknown): type is string {
-    return isPresentType(type) && type !== 'group'
+    return isPresentType(type) && !GROUP_AGGREGATED_PROPERTY_TYPES.has(type)
 }
 
 function hasExplicitPersonProperty(group: FlagConditionGroup): boolean {
@@ -447,12 +450,12 @@ function mergeProperty(
 
     if (!isPresentType(out.type)) {
         if (isPresentGroupIndex(setGroupTypeIndex)) {
-            const personTyped = usableCandidates(candidates, isPersonAggregatedType)
+            const otherTyped = usableCandidates(candidates, (type) => isPresentType(type) && type !== 'group')
             // Candidates that also hold the key as a group property leave the type ambiguous.
             const restoredType =
-                candidates?.some((candidate) => candidate.type === 'group') || personTyped.length === 0
+                candidates?.some((candidate) => candidate.type === 'group') || otherTyped.length === 0
                     ? 'group'
-                    : pickTyping(personTyped, out)?.type
+                    : pickTyping(otherTyped, out)?.type
             if (restoredType) {
                 out.type = restoredType
             }
