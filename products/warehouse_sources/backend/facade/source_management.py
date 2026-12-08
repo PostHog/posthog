@@ -25,7 +25,6 @@ _LAZY = {
     "source_type_supports_cdc": "cdc.adapters",
     "cdc_supported_source_types": "cdc.adapters",
     "read_active_cdc_tables": "cdc.target",
-    "cdc_qualified_table_name": "cdc.naming",
     "CDCRepairError": "cdc.repair",
     "CDCRepairInProgress": "cdc.repair",
     "repair_cdc_source": "cdc.repair",

@@ -88,7 +88,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     add_table_failure_message,
     added_table_root,
     build_default_schemas,
-    cdc_qualified_table_name,
     draft_manifest_sync,
     fetch_docs_text,
     filter_dwh_columns_by_enabled_columns,
@@ -2314,8 +2313,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 try:
                     if cdc_target is None:
                         cdc_target = cdc_adapter.resolve_target(new_source_model)
-                    if schema_model.sync_type == ExternalDataSchema.SyncType.CDC:
-                        created_cdc_tables.append(cdc_qualified_table_name(schema_model, cdc_target.default_schema))
+                    created_cdc_tables.append(f"{metadata_source_schema}.{metadata_source_table_name}")
                     cdc_adapter.add_table(
                         cdc_target,
                         cast(str, metadata_source_schema),
