@@ -49,6 +49,9 @@ _STRIPE_KEY = _START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}" + _END
 _OPENAI_KEY = _START + r"sk-[A-Za-z0-9_-]{20,}"
 # A webhook signing secret, such as the ones that account audits issue, holds Base64 after its prefix.
 _WEBHOOK_SIGNING_SECRET = _START + r"whsec_[A-Za-z0-9+/_-]{20,}={0,2}"
+# An incoming webhook URL holds its secret in the path, so anyone with the URL can post.
+_SLACK_WEBHOOK = r"hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]+"
+_DISCORD_WEBHOOK = r"discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+"
 # A private key, up to the end of the string literal that holds it.
 _PRIVATE_KEY = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*"
 # The header of a JWT is JSON that starts with `{"`, but its claims can start with white space. The lookbehind starts
@@ -79,6 +82,8 @@ _CREDENTIAL = re.compile(
             _STRIPE_KEY,
             _OPENAI_KEY,
             _WEBHOOK_SIGNING_SECRET,
+            _SLACK_WEBHOOK,
+            _DISCORD_WEBHOOK,
             _PRIVATE_KEY,
             _JWT,
             _LEGACY_PERSONAL_API_KEY,

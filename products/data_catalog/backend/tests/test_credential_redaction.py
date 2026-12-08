@@ -36,6 +36,16 @@ class TestRedactCredentials(SimpleTestCase):
             ("stripe_key", "sk_" + "live_" + _LETTERS, REDACTED),
             ("openai_key", "sk-" + "proj-" + _LETTERS, REDACTED),
             ("webhook_signing_secret", "whsec_" + _LETTERS + "+/x=", REDACTED),
+            (
+                "slack_incoming_webhook",
+                "https://hooks.slack.com/services/T0FAKE/B0FAKE/" + _LETTERS,
+                f"https://{REDACTED}",
+            ),
+            (
+                "discord_incoming_webhook",
+                "https://discord.com/api/webhooks/123456/" + _LETTERS + "-_x",
+                f"https://{REDACTED}",
+            ),
             ("jwt", "Bearer " + ".".join(("eyJ" + _LETTERS, "eyJ" + _LETTERS, _LETTERS)), f"Bearer {REDACTED}"),
             ("jwt_with_spaced_claims", ".".join(("eyJ" + _LETTERS, "ewog" + _LETTERS, _LETTERS)), REDACTED),
             ("url_password", "https://ann:hunter22@example.com/a", f"https://ann:{REDACTED}@example.com/a"),
