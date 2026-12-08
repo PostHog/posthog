@@ -105,6 +105,7 @@ describe('HogFunctionManager', () => {
               {
                 "batch_export_id": null,
                 "bytecode": {},
+                "bytecode_sig": null,
                 "created_at": "<REPLACED-DATE>",
                 "deleted": false,
                 "enabled": true,

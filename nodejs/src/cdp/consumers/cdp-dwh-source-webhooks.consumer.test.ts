@@ -19,7 +19,9 @@ import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
+import { TEST_SIGNING_KEY } from '../_tests/signed-bytecode'
 import { compileInputs } from '../templates/test/test-helpers'
+import { setHogBytecodeSignatureConfig, signBytecode } from '../utils/hog-bytecode-signature'
 
 const STRIPE_TEMPLATE_ID = 'template-warehouse-source-stripe'
 
@@ -327,6 +329,46 @@ describe('DWH source webhooks', () => {
                     data: { object: { id: 'inv_1', object: 'invoice' } },
                 }),
             })
+        })
+
+        it.each([
+            ['runs code its template signed', 'signing-key', 1],
+            ['refuses code its template did not sign', undefined, 0],
+        ])('in enforce mode %s', async (_name, signingKey, produced) => {
+            const signedTemplateId = `${STRIPE_TEMPLATE_ID}-signed-${signingKey}-${team.id}`
+            await insertHogFunctionTemplate(
+                hub.postgres,
+                {
+                    id: signedTemplateId,
+                    type: 'warehouse_source_webhook',
+                    code: STRIPE_HOG_CODE,
+                    inputs_schema: STRIPE_INPUTS_SCHEMA,
+                },
+                { signingKey }
+            )
+            const fn = await insertHogFunction(hub.postgres, team.id, {
+                type: 'warehouse_source_webhook',
+                template_id: signedTemplateId,
+                bytecode: [],
+                inputs: Object.fromEntries(
+                    Object.entries(hogFunction.inputs ?? {}).map(([key, input]) => [
+                        key,
+                        input?.bytecode
+                            ? { ...input, bytecode_sig: signBytecode(team.id, input.bytecode, 'signing-key') }
+                            : input,
+                    ])
+                ),
+            })
+            setHogBytecodeSignatureConfig({ mode: 'enforce', keys: ['signing-key'] })
+            try {
+                const webhookReq = createStripeWebhookRequest(signingSecret)
+                await doDwhPostRequest({ webhookId: fn.id, headers: webhookReq.headers, body: webhookReq.body })
+                await waitForBackgroundTasks()
+            } finally {
+                setHogBytecodeSignatureConfig({ mode: 'metric', keys: [TEST_SIGNING_KEY] })
+            }
+
+            expect(getDwhKafkaMessages()).toHaveLength(produced)
         })
 
         it('should return 400 for invalid Stripe signature', async () => {

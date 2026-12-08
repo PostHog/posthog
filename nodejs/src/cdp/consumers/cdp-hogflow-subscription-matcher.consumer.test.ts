@@ -9,7 +9,9 @@ import { logger } from '~/common/utils/logger'
 import * as posthogUtils from '~/common/utils/posthog'
 
 import { createSweepFloorRecord } from '../_tests/fixtures'
+import { TEST_SIGNING_KEY } from '../_tests/signed-bytecode'
 import { HogFunctionInvocationGlobals } from '../types'
+import { setHogBytecodeSignatureConfig, signBytecode } from '../utils/hog-bytecode-signature'
 import * as hogExec from '../utils/hog-exec'
 import {
     CdpHogflowSubscriptionMatcherConsumer,
@@ -805,7 +807,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 expect(errorCall).toBeDefined()
                 expect(errorCall![2]).toMatchObject({ hogFlowId: 'flow-1', actionId: 'wait_node' })
                 expect(captureSpy).toHaveBeenCalledWith(expect.any(Error), {
-                    extra: { hogFlowId: 'flow-1', actionId: 'wait_node' },
+                    extra: { teamId: 1, hogFlowId: 'flow-1', actionId: 'wait_node' },
                 })
             } finally {
                 errorSpy.mockRestore()
@@ -2115,6 +2117,60 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     ],
                 },
             })
+
+        describe('a watcher pinned before signing, with checks enforced', () => {
+            beforeEach(() => setHogBytecodeSignatureConfig({ mode: 'enforce', keys: [TEST_SIGNING_KEY] }))
+            afterEach(() => setHogBytecodeSignatureConfig({ mode: 'metric', keys: [TEST_SIGNING_KEY] }))
+
+            const signedGoalRow = (bytecode: any[]): any => ({
+                id: 'goal-signed',
+                team_id: 1,
+                hog_flow_id: 'flow-1',
+                goal: { events: [bytecode], events_sigs: [signBytecode(1, bytecode, TEST_SIGNING_KEY)] },
+                event_names: ['wuc_cancelled'],
+                last_live_at: new Date(),
+            })
+
+            it.each([
+                [
+                    'counts with the signature of the stored goal for the same program',
+                    [signedGoalRow(eventBytecode('wuc_cancelled'))],
+                    eventBytecode('wuc_cancelled'),
+                    true,
+                ],
+                [
+                    'counts when another workflow stores the same program unsigned and is read first',
+                    [
+                        {
+                            ...signedGoalRow(eventBytecode('wuc_cancelled')),
+                            id: 'goal-unsigned',
+                            hog_flow_id: 'flow-2',
+                            goal: { events: [eventBytecode('wuc_cancelled')] },
+                            event_names: null,
+                        },
+                        signedGoalRow(eventBytecode('wuc_cancelled')),
+                    ],
+                    eventBytecode('wuc_cancelled'),
+                    true,
+                ],
+                ['is refused when no stored goal is signed', [], eventBytecode('wuc_cancelled'), false],
+                [
+                    'is refused when only a different program is signed',
+                    [signedGoalRow(eventBytecode('wuc_cancelled'))],
+                    ['_H', 1, 29],
+                    false,
+                ],
+            ])('%s', async (_name, goalRows, watcherBytecode, counted) => {
+                matcher.goalRows = goalRows
+                await (matcher as any).refreshPinnedGoals()
+                matcher.watcherRows = [watcher({ goal: { events: [watcherBytecode] } })]
+
+                await matcher.runWake([cancelledEvent()])
+
+                const claim = matcher.calls.find((c) => c.sql.startsWith('DELETE FROM conversion_watchers'))
+                expect(claim !== undefined).toBe(counted)
+            })
+        })
 
         describe('looking up only events that could meet a goal a workflow has had live', () => {
             const minutes = (n: number): number => n * 60 * 1000

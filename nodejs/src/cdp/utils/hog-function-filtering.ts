@@ -422,8 +422,10 @@ export async function filterFunctionInstrumented(options: {
     try {
         // If there are no filters (only bytecode exists then on the filter object)
         // everything matches no need to execute bytecode (lets save those cpu cycles)
-        // The stamp is metadata about the bytecode, not a filter.
-        const filterKeys = Object.keys(filters ?? {}).filter((key) => key !== 'bytecode_contract')
+        // The stamp and the signature are metadata about the bytecode, not filters.
+        const filterKeys = Object.keys(filters ?? {}).filter(
+            (key) => key !== 'bytecode_contract' && key !== 'bytecode_sig'
+        )
         if (filters && filterKeys.length === 1 && 'bytecode' in filters) {
             hogFunctionPreFilterCounter.inc({ result: 'bytecode_execution_skipped__no_filters' })
             result.match = true
@@ -444,7 +446,16 @@ export async function filterFunctionInstrumented(options: {
         }
 
         reason = 'vm_error'
-        const execHogOutcome = await execHog(filters.bytecode, { globals: filterGlobals })
+        const execHogOutcome = await execHog(
+            {
+                scope: fn.team_id,
+                bytecode: filters.bytecode,
+                signature: filters.bytecode_sig,
+                source: fnKind === 'HogFunction' ? 'hog_function_filters' : 'hog_flow_filters',
+                id: fn.id,
+            },
+            { globals: filterGlobals }
+        )
 
         if (execHogOutcome) {
             hogFunctionFilterDuration.observe({ type }, execHogOutcome.durationMs)

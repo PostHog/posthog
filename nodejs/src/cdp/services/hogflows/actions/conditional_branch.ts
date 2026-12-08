@@ -183,6 +183,13 @@ export class ConditionalBranchHandler implements ActionHandler {
             }
             throw error
         }
+        for (const { index, error } of conditionResult.filterErrors ?? []) {
+            result.logs.push({
+                level: 'warn',
+                timestamp: DateTime.now(),
+                message: `Condition ${index + 1} could not be evaluated, so it did not match: ${error}`,
+            })
+        }
         if (invocation.state.currentAction) {
             delete invocation.state.currentAction.cohortLookupAttempts
             delete invocation.state.currentAction.cohortLookupFailed
@@ -337,7 +344,7 @@ function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
 }
 
 // Django can rewrite these without an edit, so they stay out of the condition hash.
-const DERIVED_FILTER_KEYS = new Set(['bytecode', 'bytecode_contract', 'bytecode_error', 'source'])
+const DERIVED_FILTER_KEYS = new Set(['bytecode', 'bytecode_sig', 'bytecode_contract', 'bytecode_error', 'source'])
 
 function hashCondition(condition: { filters?: object | null } | undefined): string {
     const authored = Object.entries(condition?.filters ?? {}).filter(([key]) => !DERIVED_FILTER_KEYS.has(key))
@@ -405,7 +412,11 @@ export async function checkConditions(
 ): Promise<{
     scheduledAt?: DateTime
     nextAction?: HogFlowAction
+    filterErrors?: { index: number; error: string }[]
 }> {
+    const filterErrors: { index: number; error: string }[] = []
+    const withErrors = <T extends object>(outcome: T): T =>
+        filterErrors.length ? { ...outcome, filterErrors } : outcome
     // the index is used to find the right edge
     for (const [index, condition] of action.config.conditions.entries()) {
         // Loaded only when evaluation actually reaches a cohort condition, so a run whose earlier
@@ -430,10 +441,14 @@ export async function checkConditions(
             },
         })
 
+        if (filterResults.error) {
+            filterErrors.push({ index, error: String(filterResults.error) })
+        }
+
         if (filterResults.match) {
-            return {
+            return withErrors({
                 nextAction: findNextAction(invocation.hogFlow, action.id, index),
-            }
+            })
         }
     }
 
@@ -449,10 +464,10 @@ export async function checkConditions(
             if (invocation.state.currentAction) {
                 invocation.state.currentAction.parkedMaxWaitDuration = repark.maxWaitDuration
             }
-            return {
+            return withErrors({
                 scheduledAt,
-            }
+            })
         }
     }
-    return {}
+    return withErrors({})
 }

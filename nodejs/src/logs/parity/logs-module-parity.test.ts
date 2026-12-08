@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 
+import { signedFunctionForTest } from '~/cdp/_tests/signed-bytecode'
 import { template as logDropBySeverityTemplate } from '~/cdp/templates/_transformations_log/drop-by-severity/drop-by-severity.template'
 import { template as logPiiScrubTemplate } from '~/cdp/templates/_transformations_log/pii-scrub/pii-scrub.template'
 import { template as logRedactAttributesTemplate } from '~/cdp/templates/_transformations_log/redact-attributes/redact-attributes.template'
@@ -382,7 +383,7 @@ async function buildHogTransformCases(): Promise<Case[]> {
             sensitive: c.sensitive ?? [],
         }
         const outcome = executeLogTransformation(
-            bytecode,
+            signedFunctionForTest(bytecode),
             record,
             buildLogRecordGlobals(record, HOG_PROJECT, c.inputs ?? {}),
             {

@@ -146,7 +146,12 @@ export class HogInputsService {
             }
             if (templating === 'hog' && input?.bytecode) {
                 try {
-                    return await formatHogInput(input.bytecode, newGlobals, key, signal)
+                    return await formatHogInput(input.bytecode, newGlobals, key, signal, {
+                        scope: hogFunction.team_id,
+                        signed: input.bytecode,
+                        signature: input.bytecode_sig,
+                        id: hogFunction.id,
+                    })
                 } catch (error) {
                     if (error === signal?.reason) {
                         throw error
@@ -531,11 +536,15 @@ const warehouseIntegrationMessage = (key: string): string =>
 const decryptIntegrationMessage = (key: string): string =>
     `The integration for input '${key}' could not be decrypted. Reconnect the integration.`
 
+/** The input's whole compiled value and the signature Django stored beside it. */
+export type SignedInputBytecode = { scope: number; signed: unknown; signature: unknown; id?: string }
+
 export const formatHogInput = async (
     bytecode: any,
     globals: HogFunctionInvocationGlobalsWithInputs,
-    key?: string,
-    signal?: AbortSignal
+    key: string | undefined,
+    signal: AbortSignal | undefined,
+    input: SignedInputBytecode
 ): Promise<any> => {
     // Similar to how we generate the bytecode by iterating over the values,
     // here we iterate over the object and replace the bytecode with the actual values
@@ -546,7 +555,18 @@ export const formatHogInput = async (
     }
 
     if (Array.isArray(bytecode) && (bytecode[0] === '_h' || bytecode[0] === '_H')) {
-        const { execResult: result, error } = await execHog(bytecode, { globals }, signal)
+        const { execResult: result, error } = await execHog(
+            {
+                scope: input.scope,
+                bytecode,
+                signature: input.signature,
+                signed: input.signed,
+                source: 'hog_function_inputs',
+                id: input.id,
+            },
+            { globals },
+            signal
+        )
         if (!result || error) {
             throw error ?? result?.error
         }
@@ -567,12 +587,12 @@ export const formatHogInput = async (
     }
 
     if (Array.isArray(bytecode)) {
-        return await Promise.all(bytecode.map((item) => formatHogInput(item, globals, key, signal)))
+        return await Promise.all(bytecode.map((item) => formatHogInput(item, globals, key, signal, input)))
     } else if (typeof bytecode === 'object' && bytecode !== null) {
         let ret: Record<string, any> = {}
 
         if (bytecode[EXTEND_OBJECT_KEY]) {
-            const res = await formatHogInput(bytecode[EXTEND_OBJECT_KEY], globals, key, signal)
+            const res = await formatHogInput(bytecode[EXTEND_OBJECT_KEY], globals, key, signal, input)
             if (res && typeof res === 'object') {
                 ret = {
                     ...res,
@@ -585,7 +605,7 @@ export const formatHogInput = async (
                 if (subkey === EXTEND_OBJECT_KEY) {
                     return
                 }
-                ret[subkey] = await formatHogInput(value, globals, key ? `${key}.${subkey}` : subkey, signal)
+                ret[subkey] = await formatHogInput(value, globals, key ? `${key}.${subkey}` : subkey, signal, input)
             })
         )
 

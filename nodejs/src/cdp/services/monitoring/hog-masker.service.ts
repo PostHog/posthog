@@ -9,6 +9,7 @@ import {
     HogFunctionMasking,
 } from '../../types'
 import { dualRead } from '../../utils/dual-store'
+import { HogBytecodeSignatureError } from '../../utils/hog-bytecode-signature'
 import { execHog } from '../../utils/hog-exec'
 
 export const BASE_REDIS_KEY = process.env.NODE_ENV == 'test' ? '@posthog-test/hog-masker' : '@posthog/hog-masker'
@@ -135,6 +136,8 @@ export class HogMaskerService {
     }> {
         const invocationsWithMasker: GenericHogInvocationWithMasker[] = [...invocations]
         const masks: Record<string, MaskContext> = {}
+        // The cap these could not be checked against may say not to run them, so they do not run.
+        const refused = new Set<GenericHogInvocationWithMasker>()
 
         // We find all functions/flows that have a mask and we load their masking from redis
         for (const item of invocationsWithMasker) {
@@ -143,11 +146,22 @@ export class HogMaskerService {
                 const globals = extractGlobals(item)
 
                 // TODO: Catch errors
-                const execHogResult = await execHog(maskingConfig.bytecode, {
-                    globals,
-                    timeout: 50,
-                })
+                // A hash that fails to evaluate leaves the invocation unmasked, so it still runs.
+                const execHogResult = await execHog(
+                    {
+                        scope: item.teamId,
+                        bytecode: maskingConfig.bytecode,
+                        signature: maskingConfig.bytecode_sig,
+                        source: isHogFlowInvocation(item) ? 'hog_flow_masking' : 'hog_function_masking',
+                        id: getEntityId(item),
+                    },
+                    { globals, timeout: 50 }
+                )
 
+                if (execHogResult.error instanceof HogBytecodeSignatureError) {
+                    refused.add(item)
+                    continue
+                }
                 if (!execHogResult.execResult?.result) {
                     continue
                 }
@@ -173,7 +187,11 @@ export class HogMaskerService {
         }
 
         if (Object.keys(masks).length === 0) {
-            return { masked: [], notMasked: invocations, release: async () => {} }
+            return {
+                masked: invocations.filter((item) => refused.has(item)),
+                notMasked: invocations.filter((item) => !refused.has(item)),
+                release: async () => {},
+            }
         }
 
         const buildPipeline = (pipeline: RedisClientPipeline): void => {
@@ -247,7 +265,9 @@ export class HogMaskerService {
 
         return invocationsWithMasker.reduce(
             (acc, item) => {
-                if (item.masker) {
+                if (refused.has(item)) {
+                    acc.masked.push(item as T)
+                } else if (item.masker) {
                     if (item.masker.allowedExecutions > 0) {
                         item.masker.allowedExecutions--
                         acc.notMasked.push(item as T)

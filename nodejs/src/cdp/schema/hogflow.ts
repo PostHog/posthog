@@ -199,6 +199,7 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
                     use_person_timezone: z.boolean().optional(),
                     fallback_timezone: z.string().nullish(),
                     bytecode: z.any().optional(),
+                    bytecode_sig: z.string().optional(),
                     bytecode_error: z.string().optional(),
                 })
                 .optional(),
@@ -368,6 +369,7 @@ const HogFlowTriggerMaskingSchema = z.object({
     ttl: z.number().nullable(),
     hash: z.string(),
     bytecode: z.array(z.union([z.string(), z.number()])),
+    bytecode_sig: z.string().optional(),
     threshold: z.number().nullable(),
 })
 
@@ -385,6 +387,7 @@ export const HogFlowSchema = z.object({
             window: z.string().nullable().optional(),
             filters: z.any(),
             bytecode: z.array(z.union([z.string(), z.number()])),
+            bytecode_sig: z.string().optional(),
             events: z
                 .array(
                     z.object({

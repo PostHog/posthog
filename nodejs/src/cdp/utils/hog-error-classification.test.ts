@@ -1,8 +1,11 @@
 import { HogVMException } from '@posthog/hogvm'
 
+import { signedForTest } from '~/cdp/_tests/signed-bytecode'
+
 import { compileHog } from '../templates/compiler'
 import { HogFunctionFilterGlobals } from '../types'
 import { runtimeContractHash } from './filter-runtime'
+import { HogBytecodeSignatureError } from './hog-bytecode-signature'
 import { classifyHogError } from './hog-error-classification'
 import { execHog } from './hog-exec'
 
@@ -13,7 +16,7 @@ describe('classifyHogError', () => {
 
     const failingFilter = async (hog: string, globals: Partial<HogFunctionFilterGlobals> = {}): Promise<unknown> => {
         const bytecode = await compileHog(hog)
-        const { error, execResult } = await execHog(bytecode, {
+        const { error, execResult } = await execHog(signedForTest(bytecode), {
             globals: { event: '$pageview', properties: {}, ...globals },
         })
         const thrown = error ?? execResult?.error
@@ -39,7 +42,9 @@ describe('classifyHogError', () => {
         })
 
         it('an aggregate that does not exist in Hog', async () => {
-            const { error, execResult } = await execHog(['_H', 1, 33, 1, 2, 'countDistinctIf', 1], { globals: {} })
+            const { error, execResult } = await execHog(signedForTest(['_H', 1, 33, 1, 2, 'countDistinctIf', 1]), {
+                globals: {},
+            })
             expect(classifyHogError(error ?? execResult?.error, { runtimeContract: runtime })).toBe('legacy')
         })
     })
@@ -75,7 +80,7 @@ describe('classifyHogError', () => {
         // Replay would time out again, so this is never parked. Read alongside the fleet: many
         // functions hitting it at once is a starved worker, one function is a bad program.
         const bytecode = await compileHog('let i := 0; while (true) { i := i + 1 } return i')
-        const { error, execResult } = await execHog(bytecode, { globals: {}, timeout: 1 })
+        const { error, execResult } = await execHog(signedForTest(bytecode), { globals: {}, timeout: 1 })
         expect(classifyHogError(error ?? execResult?.error, { runtimeContract: runtime })).toBe('limit')
     })
 
@@ -89,6 +94,10 @@ describe('classifyHogError', () => {
             expect(classifyHogError('a string', { runtimeContract: runtime })).toBe('platform')
             expect(classifyHogError(undefined, { runtimeContract: runtime })).toBe('platform')
         })
+    })
+
+    it('a refusal of unsigned bytecode is the owner config, so it is not parked as ours', () => {
+        expect(classifyHogError(new HogBytecodeSignatureError('missing'), { runtimeContract: runtime })).toBe('config')
     })
 
     it('follows the cause chain, so a wrapped input error keeps its class', () => {

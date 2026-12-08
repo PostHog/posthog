@@ -4,7 +4,17 @@ import { logger } from '~/common/utils/logger'
 
 import { DBHogFunctionTemplate } from '../../types'
 
-const HOG_FUNCTION_TEMPLATE_FIELDS = ['id', 'template_id', 'sha', 'name', 'inputs_schema', 'bytecode', 'type', 'free']
+const HOG_FUNCTION_TEMPLATE_FIELDS = [
+    'id',
+    'template_id',
+    'sha',
+    'name',
+    'inputs_schema',
+    'bytecode',
+    'bytecode_sig',
+    'type',
+    'free',
+]
 
 export class HogFunctionTemplateManagerService {
     private lazyLoader: LazyLoader<DBHogFunctionTemplate>

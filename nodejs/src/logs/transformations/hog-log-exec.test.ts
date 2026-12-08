@@ -1,3 +1,4 @@
+import { signedFunctionForTest } from '~/cdp/_tests/signed-bytecode'
 import { compileHog } from '~/cdp/templates/compiler'
 import { parseJSON } from '~/common/utils/json-parse'
 
@@ -37,7 +38,7 @@ const createRecord = (overrides: Partial<LogRecord> = {}): LogRecord => ({
 const run = async (hog: string, record: LogRecord, inputs: Record<string, unknown> = {}, options = {}) => {
     const bytecode = await compileHog(hog)
     const globals = buildLogRecordGlobals(record, PROJECT, inputs)
-    return executeLogTransformation(bytecode, record, globals, options)
+    return executeLogTransformation(signedFunctionForTest(bytecode), record, globals, options)
 }
 
 describe('hog-log-exec', () => {

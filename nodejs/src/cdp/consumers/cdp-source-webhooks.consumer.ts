@@ -169,6 +169,8 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             const template = await this.hogFunctionTemplateManager.getHogFunctionTemplate(templateId)
             if (template) {
                 hogFunction.bytecode = template.bytecode
+                hogFunction.bytecode_sig = template.bytecode_sig
+                hogFunction.bytecode_scope = 'template'
                 return { hogFunction }
             }
         }

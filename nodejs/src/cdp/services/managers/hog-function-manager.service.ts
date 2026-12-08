@@ -22,6 +22,7 @@ const HOG_FUNCTION_FIELDS = [
     'filters',
     'mappings',
     'bytecode',
+    'bytecode_sig',
     'masking',
     'type',
     'template_id',

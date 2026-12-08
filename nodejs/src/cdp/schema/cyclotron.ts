@@ -9,6 +9,8 @@ export const CyclotronInputSchema = z.object({
     bytecode: z.any().optional(),
     /** The runtime contract the bytecode was compiled against. Absent on templates saved before stamping. */
     bytecode_contract: z.string().optional(),
+    /** Django's signature of `bytecode`. See hog-bytecode-signature.ts. */
+    bytecode_sig: z.string().optional(),
     order: z.number().optional(),
 })
 

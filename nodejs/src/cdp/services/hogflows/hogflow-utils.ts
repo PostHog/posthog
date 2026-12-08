@@ -3,6 +3,7 @@ import { Counter, Summary } from 'prom-client'
 
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, HogFunctionFilterGlobals } from '~/cdp/types'
+import { BytecodeSource } from '~/cdp/utils/hog-bytecode-signature'
 import { execHog } from '~/cdp/utils/hog-exec'
 import { filterFunctionInstrumented } from '~/cdp/utils/hog-function-filtering'
 import { logger } from '~/common/utils/logger'
@@ -165,7 +166,10 @@ const counterHogflowFilterBytecodeError = new Counter({
 
 // Logged as separate fields on a bytecode error so it's filterable by flow/action.
 // actionId is absent for a conversion goal (not an action).
-export type HogFlowBytecodeContext = { hogFlowId: string; actionId?: string }
+export type HogFlowBytecodeContext = { teamId: number; hogFlowId: string; actionId?: string }
+
+/** A compiled filter and the signature Django stored beside it. */
+export type SignedFilterBytecode = { bytecode?: unknown; bytecode_sig?: unknown } | null | undefined
 
 // An "events to wait for" / conversion entry that targets neither events nor actions compiles to
 // always-true bytecode (the UI can leave an empty entry behind when the last event is removed), so
@@ -183,15 +187,20 @@ export function hasEventOrActionTarget(eventConfig: {
 // we fail closed (return false) rather than falling back to event-name-only matching, which
 // would silently bypass property filters.
 export async function runFilterBytecode(
-    bytecode: unknown,
+    filter: SignedFilterBytecode,
     filterGlobals: HogFunctionFilterGlobals,
-    context: HogFlowBytecodeContext
+    context: HogFlowBytecodeContext,
+    source: BytecodeSource = 'hog_flow_filters'
 ): Promise<boolean> {
+    const bytecode = filter?.bytecode
     if (!Array.isArray(bytecode) || bytecode.length === 0) {
         return false
     }
     try {
-        const result = await execHog(bytecode, { globals: filterGlobals })
+        const result = await execHog(
+            { scope: context.teamId, bytecode, signature: filter?.bytecode_sig, source, id: context.hogFlowId },
+            { globals: filterGlobals }
+        )
         return result.execResult?.result === true
     } catch (err) {
         // A broken filter silently never matches and the workflow falls through to its
@@ -217,7 +226,7 @@ export async function matchesWaitUntilCondition(
         if (!hasEventOrActionTarget(eventConfig)) {
             continue
         }
-        if (await runFilterBytecode(eventConfig.filters?.bytecode, filterGlobals, context)) {
+        if (await runFilterBytecode(eventConfig.filters, filterGlobals, context)) {
             return true
         }
     }
@@ -227,7 +236,7 @@ export async function matchesWaitUntilCondition(
     if (!isEvaluableCondition(action.config.condition)) {
         return false
     }
-    return runFilterBytecode(action.config.condition?.filters?.bytecode, filterGlobals, context)
+    return runFilterBytecode(action.config.condition?.filters, filterGlobals, context)
 }
 
 const DELAY_ACTION_TYPES: HogFlowAction['type'][] = ['delay', 'wait_until_condition', 'wait_until_time_window']

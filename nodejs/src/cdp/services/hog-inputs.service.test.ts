@@ -4,7 +4,9 @@ import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 import { inspect } from 'util'
 
+import { TEST_SIGNING_KEY } from '~/cdp/_tests/signed-bytecode'
 import { CyclotronInputType } from '~/cdp/schema/cyclotron'
+import { signBytecode } from '~/cdp/utils/hog-bytecode-signature'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
@@ -24,6 +26,7 @@ import { LIQUID_RENDER_LIMIT_MS, LiquidRenderBudget } from '../utils/liquid'
 import { NATIVE_PUSH_TEMPLATE_ID } from '../utils/push-subscription-utils'
 import {
     HogInputsService,
+    SignedInputBytecode,
     formatHogInput,
     formatLiquidInput,
     getAppIdentifierForPush,
@@ -33,6 +36,12 @@ import { serializeInvocation } from './job-queue/job-queue-kafka'
 import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { sanitizeInvocationForPersistence } from './job-queue/shared'
 import { RecipientTokensService } from './messaging/recipient-tokens.service'
+
+const signedInput = (bytecode: unknown): SignedInputBytecode => ({
+    scope: 1,
+    signed: bytecode,
+    signature: signBytecode(1, bytecode, TEST_SIGNING_KEY),
+})
 
 describe('getAppIdentifierForPush', () => {
     it('returns null when no integration inputs are present', () => {
@@ -147,7 +156,13 @@ describe('Hog Inputs', () => {
             }
 
             // Call formatInput directly to test that it handles null values
-            const result = await formatHogInput(inputWithNulls, globals)
+            const result = await formatHogInput(
+                inputWithNulls,
+                globals,
+                undefined,
+                undefined,
+                signedInput(inputWithNulls)
+            )
 
             // Verify that null values are preserved
             expect(result.body.value.person).toBeNull()
@@ -159,12 +174,20 @@ describe('Hog Inputs', () => {
             const globals = createHogExecutionGlobals({ inputs: {} } as any) as any
             // {distinct_id}: GET_GLOBAL on a name the globals do not have.
             const missingGlobal = ['_H', 1, 32, 'distinct_id', 1, 1]
-            await expect(formatHogInput(missingGlobal, globals, 'field')).rejects.toThrow(
+            await expect(
+                formatHogInput(missingGlobal, globals, 'field', undefined, signedInput(missingGlobal))
+            ).rejects.toThrow(
                 'Could not execute bytecode for input field: field: Global variable not found: distinct_id'
             )
             // dateDiff('bogus', 1, 1): the VM quotes its argument, which can be a secret input.
             const quotesArgument = ['_H', 1, 32, 'bogus', 33, 1, 33, 1, 2, 'dateDiff', 3]
-            const thrown = await formatHogInput(quotesArgument, globals, 'field').then(
+            const thrown = await formatHogInput(
+                quotesArgument,
+                globals,
+                'field',
+                undefined,
+                signedInput(quotesArgument)
+            ).then(
                 () => undefined,
                 (error) => error
             )
@@ -277,7 +300,7 @@ describe('Hog Inputs', () => {
                 },
             }
 
-            const result = await formatHogInput(complexInput, globals)
+            const result = await formatHogInput(complexInput, globals, undefined, undefined, signedInput(complexInput))
 
             // Verify all null and undefined values are properly preserved
             expect(result.body.value.data.first).toBeNull()

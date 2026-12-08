@@ -1,4 +1,5 @@
 // Serial: concurrent workers invalidate this CPU-performance threshold.
+import { signedFunctionForTest } from '~/cdp/_tests/signed-bytecode'
 import { compileHog } from '~/cdp/templates/compiler'
 
 import type { LogRecord } from '../../log-record-avro'
@@ -30,7 +31,9 @@ describe('logs transformation production-path benchmark', () => {
                     const rec: LogRecord = JSON.parse(JSON.stringify(record))
                     const start = performance.now()
                     const globals = buildLogRecordGlobals(rec, project, { ...program.inputs })
-                    const outcome = executeLogTransformation(bytecode, rec, globals, { timeoutMs: TIMEOUT_MS })
+                    const outcome = executeLogTransformation(signedFunctionForTest(bytecode), rec, globals, {
+                        timeoutMs: TIMEOUT_MS,
+                    })
                     return { durationUs: (performance.now() - start) * 1000, status: outcome.status }
                 }
 

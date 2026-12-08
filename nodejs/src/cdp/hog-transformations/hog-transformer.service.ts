@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon'
 import { Counter, Gauge } from 'prom-client'
 
 import { HogTransformationResult, HogTransformer } from '~/common/hog-transformations/hog-transformer.interface'
@@ -11,6 +12,7 @@ import type { TeamManager } from '~/common/utils/team-manager'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 
 import {
+    CyclotronJobInvocationHogFunction,
     CyclotronJobInvocationResult,
     HogFunctionInvocationGlobals,
     HogFunctionInvocationGlobalsWithInputs,
@@ -30,9 +32,10 @@ import {
     createTransformationsMonitoringService,
 } from '../services/monitoring/hog-function-monitoring.service'
 import { EncryptedFields } from '../utils/encryption-utils'
+import { verifyBytecode } from '../utils/hog-bytecode-signature'
 import { HogConfigurationError } from '../utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../utils/hog-function-filtering'
-import { createInputsFailureResult, createInvocation } from '../utils/invocation-utils'
+import { createInputsFailureResult, createInvocation, createInvocationResult } from '../utils/invocation-utils'
 import { geoipNoopResult } from './geoip-noop'
 import { RustVmExecutor } from './rust-vm-executor'
 import { getTransformationFunctions } from './transformation-functions'
@@ -399,6 +402,29 @@ export class HogTransformerService implements HogTransformer {
             return await this.pluginExecutor.execute(invocation)
         }
 
+        // The Rust VM takes bytecode straight from the function, so the signature is checked here.
+        const refused =
+            this.rustVmExecutor &&
+            verifyBytecode({
+                scope: hogFunction.team_id,
+                bytecode: hogFunction.bytecode,
+                signature: hogFunction.bytecode_sig,
+                source: 'hog_transformation',
+                id: hogFunction.id,
+            })
+        if (refused) {
+            // Recorded the way the Node VM records a refusal, which would check and count it a second time.
+            const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation)
+            const eventId = invocation.state.globals.event?.uuid || 'Unknown event'
+            result.logs.push({
+                level: 'error',
+                timestamp: DateTime.now(),
+                message: `Error executing function on event ${eventId}: ${refused}`,
+            })
+            result.error = refused.message
+            result.finished = true
+            return result
+        }
         if (this.rustVmExecutor) {
             const sensitiveValues = this.hogExecutor.getSensitiveValues(hogFunction, globalsWithInputs.inputs)
             const rustResult = this.config.hogRustVmBatchExecutionEnabled

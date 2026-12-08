@@ -456,7 +456,11 @@ export class HogFlowExecutorService {
         }
         const filterResult = await filterFunctionInstrumented({
             fn: hogFlow,
-            filters: { bytecode: hogFlow.conversion.bytecode, properties: hogFlow.conversion.filters },
+            filters: {
+                bytecode: hogFlow.conversion.bytecode,
+                bytecode_sig: hogFlow.conversion.bytecode_sig,
+                properties: hogFlow.conversion.filters,
+            },
             filterGlobals: invocation.filterGlobals,
             caller: 'hogflow_conversion',
         })
@@ -670,6 +674,7 @@ export class HogFlowExecutorService {
                     fn: hogFlow,
                     filters: {
                         bytecode: hogFlow.conversion.bytecode || [],
+                        bytecode_sig: hogFlow.conversion.bytecode_sig,
                         properties: hogFlow.conversion.filters || [],
                     },
                     filterGlobals: invocation.filterGlobals,

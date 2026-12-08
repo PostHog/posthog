@@ -174,7 +174,10 @@ export async function checkConditionMatch(event: RawKafkaEvent, condition: Evalu
     }
 
     try {
-        const execResult = await execHog(condition.bytecode, { globals: filterGlobals })
+        const execResult = await execHog(
+            { unsigned: 'ai_evaluation', bytecode: condition.bytecode },
+            { globals: filterGlobals }
+        )
 
         const error = execResult.error ?? execResult.execResult?.error
         if (error) {

@@ -1,3 +1,4 @@
+import { signedForTest } from '~/cdp/_tests/signed-bytecode'
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
 
 import { compileHog } from '../templates/compiler'
@@ -21,11 +22,11 @@ describe('hog-exec', () => {
             maxMemUsed: 0,
         }
 
-        const refused = await execHog(vmState, { functions: { print } })
+        const refused = await execHog(signedForTest(vmState), { functions: { print } })
         expect(refused.error?.message).toBe('Invalid Hog bytecode: expected an array')
         expect(print).not.toHaveBeenCalled()
 
-        const ran = await execHog(bytecode, { functions: { print } })
+        const ran = await execHog(signedForTest(bytecode), { functions: { print } })
         expect(ran.error).toBeUndefined()
         expect(print).toHaveBeenCalledWith('ran')
     })
@@ -72,7 +73,7 @@ describe('hog-exec', () => {
 
             const results = await Promise.all(
                 Array.from({ length: numberToTest }, (_, index) =>
-                    execHog(evilFunctionCode, {
+                    execHog(signedForTest(evilFunctionCode), {
                         timeout: blockTime,
                         functions: {
                             print: () => {

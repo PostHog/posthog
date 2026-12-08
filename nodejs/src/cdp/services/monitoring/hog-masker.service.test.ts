@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { defaultConfig } from '~/common/config/config'
 import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { delay } from '~/common/utils/utils'
@@ -11,6 +12,7 @@ import { createExampleInvocation, createHogExecutionGlobals, createHogFunction }
 import { createExampleHogFlowInvocation } from '../../_tests/fixtures-hogflows'
 import { createCdpValkeyShadowPools } from '../../cdp-services'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationHogFunction, HogFunctionType } from '../../types'
+import { setHogBytecodeSignatureConfig, signBytecode } from '../../utils/hog-bytecode-signature'
 import { BASE_REDIS_KEY, HogMaskerService } from './hog-masker.service'
 
 const mockNow: jest.SpyInstance = jest.spyOn(Date, 'now')
@@ -67,6 +69,29 @@ describe('HogMasker', () => {
 
             expect(res.notMasked).toHaveLength(1)
             expect(res.masked).toEqual([])
+        })
+
+        it('does not run an invocation whose masking program is refused in enforce mode', async () => {
+            const key = 'masker-test-key'
+            const signed = createHogFunction({
+                masking: {
+                    ...HOG_MASK_EXAMPLES.all.masking!,
+                    bytecode_sig: signBytecode(1, HOG_MASK_EXAMPLES.all.masking!.bytecode, key),
+                },
+            })
+            const unsigned = createHogFunction({ ...HOG_MASK_EXAMPLES.all })
+            setHogBytecodeSignatureConfig({ mode: 'enforce', keys: [key] })
+            try {
+                const res = await masker.filterByMasking([
+                    createExampleInvocation(unsigned),
+                    createExampleInvocation(signed),
+                ])
+
+                expect(res.masked.map((item) => item.functionId)).toEqual([unsigned.id])
+                expect(res.notMasked.map((item) => item.functionId)).toEqual([signed.id])
+            } finally {
+                setHogBytecodeSignatureConfig({ mode: 'metric', keys: defaultConfig.HOG_BYTECODE_SIGNING_KEYS })
+            }
         })
 
         it('supports hog flow invocations without trigger_masking', async () => {
