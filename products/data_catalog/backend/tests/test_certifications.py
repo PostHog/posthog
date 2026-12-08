@@ -405,15 +405,25 @@ class TestCertificationAPI(APIBaseTest):
             self.organization, self.team, self.user, resource=resource, resource_id=resource_id
         )
 
-    @parameterized.expand([("table",), ("view",)])
+    def _unreadable_target(self, target_type: str) -> dict[str, Any]:
+        if target_type == "table":
+            table = _table(self.team, "denied_source")
+            self._deny("warehouse_table", str(table.id))
+            return {"table": table}
+        view = _view(self.team, "denied_view")
+        self._deny("warehouse_view", str(view.id))
+        if target_type == "view":
+            return {"saved_query": view}
+        view.table = _table(self.team, "denied_view")
+        view.save()
+        return {"table": view.table}
+
+    @parameterized.expand([("table",), ("view",), ("backing_table_of_view",)])
     def test_list_hides_certifications_of_a_target_the_member_cannot_read(self, target_type: str) -> None:
         readable = TableCertification.objects.for_team(self.team.id).create(
             team=self.team, table=_table(self.team, "readable_source")
         )
-        target = _table(self.team, "denied_source") if target_type == "table" else _view(self.team, "denied_view")
-        target_field = "table" if target_type == "table" else "saved_query"
-        TableCertification.objects.for_team(self.team.id).create(team=self.team, **{target_field: target})
-        self._deny("warehouse_table" if target_type == "table" else "warehouse_view", str(target.id))
+        TableCertification.objects.for_team(self.team.id).create(team=self.team, **self._unreadable_target(target_type))
 
         response = self.client.get(self.url)
 

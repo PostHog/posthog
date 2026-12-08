@@ -17,6 +17,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.test.warehouse_access import deny_warehouse_object_to_member
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
@@ -26,6 +27,7 @@ from products.data_catalog.backend.logic.pending_review import (
     PendingKind,
     build_org_pending_reviews,
     build_team_pending_review,
+    groups_visible_to,
 )
 from products.data_catalog.backend.models import Metric, RelationshipProposal, TableCertification
 from products.data_modeling.backend.facade.models import (
@@ -36,6 +38,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
     NodeType,
 )
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 _PENDING_REVIEW = "products.data_catalog.backend.logic.pending_review"
 
@@ -164,6 +167,41 @@ class TestBuildOrgPendingReviews(BaseTest):
 
 
 class TestPendingReviewAPI(APIBaseTest):
+    def _reviews_of_a_table_the_caller_cannot_read(self) -> None:
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="stripe_customers", format="Parquet", url_pattern="s3://bucket/x"
+        )
+        deny_warehouse_object_to_member(
+            self.organization, self.team, self.user, resource="warehouse_table", resource_id=str(table.id)
+        )
+        RelationshipProposal.objects.unscoped().create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="distinct_id",
+            joining_table_name="stripe_customers",
+            joining_table_key="id",
+            field_name="linked_stripe",
+            undirected_fingerprint="fp_denied",
+        )
+        TableCertification.objects.unscoped().create(team=self.team, table=table)
+        _relationship(self.team, "fp_readable")
+
+    def test_counts_leave_out_reviews_of_a_table_the_caller_cannot_read(self) -> None:
+        self._reviews_of_a_table_the_caller_cannot_read()
+
+        response = self.client.get(f"/api/projects/{self.team.id}/data_catalog/pending_review/")
+
+        assert response.json() == {"metrics": 0, "relationships": 1, "certifications": 0}
+
+    def test_the_digest_leaves_out_reviews_of_a_table_the_reader_cannot_read(self) -> None:
+        self._reviews_of_a_table_the_caller_cannot_read()
+
+        groups = groups_visible_to(self.team, self.user, UserAccessControl(user=self.user, team=self.team))
+
+        assert {group.kind: group.sample_names for group in groups} == {
+            PendingKind.RELATIONSHIPS: ["events to persons"]
+        }
+
     @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_counts_proposed_items_the_caller_can_see(self, denied_table_names: MagicMock) -> None:
         denied_table_names.return_value = {"restricted_source"}
@@ -317,7 +355,7 @@ class TestCatalogAttentionAPI(APIBaseTest):
         [
             ("everything_readable", None, {"metrics": 1, "relationships": 1, "certifications": 1}, 1),
             ("catalog_denied", "data_catalog", {"metrics": 0, "relationships": 0, "certifications": 0}, 1),
-            ("warehouse_denied", "warehouse_objects", {"metrics": 1, "relationships": 1, "certifications": 1}, 0),
+            ("warehouse_denied", "warehouse_objects", {"metrics": 1, "relationships": 1, "certifications": 0}, 0),
         ]
     )
     @patch("products.data_catalog.backend.logic.metrics.denied_table_names")

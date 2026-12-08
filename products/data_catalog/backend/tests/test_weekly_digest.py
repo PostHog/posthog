@@ -25,7 +25,7 @@ from products.data_catalog.backend.facade.contracts import DigestRow, DigestSour
 from products.data_catalog.backend.facade.enums import MetricStatus
 from products.data_catalog.backend.logic.metrics import update_metric
 from products.data_catalog.backend.logic.pending_review import PendingGroup, PendingKind, TeamPendingReview
-from products.data_catalog.backend.models import Metric
+from products.data_catalog.backend.models import Metric, TableCertification
 from products.data_catalog.backend.temporal.schedule import create_data_catalog_weekly_digest_schedule
 from products.data_catalog.backend.temporal.weekly_digest.activities import (
     _build_and_send_for_org,
@@ -52,22 +52,19 @@ from products.data_catalog.backend.temporal.weekly_digest.types import (
     ProjectDigest,
 )
 from products.data_catalog.backend.temporal.weekly_digest.workflows import DataCatalogWeeklyDigestWorkflow
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
 _ACTIVITIES = "products.data_catalog.backend.temporal.weekly_digest.activities"
 GMAIL_CLIP_BYTES = 102_000
 
 
-def _review(team: Team, certifications: int = 3, new_certifications: int = 1) -> TeamPendingReview:
+def _review(team: Team) -> TeamPendingReview:
     groups = [
         PendingGroup(
-            kind=PendingKind.CERTIFICATIONS,
-            noun="certification",
-            count=certifications,
-            sample_names=["customer_facts"],
-            new_count=new_certifications,
+            kind=PendingKind.CERTIFICATIONS, noun="certification", count=3, sample_names=["customer_facts"], new_count=1
         ),
     ]
-    return TeamPendingReview(team_id=team.id, team_name=team.name, groups=groups, total=certifications)
+    return TeamPendingReview(team_id=team.id, team_name=team.name, groups=groups, total=3)
 
 
 def _project(review: TeamPendingReview) -> ProjectDigest:
@@ -194,18 +191,27 @@ class TestSendDigestForUser(APIBaseTest):
         self.mock_email_class = self.email_class_patcher.start()
         self.mock_message = MagicMock()
         self.mock_email_class.return_value = self.mock_message
+        for name in ("customer_facts", "order_facts", "refund_facts"):
+            view = DataWarehouseSavedQuery.objects.create(team=self.team, name=name, query={"kind": "HogQLQuery"})
+            TableCertification.objects.unscoped().create(team=self.team, saved_query=view)
+        self._backdate_certifications(exclude_name="customer_facts")
 
     def tearDown(self) -> None:
         self.is_email_patcher.stop()
         self.email_class_patcher.stop()
         super().tearDown()
 
-    def _send(self, *, dry_run: bool = False, test: bool = False, new_certifications: int = 1) -> DigestOutcome:
+    def _backdate_certifications(self, exclude_name: str | None = None) -> None:
+        TableCertification.objects.unscoped().filter(team=self.team).exclude(saved_query__name=exclude_name).update(
+            created_at=timezone.now() - timedelta(days=8)
+        )
+
+    def _send(self, *, dry_run: bool = False, test: bool = False) -> DigestOutcome:
         return _send_digest_for_user(
             user=self.user,
             org=self.organization,
             membership=self.organization_membership,
-            reviews={self.team.id: _review(self.team, new_certifications=new_certifications)},
+            reviews={self.team.id: _review(self.team)},
             teams_by_id={self.team.id: self.team},
             date_suffix="2026-15",
             dry_run=dry_run,
@@ -247,7 +253,9 @@ class TestSendDigestForUser(APIBaseTest):
 
     @parameterized.expand([(False, DigestOutcome.SKIPPED_NOTHING_NEW), (True, DigestOutcome.SENT)])
     def test_a_backlog_with_nothing_new_sends_only_in_test_mode(self, test: bool, expected: DigestOutcome) -> None:
-        assert self._send(test=test, new_certifications=0) == expected
+        self._backdate_certifications()
+
+        assert self._send(test=test) == expected
 
     def test_dry_run_sends_nothing(self) -> None:
         assert self._send(dry_run=True) == DigestOutcome.DRY_RUN

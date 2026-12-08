@@ -602,6 +602,7 @@ class RelationshipProposalViewSet(
             reasoning=data.get("reasoning", ""),
             evidence=data.get("evidence"),
             request=request,
+            user_access_control=self.user_access_control,
         )
         return Response(self.get_serializer(proposal).data, status=status.HTTP_201_CREATED)
 

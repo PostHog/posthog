@@ -24,8 +24,11 @@ from products.data_catalog.backend.logic import relationships
 from products.data_catalog.backend.logic.exceptions import CatalogConflict
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
 from products.data_catalog.backend.models import RelationshipProposal
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+
+_COLUMNS = {"id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True}}
 
 # events and persons always exist in the HogQL database, so propose-time existence checks pass.
 _JOIN: dict[str, Any] = {
@@ -266,23 +269,47 @@ class TestRelationshipAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["id"] for row in response.json()["results"]] == [str(matches[status_filter].id)]
 
-    def _proposal_with_denied_table(self, denied_side: str) -> RelationshipProposal:
-        denied_table = DataWarehouseTable.objects.create(
-            team=self.team, name="stripe_customers", format="Parquet", url_pattern="s3://bucket/x"
-        )
+    def _unreadable_target_name(self, target: str) -> str:
+        if target == "model_alias":
+            view = DataWarehouseSavedQuery.objects.create(
+                team=self.team, name="revenue", query={"kind": "HogQLQuery", "query": "select 1"}, columns=_COLUMNS
+            )
+            resource, resource_id, name = "warehouse_view", view.id, "models.revenue"
+        else:
+            table = DataWarehouseTable.objects.create(
+                team=self.team,
+                name="stripe_customers",
+                format="Parquet",
+                url_pattern="s3://bucket/x",
+                columns=_COLUMNS,
+                deleted=target == "deleted_table",
+            )
+            resource, resource_id, name = "warehouse_table", table.id, "stripe_customers"
         deny_warehouse_object_to_member(
-            self.organization, self.team, self.user, resource="warehouse_table", resource_id=str(denied_table.id)
+            self.organization, self.team, self.user, resource=resource, resource_id=str(resource_id)
         )
+        return name
+
+    def _proposal_naming(self, denied_side: str, target: str) -> RelationshipProposal:
         return RelationshipProposal.objects.for_team(self.team.id).create(
-            team=self.team, undirected_fingerprint="denied", **{**_JOIN, denied_side: "stripe_customers"}
+            team=self.team,
+            undirected_fingerprint="denied",
+            **{**_JOIN, denied_side: self._unreadable_target_name(target)},
         )
 
-    @parameterized.expand([("source_table_name",), ("joining_table_name",)])
-    def test_list_hides_a_proposal_naming_a_table_the_member_cannot_read(self, denied_side: str) -> None:
+    @parameterized.expand(
+        [
+            ("source_table_name", "table"),
+            ("joining_table_name", "table"),
+            ("joining_table_name", "model_alias"),
+            ("joining_table_name", "deleted_table"),
+        ]
+    )
+    def test_list_hides_a_proposal_naming_a_target_the_member_cannot_read(self, denied_side: str, target: str) -> None:
         readable = RelationshipProposal.objects.for_team(self.team.id).create(
             team=self.team, undirected_fingerprint="readable", **_JOIN
         )
-        self._proposal_with_denied_table(denied_side)
+        self._proposal_naming(denied_side, target)
 
         response = self.client.get(self.url)
 
@@ -290,13 +317,23 @@ class TestRelationshipAPI(APIBaseTest):
         assert [row["id"] for row in response.json()["results"]] == [str(readable.id)]
 
     def test_a_member_cannot_reject_a_proposal_naming_a_table_they_cannot_read(self) -> None:
-        proposal = self._proposal_with_denied_table("joining_table_name")
+        proposal = self._proposal_naming("joining_table_name", "table")
 
         response = self.client.post(f"{self.url}{proposal.id}/reject/", {"rejection_reason": "no"}, format="json")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
         proposal.refresh_from_db()
         assert proposal.status == RelationshipStatus.PROPOSED
+
+    @parameterized.expand([("table",), ("model_alias",)])
+    def test_a_member_cannot_propose_a_join_on_a_target_they_cannot_read(self, target: str) -> None:
+        name = self._unreadable_target_name(target)
+
+        response = self.client.post(self.url, {**_JOIN, "joining_table_name": name}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["detail"] == f"Table '{name}' not found. Check system.information_schema.tables."
+        assert not RelationshipProposal.objects.for_team(self.team.id).exists()
 
     def test_create_proposal(self) -> None:
         response = self.client.post(self.url, _JOIN, format="json")

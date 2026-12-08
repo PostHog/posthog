@@ -585,23 +585,31 @@ def all_queryable_table_keys(team_id: int) -> dict[UUID, contracts.TableNames]:
 
     A caller matching what a query read against what a person may reach has to know both spellings.
     """
+    return _table_keys(_DataWarehouseTable.raw_objects.queryable().filter(team_id=team_id))
+
+
+def deleted_table_keys(team_id: int, table_ids: Collection[UUID]) -> dict[UUID, contracts.TableNames]:
+    """The names of those tables that are soft-deleted or belong to a soft-deleted source. One query."""
+    return _table_keys(
+        _DataWarehouseTable.raw_objects.filter(team_id=team_id, id__in=table_ids).filter(
+            Q(deleted=True) | Q(external_data_source__deleted=True)
+        )
+    )
+
+
+def _table_keys(tables: QuerySet[_DataWarehouseTable]) -> dict[UUID, contracts.TableNames]:
     from posthog.hogql.database.database import (  # noqa: PLC0415 -- keeps HogQL off this module's import path
         get_data_warehouse_table_name,
     )
 
-    rows = (
-        _DataWarehouseTable.raw_objects.queryable()
-        .filter(team_id=team_id)
-        .select_related("external_data_source")
-        .only(
-            "id",
-            "name",
-            "external_data_source_id",
-            "external_data_source__id",
-            "external_data_source__access_method",
-            "external_data_source__source_type",
-            "external_data_source__prefix",
-        )
+    rows = tables.select_related("external_data_source").only(
+        "id",
+        "name",
+        "external_data_source_id",
+        "external_data_source__id",
+        "external_data_source__access_method",
+        "external_data_source__source_type",
+        "external_data_source__prefix",
     )
     return {
         table.id: contracts.TableNames(

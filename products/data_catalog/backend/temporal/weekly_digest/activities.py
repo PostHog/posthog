@@ -217,7 +217,7 @@ def _project_digest(
     source_teams: Mapping[DigestSource, Collection[int]],
     new_since: datetime,
 ) -> ProjectDigest | None:
-    rows = _catalog_rows(team, user, review, new_since) if review else []
+    rows = _catalog_rows(team, user, new_since) if review else []
     for source, team_ids in source_teams.items():
         if team.id in team_ids:
             rows += _source_rows(source, team, user, new_since)
@@ -226,7 +226,7 @@ def _project_digest(
     return ProjectDigest(team_id=team.id, team_name=team.name, rows=rows)
 
 
-def _catalog_rows(team: Team, user: User, review: TeamPendingReview, new_since: datetime) -> list[DigestRow]:
+def _catalog_rows(team: Team, user: User, new_since: datetime) -> list[DigestRow]:
     """The catalog queues as `user` sees them. A failure drops this project's catalog rows, so other readers still get mail."""
     try:
         # nosemgrep: authorization-through-sdk -- data_catalog cannot import the SDK (package cycle), and metrics_visible_to_user needs this object
@@ -234,7 +234,7 @@ def _catalog_rows(team: Team, user: User, review: TeamPendingReview, new_since: 
             "data_catalog", "viewer"
         ):
             return []
-        return pending_rows(groups_visible_to(review, team, user, access, new_since))
+        return pending_rows(groups_visible_to(team, user, access, new_since))
     except Exception as e:
         logger.warning("data catalog digest catalog rows failed", team_id=team.id, user_id=str(user.uuid), error=str(e))
         capture_exception(e, {"team_id": team.id, "user_id": str(user.uuid)})

@@ -243,6 +243,15 @@ def certifications_for_team(
     )
     if user_access_control is None:
         return certifications
-    return certifications.exclude(table_id__in=denied_table_ids(team.id, user_access_control)).filter(
-        Q(saved_query_id__isnull=True) | Q(saved_query_id__in=allowed_saved_query_ids(team.id, user_access_control))
+    readable_views = allowed_saved_query_ids(team.id, user_access_control)
+    backing_tables_of_unreadable_views = (
+        DataWarehouseSavedQuery.objects.filter(team_id=team.id, table__isnull=False)
+        .exclude(deleted=True)
+        .exclude(id__in=readable_views)
+        .values("table_id")
+    )
+    return (
+        certifications.exclude(table_id__in=denied_table_ids(team.id, user_access_control))
+        .exclude(table_id__in=backing_tables_of_unreadable_views)
+        .filter(Q(saved_query_id__isnull=True) | Q(saved_query_id__in=readable_views))
     )
