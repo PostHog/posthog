@@ -3,6 +3,7 @@ import pytest
 from posthog.models.organization import ProductFeature
 
 from products.session_replay.backend.logic.data_retention import (
+    check_retention_period,
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,
@@ -94,3 +95,25 @@ def test_validate_retention_period(test_retention_period: str | None, expected_r
 )
 def test_retention_violates_entitlement(test_retention: str, test_entitlement: str, expected_result: bool):
     assert retention_violates_entitlement(test_retention, test_entitlement) == expected_result
+
+
+@pytest.mark.parametrize(
+    "retention_period,retention_feature,expected_verdict,expected_longest_allowed",
+    [
+        ("90d", {"limit": 1, "unit": "year"}, "allowed", "1y"),
+        ("1y", {"limit": 1, "unit": "year"}, "allowed", "1y"),
+        ("5y", {"limit": 1, "unit": "year"}, "exceeds_entitlement", "1y"),
+        ("10days", {"limit": 1, "unit": "year"}, "invalid_period", "1y"),
+        (None, {"limit": 1, "unit": "year"}, "invalid_period", "1y"),
+        ("30d", None, "no_entitlement", None),
+        ("10days", {"limit": 45, "unit": "days"}, "no_entitlement", None),
+    ],
+)
+def test_check_retention_period(
+    retention_period: str | None,
+    retention_feature: ProductFeature | None,
+    expected_verdict: str,
+    expected_longest_allowed: str | None,
+):
+    check = check_retention_period(retention_period, retention_feature)
+    assert (check.verdict, check.longest_allowed) == (expected_verdict, expected_longest_allowed)

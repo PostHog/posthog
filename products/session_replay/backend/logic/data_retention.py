@@ -1,6 +1,6 @@
 from posthog.models.organization import ProductFeature
 
-from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS, RetentionPeriodCheck
 
 RETENTION_PERIOD_DAYS = {"30d": 30, "90d": 90, "6m": 180, "1y": 365, "5y": 365 * 5}
 
@@ -53,3 +53,16 @@ def retention_violates_entitlement(current_retention: str, highest_retention_ent
     return VALID_RETENTION_PERIODS.index(current_retention) > VALID_RETENTION_PERIODS.index(
         highest_retention_entitlement
     )
+
+
+def check_retention_period(
+    retention_period: str | None, retention_feature: ProductFeature | None
+) -> RetentionPeriodCheck:
+    longest_allowed = parse_feature_to_entitlement(retention_feature)
+    if longest_allowed is None:
+        return RetentionPeriodCheck(verdict="no_entitlement", longest_allowed=None)
+    if retention_period is None or not validate_retention_period(retention_period):
+        return RetentionPeriodCheck(verdict="invalid_period", longest_allowed=longest_allowed)
+    if retention_violates_entitlement(retention_period, longest_allowed):
+        return RetentionPeriodCheck(verdict="exceeds_entitlement", longest_allowed=longest_allowed)
+    return RetentionPeriodCheck(verdict="allowed", longest_allowed=longest_allowed)

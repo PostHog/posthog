@@ -316,6 +316,14 @@ class RecordingBlock:
 
 VALID_RETENTION_PERIODS: list[str] = ["30d", "90d", "6m", "1y", "5y"]
 
+
+@frozen
+class RetentionPeriodCheck:
+    verdict: Literal["allowed", "invalid_period", "no_entitlement", "exceeds_entitlement"]
+    # The longest period the organization's plan allows, None when the plan grants none.
+    longest_allowed: str | None
+
+
 PLAYLIST_COUNT_REDIS_PREFIX: str = "@posthog/replay/playlist_filters_match_count/"
 
 # Event columns a session batch query reads by default, and the extra ones session summaries need.

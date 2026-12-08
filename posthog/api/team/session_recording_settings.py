@@ -10,7 +10,6 @@ from posthog.permissions import get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
 from products.feature_flags.backend.session_recording_links import flag_exists_in_project
-from products.session_replay.backend.facade.api import validate_retention_period
 from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import settings_validation
@@ -253,7 +252,7 @@ def validate_session_recording_trigger_groups(value) -> dict | None:
 
 
 def validate_session_recording_retention_period(value: Any) -> Literal["30d", "90d", "6m", "1y", "5y"] | None:
-    if not validate_retention_period(value):
+    if value not in VALID_RETENTION_PERIODS:
         raise exceptions.ValidationError(
             f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
         )

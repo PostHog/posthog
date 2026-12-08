@@ -405,10 +405,10 @@ class SessionRecordingPlaylistViewSet(
         if request.method == "POST":
             if playlist.type == contracts.PlaylistType.FILTERS:
                 raise ValidationError("Cannot add recordings to a playlist that is type 'filters'.")
-            api.add_recording_to_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)
+            api.add_recordings_to_playlist(team_id=self.team.id, playlist=playlist, session_ids=[session_recording_id])
             return Response({"success": True})
 
-        api.remove_recording_from_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)
+        api.remove_recordings_from_playlist(team_id=self.team.id, playlist=playlist, session_ids=[session_recording_id])
         return Response({"success": True})
 
     @extend_schema(exclude=True)

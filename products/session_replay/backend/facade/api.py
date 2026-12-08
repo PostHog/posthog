@@ -36,6 +36,7 @@ from products.session_replay.backend.facade.contracts import (
     ReplayMetadata,
     ReplaySummarySeed,
     ResolvedRecordingsQuery,
+    RetentionPeriodCheck,
     SavedFilterViews,
     SessionEventsPage,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "RECENT_RUNS",
     "batch_session_exists",
     "bump_stuck_counter",
+    "check_retention_period",
     "commented_session_ids",
     "compute_params_fingerprint",
     "console_logs",
@@ -92,7 +94,6 @@ __all__ = [
     "matching_events",
     "navigation_from_export_context",
     "normalize_date_filter",
-    "parse_feature_to_entitlement",
     "rasterization_input_from_context",
     "read_stuck_session_ids",
     "recording_access_ref",
@@ -116,7 +117,6 @@ __all__ = [
     "replay_proxy_token",
     "resolve_recordings_query",
     "retention_period_in_days",
-    "retention_violates_entitlement",
     "saved_filter_view_counts",
     "session_id_lower_bound",
     "session_ids_from_csv",
@@ -125,7 +125,6 @@ __all__ = [
     "store_pinned_recording_metadata",
     "suggest_regex",
     "unmark_recordings_viewed",
-    "validate_retention_period",
 ]
 
 
@@ -188,17 +187,11 @@ def resolve_recordings_query(
     )
 
 
-def validate_retention_period(retention_period: str | None) -> bool:
-    return data_retention.validate_retention_period(retention_period)
-
-
-def parse_feature_to_entitlement(retention_feature: Mapping[str, object] | None) -> str | None:
-    """The longest retention period the organization's plan allows, or None when the plan grants none."""
-    return data_retention.parse_feature_to_entitlement(cast("ProductFeature | None", retention_feature))
-
-
-def retention_violates_entitlement(current_retention: str, highest_retention_entitlement: str) -> bool:
-    return data_retention.retention_violates_entitlement(current_retention, highest_retention_entitlement)
+def check_retention_period(
+    retention_period: str | None, retention_feature: Mapping[str, object] | None
+) -> RetentionPeriodCheck:
+    """Whether a project may keep recordings for `retention_period` under its plan's retention feature."""
+    return data_retention.check_retention_period(retention_period, cast("ProductFeature | None", retention_feature))
 
 
 def recordings_viewed_count(team_id: int) -> int:
@@ -367,16 +360,6 @@ def playlist_recordings(
     return playlists.playlist_recordings(
         team=team, user=user, playlist=playlist, params=params, limit=limit, offset=offset
     )
-
-
-def add_recording_to_playlist(*, team_id: int, playlist: Playlist, session_id: str) -> None:
-    """Pin a recording to a saved playlist the caller read for this team."""
-    playlists.add_recording(team_id=team_id, playlist=playlist, session_id=session_id)
-
-
-def remove_recording_from_playlist(*, team_id: int, playlist: Playlist, session_id: str) -> None:
-    """Unpin a recording from a saved playlist the caller read for this team."""
-    playlists.remove_recording(team_id=team_id, playlist=playlist, session_id=session_id)
 
 
 def add_recordings_to_playlist(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
