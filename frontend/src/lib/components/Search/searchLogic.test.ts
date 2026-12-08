@@ -300,11 +300,25 @@ describe('searchLogic', () => {
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: flagOn })
         useMocks({
             get: {
-                '/api/environments/:team_id/search/': {
-                    results: [
-                        { result_id: 'canvas-id', type: 'canvas', rank: 1, extra_fields: { name: 'Revenue board' } },
-                    ],
-                    counts: {},
+                '/api/environments/:team_id/search/': ({ request }) => {
+                    const entities = new URL(request.url).searchParams.getAll('entities')
+                    const canvasRequested = entities.length === 0 || entities.includes('canvas')
+                    return [
+                        200,
+                        {
+                            results: canvasRequested
+                                ? [
+                                      {
+                                          result_id: 'canvas-id',
+                                          type: 'canvas',
+                                          rank: 1,
+                                          extra_fields: { name: 'Revenue board' },
+                                      },
+                                  ]
+                                : [],
+                            counts: {},
+                        },
+                    ]
                 },
             },
         })

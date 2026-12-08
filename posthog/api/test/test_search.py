@@ -12,12 +12,11 @@ from parameterized import parameterized
 from posthog.api.search import ENTITY_MAP, SEARCHABLE_ENTITIES, class_queryset, search_entities
 from posthog.helpers.full_text_search import build_search_vector, process_query
 from posthog.models import OrganizationMembership, Team, User
-from posthog.models.scoping import team_scope
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import ObjectIds
 from products.canvas.backend.facade import testing as canvas_testing
 from products.canvas.backend.facade.enums import CanvasKind
-from products.authorization.backend.facade.contracts import ObjectIds
 from products.cohorts.backend.facade.api import create_empty_static_cohort
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node, NodeType
@@ -28,7 +27,7 @@ from products.experiments.backend.facade.testing import create_experiment as cre
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.tasks.backend.models import Channel
+from products.tasks.backend.facade import testing as tasks_testing
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
 
@@ -316,26 +315,23 @@ class TestSearch(APIBaseTest):
 
     def test_canvases(self):
         other_user = User.objects.create_and_join(self.organization, "other-canvas@posthog.com", None)
-        with team_scope(self.team.id):
-            shared = Channel.objects.create(team=self.team, name="shared", created_by=self.user)
-            mine = Channel.objects.create(
-                team=self.team, name="me", channel_type=Channel.ChannelType.PERSONAL, created_by=self.user
-            )
-            theirs = Channel.objects.create(
-                team=self.team, name="them", channel_type=Channel.ChannelType.PERSONAL, created_by=other_user
-            )
+        shared = tasks_testing.create_channel(team_id=self.team.id, name="shared", created_by_id=self.user.id)
+        mine = tasks_testing.create_channel(team_id=self.team.id, name="me", created_by_id=self.user.id, personal=True)
+        theirs = tasks_testing.create_channel(
+            team_id=self.team.id, name="them", created_by_id=other_user.id, personal=True
+        )
         visible_id = canvas_testing.create_canvas(
-            team_id=self.team.id, channel_id=shared.id, name="Revenue board", created_by_id=other_user.id
+            team_id=self.team.id, channel_id=shared, name="Revenue board", created_by_id=other_user.id
         )
         own_private_id = canvas_testing.create_canvas(
-            team_id=self.team.id, channel_id=mine.id, name="Revenue scratchpad", created_by_id=self.user.id
+            team_id=self.team.id, channel_id=mine, name="Revenue scratchpad", created_by_id=self.user.id
         )
         excluded: list[tuple[str, dict[str, Any]]] = [
-            ("Revenue component", {"channel_id": shared.id, "kind": CanvasKind.COMPONENT}),
-            ("Revenue grid", {"channel_id": shared.id, "kind": CanvasKind.GRID}),
-            ("Revenue widget", {"channel_id": shared.id, "source_policy": "notebook_widget"}),
-            ("Revenue deleted", {"channel_id": shared.id, "deleted": True}),
-            ("Revenue secret", {"channel_id": theirs.id}),
+            ("Revenue component", {"channel_id": shared, "kind": CanvasKind.COMPONENT}),
+            ("Revenue grid", {"channel_id": shared, "kind": CanvasKind.GRID}),
+            ("Revenue widget", {"channel_id": shared, "source_policy": "notebook_widget"}),
+            ("Revenue deleted", {"channel_id": shared, "deleted": True}),
+            ("Revenue secret", {"channel_id": theirs}),
         ]
         for name, kwargs in excluded:
             canvas_testing.create_canvas(team_id=self.team.id, name=name, created_by_id=other_user.id, **kwargs)
@@ -611,6 +607,28 @@ class TestSearchAccessLevels(APIBaseTest):
         self.organization.save()
         self.other_user = User.objects.create_and_join(self.organization, "other@posthog.com", "testpass")
         self.membership = OrganizationMembership.objects.get(organization=self.organization, user=self.user)
+
+    def test_canvas_denied_to_the_member_is_left_out(self):
+        channel = tasks_testing.create_channel(team_id=self.team.id, name="shared", created_by_id=self.user.id)
+        allowed_id, denied_id = (
+            canvas_testing.create_canvas(
+                team_id=self.team.id, channel_id=channel, name=name, created_by_id=self.other_user.id
+            )
+            for name in ("Revenue board", "Revenue forecast")
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="canvas",
+            resource_id=str(denied_id),
+            access_level="none",
+            organization_member=self.membership,
+        )
+
+        response = self.client.get("/api/projects/@current/search?q=revenue&entities=canvas")
+
+        assert response.status_code == 200
+        assert response.json()["counts"]["canvas"] == 1
+        assert self._levels_by_result_id(response, "canvas") == {str(allowed_id): "editor"}
 
     def _levels_by_result_id(self, response, entity_type: str) -> dict[str, str | None]:
         return {

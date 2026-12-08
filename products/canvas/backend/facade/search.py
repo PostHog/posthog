@@ -5,14 +5,10 @@ to wire its index, and ``api.py`` pulls the build path (and Temporal) onto start
 """
 
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from products.canvas.backend.facade.contracts import CanvasSearchRecord, CanvasViewer
+from products.canvas.backend.facade.contracts import CanvasSearchRecord, CanvasSearchResults, CanvasViewer
 from products.canvas.backend.models import Canvas
-
-if TYPE_CHECKING:
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 
 def searchable_canvas(*, team_id: int, canvas_id: UUID) -> CanvasSearchRecord | None:
@@ -36,49 +32,15 @@ def list_canvas_ids(team_id: int) -> Iterator[UUID]:
 
 
 def search_canvases(
-    *,
-    project_id: int,
-    query: str | None,
-    access_control: "UserAccessControl",
-    limit: int,
-    with_access_levels: bool,
-    include_count: bool,
-    viewer: CanvasViewer | None = None,
-) -> tuple[list[dict[str, Any]], int]:
-    """Ranked search over a project's standalone canvases, in the result shape of core search.
+    *, project_id: int, viewer: CanvasViewer, query: str | None, limit: int, include_count: bool
+) -> CanvasSearchResults:
+    """Ranked search over a project's standalone canvases that the viewer may open.
 
-    Uses the canvas API's read rule: a canvas the viewer cannot open is left out. Without a `viewer`
-    the caller is the access control's user, outside a sandbox. Canvases carry no access-control
-    resource, so `user_access_level` is None.
+    Applies the canvas listing's rules: channel and sandbox visibility, then the project's
+    object-level access rules for the viewer. Without a query the canvases come in name order.
+    `include_count=False` skips the count query and reports a total of 0.
     """
     # Imported on first use: the tasks app imports this module at `django.setup()`.
-    from posthog.models.scoping.manager import resolve_effective_team_id  # noqa: PLC0415
-
     from products.canvas.backend.logic import search  # noqa: PLC0415
 
-    if viewer is None:
-        viewer = CanvasViewer(
-            team_id=resolve_effective_team_id(project_id),
-            user_id=access_control.user.id,
-            sandboxed=False,
-            sandbox_task_id=None,
-        )
-    rows, total_count = search.search(
-        viewer=viewer,
-        query=query,
-        limit=limit,
-        include_count=include_count,
-    )
-    results: list[dict[str, Any]] = []
-    for row in rows:
-        result: dict[str, Any] = {
-            "type": "canvas",
-            "result_id": str(row["id"]),
-            "extra_fields": {"name": row["name"]},
-        }
-        if query:
-            result["rank"] = row["rank"]
-        if with_access_levels:
-            result["user_access_level"] = None
-        results.append(result)
-    return results, total_count
+    return search.search(project_id=project_id, viewer=viewer, query=query, limit=limit, include_count=include_count)

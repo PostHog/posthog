@@ -31,6 +31,7 @@ from rest_framework.response import Response
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.helpers.full_text_search import build_rank, integer_id_query, process_query
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.oauth_provenance import is_sandbox_oauth_request
@@ -183,6 +184,41 @@ def _search_workflows(**kwargs: Any) -> tuple[list[dict[str, Any]], int]:
     return results, count
 
 
+def _search_canvases(
+    *,
+    project_id: int,
+    query: str | None,
+    access_control: UserAccessControl,
+    limit: int,
+    with_access_levels: bool,
+    include_count: bool,
+    viewer: CanvasViewer | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    # Without a `viewer` the caller is the access control's user, outside a sandbox.
+    if viewer is None:
+        viewer = CanvasViewer(
+            team_id=resolve_effective_team_id(project_id),
+            user_id=access_control.user.id,
+            sandboxed=False,
+            sandbox_task_id=None,
+        )
+    found = search_canvases(project_id=project_id, viewer=viewer, query=query, limit=limit, include_count=include_count)
+    access_levels = (
+        access_control.bulk_object_access_levels("canvas", [(str(hit.id), hit.created_by_id) for hit in found.hits])
+        if with_access_levels
+        else {}
+    )
+    results: list[dict[str, Any]] = []
+    for hit in found.hits:
+        result: dict[str, Any] = {"type": CANVAS_ENTITY, "result_id": str(hit.id), "extra_fields": {"name": hit.name}}
+        if query:
+            result["rank"] = hit.rank
+        if with_access_levels:
+            result["user_access_level"] = access_levels.get(str(hit.id))
+        results.append(result)
+    return results, found.total_count
+
+
 # Actions, dashboards and workflows are searched through their products' facades rather than unioned by model
 # class, so they are not in ENTITY_MAP. `search_entities` merges them in when one is requested.
 ACTION_ENTITY = "action"
@@ -193,7 +229,7 @@ FACADE_SEARCHES: dict[str, FacadeSearch] = {
     DASHBOARD_ENTITY: search_dashboards,
     ACTION_ENTITY: _search_actions,
     WORKFLOW_ENTITY: _search_workflows,
-    CANVAS_ENTITY: search_canvases,
+    CANVAS_ENTITY: _search_canvases,
 }
 # Actions keep their place between notebooks and cohorts in the entity choices and the counts.
 _UNION_ENTITY_NAMES = [*ENTITY_MAP]
@@ -266,7 +302,7 @@ class SearchViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             self.project_id,
             self,
             ENTITY_MAP,
-            facade_searches={**FACADE_SEARCHES, CANVAS_ENTITY: partial(search_canvases, viewer=canvas_viewer)},
+            facade_searches={**FACADE_SEARCHES, CANVAS_ENTITY: partial(_search_canvases, viewer=canvas_viewer)},
             include_counts=include_counts,
             annotate_access_levels=self.user_access_control,
             counted_entities=_COUNTED_ENTITIES,
