@@ -204,7 +204,7 @@ function workFor(briefing: DemoBriefing): WorkView {
                         number: 4190,
                         title: 'Parse typed date ranges before applyFilter',
                         state: 'open',
-                        reviewDecision: 'review_required',
+                        reviewDecision: 'approved',
                         filesChanged: 2,
                         additions: 18,
                         deletions: 4,

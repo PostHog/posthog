@@ -18,7 +18,7 @@ import type { ReleaseMode } from './session'
 
 // Must equal PROTOCOL in hog/worker/src/main.rs. hog and the worker are two files, so an upgrade
 // that replaced only one of them is caught here instead of in a request the other can't read.
-export const WORKER_PROTOCOL = 2
+export const WORKER_PROTOCOL = 4
 
 // A first run of a signed binary can wait on the system's notarization check.
 const WORKER_CHECK_TIMEOUT_MS = 30_000
@@ -65,6 +65,7 @@ export type PairState = z.output<typeof PairState>
 
 const Detected = z.object({
     sourcemap: z.array(z.number()),
+    missingSourcemap: z.array(z.number()),
     composed: z.array(z.number()),
     mapping: z.array(z.number()),
     elf: z.array(z.number()),
@@ -140,6 +141,8 @@ const JvmBundled = z.object({
     maxFiles: z.number(),
     sourceBytes: z.number(),
     maxSourceBytes: z.number(),
+    maxMappingBytes: z.number(),
+    invalidMapping: z.enum(['not_utf8', 'not_a_mapping', 'too_large']).nullable(),
     bundle: Container.extend({ id: z.string() }).nullable(),
 })
 const JvmRead = z.union([
@@ -179,6 +182,7 @@ interface DetectCandidate {
 
 export interface Detected {
     sourcemap: Set<string>
+    missingSourcemap: Set<string>
     composed: Set<string>
     mapping: Set<string>
     elf: Set<string>
@@ -302,11 +306,12 @@ export class Worker {
         const found = await this.call(
             { op: 'detect', files: asked, publicPathPrefix: publicPathPrefix ?? null },
             Detected,
-            { sourcemap: [], composed: [], mapping: [], elf: [], macho: [] }
+            { sourcemap: [], missingSourcemap: [], composed: [], mapping: [], elf: [], macho: [] }
         )
         const paths = (indices: number[]): Set<string> => new Set(indices.map((index) => asked[index]!.path))
         return {
             sourcemap: paths(found.sourcemap),
+            missingSourcemap: paths(found.missingSourcemap),
             composed: paths(found.composed),
             mapping: paths(found.mapping),
             elf: paths(found.elf),
@@ -410,8 +415,8 @@ export class Worker {
     }
 
     // A null `output` writes no file, for a dry run.
-    async jvmBundle(files: string[], output: string | null): Promise<JvmBundled> {
-        return this.call({ op: 'jvm_bundle', files, output }, JvmBundled)
+    async jvmBundle(files: string[], mapping: string | null, output: string | null): Promise<JvmBundled> {
+        return this.call({ op: 'jvm_bundle', files, mapping, output }, JvmBundled)
     }
 
     async jvmRead(path: string): Promise<JvmRead> {

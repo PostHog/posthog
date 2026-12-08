@@ -1,8 +1,8 @@
 import { useActions, useValues } from 'kea'
 
 import { SetupListeningIndicator } from 'lib/components/ProductEmptyState/SetupListeningIndicator'
-import { onboardingLogic } from 'scenes/onboarding/onboardingLogic'
-import { reportOnboardingStepCompleted } from 'scenes/onboarding/onboardingUsage'
+import { onboardingLogic } from 'scenes/onboarding/flows/control/onboardingLogic'
+import { reportOnboardingStepCompleted } from 'scenes/onboarding/flows/control/onboardingUsage'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 import { OnboardingStepKey } from '~/types'

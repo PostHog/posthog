@@ -183,7 +183,7 @@ const constructValuesEndpoint = (
 
     let eventParams = ''
     for (const eventName of eventNames || []) {
-        eventParams += `&event_name=${eventName}`
+        eventParams += `&event_name=${encodeURIComponent(eventName)}`
     }
 
     // Add property filters

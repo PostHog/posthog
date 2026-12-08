@@ -121,8 +121,26 @@ interface ChannelContext {
   history: SourceHistory
 }
 
-async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, context: ChannelContext, registry: ReleaseRegistry): Promise<ChannelResult> {
-  const {image, name, key, channel, destination, source} = selected
+interface ChannelEvaluation {
+  result: ChannelResult
+  seedRevision?: string
+}
+
+async function copyVerified(
+  selected: ResolvedChannel,
+  registry: ReleaseRegistry,
+  revision: string,
+  digest: string,
+  tag: string,
+  existing?: Publication
+): Promise<ChannelResult> {
+  await verifyImage(registry, existing ? selected.destination : selected.source, digest, revision)
+  const publicationResult = existing ?? await registry.publish(selected.source, selected.destination, digest, tag)
+  return publication(selected.key, publicationResult, tag, digest, Boolean(existing))
+}
+
+async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, context: ChannelContext, registry: ReleaseRegistry): Promise<ChannelEvaluation> {
+  const {image, name, key, channel, destination} = selected
   const {options, policy, history} = context
   const inventory = await registry.list(destination)
   const tag = await history.alias(seed.revision)
@@ -137,30 +155,33 @@ async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, cont
       channel.bootstrapPolicyDigest !== policyDigest(policy.filters[channel.filter])) {
     throw new Error(`${key}: bootstrapPolicyDigest must match the reviewed current policy`)
   }
-  await verifyImage(registry, existing ? destination : source, seed.digest, seed.revision)
-  const publicationResult = existing ?? await registry.publish(source, destination, seed.digest, tag)
-  return publication(key, publicationResult, tag, seed.digest, Boolean(existing))
+  return {result: await copyVerified(selected, registry, seed.revision, seed.digest, tag, existing), seedRevision: seed.revision}
 }
 
-function writeReceipt(selected: ResolvedChannel, seed: Bootstrap, tag: string, context: ChannelContext): void {
+function writeReceipt(selected: ResolvedChannel, seedRevision: string, tag: string, digest: string, context: ChannelContext): void {
   const {image, name, channel, destination, source} = selected
   const {options, policy} = context
   const receipt = {
     version: 1, sourceRepository: CANONICAL_SOURCE_REPOSITORY, sourceImage: `${source.registry}/${source.repository}`,
     destination, policyRevision: options.revision, policyDigest: policyDigest(policy.filters[channel.filter]),
-    seedRevision: seed.revision, ordinal: Number(tag.slice(1, 13)), tag, digest: seed.digest, outcome: 'present-at-expected-digest'
+    seedRevision, ordinal: Number(tag.slice(1, 13)), tag, digest, outcome: 'present-at-expected-digest'
   }
   const file = path.join(options.evidence, 'bootstrap', image, `${name}.json`)
   mkdirSync(path.dirname(file), {recursive: true})
   writeFileSync(file, JSON.stringify(receipt, null, 2) + '\n')
 }
 
-async function advanceChannel(selected: ResolvedChannel, force: string[], context: ChannelContext, registry: ReleaseRegistry): Promise<ChannelResult> {
-  const {image, name, key, channel, destination, source} = selected
+async function advanceChannel(selected: ResolvedChannel, force: string[], context: ChannelContext, registry: ReleaseRegistry): Promise<ChannelEvaluation> {
+  const {image, name, key, channel, destination} = selected
   const {options, policy, history} = context
   const inventory = await registry.list(destination)
   const frontier = [...inventory.tags].filter(tag => ORDERED_ALIAS.test(tag)).sort().pop()
-  if (!frontier) throw new Error(`${key}: empty ordered frontier requires explicit bootstrap`)
+  if (!frontier) {
+    return {
+      result: await copyVerified(selected, registry, options.revision, options.digest, options.alias),
+      seedRevision: options.revision
+    }
+  }
   const readback = await registry.read(destination, frontier, options.digest)
   if (readback.outcome === 'unknown') throw new Error(`${key}: frontier readback unavailable: ${readback.reason ?? 'unknown'}`)
   const digest = readback.digest
@@ -168,16 +189,15 @@ async function advanceChannel(selected: ResolvedChannel, force: string[], contex
   const identity = await registry.identity(destination.registry, destination.repository, digest)
   if (await history.alias(identity.revision) !== frontier) throw new Error(`${key}: frontier ordinal mismatch`)
   const relation = await history.relation(identity.revision, options.revision)
-  if (relation === 'older') return {channel: key, decision: 'older-revision'}
+  if (relation === 'older') return {result: {channel: key, decision: 'older-revision'}}
   if (relation === 'equal') {
-    return publication(key, readback, frontier, options.digest, true)
+    return {result: publication(key, readback, frontier, options.digest, true)}
   }
   const comparison = await history.compare(identity.revision, options.revision)
   const changed = policyChanged(comparison.policies, image, name, channel)
   const matches = new Filter(JSON.stringify({channel: policy.filters[channel.filter]})).match(comparison.files).channel.length > 0
-  if (!changed && !matches && !force.includes(key)) return {channel: key, decision: 'unchanged'}
-  await verifyImage(registry, source, options.digest, options.revision)
-  return publication(key, await registry.publish(source, destination, options.digest, options.alias), options.alias, options.digest)
+  if (!changed && !matches && !force.includes(key)) return {result: {channel: key, decision: 'unchanged'}}
+  return {result: await copyVerified(selected, registry, options.revision, options.digest, options.alias)}
 }
 
 export async function publishChannels(options: PublisherOptions): Promise<ChannelResult[]> {
@@ -220,10 +240,13 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
       let result: ChannelResult
       try {
         const registry = new ReleaseRegistry(options.cwd, options.regctl, options.helper, budgets, bound.deadline)
-        result = await untilDeadline(channel.key, bound, () => seed
+        const evaluation = await untilDeadline(channel.key, bound, () => seed
           ? bootstrapChannel(channel, seed, context, registry)
           : advanceChannel(channel, requests.force, context, registry))
-        if (seed && result.outcome === 'present-at-expected-digest' && result.tag) writeReceipt(channel, seed, result.tag, context)
+        result = evaluation.result
+        if (evaluation.seedRevision && result.outcome === 'present-at-expected-digest' && result.tag && result.digest) {
+          writeReceipt(channel, evaluation.seedRevision, result.tag, result.digest, context)
+        }
       } catch (error) {
         result = {channel: channel.key, decision: 'blocked', reason: `${channel.key}: ${String(error)}`}
       }
@@ -263,7 +286,7 @@ function channelBound(actionDeadline: number, channelMs: number): ChannelBound {
     : {deadline: actionDeadline, reached: 'action total reached'}
 }
 
-async function untilDeadline(key: string, bound: ChannelBound, work: () => Promise<ChannelResult>): Promise<ChannelResult> {
+async function untilDeadline<T>(key: string, bound: ChannelBound, work: () => Promise<T>): Promise<T> {
   const reached = new Error(`${key}: ${bound.reached}`)
   if (Date.now() >= bound.deadline) throw reached
   let timer: NodeJS.Timeout | undefined

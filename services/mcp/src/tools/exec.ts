@@ -6,7 +6,12 @@ import { getToolInputProperties, type ShouldRecordInputKeyFn } from '@posthog/mc
 import { toolResponsesShortenedTotal } from '@/hono/metrics'
 import { dedupeRepeatedDescriptions } from '@/hono/tool-catalog'
 import { classifyAuthMethod } from '@/lib/auth-method'
-import { markExecPayload, buildToolResultPayload, estimateResponseTokens } from '@/lib/build-tool-result'
+import {
+    markExecPayload,
+    buildToolResultPayload,
+    defaultOutputFormat,
+    estimateResponseTokens,
+} from '@/lib/build-tool-result'
 import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-knowledge-content'
 import { isPostHogCodeConsumer } from '@/lib/client-detection'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
@@ -48,7 +53,6 @@ import { getToolDefinitions, type FlagGatedTool, type ScopeGatedTool } from './t
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_INFORMATIONAL_RESPONSE_KEY,
-    POSTHOG_META_KEY,
     type Context,
     type Tool,
     type ZodObjectAny,
@@ -290,7 +294,7 @@ export interface ExecToolOptions {
     mcpClientName?: string | undefined
     toolResultTokenLimit?: number | undefined
     /** Bytes of the guidance notice the executor will add to this result, which a shortened result leaves room for. */
-    guidanceBytes?: (outcome: { toolName: string; resultEmpty: boolean }) => Promise<number>
+    guidanceBytes?: (outcome: { toolName: string; resultEmpty: boolean; result: unknown }) => Promise<number>
     /**
      * Resolves the caller's third-party MCP tools (see `lib/gateway-tools.ts`). Awaited
      * lazily by the commands that need a tool roster, so a session that never reaches for
@@ -2378,9 +2382,7 @@ export function createExecTool(
                         ;({ output_format: strayOutputFormat, ...input } = input)
                     }
                     const useJson =
-                        forceJson ||
-                        strayOutputFormat === 'json' ||
-                        tool._meta?.[POSTHOG_META_KEY]?.outputFormat === 'json'
+                        forceJson || strayOutputFormat === 'json' || defaultOutputFormat(tool._meta, input) === 'json'
                     // Fold the flag back into the tool's own `output_format` field when it has
                     // one: formatter-toggle tools then skip the server-side formatter (clean raw
                     // JSON, no `__formatted_results_override` duplication), and tools where the
@@ -2576,6 +2578,7 @@ export function createExecTool(
                               ((await options.guidanceBytes?.({
                                   toolName: tool.name,
                                   resultEmpty: 'result_empty' in resultShape,
+                                  result,
                               })) ?? 0)
                     if (budget === undefined || maxBytes === undefined || byteLength(fullText) <= maxBytes) {
                         outputText = fullText

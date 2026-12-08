@@ -70,4 +70,21 @@ describe('Message', () => {
         expect(screen.getByText('Use question')).toBeInTheDocument()
         expect(screen.queryByText('Use as reply')).not.toBeInTheDocument()
     })
+
+    it('links an AI note without sources to Business knowledge', () => {
+        const message: ChatMessage = {
+            id: 'ai-findings',
+            content: 'Investigation notes',
+            authorType: 'AI',
+            authorName: 'PostHog Assistant',
+            createdAt: '2026-01-01T00:00:00Z',
+            isPrivate: true,
+            persistAs: 'findings',
+            confidence: 0.3,
+        }
+
+        render(<Message message={message} isCustomer={false} />)
+
+        expect(screen.getByText('Add this topic to Business knowledge')).toHaveAttribute('href', '/business-knowledge')
+    })
 })

@@ -37,8 +37,8 @@ from products.managed_warehouse.backend.facade.feature_flags import (
     DATA_IMPORTS_TRINO_REGISTRATION_FLAG,
     DUCKLAKE_TRINO_REGISTRATION_FLAG,
     GIGAHOG_DATA_IMPORTS_FLAG,
+    GIGAHOG_DATA_IMPORTS_SHADOW_FLAG,
     HOGLAKE_BACKFILL_REGISTRATION_FLAG,
-    HOGLAKE_DATA_IMPORTS_REGISTRATION_FLAG,
 )
 from products.managed_warehouse.backend.trino_connection import TRINO_SOURCE_IMPORT, connect_managed_warehouse_trino
 from products.managed_warehouse.backend.trino_execution import is_transient_trino_error
@@ -108,32 +108,18 @@ def backfills_through_hoglake(organization_id: str) -> bool:
     return _organization_flag_enabled(HOGLAKE_BACKFILL_REGISTRATION_FLAG, organization_id)
 
 
-def data_imports_through_hoglake(organization_id: str) -> bool:
-    return _organization_flag_enabled(HOGLAKE_DATA_IMPORTS_REGISTRATION_FLAG, organization_id)
-
-
 def data_imports_through_trino(organization_id: str) -> bool:
     return _organization_flag_enabled(DATA_IMPORTS_TRINO_REGISTRATION_FLAG, organization_id)
 
 
-def data_imports_register_in_hoglake(organization_id: str) -> bool:
-    """Whether the organization's data imports register in its hoglake catalog.
-
-    Only an organization with the hoglake flag asks the control plane for its backend, so every other organization
-    keeps its path without an extra request. Raises CPUnavailableError when the control plane gives no answer.
-    """
-    if not data_imports_through_hoglake(organization_id):
-        return False
-    return trino_backend_for(organization_id, use_cache=True) == "hoglake"
-
-
-def _organization_flag_or_none(flag: str, organization_id: str) -> bool | None:
+def _organization_flag_or_none(flag: str, organization_id: str, *, only_evaluate_locally: bool = False) -> bool | None:
     """Return None when the flags client gives no answer: the lookup failed, or the flag is not defined."""
     value = get_feature_flag_or_none(
         flag,
         organization_id,
         groups={"organization": organization_id},
         group_properties={"organization": {"id": organization_id}},
+        only_evaluate_locally=only_evaluate_locally,
         send_feature_flag_events=False,
     )
     return None if value is None else value is True
@@ -145,6 +131,12 @@ def data_imports_trino_flag(organization_id: str) -> bool | None:
 
 def data_imports_gigahog_flag(organization_id: str) -> bool | None:
     return _organization_flag_or_none(GIGAHOG_DATA_IMPORTS_FLAG, organization_id)
+
+
+def data_imports_gigahog_shadow_flag(organization_id: str, *, only_evaluate_locally: bool = False) -> bool | None:
+    return _organization_flag_or_none(
+        GIGAHOG_DATA_IMPORTS_SHADOW_FLAG, organization_id, only_evaluate_locally=only_evaluate_locally
+    )
 
 
 # The monotonic time each cached backend expires at, with the backend.
@@ -165,7 +157,8 @@ def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> Trino
     An organization without a Trino status, and a control plane that has no Trino route, count as DuckLake, because
     every warehouse that predates hoglake is a DuckLake warehouse. Any other answer that is not a success raises,
     because guessing DuckLake for a hoglake warehouse would send its backfill to the wrong statements. `use_cache`
-    serves sensors, which ask about every organization on each tick.
+    serves callers that ask about every organization often, such as sensors. For them, an answer that expired is still
+    served when the control plane is unavailable or rate limits the lookup.
     """
     from products.managed_warehouse.backend.presentation.views import cp_trino_status_for  # noqa: PLC0415
 
@@ -179,6 +172,16 @@ def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> Trino
         _backend_cache[organization_id] = (time.monotonic() + BACKEND_CACHE_TTL_SECONDS, "ducklake")
         return "ducklake"
     if not 200 <= response.status_code < 300:
+        expired = _backend_cache.get(organization_id)
+        if use_cache and expired is not None and (response.status_code >= 500 or response.status_code == 429):
+            # The backend is fixed when the warehouse is created, so an expired answer still holds while the control
+            # plane cannot give a new one. Without it, a control plane outage stops every organization's caller.
+            LOGGER.warning(
+                "serving_expired_trino_backend",
+                organization_id=str(organization_id),
+                status_code=response.status_code,
+            )
+            return expired[1]
         raise CPUnavailableError(
             f"the control plane could not report the Trino backend of organization {organization_id} "
             f"(HTTP {response.status_code})"

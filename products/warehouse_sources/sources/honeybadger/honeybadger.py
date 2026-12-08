@@ -431,6 +431,10 @@ def _get_root_rows(
         if next_url:
             resumable_source_manager.save_state(HoneybadgerResumeConfig(next_url=next_url))
         if results:
+            if config.excluded_fields:
+                results = [
+                    {key: value for key, value in item.items() if key not in config.excluded_fields} for item in results
+                ]
             yield results
         resumable_source_manager.safe_point()
 

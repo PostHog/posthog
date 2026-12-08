@@ -664,10 +664,9 @@ export interface FeatureFlagExperimentSetMetadataApi {
  * * `web_experiments` - web_experiments
  * * `product_tours` - product_tours
  */
-export type FeatureFlagCreationContextEnumApi =
-    (typeof FeatureFlagCreationContextEnumApi)[keyof typeof FeatureFlagCreationContextEnumApi]
+export type CreationContextEnumApi = (typeof CreationContextEnumApi)[keyof typeof CreationContextEnumApi]
 
-export const FeatureFlagCreationContextEnumApi = {
+export const CreationContextEnumApi = {
     FeatureFlags: 'feature_flags',
     Experiments: 'experiments',
     Surveys: 'surveys',
@@ -756,7 +755,7 @@ export interface FeatureFlagApi {
      * * `early_access_features` - early_access_features
      * * `web_experiments` - web_experiments
      * * `product_tours` - product_tours */
-    creation_context?: FeatureFlagCreationContextEnumApi
+    creation_context?: CreationContextEnumApi
     /** @nullable */
     is_remote_configuration?: boolean | null
     /** @nullable */
@@ -2132,7 +2131,7 @@ export interface FeatureFlagConditionPropertyAnalysisApi {
     key: string
     /** Comparison operator */
     operator: string
-    /** Expected property value */
+    /** Expected property value. Null for operators that take no value, such as `is_set` and `is_not_set`. */
     value: unknown
     /** Property type (person, group, etc.) */
     type: string

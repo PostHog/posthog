@@ -50,6 +50,7 @@ from products.signals.backend.personal_ranking.logic import (
     BuildTrigger,
     input_hash,
     latest_row,
+    matches_row,
     may_call_model,
     model_order_reason,
     normalize_focus,
@@ -430,16 +431,14 @@ def serve_personal_ranking(
         stored = stored_candidates(team, user, row.candidate_ids or ())
         # The limit the list was built with, so a read with another limit does not mark it stale.
         built_limit = list_limit(config, (row.result or {}).get("limit"))
-        stale = (
-            input_hash(
-                stored,
-                config=config,
-                limit=built_limit,
-                activity_summary_version=summary_version,
-                focus=None,
-                inbox_activity=inbox_activity,
-            )
-            != row.input_hash
+        stale = not matches_row(
+            row,
+            stored,
+            config=config,
+            limit=built_limit,
+            activity_summary_version=summary_version,
+            focus=None,
+            inbox_activity=inbox_activity,
         )
         return _serve_row(row, stored, limit=limit, cached=cached, stale=stale, building=False)
 
@@ -495,7 +494,19 @@ def serve_personal_ranking(
     latest = latest_row(team, user)
     retryable = latest is not None and latest.fallback_reason in RETRYABLE_FALLBACK_REASONS
     # An old list that matches needs no build. A failed build can still succeed, so it gets a new one when old.
-    current = latest is not None and latest.input_hash == current_hash and (fresh(latest) or not retryable)
+    current = (
+        latest is not None
+        and matches_row(
+            latest,
+            candidates,
+            config=config,
+            limit=limit,
+            activity_summary_version=summary_version,
+            focus=focus,
+            inbox_activity=inbox_activity,
+        )
+        and (fresh(latest) or not retryable)
+    )
     gather_ms = _elapsed_ms(gather_started)
     # A row stored after this read started also answers a refresh.
     stored_since_start = latest is not None and (started_with is None or latest.id != started_with.id)
