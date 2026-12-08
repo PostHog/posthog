@@ -1891,12 +1891,23 @@ export class EmailService {
         const text = this.sesTextPart(params, result.invocation.teamId, html, files)
         const emailTags = this.sesEmailTags(result.invocation, params, isTest)
         const isTransactionalEmail = result.invocation.hogFunction?.metadata?.message_category_type === 'transactional'
-        const unsubscribeHeaders = !isTransactionalEmail
-            ? this.generateUnsubscribeHeaders(
-                  { team_id: result.invocation.teamId, identifier: unquoteMailbox(params.to.email) },
-                  preferencesTokenSourceForInvocation(result.invocation)
-              )
-            : []
+        // Every cc and bcc copy carries the same headers, and they unsubscribe the To recipient.
+        const hasCopies = Boolean(parseAddressList(params.cc) || parseAddressList(params.bcc))
+        if (!isTransactionalEmail && hasCopies) {
+            result.logs.push(
+                logEntry(
+                    'info',
+                    'Leaving out the one-click unsubscribe headers because this email has cc or bcc recipients. A copied recipient could otherwise unsubscribe the main recipient.'
+                )
+            )
+        }
+        const unsubscribeHeaders =
+            !isTransactionalEmail && !hasCopies
+                ? this.generateUnsubscribeHeaders(
+                      { team_id: result.invocation.teamId, identifier: unquoteMailbox(params.to.email) },
+                      preferencesTokenSourceForInvocation(result.invocation)
+                  )
+                : []
         const sendEmailParams = buildSesEmail({
             params,
             from,

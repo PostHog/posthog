@@ -4904,6 +4904,42 @@ describe('EmailService', () => {
             expect(headerNames).toContain('X-PostHog-Tracking-Code')
         })
 
+        it.each([
+            { name: 'has cc', cc: 'copy@example.com', bcc: undefined, unsubscribeHeaders: false },
+            { name: 'has bcc', cc: undefined, bcc: 'hidden@example.com', unsubscribeHeaders: false },
+            { name: 'has cc and bcc', cc: 'copy@example.com', bcc: 'hidden@example.com', unsubscribeHeaders: false },
+            {
+                name: 'lost its only cc to suppression',
+                cc: 'bounced@example.com',
+                bcc: undefined,
+                unsubscribeHeaders: true,
+            },
+        ])(
+            'sends one-click unsubscribe headers only when no copy goes out, as a marketing email that $name',
+            async ({ cc, bcc, unsubscribeHeaders }) => {
+                await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
+                    team.id,
+                    ['bounced@example.com']
+                )
+                invocation.hogFunction.metadata = { message_category_type: 'marketing' }
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
+
+                const result = await service.executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                const [sent] = ses.sent
+                expect({
+                    unsubscribeHeaders: Object.keys(sent.headers).filter((name) => name.startsWith('List-Unsubscribe')),
+                    leftOutLogged: result.logs.some((log) =>
+                        log.message.includes('Leaving out the one-click unsubscribe headers')
+                    ),
+                }).toEqual({
+                    unsubscribeHeaders: unsubscribeHeaders ? ['List-Unsubscribe', 'List-Unsubscribe-Post'] : [],
+                    leftOutLogged: !unsubscribeHeaders,
+                })
+            }
+        )
+
         it.each(['transactional', 'marketing'])(
             'marks a %s send as auto-generated so autoresponders do not answer it',
             async (categoryType) => {
