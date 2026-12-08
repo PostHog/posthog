@@ -284,6 +284,13 @@ class AccountRequestsView(StripeProvisioningAPIView):
 # ---------------------------------------------------------------------------
 
 
+def _refuse_token_for_login_policy(user: User, grant_type: str) -> None:
+    refusal_reason = login_policy_refusal_reason(user)
+    if refusal_reason is not None:
+        capture_provisioning_event("token_exchange", refusal_reason.value, grant_type=grant_type)
+        raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
+
+
 class OAuthTokenView(StripeProvisioningAPIView):
     spec_envelope = "oauth"
     region_proxy_strategy = "token_lookup"
@@ -360,10 +367,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
             capture_provisioning_event("token_exchange", "user_not_found", grant_type="authorization_code")
             raise SpecError("invalid_grant", "User not found")
         # The account may have enrolled 2FA or come under SSO while the code waited.
-        refusal_reason = login_policy_refusal_reason(user)
-        if refusal_reason is not None:
-            capture_provisioning_event("token_exchange", refusal_reason.value, grant_type="authorization_code")
-            raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
+        _refuse_token_for_login_policy(user, "authorization_code")
 
         try:
             oauth_app = get_oauth_app_for_code(code_data)
@@ -518,10 +522,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 capture_provisioning_event("token_exchange", "user_inactive", grant_type="refresh_token")
                 raise SpecError("invalid_grant", "User is not active; re-authorize.")
             # The account may have enrolled 2FA or come under SSO after it was linked.
-            refusal_reason = login_policy_refusal_reason(user)
-            if refusal_reason is not None:
-                capture_provisioning_event("token_exchange", refusal_reason.value, grant_type="refresh_token")
-                raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
+            _refuse_token_for_login_policy(user, "refresh_token")
 
             scoped_teams = compute_partner_scoped_teams(oauth_app, user, base_team_id)
             # Same fail-closed rule as issuance: an empty scoped_teams is unrestricted under the
