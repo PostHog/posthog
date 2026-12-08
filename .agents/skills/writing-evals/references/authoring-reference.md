@@ -9,13 +9,16 @@ When anything here disagrees with the code, the code wins — the sources of tru
 | ------------------------ | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`                   | `str`                                                  | Case name. Also the `--eval <substr>` filter target and the per-case log filename. Unique within the suite.                                               |
 | `prompt`                 | `str`                                                  | The natural-language task given to the agent.                                                                                                             |
+| `followups`              | `list[str] = []`                                       | More user messages, sent one turn at a time in the same agent session. Empty runs a single-turn case. The one-shot runner ignores it.                     |
 | `repo_fixture`           | `str = ""`                                             | Informational only (tracking).                                                                                                                            |
 | `expected`               | `dict = {}`                                            | Per-scorer expected values, keyed by each scorer's `_name()`. A scorer reads only its own sub-dict; a missing key means default behavior or self-skip.    |
 | `metadata`               | `dict = {}`                                            | Arbitrary tracking/filtering metadata.                                                                                                                    |
+| `inherit_demo_data`      | `bool = True`                                          | Copies the master Hedgebox data into the case's team. Set False only for a case that needs an empty project, and seed what it needs in `setup`.           |
 | `disable_bundled_skills` | `bool = False`                                         | Clears native skill directories before agent startup. Use when evaluating a separate skill distribution path.                                             |
+| `interaction_origin`     | `str \| None = None`                                   | Surface to run the case as, such as `"slack"`. The agent server picks its system prompt from it. `None` uses the `eval` origin in exec skill delivery.    |
 | `setup`                  | `Callable[[CustomPromptSandboxContext], dict] \| None` | The seed hook. Excluded from serialization (callables don't survive Braintrust's JSON round-trip); the runner re-binds it from the original case by name. |
 
-There is no per-case `skills` attachment field. Skills are built once per run and use native bundled delivery by default. `--skill-delivery exec` enables MCP distribution and clears native skills for every case; `disable_bundled_skills` is an additional per-case override. There is no per-case timeout (`--case-timeout` is run-level, counted from sandbox acquisition).
+There is no per-case `skills` attachment field. Skills are built once per run and use native bundled delivery by default. `--skill-delivery exec` enables MCP distribution and clears native skills for every case; `disable_bundled_skills` is an additional per-case override. There is no per-case timeout (`--case-timeout` is run-level, counted from sandbox acquisition). A module that sets `MULTI_TURN_CASES = True` gets three times the case timeout for its suites.
 
 ## Seeder contract
 
@@ -45,8 +48,8 @@ Existing seeders and what they return:
 
 `AgentArtifacts.model_dump()` (`config.py`) merged with runner extras (`base.py`):
 
-- From `AgentArtifacts`: `exit_code`, `stdout`, `stderr`, `git_diff`, `files_changed`, `test_exit_code`, `test_output`, `lint_exit_code`, `lint_output`, `duration_seconds`, `pr_url`.
-- Added by the runner: `last_message` (final assistant text), `messages` (parsed message list), `raw_log` (the raw JSONL — what `LogParser` consumes), `seed` (the setup hook's return dict), `prompt`.
+- From `AgentArtifacts`: `exit_code`, `stdout`, `stderr`, `git_diff`, `files_changed`, `test_exit_code`, `test_output`, `lint_exit_code`, `lint_output`, `tool_call_count`, `duration_seconds`, `pr_url`.
+- Added by the runner: `last_message` (final assistant text), `messages` (parsed message list), `raw_log` (the raw JSONL — what `LogParser` consumes), `seed` (the setup hook's return dict), `prompt`, `turn_prompts` (the prompt followed by each follow-up), and `turn_logs` (one log slice per completed turn, or `None` for a single-turn case or a log the runner can't split).
 
 Error semantics: a per-case timeout produces a scored-0 agent failure (`exit_code=1`, stderr says timeout); any other exception (demo copy, seeder, provisioning) re-raises as an errored case excluded from score averages.
 

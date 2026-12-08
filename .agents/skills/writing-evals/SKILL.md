@@ -4,6 +4,7 @@ description: >
   Teaches how to write and run evals on the `products/posthog_ai/eval_harness/` harness — sandboxed agent suites that execute the real coding agent in a Docker or Modal sandbox against a seeded Hedgebox project, and one-shot suites that score a single in-process model invocation per case.
   Use when adding or changing eval suites, cases, scorers, seeders, or synthesizers under `products/posthog_ai/evals/` or `products/*/evals/`, when touching the harness under `products/posthog_ai/eval_harness/`, or when running or debugging those evals (`hogli evals`).
   Covers suite kinds and discovery, case anatomy, the seeder/synthesizer split, the one-branch scorer patterns, and how to read results.
+  Also use when measuring a change to a skill, a tool description, the MCP instructions, or a tool hook against master.
   Not for the LLM Analytics product's evaluation features.
 ---
 
@@ -19,6 +20,7 @@ Read before writing anything:
 - [products/posthog_ai/eval_harness/harness/AGENTS.md](../../../products/posthog_ai/eval_harness/harness/AGENTS.md) — invariants when touching the harness itself.
 
 Field-level API detail (case fields, the `output` dict, `LogParser`, seeder inventory) lives in [references/authoring-reference.md](references/authoring-reference.md).
+To measure a change against master, with on and off arms, stacked PRs, scorer versions and multi-turn judges, read [references/evaluating-a-change.md](references/evaluating-a-change.md).
 
 ## Writing a suite
 
@@ -85,12 +87,14 @@ async def eval_my_generation(ctx: EvalContext) -> None:
 
 ## Case anatomy
 
-`SandboxedEvalCase` (`products/posthog_ai/eval_harness/config.py`) has seven author-facing fields: `name`, `prompt`, `repo_fixture`, `expected`, `metadata`, `disable_bundled_skills`, `setup`.
+`SandboxedEvalCase` (`products/posthog_ai/eval_harness/config.py`) has ten author-facing fields: `name`, `prompt`, `followups`, `repo_fixture`, `expected`, `metadata`, `inherit_demo_data`, `disable_bundled_skills`, `interaction_origin`, `setup`.
 
 - `name` doubles as the `--eval <substr>` filter target and the per-case log filename — keep it unique within the suite.
 - `expected` is keyed by each scorer's `_name()`. A scorer reads only its own sub-dict and self-skips (or falls back to default behavior) when its key is absent — that is what lets one scorer list span a suite's cases. Judges take payloads like `{"warehouse_answer_correctness": {"expected_answer": "..."}}`.
 - `--skill-delivery exec` enables MCP skill distribution and removes native skills for every case in the run. `disable_bundled_skills=True` is an additional per-case override for other delivery-path evals.
 - Every sandboxed case runs in a fresh isolated org/team/user copied from the master Hedgebox team, so cases never see each other's state. One-shot cases share the master team read-only.
+- `followups` sends more user messages, one turn at a time, in the same agent session. Set `MULTI_TURN_CASES = True` in the module so the run gets three times the case timeout. Scorers read each turn from `output["turn_logs"]`.
+- Keep `inherit_demo_data=True` unless the case needs an empty project. `interaction_origin` runs the case as another surface, such as `"slack"`, so the agent gets that surface's real prompt.
 
 ## Seeding data: seeders and synthesizers
 
