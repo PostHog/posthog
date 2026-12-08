@@ -11,7 +11,6 @@ from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_
 from .rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS, REPOSITORY_SCOPE, permission_choice, permission_overrides
 from .threads import all_threads, conversation_event, find_thread, has_threads, threads_by_id
 
-CLOSED = "This no longer needs a reply."
 RUN_STOPPED = "the run stopped"
 BUTTONS = "Use the options on the card in chat."
 PRIMARY_NEED_KINDS = {"approval", "proposal", "review", "goal_check"}
@@ -515,6 +514,8 @@ def _need_specs(state: dict, now: datetime) -> Iterator[dict]:
 
 
 def open_needs(state: dict) -> list[dict]:
+    if state.get("archived") or state.get("deleted"):
+        return []
     proposals = state.get("goal_proposals", {})
     items = [
         need
@@ -659,14 +660,16 @@ def closure_record(thread: dict) -> dict | None:
             "option": resolution["option"],
             "at": thread["updated_at"],
         }
-    return {"state": "closed", "reason": CLOSED, "at": thread["updated_at"]}
+    return {"state": "closed", "reason": "The original reason was not recorded.", "at": thread["updated_at"]}
 
 
 def close(
-    thread: dict, now: str, resolution: dict | None = None, *, state: str = "closed", reason: str = CLOSED
+    thread: dict, now: str, resolution: dict | None = None, *, state: str = "closed", reason: str | None = None
 ) -> None:
     need = thread["need"]
     line = resolution["message"] if resolution else reason
+    if line is None:
+        raise ValueError("Closing a request requires a reason.")
     reply = {"Reply": {"to": "User", "text": line, "at": now, "system": True}}
     if need["status"] == "closed" and resolution:
         thread["outcomes"][-1] = reply
@@ -709,7 +712,7 @@ def _close_orphaned_proposals(state: dict, threads: list[dict], at: str | None =
             proposals, need["source"], need.get("event", thread["id"])
         ):
             if need["status"] == "open":
-                close(thread, at or thread["updated_at"])
+                close(thread, at or thread["updated_at"], reason="The proposal is no longer available.")
         disposition = thread["state"]
         if isinstance(disposition, dict) and any(
             isinstance(suggestion, dict)
@@ -732,7 +735,7 @@ def project_needs(state: dict, threads: list[dict], now: datetime) -> None:
     for thread in threads:
         need = thread.get("need", {})
         if need.get("kind") == "repository" and need["status"] == "open" and thread["id"] not in candidates:
-            close(thread, thread["updated_at"])
+            close(thread, thread["updated_at"], reason=_obsolete_reason(state, need))
             continue
         if need.get("status") == "open" and (spec := candidates.get(thread["id"])):
             thread["need"] = {**need, **spec}
@@ -742,6 +745,32 @@ def project_needs(state: dict, threads: list[dict], now: datetime) -> None:
             if record := closure_record(thread):
                 need = {**need, "closure": record}
             thread["need"] = need
+
+
+def _obsolete_reason(state: dict, need: dict) -> str:
+    if state["archived"]:
+        return "The Hog was archived."
+    kind = need["kind"]
+    if kind == "repository" and need.get("repository") in _satisfied_repositories(state):
+        return "The repository is already available."
+    return {
+        "approval": "The task no longer needs approval.",
+        "repository": "The repository request changed.",
+        "connector": "The connection request changed.",
+        "proposal": "The proposal is no longer open.",
+        "question": "The work that raised this question changed.",
+        "goal_question": "The goal check that raised this question changed.",
+        "goal_check": "The proposed check is no longer available.",
+        "review": "The task review changed.",
+        "inbox": "The inbox decision changed.",
+        "rhythm": "The suggested check schedule changed.",
+        "scout": "The check is no longer waiting for a retry.",
+        "budget": "Work is no longer waiting on this budget decision.",
+        "retry": "The work is no longer waiting for a retry.",
+        "model": "The work is no longer waiting for a model choice.",
+        "change_live": "The change is no longer waiting for confirmation.",
+        "change_retry": "The change is no longer waiting for a retry.",
+    }[kind]
 
 
 def sync_needs(state: dict[str, Any], now: datetime) -> None:
@@ -765,10 +794,10 @@ def sync_needs(state: dict[str, Any], now: datetime) -> None:
             )
             area = (anchor or {}).get("posthog_access_request", {}).get("area")
         choice = permission_choice(state, f"{POSTHOG_ACCESS_PREFIX}{area}")[0] if area else "Ask"
-        if choice == "Ask":
-            close(thread, at)
-        else:
+        if choice != "Ask":
             close(thread, at, state="covered", reason=f"{POSTHOG_WRITE_AREAS[area][0]}: {choice}")
+        elif need["resource"] not in {"posthog_chat", "posthog_task"}:
+            close(thread, at, reason=_obsolete_reason(state, need))
     for event_id, spec in candidates.items():
         thread = threads.get(event_id)
         if thread is not None and (current := thread.get("need")):

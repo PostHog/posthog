@@ -31,6 +31,7 @@ from products.hogs.backend.task_profiles import HOGS, HOGS_CHAT, HOGS_MCP_SCOPES
 from products.hogs.backend.tasks import tasks as hog_tasks
 from products.hogs.backend.topic_domain import needs, research
 from products.hogs.backend.topic_domain.commands import timestamp
+from products.hogs.backend.topic_domain.threads import conversation_event
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.testing import create_source_scout, file_scout_report
@@ -137,6 +138,7 @@ class TestTopicScouts(APIBaseTest):
             ),
             ("only_open_proposal_first_reply", 1, ["Yes"]),
             ("first_reply_question", 1, ["What changed?"]),
+            ("withdraw_after_answer", 1, ["Leave sharing unchanged."]),
         ]
     )
     def test_proposal_requires_person_approval(self, _name: str, proposal_count: int, messages: list[str]) -> None:
@@ -189,6 +191,48 @@ class TestTopicScouts(APIBaseTest):
             )
             proposal_ids.append(proposal_id)
             card_ids.append(trigger_id)
+        if _name == "withdraw_after_answer":
+            question_id = str(uuid4())
+            thread = conversation_event(self.topic.state, question_id, "A question about sharing", posted_at)
+            thread["report_reaction"] = {"need": "report_question", "question": "Should sharing change?"}
+            self.topic.save_and_publish()
+            snapshot_url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{self.topic.pk}/"
+            assert {row["kind"] for row in self.client.get(snapshot_url).json()["state"]["open_requests"]} == {
+                "question",
+                "proposal",
+            }
+            response = self.client.post(
+                f"/api/projects/{self.team.pk}/hogs/v1/commands/",
+                {
+                    "commands": [
+                        {
+                            "id": str(uuid4()),
+                            "topic": str(self.topic.pk),
+                            "command": {
+                                "kind": "ResolveNeed",
+                                "need_id": question_id,
+                                "option": "answer",
+                                "text": messages[0],
+                            },
+                        }
+                    ]
+                },
+                format="json",
+            )
+            assert response.status_code == 200 and response.json()["results"][0]["status"] == "applied", (
+                response.content
+            )
+            reason = "You chose to leave sharing unchanged."
+            withdrawn = self.agent.post(
+                self.url + "needs/withdraw/", {"need_id": card_ids[0], "reason": reason}, format="json"
+            )
+            assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "applied", withdrawn.content
+            state = self.client.get(snapshot_url).json()["state"]
+            assert state["open_requests"] == []
+            proposal = next(row["need"] for row in state["threads"] if row["id"] == card_ids[0])
+            assert (proposal["closure"]["state"], proposal["closure"]["reason"]) == ("withdrawn", reason)
+            assert not self.topic.board_runs.exists()
+            return
         self.topic.save(update_fields=["state"])
         initial_context = needs.reply_context(self.topic.state)
         assert [card_id for card_id in card_ids if card_id in initial_context] == (

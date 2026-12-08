@@ -1,3 +1,4 @@
+from json import dumps
 from uuid import UUID, uuid4, uuid5
 
 from django.db import transaction
@@ -353,6 +354,27 @@ def _finding(name: str, run: TaskRunDTO) -> tuple[str, bool]:
     return f"{name} ({run.status}): {result}", False
 
 
+def _with_question_answer(topic: Topic, run_id: str, finding: str) -> str:
+    answer = topic.state.get("child_question_answers", {}).get(run_id)
+    if answer is None:
+        return finding
+    return (
+        f"{finding}\nThe person answered the task's question: {dumps(answer, ensure_ascii=False)}\n"
+        "Use this answer to continue the original conversation. If it changes a draft or result you already showed, "
+        "redo that part with the answer and say what changed."
+    )
+
+
+def _forget_question_answers(topic: Topic, run_ids: set[str]) -> None:
+    answers = topic.state.get("child_question_answers", {})
+    if delivered := answers.keys() & run_ids:
+        for run_id in delivered:
+            answers.pop(run_id)
+        if not answers:
+            topic.state.pop("child_question_answers")
+        topic.save_internal_state()
+
+
 RESUME_RULES = (
     "Write your reply for the person. Name each task by its title in plain words. "
     "Never show IDs, request IDs, run IDs, rule IDs or tool names in your reply."
@@ -458,8 +480,12 @@ def reconcile_wait(team_id: int, wait_id: int) -> None:
         return
     if not selected or (pending and not urgent):
         return
-    if not _resume(topic, turn, "\n\n".join(row[2] for row in [*selected, *stopped]), set(wait.item_ids)):
+    findings = "\n\n".join(
+        _with_question_answer(topic, run_id, finding) for _, run_id, finding in [*selected, *stopped]
+    )
+    if not _resume(topic, turn, findings, set(wait.item_ids)):
         return
+    _forget_question_answers(topic, {run_id for _, run_id, _ in [*selected, *stopped]})
     BoardRun.objects.for_team(topic.team_id).filter(topic=topic, run_id__in=[row[1] for row in selected]).update(
         notified=True
     )
@@ -493,12 +519,15 @@ def reconcile_notification(team_id: int, job_id: int) -> None:
         and run.status == "completed"
         and isinstance(run.output, dict)
         and research_result(run.output, None)
+        and str(job.run_id) not in topic.state.get("child_question_answers", {})
     ):
         job.notified = True
         job.save(update_fields=["notified"])
         return
     name = _task_name(topic, str(job.item_id))
     findings = f"{name} was cancelled." if not run or not run.is_terminal else _finding(name, run)[0]
-    if _resume(topic, job.parent_turn, findings, {str(job.item_id)}):
+    run_id = str(job.run_id)
+    if _resume(topic, job.parent_turn, _with_question_answer(topic, run_id, findings), {str(job.item_id)}):
+        _forget_question_answers(topic, {run_id})
         job.notified = True
         job.save(update_fields=["notified"])

@@ -427,6 +427,10 @@ def send_task_message(
         return
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(item_id)), item)
     question = item.get("input_question")
+    access_request = (
+        item.get("connector_request") or item.get("repository_request") or item.get("posthog_access_request")
+    )
+    answer = text if question and job.parent_turn_id and not access_request else None
     if question:
         if details := item.get("input_question_details"):
             question = f"{question}\n\n{details}"
@@ -440,6 +444,8 @@ def send_task_message(
     )
     if resumed is None:
         raise ValidationError("Couldn’t resume the task.")
+    if answer is not None:
+        topic.state.setdefault("child_question_answers", {})[str(resumed.run_id)] = answer
     if allow_once:
         item = next(t for t in topic.state["tasks"] if t["id"] == str(item_id))
         item["posthog_access_once"] = {"run": str(resumed.run_id), "area": allow_once}
@@ -671,7 +677,7 @@ def apply_board_action(
         if kind in ("DeleteTask", "CancelRun", "MoveTask"):
             jobs = jobs.filter(item_id=item_id)
         stop_jobs(topic, state, list(jobs))
-        if kind == "CancelRun" or (kind == "MoveTask" and command["column"] == "Done"):
+        if kind in {"CancelRun", "DeleteTask"} or leaves_progress:
             close_stopped_access(state, item_id, timestamp(timezone.now()), task=True)
         if kind in ("DeleteTopic", "ArchiveTopic"):
             for run_id in topic.turns.filter(finished_at=None).values_list("run_id", flat=True).distinct():

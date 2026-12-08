@@ -412,9 +412,16 @@ def start_turn(
             topic.save_internal_state()
     if state is not None and change and (thread := find_thread(state, str(message_id))) is not None:
         thread["product_change_trigger"] = change.trigger["id"]
-    if allow_once and (thread := find_thread(settings_state, str(target_message_id or message_id))) is not None:
-        thread["posthog_access_once"] = {"run": str(run_id), "area": allow_once}
-        if state is None:
+    if target_message_id is not None and (thread := find_thread(settings_state, str(target_message_id))) is not None:
+        carries_access = any(
+            need["source"] == thread["id"] and need["resource"] in {"posthog_chat", "connector"}
+            for need in open_needs(settings_state)
+        )
+        if carries_access:
+            thread["access_request_run"] = str(run_id)
+        if allow_once:
+            thread["posthog_access_once"] = {"run": str(run_id), "area": allow_once}
+        if (carries_access or allow_once) and state is None:
             topic.save_internal_state()
     ChatTurn.objects.for_team(topic.team_id).create(
         team_id=topic.team_id,
@@ -931,6 +938,9 @@ def _close_turns(
             for thread in all_threads(topic.state, allow_missing=True):
                 if status != "completed" and thread.get("access_request_run") == str(turn.run_id):
                     close_stopped_access(topic.state, thread["id"], timestamp(now))
+                    thread.pop("connector_request", None)
+                    thread.pop("posthog_access_request", None)
+                    thread.pop("access_request_run", None)
                 if thread["id"] in answered_elsewhere and not isinstance(thread.get("state"), dict):
                     thread["state"] = "Handled"
             if status == "cancelled":
@@ -952,7 +962,8 @@ def _close_turns(
                         )
                 else:
                     thread.pop("run_failed", None)
-                thread.pop("access_request_run", None)
+                if not requested and thread.get("access_request_run") == str(turn.run_id):
+                    thread.pop("access_request_run", None)
                 thread.pop("posthog_access_once", None)
                 thread.pop("held_followup_run", None)
                 thread.pop("watch_created_run", None)
@@ -962,9 +973,6 @@ def _close_turns(
                 thread.pop("setup_goals", None)
                 thread.pop("fact_ack_run", None)
                 thread.pop("product_change_trigger", None)
-                if not requested:
-                    thread.pop("connector_request", None)
-                    thread.pop("posthog_access_request", None)
                 if not requested and (
                     had_access_request or not turn.target_message_id or not thread.get("review_version")
                 ):

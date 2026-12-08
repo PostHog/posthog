@@ -768,7 +768,8 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             row["key"].startswith("chat-event:") and "Checked November." in row["summary"] for row in state()["threads"]
         )
 
-    def test_offline_child_question_answer_and_recovery(self) -> None:
+    @parameterized.expand([("answer",), ("access",), ("stop",), ("dock_answer",)])
+    def test_offline_child_question_answer_and_recovery(self, scenario: str) -> None:
         topic_id, message_id = uuid4(), uuid4()
         apply_command(
             self.team.pk,
@@ -842,6 +843,18 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
                 request_id=uuid4(),
                 item_ids=[UUID(child["item_id"]), UUID(sibling["item_id"])],
             )
+            if scenario in {"access", "stop"}:
+                hogs_api.add_topic_context(
+                    team=self.team,
+                    user=self.user,
+                    task_id=topic.conversation_id,
+                    topic_id=topic_id,
+                    kind="posthog_access",
+                    text="feature_flags",
+                    effect="",
+                    action="",
+                    requesting_run_id=parent.run_id,
+                )
             complete_task_run(team_id=self.team.pk, run_id=parent.run_id, output={"reply": "Checking."})
             complete_task_run(
                 team_id=self.team.pk,
@@ -861,8 +874,65 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             assert "Volume is stable." in delivered.state["pending_user_message"]
             assert "Which week?" in delivered.state["pending_user_message"]
             assert child["run_id"] in delivered.state["pending_user_message"]
+            if scenario in {"access", "stop"}:
+                snapshot_url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{topic_id}/"
+                before = self.client.get(snapshot_url).json()
+                assert before["live"]["threads"] == [str(message_id)]
+                assert [row["kind"] for row in before["state"]["open_requests"]] == ["approval", "question"]
+                access_card, question = before["state"]["open_requests"]
+                if scenario == "stop":
+                    with (
+                        patch(
+                            "products.tasks.backend.facade.cancellation.cancel_task_run",
+                            return_value=("accepted", None),
+                        ),
+                        self.captureOnCommitCallbacks(execute=True),
+                    ):
+                        self._send(topic_id, {"kind": "StopWork"})
+                    after = self.client.get(snapshot_url).json()
+                    assert not after["live"]["threads"]
+                    assert after["state"]["open_requests"] == [question]
+                    record = next(
+                        row["need"] for row in after["state"]["threads"] if row["id"] == access_card["message_id"]
+                    )
+                    assert record["closure"]["reason"] == "the run stopped"
+                else:
+                    complete_task_run(
+                        team_id=self.team.pk,
+                        run_id=parent_question.run_id,
+                        output={"reply": "Which week? I'm still waiting for Feature flags approval."},
+                    )
+                    finish_turn(parent_question.run_id, self.team.pk)
+                    assert self.client.get(snapshot_url).json()["state"]["open_requests"] == [access_card, question]
+                return
             complete_task_run(team_id=self.team.pk, run_id=parent_question.run_id, output={"reply": "Which week?"})
             finish_turn(parent_question.run_id, self.team.pk)
+            if scenario == "dock_answer":
+                snapshot_url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{topic_id}/"
+                [question] = self.client.get(snapshot_url).json()["state"]["open_requests"]
+                self._send(
+                    topic_id,
+                    {"kind": "ResolveNeed", "need_id": question["id"], "option": "answer", "text": "Last week"},
+                )
+                child_run = topic.board_runs.filter(item_id=child["item_id"]).latest("id")
+                assert self.run_details(child_run.run_id).state["pending_user_message"].endswith("Last week")
+                complete_task_run(
+                    team_id=self.team.pk,
+                    run_id=child_run.run_id,
+                    output={"conclusion": "The windows match.", "answered": "yes", "needs_input": False},
+                )
+                reconcile_topic_tasks(self.team.pk, str(topic_id))
+                resumed = topic.turns.get(target_message_id=message_id, finished_at=None)
+                pending = self.run_details(resumed.run_id).state["pending_user_message"]
+                assert "Last week" in pending
+                assert "The windows match." in pending
+                complete_task_run(
+                    team_id=self.team.pk, run_id=resumed.run_id, output={"reply": "Revised the draft for last week."}
+                )
+                reconcile_topic_tasks(self.team.pk, str(topic_id))
+                assert "Revised the draft for last week." == self._chat_reply(snapshot_url, resumed.run_id)
+                assert topic.turns.filter(target_message_id=message_id).count() == 2
+                return
             answer_message_id = uuid4()
             apply_command(
                 self.team.pk,

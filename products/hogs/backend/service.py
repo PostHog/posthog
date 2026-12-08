@@ -387,6 +387,7 @@ def _plain_state(state: dict) -> dict:
             "posthog_denials",
             "pending_board_followups",
             "board_followup_receipts",
+            "child_question_answers",
             "goal_scout_runs",
             "scout_registry",
             "scout_stop",
