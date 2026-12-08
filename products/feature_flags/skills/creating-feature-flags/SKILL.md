@@ -25,7 +25,7 @@ Find out whether the person has made flags before, without asking them.
 2. Count their flags with `execute-sql`: `SELECT count() FROM system.feature_flags WHERE created_by_id = <id> AND deleted = 0`.
 
 No flags means they're new to flags in this project. What they say overrides the count, for example "I've never used flags".
-For someone new, define each term in a few words where it first comes up, such as "10% of users (the rollout: the share of matching people who get the flag)". Don't collect the definitions in a block up front.
+For someone new, define each term in a few words where it first comes up, in your questions and again in the report, such as "10% of users (the rollout: the share of matching people who get the flag)". Don't collect the definitions in a block up front.
 The terms are an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
 
 ## Questions before creating
