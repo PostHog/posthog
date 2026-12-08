@@ -174,10 +174,9 @@ def resolve_recordings_query(
     params: Mapping[str, JsonValue],
     saved_filter_id: str | None = None,
     collection_id: str | None = None,
-    collection_limit: int,
 ) -> ResolvedRecordingsQuery:
     """The recordings query a list asks for: a saved filter's query when one is set and viewable, else the
-    one `params` describe, scoped to a viewable collection's newest pinned recordings when one is set.
+    one `params` describe, scoped to a viewable collection's newest pinned recordings (capped) when one is set.
 
     `params` always supplies the sort and page size.
     """
@@ -187,7 +186,6 @@ def resolve_recordings_query(
         params=params,
         saved_filter_id=saved_filter_id,
         collection_id=collection_id,
-        collection_limit=collection_limit,
     )
 
 

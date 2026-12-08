@@ -8,7 +8,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models.team import Team
 from posthog.models.user import User
 
-from products.dashboards.backend.constants import MAX_COLLECTION_SESSION_IDS, MAX_WIDGET_RESULT_LIMIT
+from products.dashboards.backend.constants import MAX_WIDGET_RESULT_LIMIT
 from products.dashboards.backend.widget_specs.configs import SESSION_REPLAY_LIST_WIDGET_TYPE
 from products.dashboards.backend.widget_specs.registry import validate_widget_config
 from products.dashboards.backend.widgets.config import resolve_filter_test_accounts
@@ -71,7 +71,6 @@ def run_session_replay_list_widget(
         params=_recordings_params(team, typed_config),
         saved_filter_id=typed_config.get("savedFilterId"),
         collection_id=typed_config.get("collectionId"),
-        collection_limit=MAX_COLLECTION_SESSION_IDS,
     )
     query = resolved.query
 

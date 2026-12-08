@@ -40,6 +40,10 @@ from products.session_replay.backend.models.session_recording_playlist_item impo
 
 logger = structlog.get_logger(__name__)
 
+# Bounds the session_ids IN clause a collection-scoped listing sends to ClickHouse, matching the saved-filter
+# cap (MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST).
+MAX_COLLECTION_SESSION_IDS = 1000
+
 
 def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
     rows = list(SessionRecording.objects.filter(team_id=team_id, session_id__in=set(session_ids)))
@@ -109,7 +113,7 @@ def _viewable_playlist(
     return playlist
 
 
-def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
+def _saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
     playlist = _viewable_playlist(team, short_id, "filters", user)
     if playlist is None:
         return None
@@ -121,7 +125,7 @@ def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) 
     return convert_playlist_to_recordings_query(playlist, persist_legacy_conversion=False)
 
 
-def collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
+def _collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
     playlist = _viewable_playlist(team, short_id, "collection", user)
     if playlist is None:
         return None
@@ -142,7 +146,6 @@ def resolve_recordings_query(
     params: Mapping[str, JsonValue],
     saved_filter_id: str | None,
     collection_id: str | None,
-    collection_limit: int,
 ) -> ResolvedRecordingsQuery:
     from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         filter_from_params_to_query,
@@ -152,9 +155,9 @@ def resolve_recordings_query(
     params_query = filter_from_params_to_query(dict(params))
     query = params_query
     if saved_filter_id:
-        saved_query = saved_filter_recordings_query(team, saved_filter_id, user)
+        saved_query = _saved_filter_recordings_query(team, saved_filter_id, user)
         if saved_query is None:
-            logger.warning("session_replay_widget_saved_filter_not_found", short_id=saved_filter_id)
+            logger.warning("recordings_query_saved_filter_not_viewable", short_id=saved_filter_id)
         else:
             # The saved filter owns the date range and filters; the caller only sets sort and page size.
             query = saved_query.model_copy(
@@ -167,9 +170,9 @@ def resolve_recordings_query(
             )
 
     if collection_id:
-        session_ids = collection_session_ids(team, collection_id, user, limit=collection_limit)
+        session_ids = _collection_session_ids(team, collection_id, user, limit=MAX_COLLECTION_SESSION_IDS)
         if session_ids is None:
-            logger.warning("session_replay_widget_collection_not_found", short_id=collection_id)
+            logger.warning("recordings_query_collection_not_viewable", short_id=collection_id)
         else:
             query.session_ids = session_ids
 
