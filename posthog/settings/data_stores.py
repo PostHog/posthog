@@ -829,11 +829,15 @@ def with_plain_data_serializer(config: dict[str, Any]) -> dict[str, Any]:
     return {**config, "OPTIONS": {**config.get("OPTIONS", {}), "SERIALIZER": PLAIN_DATA_PICKLE_SERIALIZER}}
 
 
+def plain_data_cache_config(config: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **with_plain_data_serializer(config),
+        "BACKEND": "posthog.caching.plain_data_redis_cache.PlainDataRedisCache",
+    }
+
+
 # Same Redis and key prefix as default, for reads that anonymous requests make at keys the caller can compute.
-CACHES["plain_data"] = {
-    **with_plain_data_serializer(CACHES["default"]),
-    "BACKEND": "posthog.caching.plain_data_redis_cache.PlainDataRedisCache",
-}
+CACHES["plain_data"] = plain_data_cache_config(CACHES["default"])
 
 WAREHOUSE_SOURCE_CATALOG_CACHE_CONFIG = {
     **CACHES["default"],
@@ -876,10 +880,7 @@ CACHES["cohort_dependencies"] = {
 # token would let a run delete a mark a newer run owns.
 CACHES["ingress_dedup"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
 
-CACHES["task_artifact_preview"] = {
-    **CACHES["default"],
-    "LOCATION": REDIS_URL,
-}
+CACHES["task_artifact_preview"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
 
 # Survey site snapshot polls must read the render claim and asset pointer they wrote, or they start duplicate renders.
 CACHES["survey_site_snapshot"] = {

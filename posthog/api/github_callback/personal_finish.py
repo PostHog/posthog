@@ -1,7 +1,6 @@
 from typing import cast
 from urllib.parse import parse_qs, urlencode
 
-from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest
 from django.utils.crypto import get_random_string
@@ -20,6 +19,7 @@ from posthog.api.github_callback.types import (
     github_oauth_redirect_uri,
     is_valid_github_installation_id,
 )
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.egress.github.transport import github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationRecord

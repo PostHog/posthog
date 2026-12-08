@@ -9,6 +9,8 @@ from django.conf import settings
 
 from redis.connection import parse_url
 
+from posthog.settings.data_stores import plain_data_cache_config
+
 
 def unique_key_prefix(name: str) -> str:
     return f"{name}-{uuid4().hex}"
@@ -31,4 +33,4 @@ def lagging_reader_caches(key_prefix: str, *, shared_history_prefix: bool = Fals
     }
     history_prefix = key_prefix if shared_history_prefix else f"{key_prefix}-history"
     throttle_history = {**default, "LOCATION": settings.REDIS_URL, "KEY_PREFIX": history_prefix}
-    return {"default": default, "throttle_history": throttle_history}
+    return {"default": default, "plain_data": plain_data_cache_config(default), "throttle_history": throttle_history}

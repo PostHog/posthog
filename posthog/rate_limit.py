@@ -178,6 +178,7 @@ THROTTLE_HISTORY_CACHE_ALIAS = "throttle_history"
 
 
 class PersonalApiKeyRateThrottle(SimpleRateThrottle):
+    cache = plain_data_cache
     DRF_UNITS_PER_REQUEST = 1
     reads_history_from_primary = False
     primary_cache = ConnectionProxy(caches, THROTTLE_HISTORY_CACHE_ALIAS)
@@ -2054,6 +2055,7 @@ class MCPOAuthSustainedThrottle(UserRateThrottle):
 class MCPOAuthRedirectBurstThrottle(SimpleRateThrottle):
     """IP-based rate limit for the public oauth_redirect endpoint."""
 
+    cache = plain_data_cache
     scope = "mcp_oauth_redirect_burst"
     rate = "5/minute"
 
@@ -2064,6 +2066,7 @@ class MCPOAuthRedirectBurstThrottle(SimpleRateThrottle):
 class MCPOAuthRedirectSustainedThrottle(SimpleRateThrottle):
     """IP-based rate limit for the public oauth_redirect endpoint."""
 
+    cache = plain_data_cache
     scope = "mcp_oauth_redirect_sustained"
     rate = "50/hour"
 
