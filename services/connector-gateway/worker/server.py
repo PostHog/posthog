@@ -5,18 +5,22 @@ Each call is a Flight DoAction. The action type is the `ConnectorAction`, the bo
 is an `ActionResponse` with a `GatewayError`, so the caller always gets a typed error.
 
 Run it with `python -m worker.server`, with `services/connector-gateway` and the repo root on `PYTHONPATH`.
+
+pyarrow does not expose gRPC's receive size limit, and Arrow sets it to unlimited, so gRPC buffers a whole message
+before `do_action` runs. The router enforces `MAX_REQUEST_BYTES` before it forwards a call, and the deployment
+must let only the router reach the Flight port. The size check here is a second check, not the bound.
 """
 
+import os
 import json
 import math
 import time
 import signal
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-import pyarrow as pa
 import structlog
 from pyarrow import flight
 
@@ -30,6 +34,7 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     ActionRequest,
     ActionResponse,
     ClaimMismatch,
+    ConnectorAction,
     ContractError,
     GatewayErrorKind,
     InvalidToken,
@@ -46,7 +51,7 @@ from .actions import REGISTRY, Deadline
 from .dispatch import Dispatcher, InlineDispatcher, error_response
 from .probes import ProbeServer
 from .settings import WorkerSettings
-from .state import WorkerState
+from .state import Admission, WorkerState
 
 logger = structlog.get_logger(__name__)
 
@@ -54,6 +59,11 @@ HEALTH_ACTION = "health"
 _MIDDLEWARE_KEY = "connector-gateway-headers"
 _UNKNOWN = "unknown"
 _MAX_LABEL_LENGTH = 64
+# The action label is read before authentication, so it only takes values from this fixed set.
+_ACTION_LABELS = frozenset({HEALTH_ACTION, *(str(action) for action in ConnectorAction)})
+# How long `main` waits for the Flight server to stop after the drain. A handler that ignores its deadline would
+# otherwise keep the process alive.
+SHUTDOWN_GRACE_SECONDS = 5.0
 
 
 class _Rejected(Exception):
@@ -85,6 +95,33 @@ class _HeadersMiddlewareFactory(flight.ServerMiddlewareFactory):
     # `ServerCallContext` gives no access to request headers, so the middleware keeps them for `do_action`.
     def start_call(self, info: flight.CallInfo, headers: Mapping[str, list[Any]]) -> _HeadersMiddleware:
         return _HeadersMiddleware(headers)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TlsMaterial:
+    cert_pem: str
+    key_pem: str = field(repr=False)
+    client_ca_pem: str | None = None
+
+    @classmethod
+    def from_settings(cls, settings: WorkerSettings) -> "TlsMaterial | None":
+        if settings.tls_cert_file is None or settings.tls_key_file is None:
+            return None
+        return cls(
+            cert_pem=_read(settings.tls_cert_file),
+            key_pem=_read(settings.tls_key_file),
+            client_ca_pem=_read(settings.tls_client_ca_file) if settings.tls_client_ca_file else None,
+        )
+
+
+def flight_location(host: str, port: int, *, tls: bool) -> str:
+    return f"{'grpc+tls' if tls else 'grpc'}://{host}:{port}"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class _EncodedResponse:
+    data: bytes
+    outcome: str
 
 
 @dataclass(frozen=False, kw_only=True, slots=True)
@@ -120,46 +157,59 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         dispatcher: Dispatcher,
         state: WorkerState,
         jwt_keys: list[str],
+        tls: TlsMaterial | None,
     ) -> None:
-        super().__init__(location, middleware={_MIDDLEWARE_KEY: _HeadersMiddlewareFactory()})
+        super().__init__(
+            location,
+            tls_certificates=[(tls.cert_pem, tls.key_pem)] if tls else None,
+            verify_client=tls is not None and tls.client_ca_pem is not None,
+            root_certificates=tls.client_ca_pem if tls else None,
+            middleware={_MIDDLEWARE_KEY: _HeadersMiddlewareFactory()},
+        )
         self._dispatcher = dispatcher
         self._state = state
         self._jwt_keys = jwt_keys
         metrics.CAPACITY.set(state.capacity)
+        metrics.TRANSPORT_TLS.set(1 if tls else 0)
 
-    def list_actions(self, context: flight.ServerCallContext) -> list[tuple[str, str]]:
+    # pyarrow-stubs types the result as `Action`, but pyarrow reads each item as an (type, description) tuple.
+    def list_actions(self, context: flight.ServerCallContext) -> list[flight.ActionType]:  # type: ignore[override]
         return [
-            (HEALTH_ACTION, "Report whether the worker takes calls."),
-            *((str(action), "Run a connector action.") for action in self._dispatcher.actions()),
+            flight.ActionType(type=HEALTH_ACTION, description="Report whether the worker takes calls."),
+            *(
+                flight.ActionType(type=str(action), description="Run a connector action.")
+                for action in self._dispatcher.actions()
+            ),
         ]
 
-    def do_action(self, context: flight.ServerCallContext, action: flight.Action) -> Iterator[flight.Result]:
+    def do_action(self, context: flight.ServerCallContext, action: flight.Action) -> Iterable[bytes]:
         if action.type == HEALTH_ACTION:
-            return iter([flight.Result(pa.py_buffer(self._health()))])
+            return [self._health()]
 
         started = time.monotonic()
         labels = _CallLabels(action=_action_label(action.type))
         try:
-            response = self._handle(context, action, started, labels)
+            encoded = self._handle(context, action, started, labels)
         except _Rejected as rejection:
-            response = rejection.response(_elapsed_ms(started))
+            encoded = self._encode(rejection.response(_elapsed_ms(started)))
         except Exception as error:
             logger.exception("connector_gateway_call_failed", action=labels.action, error_type=type(error).__name__)
-            response = error_response(
-                GatewayErrorKind.INTERNAL,
-                "the worker failed to run the call",
-                retry_safe=False,
-                expected=False,
-                exception_type=type(error).__name__,
-                duration_ms=_elapsed_ms(started),
+            encoded = self._encode(
+                error_response(
+                    GatewayErrorKind.INTERNAL,
+                    "the worker failed to run the call",
+                    retry_safe=False,
+                    expected=False,
+                    exception_type=type(error).__name__,
+                    duration_ms=_elapsed_ms(started),
+                )
             )
-        data, outcome = self._encode(response)
-        self._record(labels, outcome, started)
-        return iter([flight.Result(pa.py_buffer(data))])
+        self._record(labels, encoded.outcome, started)
+        return [encoded.data]
 
     def _handle(
         self, context: flight.ServerCallContext, action: flight.Action, started: float, labels: _CallLabels
-    ) -> ActionResponse:
+    ) -> _EncodedResponse:
         if action.body.size > MAX_REQUEST_BYTES:
             raise _Rejected(
                 GatewayErrorKind.BAD_REQUEST,
@@ -168,7 +218,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         if self._state.draining:
             raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
 
-        middleware: _HeadersMiddleware = context.get_middleware(_MIDDLEWARE_KEY)
+        middleware = _headers(context)
         body = action.body.to_pybytes()
         claims = self._authenticate(middleware.header(HEADER_AUTHORIZATION), body)
         request = _decode(body)
@@ -197,21 +247,25 @@ class ConnectorGatewayServer(flight.FlightServerBase):
             raise _Rejected(GatewayErrorKind.UNAUTHENTICATED, str(error))
         return claims
 
-    def _dispatch(self, request: ActionRequest, deadline: Deadline) -> ActionResponse:
-        if not self._state.try_acquire():
+    def _dispatch(self, request: ActionRequest, deadline: Deadline) -> _EncodedResponse:
+        admission = self._state.try_acquire()
+        if admission is Admission.DRAINING:
+            raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
+        if admission is Admission.BUSY:
             metrics.BUSY_TOTAL.inc()
             raise _Rejected(GatewayErrorKind.BUSY, "every call slot of the worker is in use", expected=True)
         metrics.IN_FLIGHT.inc()
         try:
-            return self._dispatcher.dispatch(request, deadline)
+            # Encoding copies the result, so it stays inside the slot: the capacity also bounds that memory.
+            return self._encode(self._dispatcher.dispatch(request, deadline))
         finally:
             metrics.IN_FLIGHT.dec()
             self._state.release()
 
-    def _encode(self, response: ActionResponse) -> tuple[bytes, str]:
+    def _encode(self, response: ActionResponse) -> _EncodedResponse:
         outcome = "ok" if response.error is None else str(response.error.kind)
         try:
-            return encode_response(response), outcome
+            return _EncodedResponse(data=encode_response(response), outcome=outcome)
         except ContractError as error:
             fallback = error_response(
                 GatewayErrorKind.INTERNAL,
@@ -221,7 +275,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
                 exception_type=type(error).__name__,
                 duration_ms=response.duration_ms,
             )
-            return encode_response(fallback), str(GatewayErrorKind.INTERNAL)
+            return _EncodedResponse(data=encode_response(fallback), outcome=str(GatewayErrorKind.INTERNAL))
 
     def _health(self) -> bytes:
         status = {
@@ -265,8 +319,20 @@ def _check_routing(action_type: str, middleware: _HeadersMiddleware, request: Ac
         raise _Rejected(GatewayErrorKind.BAD_REQUEST, f"the {HEADER_REQUEST_ID} header and the body differ")
 
 
+def _headers(context: flight.ServerCallContext) -> _HeadersMiddleware:
+    middleware = context.get_middleware(_MIDDLEWARE_KEY)
+    if not isinstance(middleware, _HeadersMiddleware):
+        raise RuntimeError("the headers middleware is not installed")
+    return middleware
+
+
 def _action_label(action_type: str) -> str:
-    return action_type if action_type in ACTIONS else _UNKNOWN
+    return action_type if action_type in _ACTION_LABELS else _UNKNOWN
+
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as file:
+        return file.read()
 
 
 def _elapsed_ms(started: float) -> int:
@@ -276,18 +342,24 @@ def _elapsed_ms(started: float) -> int:
 def main() -> None:
     settings = WorkerSettings.from_env()
     state = WorkerState(settings.capacity)
-    # PR 12 replaces this with the forkserver dispatcher, which runs each call in its own child process.
     dispatcher = InlineDispatcher(REGISTRY, setup_django=True)
+    tls = TlsMaterial.from_settings(settings)
     server = ConnectorGatewayServer(
-        f"grpc://{settings.flight_host}:{settings.flight_port}",
+        flight_location(settings.flight_host, settings.flight_port, tls=tls is not None),
         dispatcher=dispatcher,
         state=state,
         jwt_keys=settings.jwt_keys,
+        tls=tls,
     )
     probes = ProbeServer(settings.http_host, settings.http_port, state)
     probes.start()
     state.mark_ready()
-    logger.info("connector_gateway_started", flight_port=server.port, http_port=probes.port)
+    logger.info(
+        "connector_gateway_started",
+        flight_port=server.port,
+        http_port=probes.port,
+        transport="tls" if tls else "plaintext",
+    )
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -299,8 +371,14 @@ def main() -> None:
     state.begin_drain()
     drained = state.wait_idle(settings.drain_seconds)
     logger.info("connector_gateway_stopping", drained=drained, in_flight=state.in_flight)
-    server.shutdown()
     probes.stop()
+    # `shutdown` waits for every call in flight, so it runs in a thread that `main` stops waiting for.
+    stopper = threading.Thread(target=server.shutdown, name="flight-shutdown", daemon=True)
+    stopper.start()
+    stopper.join(timeout=SHUTDOWN_GRACE_SECONDS)
+    if stopper.is_alive():
+        logger.warning("connector_gateway_forced_exit", in_flight=state.in_flight)
+        os._exit(1)
 
 
 if __name__ == "__main__":

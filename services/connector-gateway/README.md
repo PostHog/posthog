@@ -24,17 +24,19 @@ The worker imports it only through `products/warehouse_sources/backend/facade/co
 
 The worker checks each call in this order:
 
-1. The body size.
+1. The body size. pyarrow does not expose gRPC's receive size limit, and Arrow sets it to unlimited, so gRPC has already buffered the message at this point. The router enforces `MAX_REQUEST_BYTES` before it forwards a call, and the deployment must let only the router reach the Flight port.
 2. The worker is not draining.
 3. The `authorization: Bearer <token>` header holds a valid scoped service token, and the token's body hash matches the body.
 4. The body decodes with the contract.
 5. The token's team, action and request id match the body.
 6. The action type, the `x-connector-action` header and the body name the same action. When the `x-request-id` header is present, it matches the body.
 7. A handler exists for the action.
-8. A call slot is free.
+8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
+9. The deadline has not passed when the handler would start.
 
 A failure before the handler runs returns an error with `retry_safe: true`.
 A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
+An `internal` error carries the exception type and a fixed message, because the exception text can hold config values.
 The worker never logs a request body, a response body or a config value.
 
 ### Deadline
@@ -49,6 +51,32 @@ Django mints the token with `ScopedServiceJwtPurpose` (`connector_gateway/mintin
 The audience is `posthog:connector_gateway`, the time to live is 60 seconds, and the claims are `team_id`, `action`, `request_id` and `body_sha256`.
 The Flight process does not run `django.setup()`, so it verifies with PyJWT in `connector_gateway/token.py`, with the same algorithm and audience.
 It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable, which comes from a Kubernetes secret.
+Django reads the same variable into the `CONNECTOR_GATEWAY_JWT_SECRETS` setting. When it is empty, minting a token raises `ConnectorGatewayNotConfigured`.
+
+### Transport
+
+The default deployment serves plaintext gRPC inside the cluster.
+In-cluster TLS is deferred to an infra-wide review.
+Until then, two controls protect the hop:
+
+- Network policies let only the router pods reach the worker, and only web-django reach the router.
+- Every call carries a signed, short-lived token for that one request, which the router and the worker both check.
+
+TLS is optional and needs only config:
+
+- Set `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `CONNECTOR_GATEWAY_TLS_KEY_FILE` to serve TLS.
+- Set `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` as well to require a client certificate signed by that CA (mutual TLS).
+- A certificate without a key, a key without a certificate, or a client CA without both is a startup error.
+
+The transport changes nothing else.
+The worker refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`, and every call goes through the same token, body and header checks and the same capacity limits.
+The startup log line and the `connector_gateway_worker_transport_tls` gauge (1 for TLS, 0 for plaintext) show which transport the listener uses.
+
+### Django settings
+
+`posthog/settings/connector_gateway.py` gives handlers Django without store access.
+Before the base settings load, it removes every environment variable that names a store (Redis, Kafka, ClickHouse, Postgres, Temporal, personhog), and it points the main ones at hosts that cannot resolve.
+So a pod that inherits a shared environment still cannot reach those stores through settings.
 
 ## Layout
 
@@ -65,6 +93,7 @@ It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable,
 
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
+`main()` uses it with the empty registry until the forkserver dispatcher replaces it.
 
 ## Run it locally
 
@@ -121,27 +150,31 @@ Check it:
 
 ```bash
 curl localhost:8001/_readiness
-python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://127.0.0.1:8815').do_action('health'))[0].body.to_pybytes())"
+python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://127.0.0.1:8815').do_action(flight.Action('health', b'')))[0].body.to_pybytes())"
 ```
 
 ## Environment variables
 
-| Variable                          | Default   | What it sets                                                        |
-| --------------------------------- | --------- | ------------------------------------------------------------------- |
-| `CONNECTOR_GATEWAY_JWT_SECRETS`   | none      | Token verification keys, comma-separated, newest first. Required.   |
-| `CONNECTOR_GATEWAY_FLIGHT_HOST`   | `0.0.0.0` | The Flight server's bind address                                    |
-| `CONNECTOR_GATEWAY_FLIGHT_PORT`   | `8815`    | The Flight server's port                                            |
-| `CONNECTOR_GATEWAY_HTTP_HOST`     | `0.0.0.0` | The probe server's bind address                                     |
-| `CONNECTOR_GATEWAY_HTTP_PORT`     | `8001`    | The probe server's port                                             |
-| `CONNECTOR_GATEWAY_CAPACITY`      | `4`       | Calls that run at the same time. A call over the limit gets `busy`. |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS` | `30`      | How long the worker waits for calls in flight after SIGTERM         |
+| Variable                               | Default   | What it sets                                                                  |
+| -------------------------------------- | --------- | ----------------------------------------------------------------------------- |
+| `CONNECTOR_GATEWAY_JWT_SECRETS`        | none      | Token verification keys, comma-separated, newest first. Required.             |
+| `CONNECTOR_GATEWAY_FLIGHT_HOST`        | `0.0.0.0` | The Flight server's bind address                                              |
+| `CONNECTOR_GATEWAY_FLIGHT_PORT`        | `8815`    | The Flight server's port                                                      |
+| `CONNECTOR_GATEWAY_HTTP_HOST`          | `0.0.0.0` | The probe server's bind address                                               |
+| `CONNECTOR_GATEWAY_HTTP_PORT`          | `8001`    | The probe server's port                                                       |
+| `CONNECTOR_GATEWAY_CAPACITY`           | `4`       | Calls that run at the same time. A call over the limit gets `busy`.           |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`      | `30`      | How long the worker waits for calls in flight after SIGTERM. A finite number. |
+| `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Required unless the dev flag is set.    |
+| `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Required with the certificate.                |
+| `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` | none      | When set, require a client certificate signed by this CA.                     |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | A local-run flag. Off in every deployment. Refused unless `DEBUG` is on.      |
 
 ## Ports
 
-| Port   | Protocol     | Serves                                                                      |
-| ------ | ------------ | --------------------------------------------------------------------------- |
-| `8815` | Arrow Flight | Connector calls and the `health` action                                     |
-| `8001` | HTTP         | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
+| Port   | Protocol                                                 | Serves                                                                      |
+| ------ | -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `8815` | Arrow Flight (plaintext by default, TLS when configured) | Connector calls and the `health` action                                     |
+| `8001` | HTTP                                                     | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
 
 ## Metrics
 
@@ -150,6 +183,7 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 - `connector_gateway_in_flight`: calls that run now.
 - `connector_gateway_capacity`: calls that can run at the same time.
 - `connector_gateway_busy_total`: calls refused because every slot was in use.
+- `connector_gateway_worker_transport_tls`: 1 when the Flight listener serves TLS, 0 for plaintext.
 
 ## Image
 
