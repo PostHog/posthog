@@ -26,7 +26,7 @@ export class AppToolError extends Error {}
 /**
  * Calls a server tool from an app and returns its data. A connection that lists only `exec` may refuse a direct
  * call to a tool it never listed, or answer in text the app cannot parse, so this falls back to `call --json`
- * through `exec-read`, then `exec`. A tool error stops the fallbacks, since every route would return it.
+ * through `exec-read`, then `exec`.
  */
 export async function callAppTool<T>(
     app: Pick<App, 'callServerTool'>,
@@ -34,6 +34,8 @@ export async function callAppTool<T>(
     args: Record<string, unknown>
 ): Promise<T> {
     const command = { command: `call --json ${name} ${JSON.stringify(args)}` }
+    // A host can refuse an unlisted tool with an error result instead of a rejection, so error results fall through too.
+    let toolError: AppToolError | undefined
     let lastError: unknown = new Error(`${name} returned no data`)
     for (const request of [
         { name, arguments: args },
@@ -48,12 +50,13 @@ export async function callAppTool<T>(
             continue
         }
         if (result.isError) {
-            throw new AppToolError(resultText(result) ?? `${name} failed`)
+            toolError ??= new AppToolError(resultText(result) ?? `${name} failed`)
+            continue
         }
         const data = readData<T>(result)
         if (data !== null) {
             return data
         }
     }
-    throw lastError
+    throw toolError ?? lastError
 }

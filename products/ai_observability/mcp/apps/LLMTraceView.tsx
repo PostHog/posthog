@@ -34,6 +34,8 @@ export function LLMTraceView({ data, app, openLink, onBack, backLabel = 'Back' }
     const { isFullscreen, supportsFullscreen, requestDisplayMode } = useHostDisplayMode(app)
     // An inline card stays compact only when it can expand. A host without full screen gets everything inline.
     const isCompact = !!app && supportsFullscreen && !isFullscreen
+    // Attachment URLs can be signed or data URIs, and openLink records the URL it opens in analytics.
+    const openAttachment = app ? (url: string): void => void app.openLink({ url }) : openLink
     const rows = useMemo(() => flattenTree(data.tree), [data.tree])
     const [selectedId, setSelectedId] = useState(data.defaultNodeId)
     const [loads, setLoads] = useState<Record<string, LLMTraceStepLoad>>({})
@@ -70,7 +72,6 @@ export function LLMTraceView({ data, app, openLink, onBack, backLabel = 'Back' }
             }).then(
                 (detail) => setLoads((previous) => ({ ...previous, [nodeId]: { status: 'ready', detail } })),
                 () => {
-                    // Selecting the step again retries it.
                     requested.current.delete(nodeId)
                     setLoads((previous) => ({ ...previous, [nodeId]: { status: 'error' } }))
                 }
@@ -214,7 +215,8 @@ export function LLMTraceView({ data, app, openLink, onBack, backLabel = 'Back' }
                                                 : { status: 'unavailable' }
                                         }
                                         loadRaw={loadRaw}
-                                        openLink={openLink}
+                                        onRetry={() => loadStep(selectedNode.id)}
+                                        openLink={openAttachment}
                                     />
                                 ) : (
                                     <p className="m-0 text-sm text-muted-foreground">This trace has no steps.</p>

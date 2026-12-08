@@ -25,6 +25,7 @@ export function describeSession(data: LLMSessionData): string {
             turn.hasError ? `error: ${turn.firstError ?? 'yes'}` : null,
             `trace id: ${turn.id}`,
             sent ? `user: ${sent.slice(0, MAX_MESSAGE_CHARS)}` : null,
+            turn.messagesFailed ? 'messages could not be read' : null,
         ]
             .filter(Boolean)
             .join(' · ')

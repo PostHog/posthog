@@ -34,6 +34,13 @@ describe('callAppTool', () => {
             { 'llma-trace-get': new Error('tool not listed'), 'exec-read': text('{"id":"t1"}') },
         ],
         [
+            'call --json through exec-read when the host refuses the direct call with an error result',
+            {
+                'llma-trace-get': { isError: true, content: [{ type: 'text', text: 'Tool not found' }] },
+                'exec-read': text('{"id":"t1"}'),
+            },
+        ],
+        [
             'exec when the connection has no exec-read and the direct answer is not JSON',
             { 'llma-trace-get': text('id: t1'), exec: text('{"id":"t1"}') },
         ],
@@ -41,12 +48,13 @@ describe('callAppTool', () => {
         await expect(callAppTool(fakeApp(answers), 'llma-trace-get', { id: 't1' })).resolves.toEqual({ id: 't1' })
     })
 
-    it('stops at a tool error instead of retrying it through exec', async () => {
+    it('reports the tool error when no route returns data', async () => {
         const app = fakeApp({
             'llma-trace-get': { isError: true, content: [{ type: 'text', text: 'Not found (404)' }] },
         })
 
-        await expect(callAppTool(app, 'llma-trace-get', { id: 't1' })).rejects.toThrow(AppToolError)
-        expect(app.callServerTool).toHaveBeenCalledTimes(1)
+        await expect(callAppTool(app, 'llma-trace-get', { id: 't1' })).rejects.toThrow(
+            new AppToolError('Not found (404)')
+        )
     })
 })

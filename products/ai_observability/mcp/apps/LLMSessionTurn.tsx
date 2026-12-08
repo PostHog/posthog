@@ -84,7 +84,7 @@ export function LLMSessionTurn({ turn, conversationOnly, onOpenTrace, openLink }
     const missing = [turn.inputMissingReason, turn.outputMissingReason].filter(
         (reason): reason is TracePreviewMissingReasonApi => reason !== null
     )
-    const isEmpty = turn.input === null && turn.output === null && missing.length === 0
+    const isEmpty = !turn.messagesFailed && turn.input === null && turn.output === null && missing.length === 0
 
     return (
         <li className="flex flex-col gap-3">
@@ -95,6 +95,11 @@ export function LLMSessionTurn({ turn, conversationOnly, onOpenTrace, openLink }
                 <p className="m-0 text-xs text-muted-foreground">{MISSING_TEXT[missing[0]!]}</p>
             ) : null}
             {isEmpty ? <p className="m-0 text-xs text-muted-foreground">This turn has no messages to show.</p> : null}
+            {turn.messagesFailed ? (
+                <p className="m-0 text-xs text-muted-foreground">
+                    Couldn't load this turn's messages. Open its trace to see them.
+                </p>
+            ) : null}
             {turn.hasError && turn.firstError ? (
                 <pre className="m-0 whitespace-pre-wrap break-words rounded-md border border-destructive p-2 font-mono text-xs text-destructive-foreground ph-no-capture">
                     {turn.firstError}

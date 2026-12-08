@@ -18,6 +18,7 @@ import { isPrepareConfirmedActionResult } from '@/tools/confirmed-action-runtime
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_META_KEY,
+    POSTHOG_APP_DATA_KEY,
     POSTHOG_TEXT_PROJECTION_KEY,
     type PostHogToolMeta,
 } from '@/tools/types'
@@ -375,6 +376,13 @@ export function buildToolResultPayload(opts: BuildToolResultOptions): ToolResult
         payload._meta = {
             ...payload._meta,
             [APP_DATA_META_KEY]: structuredContent as Record<string, unknown>,
+        }
+    }
+    // The budget cap can cut the model's copy of a step that the trace app reads, so the app gets it whole here.
+    if (!isStringResult && (handlerResult as Record<string, unknown> | null)?.[POSTHOG_APP_DATA_KEY] === true) {
+        payload._meta = {
+            ...payload._meta,
+            [APP_DATA_META_KEY]: rawResult as Record<string, unknown>,
         }
     }
     // `-prepare` tools have no UI resource, so UI apps driving a confirmed action

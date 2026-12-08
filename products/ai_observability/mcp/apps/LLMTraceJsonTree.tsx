@@ -5,10 +5,13 @@ import { cn } from '@posthog/mcp-ui'
 
 // Opens the first two levels, as the web trace page's JSON tree does.
 const OPEN_DEPTH = 2
+// Entries per container shown at once, so a large array cannot mount thousands of rows.
+const ENTRY_PAGE = 50
 
 function JsonEntry({ label, value, depth }: { label: string | null; value: unknown; depth: number }): ReactElement {
     const isContainer = value !== null && typeof value === 'object'
     const [isOpen, setIsOpen] = useState(depth < OPEN_DEPTH)
+    const [shownCount, setShownCount] = useState(ENTRY_PAGE)
     const name = label !== null ? <span className="text-muted-foreground">{label}: </span> : null
 
     if (!isContainer) {
@@ -23,6 +26,7 @@ function JsonEntry({ label, value, depth }: { label: string | null; value: unkno
     }
 
     const entries = Object.entries(value)
+    const hiddenCount = entries.length - shownCount
     const size = Array.isArray(value) ? `[${entries.length}]` : `{${entries.length}}`
     return (
         <div className="min-w-0">
@@ -44,9 +48,18 @@ function JsonEntry({ label, value, depth }: { label: string | null; value: unkno
             {/* Children render only when open, so a large closed value costs nothing. */}
             {isOpen ? (
                 <div className="border-l pl-3 ml-1.5">
-                    {entries.map(([key, child]) => (
+                    {entries.slice(0, shownCount).map(([key, child]) => (
                         <JsonEntry key={key} label={key} value={child} depth={depth + 1} />
                     ))}
+                    {hiddenCount > 0 ? (
+                        <button
+                            type="button"
+                            onClick={() => setShownCount(shownCount + ENTRY_PAGE)}
+                            className="rounded text-left text-muted-foreground hover:bg-muted"
+                        >
+                            Show {Math.min(hiddenCount, ENTRY_PAGE)} more of {hiddenCount}
+                        </button>
+                    ) : null}
                 </div>
             ) : null}
         </div>

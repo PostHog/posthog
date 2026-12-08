@@ -56,6 +56,8 @@ export function LLMSessionView({ data, app, openLink }: LLMSessionViewProps): Re
     const { isFullscreen, supportsFullscreen, requestDisplayMode } = useHostDisplayMode(app)
     // An inline card stays compact only when it can expand. A host without full screen gets everything inline.
     const isCompact = !!app && supportsFullscreen && !isFullscreen
+    // Attachment URLs can be signed or data URIs, and openLink records the URL it opens in analytics.
+    const openAttachment = app ? (url: string): void => void app.openLink({ url }) : openLink
     const [turns, setTurns] = useState(data.turns)
     const [nextCursor, setNextCursor] = useState(data.nextCursor)
     const [loadState, setLoadState] = useState<'idle' | 'loading' | 'failed'>('idle')
@@ -260,7 +262,7 @@ export function LLMSessionView({ data, app, openLink }: LLMSessionViewProps): Re
                                             turn={turn}
                                             conversationOnly={conversationOnly}
                                             onOpenTrace={app ? () => openTrace(turn) : undefined}
-                                            openLink={openLink}
+                                            openLink={openAttachment}
                                         />
                                     </Fragment>
                                 )

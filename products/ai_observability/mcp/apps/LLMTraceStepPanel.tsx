@@ -1,7 +1,7 @@
 import { type ReactElement, useEffect, useState } from 'react'
 
 import { DescriptionList, type DescriptionListItem, trackAppEvent } from '@posthog/mcp-ui'
-import { Badge, Spinner, Tabs, TabsContent, TabsList, TabsTrigger } from '@posthog/quill'
+import { Badge, Button, Spinner, Tabs, TabsContent, TabsList, TabsTrigger } from '@posthog/quill'
 
 import type {
     TraceJsonSideApi,
@@ -130,10 +130,12 @@ export interface LLMTraceStepPanelProps {
     load: LLMTraceStepLoad
     /** Reads the step's event as ingested, for the Raw tab. Missing when the host cannot call tools. */
     loadRaw?: (nodeId: string) => Promise<TraceNodeRawApi>
+    /** Reads the step again after its read failed. */
+    onRetry?: () => void
     openLink?: (url: string) => void
 }
 
-export function LLMTraceStepPanel({ node, load, loadRaw, openLink }: LLMTraceStepPanelProps): ReactElement {
+export function LLMTraceStepPanel({ node, load, loadRaw, onRetry, openLink }: LLMTraceStepPanelProps): ReactElement {
     return (
         <div className="flex min-w-0 flex-col gap-3">
             <header className="flex flex-col gap-1.5">
@@ -166,9 +168,16 @@ export function LLMTraceStepPanel({ node, load, loadRaw, openLink }: LLMTraceSte
                             <Spinner /> Loading this step…
                         </p>
                     ) : load.status === 'error' ? (
-                        <p className="m-0 text-sm text-muted-foreground">
-                            Couldn't load this step. Open the trace in PostHog to see its input and output.
-                        </p>
+                        <div className="flex flex-col items-start gap-2">
+                            <p className="m-0 text-sm text-muted-foreground">
+                                Couldn't load this step. Open the trace in PostHog to see its input and output.
+                            </p>
+                            {onRetry ? (
+                                <Button variant="outline" size="xs" onClick={onRetry}>
+                                    Try again
+                                </Button>
+                            ) : null}
+                        </div>
                     ) : load.status === 'unavailable' ? (
                         <p className="m-0 text-sm text-muted-foreground">
                             This app can't load step content here. Open the trace in PostHog to see its input and

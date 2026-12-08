@@ -7,7 +7,10 @@ import type {
 
 /** A session turn with what the user sent and the answer, read from the traces' turns. */
 export type LLMSessionTurn = SessionTurnApi &
-    Pick<TraceTurnApi, 'input' | 'output' | 'inputMissingReason' | 'outputMissingReason'>
+    Pick<TraceTurnApi, 'input' | 'output' | 'inputMissingReason' | 'outputMissingReason'> & {
+        /** True when the read of this turn's messages failed, as opposed to a turn with nothing to show. */
+        messagesFailed?: boolean
+    }
 
 /** What llma-session-get returns: the session page's header and one page of its turns. */
 export interface LLMSessionData {
