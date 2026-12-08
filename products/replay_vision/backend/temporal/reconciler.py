@@ -70,7 +70,6 @@ with workflow.unsafe.imports_passed_through():
 
 # Caps and reorders the schedule operations, which changes the activities a tick schedules.
 RECONCILE_CAPPED_OPS_PATCH = "replay-vision-reconcile-capped-ops-2026-11"
-# Replaces the two full listings with one planning activity, whose result stays under Temporal's payload limit.
 RECONCILE_PLAN_IN_ACTIVITY_PATCH = "replay-vision-reconcile-plan-in-activity-2026-12"
 
 
