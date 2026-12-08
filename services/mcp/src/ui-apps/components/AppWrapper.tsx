@@ -123,6 +123,7 @@ export function AppWrapper<T>({ children, layout = 'card', ...options }: AppWrap
 
     return (
         <div
+            data-layout={layout}
             className={`${frameClassName} flex flex-col`}
             style={{
                 ...rootStyle,

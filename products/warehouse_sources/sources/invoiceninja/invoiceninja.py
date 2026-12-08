@@ -18,6 +18,7 @@ per endpoint once its server-side filter and sort behaviour are verified with re
 
 import re
 import dataclasses
+from collections.abc import Callable
 from typing import Any, Optional
 from urllib.parse import urlencode, urlparse
 
@@ -27,6 +28,7 @@ from requests import Request, Response
 from products.warehouse_sources.sources.invoiceninja.settings import INVOICENINJA_ENDPOINTS
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
+    EndpointResource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
@@ -44,6 +46,25 @@ HTTP_NOT_ALLOWED_ERROR = "Invoice Ninja API URL must use HTTPS"
 
 class InvoiceNinjaHostNotAllowedError(Exception):
     pass
+
+
+def _drop_subscription_webhook_headers(row: dict[str, Any]) -> dict[str, Any]:
+    # Invoice Ninja sends `post_purchase_headers` with the subscription's post-purchase webhook, so
+    # they often hold the credentials of the third-party endpoint. Keep them out of the warehouse.
+    webhook_configuration = row.get("webhook_configuration")
+    if isinstance(webhook_configuration, dict) and "post_purchase_headers" in webhook_configuration:
+        row = {
+            **row,
+            "webhook_configuration": {
+                key: value for key, value in webhook_configuration.items() if key != "post_purchase_headers"
+            },
+        }
+    return row
+
+
+ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "subscriptions": _drop_subscription_webhook_headers,
+}
 
 
 @dataclasses.dataclass(frozen=False)
@@ -277,6 +298,18 @@ def invoiceninja_source(
         if state and state.get("page") is not None:
             resumable_source_manager.save_state(InvoiceNinjaResumeConfig(next_page=int(state["page"])))
 
+    resource: EndpointResource = {
+        "name": endpoint,
+        "endpoint": {
+            "path": config.path,
+            "params": {"per_page": config.page_size},
+            "data_selector": "data",
+        },
+    }
+    row_map = ROW_MAPS.get(endpoint)
+    if row_map is not None:
+        resource["data_map"] = row_map
+
     rest_config: RESTAPIConfig = {
         "client": {
             "base_url": resolved_base_url,
@@ -287,16 +320,7 @@ def invoiceninja_source(
             "allow_redirects": False,
             "paginator": InvoiceNinjaPaginator(),
         },
-        "resources": [
-            {
-                "name": endpoint,
-                "endpoint": {
-                    "path": config.path,
-                    "params": {"per_page": config.page_size},
-                    "data_selector": "data",
-                },
-            }
-        ],
+        "resources": [resource],
     }
 
     def items() -> Any:

@@ -1,8 +1,8 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
-import { useCallback, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useId, useMemo, useRef, useState } from 'react'
 
 import * as mailboxHoggie from '@posthog/brand/hoggies/png/mailbox'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger, Heading, Text } from '@posthog/quill'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger, Heading, Separator, Text } from '@posthog/quill'
 
 import { installPrompt } from '../../../../lib/setup-prompt'
 import {
@@ -109,7 +109,9 @@ export function SetupPaths({ data, app, openLink, onFirstEvent }: SetupPathsProp
         <section aria-labelledby={headingId} className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-6">
                 <div className="flex min-w-0 flex-col gap-2">
-                    <Heading id={headingId}>Set up PostHog</Heading>
+                    <Heading id={headingId} size="base">
+                        Set up PostHog
+                    </Heading>
                     <FirstEventStatus
                         check={check}
                         askToCheck="Ask in the chat whether PostHog received the first event."
@@ -163,7 +165,7 @@ function SetupOptions({
             app?.getHostCapabilities()?.serverTools ? postHogToolCaller(app, { read, write }, conversationId) : null,
         [app, read, write, conversationId]
     )
-    const card = (path: SetupPath): JSX.Element => {
+    const section = (path: SetupPath): JSX.Element => {
         switch (path) {
             case 'github':
                 return (
@@ -195,7 +197,12 @@ function SetupOptions({
     const { lead, others } = setupLayout(setup)
     const otherPaths = (
         <>
-            <PathGrid paths={others} card={card} />
+            {others.map((path) => (
+                <Fragment key={path}>
+                    {section(path)}
+                    <Separator />
+                </Fragment>
+            ))}
             <ByHandPath snippet={setup.snippet} track={track} />
         </>
     )
@@ -205,8 +212,10 @@ function SetupOptions({
 
     return (
         <>
-            {card(lead)}
+            {section(lead)}
+            <Separator />
             <Collapsible
+                variant="folder"
                 onOpenChange={(open) => {
                     if (open) {
                         trackAction(track, 'show_other_setup_paths', { lead })
@@ -220,20 +229,4 @@ function SetupOptions({
             </Collapsible>
         </>
     )
-}
-
-function PathGrid({ paths, card }: { paths: SetupPath[]; card: (path: SetupPath) => JSX.Element }): JSX.Element {
-    return (
-        <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
-            {paths.map((path, index) => (
-                <div key={path} className={takesWholeRow(index, paths.length) ? 'grid @3xl:col-span-2' : 'grid'}>
-                    {card(path)}
-                </div>
-            ))}
-        </div>
-    )
-}
-
-function takesWholeRow(index: number, count: number): boolean {
-    return index === 0 && count % 2 === 1
 }
