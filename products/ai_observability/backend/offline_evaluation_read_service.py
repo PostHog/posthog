@@ -843,7 +843,9 @@ class OfflineEvaluationReadService:
             kind=kind,
             config=config,
             team_id=self.team_id,
-            user_access_control=self._user_access_control,
+            subject=Subject(user_id=self._user_access_control.user.pk)
+            if self._user_access_control is not None
+            else None,
         )
         anchors = {
             str(pk): definition_id

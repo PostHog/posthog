@@ -6,6 +6,11 @@ import structlog
 
 from posthog.exceptions_capture import capture_exception
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
+
 if TYPE_CHECKING:
     from posthog.models import User
 
@@ -46,17 +51,22 @@ def disable_undeliverable_report(report: EvaluationReport, report_run: Evaluatio
 
 
 def _notification_recipient(report: EvaluationReport) -> User | None:
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
-
     # An evaluation creates its default report without a creator, and configuring the report does not set one.
     recipient = report.created_by or report.evaluation.created_by
-    if recipient is None:
+    if recipient is None or not recipient.is_active:
         return None
-    if not report.team.all_users_with_access().filter(id=recipient.id).exists():
-        return None
-    if not UserAccessControl(recipient, report.team).check_access_level_for_object(report.evaluation, "viewer"):
-        return None
-    return recipient
+    subject = Subject(user_id=recipient.pk)
+    can_access_project, can_view_evaluation = authorization.check(
+        [
+            CheckRequest(resource=Resource.project(report.team_id), action=Action.VIEW, subject=subject),
+            CheckRequest(
+                resource=resource_for_object(report.evaluation, team=report.team),
+                action=Action.VIEW,
+                subject=subject,
+            ),
+        ]
+    )
+    return recipient if can_access_project and can_view_evaluation else None
 
 
 def _evaluation_path(report: EvaluationReport) -> str:

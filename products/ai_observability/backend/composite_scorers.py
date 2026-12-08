@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from django.db import models
 from django.db.models import Exists, OuterRef, QuerySet
@@ -18,9 +18,9 @@ from products.ai_observability.backend.models.score_definitions import (
     ScoreDefinitionInput,
     ScoreDefinitionVersion,
 )
-
-if TYPE_CHECKING:
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 
 
 class ExperimentScoreStatus(models.TextChoices):
@@ -136,7 +136,7 @@ class CompositeScorers:
         kind: str,
         config: dict[str, Any] | None = None,
         team_id: int,
-        user_access_control: UserAccessControl | None,
+        subject: Subject | None,
         scope: str = "item",
     ) -> None:
         if calculation == ScoreDefinition.Calculation.REPORTED:
@@ -150,9 +150,12 @@ class CompositeScorers:
         if kind == "numeric" and config is not None and config.get("step") is not None:
             raise serializers.ValidationError({"config": "Increments apply only to reported scorers."})
         definitions = ScoreDefinition.objects.filter(team_id=team_id)
-        if user_access_control is not None:
-            definitions = user_access_control.filter_queryset_by_access_level(
-                definitions, include_all_if_admin=True, resource="llm_analytics"
+        if subject is not None:
+            definitions = filter_queryset(
+                definitions,
+                resource=Resource(type=ResourceType.LLM_ANALYTICS, project_id=team_id),
+                subject=subject,
+                include_all_if_admin=True,
             )
         ids = {item["scorer_version_id"] for item in composition["inputs"]}
         versions = {
