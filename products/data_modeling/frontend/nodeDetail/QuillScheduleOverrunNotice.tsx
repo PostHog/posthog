@@ -48,13 +48,13 @@ export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element 
         <Item variant="outline" size="sm" tone="warning" className="flex-wrap" data-attr="schedule-overrun-notice">
             <ItemContent className="min-w-0">
                 <ItemDescription className="line-clamp-none">
-                    <span>{scheduleOverrunMessage(overrun.interval_seconds, overrun.duration_seconds)}</span>{' '}
+                    <span>{scheduleOverrunMessage(overrun.interval_seconds, overrun.skipped_refreshes)}</span>{' '}
                     <span>
-                        The run started <TZLabel time={overrun.at} />.
+                        The last refresh was due <TZLabel time={overrun.at} />.
                     </span>{' '}
                     <span>
-                        Make the slowest of these models faster, or set them and the models that read them to refresh
-                        less often.
+                        Make the slowest models on this schedule faster, or set them and the models that read them to
+                        refresh less often.
                     </span>
                 </ItemDescription>
             </ItemContent>

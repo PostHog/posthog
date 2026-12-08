@@ -4,20 +4,15 @@ describe('scheduleOverrunMessage', () => {
     it.each([
         [
             900,
-            2460,
-            'Models set to refresh every 15 minutes took 41m to run, so the next refresh of this model may have been skipped.',
+            1,
+            'The schedule that refreshes this model every 15 minutes skipped 1 refresh, because the run before it was still going.',
         ],
         [
-            21600,
-            21960,
-            'Models set to refresh every 6 hours took 6h\u00a06m to run, so the next refresh of this model may have been skipped.',
+            3600,
+            2,
+            'The schedule that refreshes this model every hour skipped 2 refreshes, because the run before them was still going.',
         ],
-        [
-            900,
-            910,
-            'Models set to refresh every 15 minutes took 15m\u00a010s to run, so the next refresh of this model may have been skipped.',
-        ],
-    ])('describes a run of %s second models that took %s seconds', (intervalSeconds, durationSeconds, expected) => {
-        expect(scheduleOverrunMessage(intervalSeconds, durationSeconds)).toEqual(expected)
+    ])('describes %s second models that skipped %s refreshes', (intervalSeconds, skippedRefreshes, expected) => {
+        expect(scheduleOverrunMessage(intervalSeconds, skippedRefreshes)).toEqual(expected)
     })
 })

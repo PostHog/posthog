@@ -348,7 +348,7 @@ export const RefreshSkippedBySlowRun: Story = {
                             sync_frequency: '15min',
                             schedule_overrun: {
                                 interval_seconds: 900,
-                                duration_seconds: 2460,
+                                skipped_refreshes: 2,
                                 at: '2026-09-13T21:00:00Z',
                             },
                         },
