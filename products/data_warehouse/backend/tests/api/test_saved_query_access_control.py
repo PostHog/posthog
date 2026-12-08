@@ -42,6 +42,8 @@ from products.warehouse_sources.backend.facade.models import (
 from products.warehouse_sources.backend.facade.testing import WarehouseAccessControlTestMixin
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
+SECRET_KEY = "properties.secret_field"
+
 
 @pytest.mark.ee
 class TestDataWarehouseSavedQueryAccessControl(WarehouseAccessControlTestMixin):
@@ -715,40 +717,57 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
     @parameterized.expand(
         [
-            ("create_on_the_denied_property", None, "properties.secret_field", status.HTTP_403_FORBIDDEN),
-            ("create_on_another_property", None, "properties.other_field", status.HTTP_201_CREATED),
+            ("create_on_the_denied_property", None, {"source_table_key": SECRET_KEY}, status.HTTP_403_FORBIDDEN),
+            ("create_on_another_property", None, {}, status.HTTP_201_CREATED),
+            ("edit_onto_the_denied_property", {}, {"source_table_key": SECRET_KEY}, status.HTTP_403_FORBIDDEN),
             (
-                "edit_onto_the_denied_property",
-                "properties.other_field",
-                "properties.secret_field",
+                "restore_a_join_on_the_denied_property",
+                {"source_table_key": SECRET_KEY, "deleted": True},
+                {"deleted": False},
                 status.HTTP_403_FORBIDDEN,
             ),
-            ("edit_keeping_the_key", "properties.secret_field", None, status.HTTP_200_OK),
-            ("restore_a_join_on_the_denied_property", "properties.secret_field", None, status.HTTP_403_FORBIDDEN, True),
+            (
+                "rename_a_join_on_the_denied_property",
+                {"source_table_key": SECRET_KEY},
+                {"field_name": "renamed"},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "delete_a_join_on_the_denied_property",
+                {"source_table_key": SECRET_KEY},
+                {"deleted": True},
+                status.HTTP_200_OK,
+            ),
+            (
+                "point_the_asof_timestamp_at_the_denied_property",
+                {"joining_table_name": "events", "joining_table_key": "distinct_id", "source_table_key": "distinct_id"},
+                {"configuration": {"experiments_optimized": True, "experiments_timestamp_key": "secret_timestamp"}},
+                status.HTTP_403_FORBIDDEN,
+            ),
         ]
     )
-    def test_join_keys_check_what_is_hidden_from_the_member(
-        self, _name, stored_key, key, expected_status, restores=False
-    ):
+    def test_join_writes_check_what_is_hidden_from_the_member(self, _name, stored, request_body, expected_status):
         self._deny_event_property_to_editor("secret_field")
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team,
+            table_name="events",
+            field_name="secret_timestamp",
+            expression="toDateTime(properties.secret_field)",
+            created_by=self.user,
+        )
         url = f"/api/environments/{self.team.pk}/warehouse_view_links/"
         join = {
             "source_table_name": "events",
-            "source_table_key": key,
+            "source_table_key": "properties.other_field",
             "joining_table_name": "persons",
             "joining_table_key": "id",
             "field_name": "lookup",
         }
-        if stored_key is None:
-            response = self.client.post(url, join, format="json")
+        if stored is None:
+            response = self.client.post(url, {**join, **request_body}, format="json")
         else:
-            stored = DataWarehouseJoin.objects.create(
-                team=self.team, created_by=self.user, deleted=restores, **{**join, "source_table_key": stored_key}
-            )
-            edit: dict[str, object] = {"configuration": {}} if key is None else {"source_table_key": key}
-            if restores:
-                edit = {"deleted": False}
-            response = self.client.patch(f"{url}{stored.id}/", edit, format="json")
+            stored_join = DataWarehouseJoin.objects.create(team=self.team, created_by=self.user, **{**join, **stored})
+            response = self.client.patch(f"{url}{stored_join.id}/", request_body, format="json")
 
         self.assertEqual(response.status_code, expected_status, response.content)
 

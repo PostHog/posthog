@@ -17,15 +17,14 @@ from django.db import (
 from django.db.models import QuerySet
 from django.utils import timezone
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE, DATA_WAREHOUSE_EXPERIMENTS
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
-from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
+from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver, data_warehouse_resolver_params
 from posthog.hogql.errors import (
     ExposedHogQLError,
     SyntaxError as HogQLSyntaxError,
@@ -38,6 +37,7 @@ from posthog.errors import ExposedCHQueryError
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
+from products.data_modeling.backend.facade import api as modeling_api
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 from ..facade.enums import RelationshipStatus
@@ -173,6 +173,8 @@ def _probe_join(
     except ValidationError:
         record_relationship_probe("join_invalid")
         raise
+    except PermissionDenied:
+        raise
     except (ExposedHogQLError, ExposedCHQueryError) as e:
         record_relationship_probe(relationship_probe_outcome_for(e))
         raise ValidationError({"join": f"The join does not work: {e}"})
@@ -202,13 +204,11 @@ def _execute_probe(
     # Mirror the resolver selection Database uses when it materializes the real join, so the
     # probe exercises the same code path -- otherwise an experiments-optimized join is probed with
     # the plain equality resolver and an invalid experiments_timestamp_key survives review.
-    configuration = proposal.configuration if isinstance(proposal.configuration, dict) else {}
-    use_experiments = bool(proposal.joining_table_name == "events" and configuration.get("experiments_optimized"))
     source_table.fields["_catalog_probe"] = LazyJoin(
         from_field=from_field,
         to_field=to_field,
         join_table=joining_table,
-        resolver=DATA_WAREHOUSE_EXPERIMENTS if use_experiments else DATA_WAREHOUSE,
+        resolver=data_warehouse_resolver(proposal.joining_table_name, proposal.configuration),
         resolver_params=data_warehouse_resolver_params(
             source_table_key=proposal.source_table_key,
             joining_table_key=proposal.joining_table_key,
@@ -224,6 +224,10 @@ def _execute_probe(
             "source_table_name": parse_expr(proposal.source_table_name),
         },
     )
+    if user is not None:
+        modeling_api.assert_user_can_read_query_properties(
+            validation_query.to_hogql(), proposal.team_id, user, database=database
+        )
     tag_queries(product=Product.DATA_CATALOG, feature=Feature.QUERY)
     execute_hogql_query(query=validation_query, team=proposal.team, context=HogQLContext(database=database, user=user))
 

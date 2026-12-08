@@ -29,7 +29,6 @@ from posthog.hogql.database.data_catalog_metrics import record_catalog_read, rec
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.lazy_join_tags import (
     DATA_WAREHOUSE,
-    DATA_WAREHOUSE_EXPERIMENTS,
     ERROR_TRACKING_FINGERPRINT_ISSUE_STATE,
     ERROR_TRACKING_ISSUE_FINGERPRINT_OVERRIDES,
     EVENTS_TO_SESSIONS_V2,
@@ -165,7 +164,7 @@ from posthog.hogql.database.sources_cache import (
     modifiers_fingerprint,
 )
 from posthog.hogql.database.utils import get_join_field_chain, qualify_join_key_expr
-from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
+from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver, data_warehouse_resolver_params
 from posthog.hogql.editor_assist_metrics import HOGQL_DATABASE_BUILD_DURATION_SECONDS, HOGQL_DATABASE_BUILD_TOTAL
 from posthog.hogql.errors import QueryError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
@@ -3529,9 +3528,6 @@ class Database(BaseModel):
                         continue
 
                     join_configuration = join.configuration if isinstance(join.configuration, dict) else {}
-                    use_experiments = bool(
-                        join.joining_table_name == "events" and join_configuration.get("experiments_optimized")
-                    )
                     dw_join_kwargs: dict[str, Any] = {
                         "source_table_key": join.source_table_key,
                         "joining_table_key": join.joining_table_key,
@@ -3542,7 +3538,7 @@ class Database(BaseModel):
                         from_field=from_field,
                         to_field=to_field,
                         join_table=joining_table,
-                        resolver=DATA_WAREHOUSE_EXPERIMENTS if use_experiments else DATA_WAREHOUSE,
+                        resolver=data_warehouse_resolver(join.joining_table_name, join_configuration),
                         resolver_params=data_warehouse_resolver_params(**dw_join_kwargs),
                     )
 

@@ -1,4 +1,4 @@
-from typing import Optional, cast
+from typing import Any, Optional, cast
 
 from clickhouse_driver.errors import ServerException
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
@@ -11,7 +11,7 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
-from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
+from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver, data_warehouse_resolver_params
 from posthog.hogql.errors import QueryError, SyntaxError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -43,7 +43,14 @@ NO_MATCHING_ROWS_MSG = (
 # side, which would silently corrupt the match rate.
 MATCH_RATE_MAX_EXECUTION_TIME = 30
 
-JOIN_SIDES = (("source_table_name", "source_table_key"), ("joining_table_name", "joining_table_key"))
+JOIN_DEFINITION_FIELDS = (
+    "source_table_name",
+    "source_table_key",
+    "joining_table_name",
+    "joining_table_key",
+    "field_name",
+    "configuration",
+)
 
 
 class ViewLinkValidationMixin:
@@ -164,31 +171,48 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             team_id=self.context["team_id"],
         )
 
-        for table_field, key_field in JOIN_SIDES:
-            self._assert_user_can_read_key(validated_data[table_field], validated_data[key_field])
+        self._assert_user_can_read_join(validated_data)
 
         view_link = DataWarehouseJoin.objects.create(**validated_data)
 
         return view_link
 
     def update(self, instance, validated_data):
-        restores = instance.deleted and validated_data.get("deleted") is False
-        for table_field, key_field in JOIN_SIDES:
-            if not restores and table_field not in validated_data and key_field not in validated_data:
-                continue
-            table_name = validated_data.get(table_field, getattr(instance, table_field))
-            key = validated_data.get(key_field, getattr(instance, key_field))
-            self._validate_join_key(key, table_name, self.context["team_id"])
-            self._assert_user_can_read_key(table_name, key)
+        if not validated_data.get("deleted", instance.deleted):
+            join = {field: validated_data.get(field, getattr(instance, field)) for field in JOIN_DEFINITION_FIELDS}
+            team_id = self.context["team_id"]
+            self._validate_join_key(join["source_table_key"], join["source_table_name"], team_id)
+            self._validate_join_key(join["joining_table_key"], join["joining_table_name"], team_id)
+            self._assert_user_can_read_join(join)
         return super().update(instance, validated_data)
 
-    def _assert_user_can_read_key(self, table_name: str, key: str) -> None:
+    def _assert_user_can_read_join(self, join: dict[str, Any]) -> None:
         team_id = self.context["team_id"]
+        database = self._database(team_id)
+        from_field = get_join_field_chain(join["source_table_key"])
+        to_field = get_join_field_chain(join["joining_table_key"])
+        assert from_field is not None and to_field is not None
+        database.get_table(join["source_table_name"]).fields[join["field_name"]] = LazyJoin(
+            from_field=from_field,
+            to_field=to_field,
+            join_table=database.get_table(join["joining_table_name"]),
+            resolver=data_warehouse_resolver(join["joining_table_name"], join.get("configuration")),
+            resolver_params=data_warehouse_resolver_params(
+                source_table_key=join["source_table_key"],
+                joining_table_key=join["joining_table_key"],
+                joining_table_name=join["joining_table_name"],
+                configuration=join.get("configuration"),
+            ),
+        )
         probe = parse_select(
-            "SELECT {key} FROM {table}", placeholders={"key": parse_expr(key), "table": parse_expr(table_name)}
+            "SELECT {joined_field} FROM {source_table}",
+            placeholders={
+                "joined_field": ast.Field(chain=[join["field_name"], *to_field]),
+                "source_table": parse_expr(join["source_table_name"]),
+            },
         )
         modeling_api.assert_user_can_read_query_properties(
-            probe.to_hogql(), team_id, cast(User, self.context["request"].user), database=self._database(team_id)
+            probe.to_hogql(), team_id, cast(User, self.context["request"].user), database=database
         )
 
 

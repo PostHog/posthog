@@ -2,6 +2,7 @@ from typing import Any, cast
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE, DATA_WAREHOUSE_EXPERIMENTS
 from posthog.hogql.database.models import LazyJoinToAdd
 from posthog.hogql.database.utils import qualify_join_key_expr
 from posthog.hogql.errors import QueryError, ResolutionError
@@ -183,6 +184,16 @@ def resolve_data_warehouse_experiments_join(
             constraint_type="ON",
         ),
     )
+
+
+def data_warehouse_resolver(joining_table_name: str, configuration: object) -> str:
+    if (
+        joining_table_name == "events"
+        and isinstance(configuration, dict)
+        and configuration.get("experiments_optimized")
+    ):
+        return DATA_WAREHOUSE_EXPERIMENTS
+    return DATA_WAREHOUSE
 
 
 def data_warehouse_resolver_params(

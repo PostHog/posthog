@@ -84,7 +84,7 @@ from posthog.hogql.database.sources_cache import (
     clear_sources_cache,
     get_or_fetch_sources,
 )
-from posthog.hogql.database.utils import _cached_join_field_chain, get_join_field_chain
+from posthog.hogql.database.utils import _cached_join_field_chain, get_join_field_chain, qualify_join_key_expr
 from posthog.hogql.errors import ExposedHogQLError, QueryError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
@@ -215,6 +215,25 @@ class TestBuildDatabaseRootNode(TestCase):
     ):
         _cached_join_field_chain.cache_clear()
         assert get_join_field_chain(join_key) == expected_chain
+
+    @parameterized.expand(
+        [
+            (
+                "every_field_in_a_call",
+                "concat(properties.a, person.properties.b)",
+                "concat(events.properties.a, events.person.properties.b)",
+            ),
+            (
+                "lambda_argument_stays_unbound",
+                "arrayMap(x -> lower(x), properties.list)",
+                "arrayMap(x -> lower(x), events.properties.list)",
+            ),
+        ]
+    )
+    def test_qualify_join_key_expr_binds_every_field_to_the_join_side(self, _name: str, join_key: str, expected: str):
+        qualified = qualify_join_key_expr(join_key, "events")
+        assert qualified is not None
+        assert qualified.to_hogql() == expected
 
     def test_slim_pickle_state_falls_back_when_private_or_extra_present(self):
         # Slim path: a plain field round-trips its values.
