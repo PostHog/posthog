@@ -675,14 +675,18 @@ def test_facts_writes_flag_off_publishes_docs_only_and_aborts_the_staged_registe
     launched.delete_branch.assert_called_once_with(launched.facts_gh, "acme/register", "knowledge-writer/facts-x")
 
 
-def test_facts_writes_flag_off_retries_publish_when_the_facts_branch_cannot_be_withdrawn() -> None:
+def test_facts_writes_flag_off_retries_publish_and_settle_when_the_facts_branch_cannot_be_withdrawn() -> None:
     with _launched_facts_run(facts_writes_state=False, publish_stage="publishing_facts") as launched:
         launched.withdraw_branch.return_value = False
+        launched.delete_branch.return_value = False
         with pytest.raises(WriterPullRequestFailed):
             pull_requests.open_pull_request_for_run(launched.task_run_id, team_id=2)
+        with pytest.raises(WriterPullRequestFailed):
+            facts_settle.settle_derived_register_if_staged(2, "acme/docs", 305, merged=True)
 
     launched.docs_only_publish.assert_not_called()
     launched.derived_publish.assert_not_called()
+    launched.transition.assert_not_called()
 
 
 def test_facts_writes_flag_off_keeps_an_already_published_facts_run_on_the_derived_publisher() -> None:

@@ -418,8 +418,11 @@ def settle_derived_register_if_staged(
     if facts_gh is None:
         raise WriterPullRequestFailed("knowledge writer lost its facts GitHub integration before settling register")
     if not is_facts_writes_on:
+        if not delete_stale_facts_branch(facts_gh, pointer.facts_repository, pointer.facts_head_branch):
+            raise WriterPullRequestFailed(
+                "knowledge writer could not withdraw the facts branch before aborting register"
+            )
         transition_staged_pointer(pending.task_id, team_id, status="aborted", error="facts_writes_disabled")
-        delete_stale_facts_branch(facts_gh, pointer.facts_repository, pointer.facts_head_branch)
         return None
 
     open_ws = workspace_fn or _default_settle_workspace

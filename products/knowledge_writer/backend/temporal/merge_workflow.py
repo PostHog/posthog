@@ -777,7 +777,6 @@ class _PrecheckClients:
     facts_gh: GitHubIntegration
     source_gh: GitHubIntegration
     diff_by_path: dict[str, str]
-    facts_writes: bool
 
 
 @frozen
@@ -810,8 +809,11 @@ def _resolve_precheck_clients(
         facts_gh=facts_gh,
         source_gh=source_gh,
         diff_by_path=diff_by_path,
-        facts_writes=facts_writes_flag_state(team) is True,
     )
+
+
+def _is_facts_writes_on(team_id: int) -> bool:
+    return facts_writes_flag_state(Team.objects.get(id=team_id)) is True
 
 
 def _initial_matched_products(
@@ -888,7 +890,7 @@ def _run_precheck_for_product(
             )
         )
         if not decision.needs_writer:
-            if decision.needs_facts_publish and clients.facts_writes:
+            if decision.needs_facts_publish and _is_facts_writes_on(inputs.team_id):
                 _publish_pin_refresh_if_needed(
                     do_publish,
                     clients.facts_gh,
@@ -900,7 +902,7 @@ def _run_precheck_for_product(
                     before_files=before_files,
                 )
             return _PrecheckProductResult(decision=decision, reached_products=reached)
-        if decision.cross_product_dirty and clients.facts_writes:
+        if decision.cross_product_dirty and _is_facts_writes_on(inputs.team_id):
             _publish_cross_product_bubble_if_needed(
                 do_publish,
                 clients.facts_gh,
