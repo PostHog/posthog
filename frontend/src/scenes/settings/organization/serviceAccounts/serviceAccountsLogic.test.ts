@@ -72,4 +72,37 @@ describe('serviceAccountsLogic', () => {
         expect(logic.values.creating).toBe(false)
         expect(router.values.location.pathname).toEqual(expect.stringContaining(urls.serviceAccount(account.id)))
     })
+
+    it('keeps the rename dialog open on failure and closes it after a successful retry', async () => {
+        let fail = true
+        const bodies: unknown[] = []
+        useMocks({
+            get: { '/api/organizations/:organization_id/service_accounts/': { results: [account], next: null } },
+            patch: {
+                [`/api/organizations/org-one/service_accounts/${account.id}/`]: async ({ request }) => {
+                    bodies.push(await request.json())
+                    return fail ? [400, { detail: 'Name is too long.' }] : [200, { ...account, name: 'CI runner' }]
+                },
+            },
+        })
+        const logic = serviceAccountsLogic({ organizationId: 'org-one' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadAccountsSuccess'])
+        logic.actions.startRename(account)
+        expect(logic.values.accountRename.name).toBe('Build runner')
+        logic.actions.setAccountRenameValue('name', ' CI runner ')
+        await expectLogic(logic, () => logic.actions.submitAccountRename()).toDispatchActions([
+            'submitAccountRenameFailure',
+        ])
+        expect(logic.values.renamingAccount).toEqual(account)
+        expect(logic.values.renameError).toBe('Name is too long.')
+        fail = false
+        await expectLogic(logic, () => logic.actions.submitAccountRename()).toDispatchActions([
+            'submitAccountRenameSuccess',
+            'loadAccounts',
+        ])
+        expect(bodies).toEqual([{ name: 'CI runner' }, { name: 'CI runner' }])
+        expect(logic.values.renamingAccount).toBeNull()
+        expect(logic.values.renameError).toBeNull()
+    })
 })

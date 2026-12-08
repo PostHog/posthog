@@ -34,13 +34,20 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
         apiKeysLoading,
         keysLoadFailed,
         createKeyDisabledReason,
+        titleVersion,
     } = useValues(logic)
-    const { loadAccount, loadAccountSuccess, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
+    const { loadAccount, loadAccountSuccess, loadApiKeys, renameAccount, startKeyCreation, startKeyEdit } =
+        useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     return (
         <SceneContent className="pb-8">
             <SceneTitleSection
+                key={titleVersion}
                 name={account?.name ?? 'Service account'}
+                onNameChange={renameAccount}
+                canEdit={account !== null}
+                saveOnBlur
+                renameDebounceMs={0}
                 resourceType={serviceAccountResourceType(account)}
                 forceBackTo={{
                     key: 'service-accounts',

@@ -82,6 +82,14 @@ export const QuillDetails: Story = {
     parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
 }
 export const QuillCreate: Story = { ...Create, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
+export const Rename: Story = {
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build runner' }))
+        await userEvent.click(await within(document.body).findByText('Rename', { exact: true }))
+        await within(document.body).findByRole('dialog')
+    },
+}
+export const QuillRename: Story = { ...Rename, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
 export const Empty: Story = {
     decorators: [
         mswDecorator({ get: { '/api/organizations/:organization_id/service_accounts/': { results: [], next: null } } }),
