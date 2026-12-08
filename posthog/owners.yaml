@@ -189,3 +189,5 @@ rules:
     - match:
           - '/plugins/test/test_*.py'
       owners: team-workflows
+    - match: '/test/test_utils.py'
+      owners: team-devex

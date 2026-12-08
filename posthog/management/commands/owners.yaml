@@ -5,3 +5,7 @@ rules:
       owners: clickhouse
     - match: ['/reencrypt_encrypted_fields.py', '/test/test_reencrypt_encrypted_fields.py']
       owners: team-security
+    - match: '/test/test_sweep_orphaned_team_metadata_cache.py'
+      owners: team-feature-flags
+    - match: '/test/test_rotate_temporal_schedule_encryption_key.py'
+      owners: batch-exports

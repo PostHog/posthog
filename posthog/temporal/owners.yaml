@@ -73,3 +73,5 @@ rules:
           - '/common/registration.py'
           - '/common/test_registration.py'
       owners: team-devex
+    - match: '/tests/test_shutdown.py'
+      owners: team-warehouse-sources

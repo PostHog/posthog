@@ -130,7 +130,11 @@ rules:
           - '/settings/user/passkeys/*.test.*'
           - '/settings/user/PersonalAPIKeys.test.tsx'
           - '/settings/user/personalAPIKeysLogic.test.ts'
+          - '/settings/organization/Invites.stories.tsx'
       owners: team-platform-features
+    - match:
+          - '/settings/stories/Settings*.stories.tsx'
+      owners: platform-ux
     - match:
           - '/analytics/*.test.*'
           - '/analytics/Analytics.stories.tsx'

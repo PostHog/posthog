@@ -54,3 +54,9 @@ rules:
     - match:
           - '/integration/test/test_*.py'
       owners: team-warehouse-sources
+    - match: '/test/test_remote_config.py'
+      owners: team-workflows
+    - match: '/test/test_delete_cohorts.py'
+      owners: team-feature-flags
+    - match: '/test/test_async_deletion_model.py'
+      owners: clickhouse

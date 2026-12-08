@@ -359,3 +359,7 @@ rules:
           - '/posthog/invite_analytics.py'
           - '/posthog/test/test_invite_analytics.py'
       owners: team-security
+    - match: '/frontend/src/layout/navigation-3000/sidepanel/SidePanel.stories.tsx'
+      owners: platform-ux
+    - match: '/playwright/e2e/sql-editor.spec.ts'
+      owners: team-data-tools

@@ -47,3 +47,11 @@ rules:
       owners: team-platform-features
     - match: ['/service_account.py', '/test/test_service_account.py']
       owners: team-platform-features
+    - match: '/test/test_team_deletion.py'
+      owners: team-platform-features
+    - match: '/test/test_signup_demo.py'
+      owners: team-growth
+    - match: '/test/test_integration.py'
+      owners: team-workflows
+    - match: '/file_system/test/test_file_system.py'
+      owners: platform-ux
