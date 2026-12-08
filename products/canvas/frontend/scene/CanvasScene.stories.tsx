@@ -131,7 +131,8 @@ const PERSONAL_SPACE = { id: SPACE_ID, name: 'me', system_role: 'personal', chan
 function mocks(
     view: CanvasViewResponseApi,
     threadComments: Record<string, unknown>[] = [],
-    space: Record<string, unknown> = PERSONAL_SPACE
+    space: Record<string, unknown> = PERSONAL_SPACE,
+    sendAccess: [number] | [number, Record<string, unknown>] = [204]
 ): ReturnType<typeof mswDecorator> {
     const built = !!view.published_build
     return mswDecorator({
@@ -150,6 +151,7 @@ function mocks(
                 results: built ? versions : [],
             },
             '/api/projects/:team_id/canvases/:id/drafts/': [],
+            '/api/projects/:team_id/canvases/:id/send_access/': () => sendAccess,
             '/api/projects/:team_id/comments/': { next: null, previous: null, results: threadComments },
             '/api/projects/:team_id/tasks/:id/': {
                 id: TASK_ID,
@@ -227,6 +229,27 @@ export const BuiltPublicByTeammate: Story = {
             },
             [],
             { id: SPACE_ID, name: 'general', system_role: 'general', channel_type: 'public' }
+        ),
+    ],
+}
+
+export const BuiltWithLimitedAccess: Story = {
+    parameters: { testOptions: { waitForSelector: '[data-attr="canvas-isolation-notice"]' } },
+    decorators: [
+        mocks(
+            {
+                ...viewResponse({
+                    name: 'Weekly active users',
+                    generation_task_id: TASK_ID,
+                    current_version_id: 'version-2',
+                    published_build_id: liveBuild.id,
+                }),
+                published_build: liveBuild,
+                current_version_id: 'version-2',
+            },
+            [],
+            PERSONAL_SPACE,
+            [403, { detail: 'Isolated' }]
         ),
     ],
 }

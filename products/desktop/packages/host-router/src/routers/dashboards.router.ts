@@ -243,6 +243,14 @@ export const dashboardsRouter = router({
         .get<IDashboardsService>(DASHBOARDS_SERVICE)
         .checkSendAccess(input),
     ),
+  isIsolated: publicProcedure
+    .input(z.object({ id: z.string().min(1) }))
+    .output(z.boolean())
+    .query(({ ctx, input }) =>
+      ctx.container
+        .get<IDashboardsService>(DASHBOARDS_SERVICE)
+        .isIsolated(input),
+    ),
   listActions: publicProcedure
     .output(z.array(canvasActionDefinitionSchema))
     .query(({ ctx }) =>

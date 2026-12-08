@@ -30,6 +30,7 @@ import { CanvasCommentsMenu } from '../sidePanel/comments/CanvasCommentsMenu'
 import { CanvasBuildStatus } from './CanvasBuildStatus'
 import { CanvasFullscreenToggle } from './CanvasFullscreenToggle'
 import { CanvasGenerationIndicator } from './CanvasGenerationIndicator'
+import { CanvasIsolationNotice } from './CanvasIsolationNotice'
 import { CanvasNameField } from './CanvasNameField'
 import { CanvasRuntimeErrorNotice } from './CanvasRuntimeErrorNotice'
 import { canvasSceneLogic } from './canvasSceneLogic'
@@ -61,6 +62,7 @@ export function CanvasSceneHeader(): JSX.Element {
                     <CanvasGenerationIndicator />
                     <CanvasBuildStatus />
                     <CanvasRuntimeErrorNotice />
+                    <CanvasIsolationNotice canvasId={canvas.id} />
                     <CanvasEditSaveStatus />
                     <CanvasCommentsMenu />
                     <CanvasFullscreenToggle />

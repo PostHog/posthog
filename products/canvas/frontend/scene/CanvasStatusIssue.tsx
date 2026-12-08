@@ -6,6 +6,7 @@ import { Badge, Button, Heading, Popover, PopoverContent, PopoverTrigger, Text }
 export interface CanvasStatusIssueProps {
     /** The status, for example "Build failed". */
     label: string
+    badgeVariant?: 'destructive' | 'warning'
     title: string
     description: string
     /** Error lines to show in full, such as build diagnostics or the thrown message. */
@@ -18,6 +19,7 @@ export interface CanvasStatusIssueProps {
 /** A problem with the canvas in the header: a status badge that opens what went wrong and how to fix it. */
 export function CanvasStatusIssue({
     label,
+    badgeVariant = 'destructive',
     title,
     description,
     details,
@@ -31,7 +33,7 @@ export function CanvasStatusIssue({
                     <Button size="sm" variant="default" aria-label={`${label}. Show details`} data-attr={dataAttr} />
                 }
             >
-                <Badge variant="destructive">{label}</Badge>
+                <Badge variant={badgeVariant}>{label}</Badge>
                 <IconChevronDown />
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80 max-w-full gap-3">

@@ -527,6 +527,22 @@ export class DashboardsService {
     }
   }
 
+  async isIsolated(input: { id: string }): Promise<boolean> {
+    const res = await this.api.fetch(
+      `canvases/${encodeURIComponent(input.id)}/send_access/`,
+    );
+    if (res.status === 403) {
+      return true;
+    }
+    if (!res.ok) {
+      throw new ProjectApiError(
+        `Failed to check canvas access (${res.status})`,
+        res.status,
+      );
+    }
+    return false;
+  }
+
   // The action registry: every verb a canvas may declare and invoke.
   async listActions(): Promise<CanvasActionDefinition[]> {
     const body = await this.api.json<{ actions: CanvasActionDefinition[] }>(

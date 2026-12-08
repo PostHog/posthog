@@ -117,6 +117,7 @@ import { CanvasAgentRequestDialog } from "./CanvasAgentRequestDialog";
 import { CanvasBuildStatus } from "./CanvasBuildStatus";
 import { CanvasFramePlaceholder } from "./CanvasFramePlaceholder";
 import { CanvasGenerateHero } from "./CanvasGenerateHero";
+import { CanvasIsolationBadge } from "./CanvasIsolationBadge";
 import { CanvasPermissionDialog } from "./CanvasPermissionDialog";
 import { CanvasSelectionCommentAction } from "./CanvasSelectionCommentAction";
 import { CanvasSidePanel } from "./CanvasSidePanel";
@@ -935,6 +936,7 @@ export function FreeformCanvasView({
                   lifecycle={lifecycle}
                   onAskAgentToFix={interactive ? prefillComposer : undefined}
                 />
+                <CanvasIsolationBadge dashboardId={dashboardId} />
                 {interactive &&
                   (isGenerating && effectiveTaskId ? (
                     <>

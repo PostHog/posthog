@@ -109,6 +109,8 @@ export interface IDashboardsService {
   }): Promise<void>;
   // Throws unless the canvas may pass data on (captured events) for this viewer.
   checkSendAccess(input: { id: string }): Promise<void>;
+  // True when the canvas runs with sharing turned off for this viewer.
+  isIsolated(input: { id: string }): Promise<boolean>;
   // The action registry: every verb a canvas may declare and invoke.
   listActions(): Promise<CanvasActionDefinition[]>;
   // Invoke one registered action verb as the viewer.
