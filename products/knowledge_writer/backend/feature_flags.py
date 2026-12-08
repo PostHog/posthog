@@ -10,6 +10,7 @@ AGENT_LAUNCH_FLAG = "knowledge-writer-agent-launch"
 OPEN_PULL_REQUESTS_FLAG = "knowledge-writer-open-prs"
 OPEN_PULL_REQUESTS_AUTHORS_FLAG = "knowledge-writer-open-prs-authors"
 DOCS_FEEDBACK_FLAG = "knowledge-writer-docs-feedback"
+DRAFT_FINDINGS_FLAG = "knowledge-writer-draft-findings"
 
 
 class WriterFlagUnreadable(Exception):
@@ -33,6 +34,10 @@ def docs_feedback_flag_state(team: Team) -> bool | None:
 
 def open_pull_requests_flag_state(team: Team) -> bool | None:
     return team_flag_state(OPEN_PULL_REQUESTS_FLAG, team)
+
+
+def draft_findings_flag_state(team: Team) -> bool | None:
+    return team_flag_state(DRAFT_FINDINGS_FLAG, team)
 
 
 def open_pull_requests_author_flag_state(author_login: str) -> bool | None:

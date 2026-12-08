@@ -37,6 +37,7 @@ from products.knowledge_writer.backend.facade.contracts import AdapterVerdict, D
 from products.knowledge_writer.backend.facade.enums import DocsChangeKind, DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.feature_flags import (
     AGENT_LAUNCH_FLAG,
+    DRAFT_FINDINGS_FLAG,
     OPEN_PULL_REQUESTS_AUTHORS_FLAG,
     OPEN_PULL_REQUESTS_FLAG,
     WRITER_FLAG,
@@ -365,10 +366,14 @@ class DocsGitHub:
         self.commits: list[dict] = []
         self.commit_shas: list[str] = []
         self.created_branches: list[dict] = []
+        self.source_comments: list[tuple[str, str]] = []
 
     def __call__(self, method: str, path: str, **kwargs) -> MagicMock:
         if path == "/graphql":
             return self.graphql(kwargs["json_body"])
+        if method == "POST" and path.endswith("/comments"):
+            self.source_comments.append((path, kwargs["json_body"]["body"]))
+            return _created({})
         if path.endswith("/requested_reviewers") and self.review_interruptions:
             self.review_interruptions -= 1
             raise WorkerKilled
@@ -1336,14 +1341,23 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "open_pull_requests_reply, author_login, author_reply, expected_outcomes, expected_failure",
+    "open_pull_requests_reply, author_login, author_reply, findings_reply, expected_outcomes, expected_failure",
     [
-        pytest.param(False, "octo-person", True, ["logged"], OPEN_PULL_REQUESTS_OFF, id="pull_requests_off"),
-        pytest.param(None, "octo-person", True, ["failed"], None, id="pull_requests_flag_unreadable"),
-        pytest.param(True, "octo-person", False, ["logged"], AUTHOR_NOT_OPTED_IN, id="author_not_opted_in"),
-        pytest.param(True, None, True, ["logged"], AUTHOR_NOT_OPTED_IN, id="no_human_author"),
+        pytest.param(False, "octo-person", True, True, ["logged"], OPEN_PULL_REQUESTS_OFF, id="pull_requests_off"),
         pytest.param(
-            True, "octo-person", None, ["logged"], AUTHOR_FLAG_UNREADABLE, id="author_flag_unreadable_on_last_attempt"
+            False, "octo-person", True, False, ["logged"], OPEN_PULL_REQUESTS_OFF, id="pull_requests_off_findings_off"
+        ),
+        pytest.param(None, "octo-person", True, True, ["failed"], None, id="pull_requests_flag_unreadable"),
+        pytest.param(True, "octo-person", False, True, ["logged"], AUTHOR_NOT_OPTED_IN, id="author_not_opted_in"),
+        pytest.param(True, None, True, True, ["logged"], AUTHOR_NOT_OPTED_IN, id="no_human_author"),
+        pytest.param(
+            True,
+            "octo-person",
+            None,
+            True,
+            ["logged"],
+            AUTHOR_FLAG_UNREADABLE,
+            id="author_flag_unreadable_on_last_attempt",
         ),
     ],
 )
@@ -1355,6 +1369,7 @@ def test_without_an_opted_in_author_a_finished_run_is_logged_with_its_patches_an
     open_pull_requests_reply,
     author_login,
     author_reply,
+    findings_reply,
     expected_outcomes,
     expected_failure,
 ) -> None:
@@ -1369,19 +1384,26 @@ def test_without_an_opted_in_author_a_finished_run_is_logged_with_its_patches_an
             _verdict(suggested_page_urls=(RETENTION_PAGE,), author_login=author_login), team_id=team.id
         )
     assert started.task_id is not None
-    flag_replies = {OPEN_PULL_REQUESTS_FLAG: open_pull_requests_reply, OPEN_PULL_REQUESTS_AUTHORS_FLAG: author_reply}
+    flag_replies = {
+        OPEN_PULL_REQUESTS_FLAG: open_pull_requests_reply,
+        OPEN_PULL_REQUESTS_AUTHORS_FLAG: author_reply,
+        DRAFT_FINDINGS_FLAG: findings_reply,
+    }
     with (
         patch(FLAG_CHECK, side_effect=lambda flag, *args, **kwargs: flag_replies.get(flag, True)),
         patch(CREATE_PULL_REQUEST) as create_pull_request,
         patch(CAPTURE_DRAFT) as scoped_capture,
     ):
         docs_github = _finish_run(started.task_id, django_capture_on_commit_callbacks)
+        with patch(GITHUB_REQUEST, side_effect=docs_github):
+            _run_publish_workflow_inline(TaskRun.objects.get(task_id=started.task_id).id, team_id=team.id)
 
     create_pull_request.assert_not_called()
     assert (docs_github.created_branches, docs_github.commits) == ([], [])
     capture = scoped_capture.return_value.__enter__.return_value
-    assert [call.kwargs["properties"]["outcome"] for call in capture.call_args_list] == expected_outcomes
+    assert [call.kwargs["properties"]["outcome"] for call in capture.call_args_list] == expected_outcomes * 2
     if expected_failure is None:
+        assert docs_github.source_comments == []
         return
     assert (
         tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY) == expected_failure
@@ -1395,6 +1417,17 @@ def test_without_an_opted_in_author_a_finished_run_is_logged_with_its_patches_an
             "patch": "@@ -1 +1 @@\n-Retention lasts 30 days.\n+Retention lasts 90 days.",
             "is_patch_truncated": False,
         }
+    ]
+    if not findings_reply:
+        assert (docs_github.source_comments, properties["findings"]) == ([], [])
+        return
+    [(comment_path, comment_body)] = docs_github.source_comments
+    assert comment_path == "/repos/PostHog/posthog/issues/123/comments"
+    assert RETENTION_PAGE in comment_body and "+Retention lasts 90 days." in comment_body
+    source_pull_request_url = "https://github.com/PostHog/posthog/pull/123"
+    assert [call.kwargs["properties"]["findings"] for call in capture.call_args_list] == [
+        [{"pull_request_url": source_pull_request_url, "status": "posted", "status_code": None}],
+        [{"pull_request_url": source_pull_request_url, "status": "already_attempted", "status_code": None}],
     ]
 
 

@@ -28,7 +28,11 @@ from products.tasks.backend.facade.contracts import TaskRunDTO
 
 from ..facade.contracts import DocsRequest
 from ..facade.enums import DocsRequestSource
-from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
+from ..feature_flags import (
+    draft_findings_flag_state,
+    open_pull_requests_author_flag_state,
+    open_pull_requests_flag_state,
+)
 from ..settings import WriterSettings, configured_writer_user_id, docs_source_for, writer_settings
 from .docs_pages import (
     DOCS_SOURCE_EXTENSIONS,
@@ -45,6 +49,7 @@ from .docs_pages import (
     is_companion_path,
     is_editable_base_mode,
 )
+from .draft_findings import FindingDelivery, deliver_findings
 from .grounding import GROUNDING_NOT_RUN, MAX_GROUNDED_LINES, GroundingResult, ground_draft
 from .launch import HEAD_BRANCH_PREFIX, is_docs_feedback_head_branch, replace_entry_with
 from .records import (
@@ -904,6 +909,26 @@ def stored_joined_pull_request(task_id: UUID, team_id: int) -> WriterPullRequest
     return pull_request_json.validate_python(stored)
 
 
+def log_draft(draft: DraftAttempt, team: Team, writer: WriterSettings, reason: str) -> None:
+    findings = (
+        deliver_findings(
+            source_github_by_change(draft.team_id, draft.requests, writer.docs_repository),
+            draft_content(draft),
+            routed_page_urls_of(draft.requests),
+            task_id=draft.task_id,
+            team_id=draft.team_id,
+        )
+        if draft_findings_flag_state(team)
+        else []
+    )
+    capture_draft(draft, outcome="logged", findings=findings)
+    record_pull_request_failure(draft.task_id, draft.team_id, reason)
+
+
+def routed_page_urls_of(requests: Sequence[DocsRequest]) -> list[str]:
+    return list(dict.fromkeys(url for request in requests for url in request.suggested_page_urls))
+
+
 def request_review_and_capture(
     github: GitHubIntegration,
     writer: WriterSettings,
@@ -995,21 +1020,18 @@ def publish_change(
         refuse_draft(draft, "docs_feedback_beyond_its_page")
         return None
     store_draft_content(draft)
-    is_opening_pull_requests = open_pull_requests_flag_state(Team.objects.get(id=team_id))
+    team = Team.objects.get(id=team_id)
+    is_opening_pull_requests = open_pull_requests_flag_state(team)
     if is_opening_pull_requests is None:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests flag")
     if not is_opening_pull_requests:
-        capture_draft(draft, outcome="logged")
-        record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
+        log_draft(draft, team, writer, OPEN_PULL_REQUESTS_OFF)
         return None
     is_author_opted_in = True if is_docs_feedback else authors_opt_in_state(source_authors_of(requests))
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:
-        capture_draft(draft, outcome="logged")
-        record_pull_request_failure(
-            task_id, team_id, AUTHOR_NOT_OPTED_IN if is_author_opted_in is False else AUTHOR_FLAG_UNREADABLE
-        )
+        log_draft(draft, team, writer, AUTHOR_NOT_OPTED_IN if is_author_opted_in is False else AUTHOR_FLAG_UNREADABLE)
         return None
     if github_app_login() is None:
         fail_draft(draft, "no_github_app_slug")
@@ -1377,6 +1399,7 @@ def capture_draft(
     failure: str | None = None,
     pull_request_url: str | None = None,
     reviews: Sequence[AuthorReview] = (),
+    findings: Sequence[FindingDelivery] = (),
 ) -> None:
     lead = draft.requests[0]
     lead_review = reviews[0] if reviews else None
@@ -1390,9 +1413,7 @@ def capture_draft(
             "source": lead.source,
             "source_url": lead.source_url,
             "source_urls": source_urls_of(draft.requests),
-            "routed_page_urls": list(
-                dict.fromkeys(url for request in draft.requests for url in request.suggested_page_urls)
-            ),
+            "routed_page_urls": routed_page_urls_of(draft.requests),
             "task_id": str(draft.task_id),
             "outcome": outcome,
             "refusal": refusal,
@@ -1405,6 +1426,7 @@ def capture_draft(
             ],
             "review_request_skipped": lead_review.skip_reason if lead_review is not None else None,
             "review_request_status_code": lead_review.status_code if lead_review is not None else None,
+            "findings": [asdict(finding) for finding in findings],
             **draft_content_json.dump_python(draft_content(draft), mode="json"),
             "team_id": draft.team_id,
         },
