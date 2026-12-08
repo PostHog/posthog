@@ -55,6 +55,21 @@ describe('workloadTrustPoliciesLogic', () => {
             expect(logic.values.serviceAccounts?.map((account) => account.id)).toContain('new-account')
         })
 
+        it('leaves the selection alone when the admin cancels during creation', async () => {
+            const logic = workloadTrustPoliciesLogic()
+            logic.mount()
+            logic.actions.setEditingPolicyId('new')
+            logic.actions.setNewServiceAccountName('Deploys')
+
+            await expectLogic(logic, () => {
+                logic.actions.createServiceAccount()
+                logic.actions.setNewServiceAccountName(null)
+            }).toDispatchActions(['createServiceAccountSuccess'])
+
+            expect(logic.values.editingPolicy.service_account_id).toBeNull()
+            expect(logic.values.serviceAccounts?.map((account) => account.id)).toContain('new-account')
+        })
+
         it('leaves a form opened during creation alone', async () => {
             const logic = workloadTrustPoliciesLogic()
             logic.mount()
@@ -108,9 +123,11 @@ describe('workloadTrustPoliciesLogic', () => {
     }
 
     it.each([
-        ['leaves the account alone while the field is hidden', false, false],
-        ['sends the chosen account, or none, while the field is shown', true, true],
-    ])('%s', (_name, showServiceAccount, sent) => {
-        expect('service_account_id' in policyPayload(form, showServiceAccount)).toBe(sent)
+        ['leaves the account alone while the field is hidden', false, undefined, false],
+        ['sends the chosen account, or none, for a new policy', true, undefined, true],
+        ['sends the account of an edited policy when the admin changed it', true, 'other-account', true],
+        ['leaves the account of an edited policy alone when unchanged', true, null, false],
+    ])('%s', (_name, showServiceAccount, savedServiceAccountId, sent) => {
+        expect('service_account_id' in policyPayload(form, showServiceAccount, savedServiceAccountId)).toBe(sent)
     })
 })
