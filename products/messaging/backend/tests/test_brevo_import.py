@@ -114,7 +114,7 @@ class TestBrevoImport(BaseTest):
         }
         shipped = templates["brevo-7"].content["email"]
         assert shipped["subject"] == "Your order {{ variables.ORDER_ID }} is on its way"
-        # People can set their own person properties, so a contact condition hides its section.
+        # A transactional send has no person properties, so the contact condition hides its section.
         assert "{% if false %}" in shipped["html"]
         assert "person.properties.PLAN" not in shipped["html"]
         assert shipped["replyTo"] == "support@mail.example.com"
@@ -446,6 +446,14 @@ class TestBrevoImport(BaseTest):
         assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
         if suppressed:
             assert (row.source, row.reason) == (source, "Recorded by PostHog")
+
+    def test_an_address_brevo_blocks_without_a_reason_is_still_blocked(self) -> None:
+        self.fake.data["blocked"] = [{"email": "no-reason@example.com", "senderEmail": None, "reason": {}}]
+
+        self._run(["blocked_contacts"])
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="no-reason@example.com")
+        assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
 
     def test_domains_brevo_blocks_are_named_since_posthog_cant_block_them(self) -> None:
         self.fake.data["blocked_domains"] = ["blocked-domain.example.com"]

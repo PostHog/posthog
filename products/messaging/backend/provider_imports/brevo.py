@@ -160,6 +160,7 @@ _SUPPRESSIONS: dict[str, tuple[SuppressionSource, str]] = {
 }
 # Brevo lists a contact who unsubscribed from its transactional email here, and stops that email to them. An opt-out
 # only stops marketing email in PostHog, so the address is suppressed too.
+_UNKNOWN_REASON_SUPPRESSION = (SuppressionSource.MANUAL, "Imported from Brevo (blocked)")
 _UNSUBSCRIBED_SUPPRESSION = (SuppressionSource.MANUAL, "Imported from Brevo (unsubscribed from transactional email)")
 # Every reason here blocks all email, so the strongest one names the row. A complaint wins because removing it asks for
 # confirmation, and a hard bounce wins over a block by the team because the address can't receive mail at all.
@@ -238,7 +239,7 @@ class BrevoImportProvider(ImportProvider):
                 ("manual", "Blocked by your team or unsubscribed from transactional email, which block all email"),
                 ("unsubscribed", "Unsubscribed, now also opted out of all marketing email"),
                 ("already_present", "Already in PostHog, left as they are"),
-                ("invalid", "Skipped because the address or reason isn't valid"),
+                ("invalid", "Skipped because the address isn't valid"),
             ),
         ),
         ImportStepSpec(
@@ -527,14 +528,19 @@ def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
             reason = entry.get("reason")
             code = str(reason.get("code") or "") if isinstance(reason, dict) else ""
             email = normalized_email(entry.get("email"))
-            if email is None or (code not in _SUPPRESSIONS and code not in _UNSUBSCRIBED_REASONS):
+            if email is None:
                 invalid += 1
                 continue
             blocked = by_address.setdefault(email, _BlockedAddress())
             if code in _UNSUBSCRIBED_REASONS:
                 if exact := exact_email(entry.get("email")):
                     blocked.unsubscribed.add(exact)
-            source, text = _UNSUBSCRIBED_SUPPRESSION if code in _UNSUBSCRIBED_REASONS else _SUPPRESSIONS[code]
+            # Brevo's reason is optional, and an address it lists without one is still blocked.
+            source, text = (
+                _UNSUBSCRIBED_SUPPRESSION
+                if code in _UNSUBSCRIBED_REASONS
+                else _SUPPRESSIONS.get(code, _UNKNOWN_REASON_SUPPRESSION)
+            )
             # A hard bounce means the address takes no mail at all, whichever sender Brevo names on it.
             blocked.blocked_for_all_senders = (
                 blocked.blocked_for_all_senders or code == "hardBounce" or not _text(entry.get("senderEmail"))
@@ -1122,8 +1128,9 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             items.append(ImportItem(label=source.label, status="skipped", notes=("This has no content in Brevo.",)))
             continue
         taken.add(source.key)
-        converted = convert_email(source.subject, source.html)
-        preview = convert_text(source.preview, allows_raw=False)
+        # A transactional send carries no person properties, so contact conditions can't decide what it shows.
+        converted = convert_email(source.subject, source.html, person_data=not source.transactional)
+        preview = convert_text(source.preview, allows_raw=False, person_data=not source.transactional)
         if converted.unconvertible or preview.unconvertible or len(converted.html) > MAX_CONVERTED_HTML_CHARS:
             counts["too_large"] += 1
             items.append(
