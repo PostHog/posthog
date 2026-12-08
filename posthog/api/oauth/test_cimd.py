@@ -381,6 +381,29 @@ class TestFetchCimdMetadata(SimpleTestCase):
             fetch_cimd_metadata(VALID_CIMD_URL)
         self.assertEqual(str(ctx.exception), "redirect_uri must not contain whitespace")
 
+    @parameterized.expand(
+        [
+            ("same_host", "https://app.example.com/callback", True),
+            ("sibling_subdomain", "https://auth.example.com/callback", True),
+            ("loopback_http", "http://localhost:8080/callback", True),
+            ("private_use_scheme", "com.example.app:/oauth", True),
+            ("other_domain", "https://other.example.net/callback", False),
+            ("lookalike_suffix", "https://example.com.other.example.net/callback", False),
+            ("http_other_domain", "http://other.example.net/callback", False),
+        ]
+    )
+    @patch("posthog.api.oauth.cimd.requests.Session.get")
+    def test_redirect_uri_must_share_the_client_id_domain(self, _name, redirect_uri, accepted, mock_get, _url_mock):
+        metadata = _make_metadata(redirect_uris=["http://127.0.0.1:3000/callback", redirect_uri])
+        mock_get.return_value = _mock_response(metadata)
+        if accepted:
+            fetched, _ = fetch_cimd_metadata(VALID_CIMD_URL)
+            self.assertIn(redirect_uri, fetched["redirect_uris"])
+        else:
+            with self.assertRaises(CIMDValidationError) as ctx:
+                fetch_cimd_metadata(VALID_CIMD_URL)
+            self.assertIn("same domain as your client_id (example.com", str(ctx.exception))
+
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_non_200_response(self, mock_get, _url_mock):
         mock_get.return_value = _mock_response(status_code=404)
@@ -856,24 +879,42 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
         with self.assertRaises(CIMDFetchError):
             get_or_create_cimd_application(VALID_CIMD_URL)
 
+    @parameterized.expand(
+        [
+            (
+                "grant_type_change",
+                {"grant_types": [DEVICE_CODE_GRANT_TYPE, "refresh_token"], "redirect_uris": []},
+                False,
+            ),
+            (
+                "redirect_uri_added",
+                {"redirect_uris": ["http://127.0.0.1:3000/callback", "https://app.example.com/new-callback"]},
+                False,
+            ),
+            ("redirect_uri_removed", {"redirect_uris": ["http://127.0.0.1:3000/callback"]}, True),
+        ]
+    )
     @time_machine.travel("2026-03-02 10:00:00", tick=False)
     @patch("posthog.api.oauth.cimd.requests.Session.get")
-    def test_a_grant_type_change_ends_the_clients_sessions(self, mock_get, _url_mock):
-        mock_get.return_value = _mock_response(_make_metadata(), headers={})
+    def test_a_refresh_ends_the_clients_sessions_only_on_a_new_grant_type_or_redirect_uri(
+        self, _name, refreshed, session_survives, mock_get, _url_mock
+    ):
+        mock_get.return_value = _mock_response(
+            _make_metadata(redirect_uris=["http://127.0.0.1:3000/callback", "https://app.example.com/callback"]),
+            headers={},
+        )
         app = fetch_and_upsert_cimd_application(VALID_CIMD_URL)
         assert app is not None
         OAuthAccessToken.objects.create(
             user=self.user, application=app, token="pha_before", expires=timezone.now() + timedelta(days=1)
         )
-        device_only = _make_metadata(grant_types=[DEVICE_CODE_GRANT_TYPE, "refresh_token"])
-        del device_only["redirect_uris"]
-        mock_get.return_value = _mock_response(device_only, headers={})
+        mock_get.return_value = _mock_response(_make_metadata(**refreshed), headers={})
 
         refresh_cimd_metadata_task(VALID_CIMD_URL)
 
         app.refresh_from_db()
-        self.assertEqual(app.authorization_grant_type, AbstractApplication.GRANT_DEVICE_CODE)
-        self.assertFalse(OAuthAccessToken.objects.filter(token="pha_before").exists())
+        self.assertEqual(app.redirect_uris, " ".join(refreshed["redirect_uris"]))
+        self.assertEqual(OAuthAccessToken.objects.filter(token="pha_before").exists(), session_survives)
 
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_refresh_task_updates_metadata(self, mock_get, _url_mock):

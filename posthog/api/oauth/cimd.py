@@ -37,6 +37,7 @@ from posthog.models.oauth import (
     OAuthApplication,
     TokenEndpointAuthMethod,
     find_cimd_verification_token,
+    is_loopback_host,
     normalize_cimd_url,
     oidc_signing_key_configured,
     revoke_application_sessions,
@@ -378,6 +379,16 @@ def jwks_domain_mismatch_message(client_id: str) -> str:
     )
 
 
+def redirect_uri_shares_client_domain(client_id: str, redirect_uri: str) -> bool:
+    """A web redirect must land on the domain that the client_id names, so editing the document
+    alone cannot send authorization codes to another site. Loopback and private-use scheme
+    redirects return to an app on the user's own device, so they carry no other site to send to."""
+    if redirect_uri.split(":", 1)[0].lower() not in ("http", "https") or is_loopback_host(_url_host(redirect_uri)):
+        return True
+    domain = registrable_domain(client_id)
+    return bool(domain) and domain == registrable_domain(redirect_uri)
+
+
 def is_throwaway_host(url: str) -> bool:
     host = _url_host(url)
     return any(host == suffix or host.endswith(f".{suffix}") for suffix in THROWAWAY_HOST_SUFFIXES)
@@ -573,6 +584,12 @@ def fetch_cimd_metadata(url: str) -> tuple[CIMDMetadataDocument, int]:
         # whitespace would be interpreted as multiple redirect URIs by the model.
         if re.search(r"\s", uri):
             raise CIMDValidationError("redirect_uri must not contain whitespace")
+
+        if not redirect_uri_shares_client_domain(url, uri):
+            raise CIMDValidationError(
+                f"Each redirect_uri must be on the same domain as your client_id ({registrable_domain(url)} "
+                "or one of its subdomains), or be a loopback or private-use scheme redirect."
+            )
 
     # private_key_jwt is the only way for a CIMD client to be confidential: the key is
     # asymmetric, and its public half travels in a document served from the client_id URL
@@ -1003,6 +1020,7 @@ def _update_cimd_application(
         except Exception:
             pass  # Keep existing name if new one is invalid
 
+    previous_redirect_uris = set(app.redirect_uris.split())
     app.redirect_uris = " ".join(metadata.get("redirect_uris") or [])
     previous_grant_type = app.authorization_grant_type
     app.authorization_grant_type = _resolve_grant_type(metadata)
@@ -1068,9 +1086,13 @@ def _update_cimd_application(
         # issued under the old one stay alive.
         with transaction.atomic():
             app.save(update_fields=update_fields)
-            if app.authorization_grant_type != previous_grant_type:
-                # The grant type decides how refresh tokens rotate and how a revoke sweeps them, and
-                # sessions issued under the old rule don't follow the new one. They end here.
+            # The grant type decides how refresh tokens rotate and how a revoke sweeps them, and
+            # sessions issued under the old rule don't follow the new one. A new redirect URI was
+            # never part of what users consented to, and a live session lets /authorize skip the
+            # consent screen. Either way, the sessions end here.
+            if app.authorization_grant_type != previous_grant_type or not set(app.redirect_uris.split()) <= (
+                previous_redirect_uris
+            ):
                 revoke_application_sessions(app)
     except ValidationError as e:
         logger.warning("cimd_update_validation_failed", url=app.client_id, error=str(e))
