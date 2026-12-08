@@ -85,6 +85,38 @@ export function stableSeriesColors(
     return colors
 }
 
+/** Each number field as a running total, added up in time order whatever order the rows came in. */
+export function runningTotals(frames: DataFrame[]): DataFrame[] {
+    return frames.map((frame) => {
+        const times = frame.fields.find((field) => field.type === 'time')?.values
+        const order = Array.from(
+            { length: Math.max(0, ...frame.fields.map((field) => field.values.length)) },
+            (_, row) => row
+        )
+        if (times) {
+            order.sort((a, b) => timeOf(String(times[a])) - timeOf(String(times[b])) || 0)
+        }
+        return {
+            ...frame,
+            fields: frame.fields.map((field) => {
+                if (field.type !== 'number') {
+                    return field
+                }
+                const values = [...field.values]
+                let total = 0
+                for (const row of order) {
+                    const value = values[row]
+                    if (typeof value === 'number' && Number.isFinite(value)) {
+                        total += value
+                        values[row] = total
+                    }
+                }
+                return { ...field, values }
+            }),
+        }
+    })
+}
+
 export function timeOf(label: string): number {
     return label.trim() !== '' && Number.isFinite(Number(label)) ? Number(label) : Date.parse(label)
 }

@@ -613,19 +613,84 @@ Before serving Git traffic, maintain proxy state within its lease without a data
 ### GitHub API read grants
 
 `AgentEgressGitHubGrants` stores API read credentials separately from Git transport credentials.
-Each credential names one exact repository, a project integration reference, an installation ID, an expiry and a subset of `pull_request_search`, `pull_request_list`, `pull_request_get`, `pull_request_files` and `pull_request_reviews`.
-The trusted publisher supplies that scope; this storage layer does not mint tokens or verify the installation's repository permissions with GitHub.
+Each credential pins one exact repository name and numeric ID, a project integration reference, an installation ID, an expiry and a subset of `pull_request_search`, `pull_request_list`, `pull_request_get`, `pull_request_files` and `pull_request_reviews`.
+Trusted launch code sets `TaskRun.github_api_read_access` before provisioning, separately from checkout repositories:
+
+```json
+{
+  "repositories": [
+    { "repository": "example/repo", "repository_id": 123, "operations": ["pull_request_get", "pull_request_files"] }
+  ]
+}
+```
+
+The contract permits up to ten unique repository names and IDs and rejects unknown operations or fields.
+Missing IDs grant nothing; old name-only scopes and stored credentials are not upgraded automatically.
+The run must also have `github_read_access: true` and brokered Git delivery enabled. Missing or invalid API access grants nothing, even when Git reads are enabled.
+The task API cannot write this model field. Old values in run-state JSON are ignored, and existing runs receive no scope during migration. Prompt text and cohort selectors do not supply it.
+Any declared API scope suppresses legacy GitHub token delivery, including refresh, follow-up messages and sibling-token propagation. Keep the field present when withdrawing access; use an empty repository list. Resume remains unsupported. Run creation and startup check resume ancestry and shared Pi sessions, including previously rejected successors. A recursive query reads only reachable lineage metadata from the writer, expanding each shared session once. Only missing or null parents are roots; other parent values must be UUID strings. Checks refuse histories above 4,096 reachable runs, including the prospective successor. A refused Pi session attachment rolls back the successor; prewarming returns its normal empty result. Ownership and branch validation run before history admission. A project can have one transaction checking history at a time; other tasks in that project share this budget. Contention or a query exceeding one second returns a retryable 503. The lock lasts until the enclosing database transaction ends; the query timeout is not a transaction deadline. Parent references are capped at 128 serialized characters. Unrelated task history does not count toward that limit. Scheduled attachments gain longer retention only after the history check passes; dispatch waits until retention is ready. Pending preparation appears in overdue metrics. Once due, a preparation still pending five minutes after run creation fails in the existing dispatcher sweep; late finalization cannot reopen it. The user can retry with a new run.
+Rollout must start with a fresh sandbox. API-scoped runs skip repository snapshots even without Git enrollment. Refresh and follow-up handling clear managed GitHub credentials in both the task and control filesystems and preserve credential-free relay routes. Cleanup failure blocks follow-up delivery but does not prevent external grant renewal. Scoped cleanup caps stdout at 1 KiB and discards stderr in the worker. This cannot erase credentials a previously running guest copied elsewhere or inherited in a process environment.
+Bounded task-filesystem commands carry the namespace-entry helper inline, so there is no separate setup command that can emit uncapped output. The same execution timeout covers entry and cleanup.
+Declarations and tokens pin repository IDs. PR get/list responses must match the granted base repository ID and name; forked head repositories are allowed.
+Search, files and reviews are refused before dispatch because their responses do not identify the repository.
+Requests use GitHub's [named PR endpoints](https://docs.github.com/en/rest/pulls/pulls) with the ID-scoped token. A result for a different ID is refused even when the name matches.
+Publication and lookup check the current access contract; withdrawing a repository or operation denies its existing credential before the next refresh.
+
+`AgentEgressGitHubPublisher` mints one installation token per approved repository with `pull_requests:read` and `metadata:read`, using GitHub's documented [`repository_ids` parameter](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).
+It uses the team's GitHub integration, verifies the repository owner, returned ID/name pair and exact requested permissions, then rechecks access and the exact integration after minting.
+Before the first mint, the worker stores the initial repository IDs, names and operation ceiling alongside the integration reference and installation ID under the run lock.
+That binding survives mint failures and empty credential sets. Refresh requires an existing binding and cannot create one from a changed declaration.
+The first successful locked binding starts that ceiling. If access changes before it is stored, the attempt fails without minting; a later explicit initialization can use the current trusted declaration.
+Refresh can restore a withdrawn subset while the binding exists. An empty declaration fully withdraws the grant; a cleared grant requires a new execution.
+A changed ID or name, a new repository, broader operations or a replacement connection also requires a new execution.
+If the declaration narrows during minting, discard that batch and keep the original binding. Initial publication retries before marking the route ready; periodic refresh retries on its next tick.
+Repositories that clone without credentials still need an explicit API grant and installation access.
+The existing Git enrollment and credential refresh activities call it.
+When a run declares API access, a refused initial publication fails enrollment instead of reporting Git readiness. The enrollment activity retries initialization; ordinary refresh cannot create a missing binding. Repeating successful initialization is safe.
+Tokens go into the encrypted API grant, never sandbox files or environment variables. Git tokens keep their existing permissions.
+A transient mint failure preserves an authorized grant until expiry; cleanup reloads the current binding under the run lock and clears withdrawn access, including an empty binding left by a failed first mint. Known unavailable repositories and confirmed renames of the granted ID are omitted independently and retried on refresh, including when the published set is empty. Malformed or broader identity responses fail the batch. An explicit clear stores a tombstone that refresh cannot revive.
+Retryable initial API publication failures are redacted and retried by the enrollment activity. Exhausted retries leave the Git route unready; periodic refresh remains best-effort and logs no token values.
+No product configuration enables API access in this change.
 
 Publication replaces the complete encrypted set, up to ten repositories, under a separate version.
 It requires a live execution and the expected previous version; identical retries are safe.
 Lookup rechecks run authority, including cancellation and terminal status in the grant read, and requires the exact repository and operation.
-Publication and lookup require the original project's GitHub connection to exist and still name the same installation.
+Publication and lookup require the original project's GitHub connection to exist, still name the same installation and not be marked unavailable.
+The grant query includes the current task provider and GitHub access policy.
 Another project's shared installation or a new connection to the same installation cannot keep an old grant valid.
 Withdrawal advances the version even before the first publication, so an in-flight publisher cannot restore withdrawn access.
 Revocation, execution replacement and sandbox cleanup clear both grant payloads.
 Credential expiry stays independent of lease renewal.
+Local withdrawal does not revoke a token at GitHub; a token leaked from a trusted worker or store can remain valid until its upstream expiry.
+Publication refuses to mint with an empty encryption-key list or the public fallback as the primary write key.
+API token mints use a separate shared allowance keyed by GitHub App client ID. Its initial operator ceilings are 30/minute and 300/hour, with the default BATCH reserve, configurable through `GITHUB_AGENT_MINT_PER_MINUTE` and `GITHUB_AGENT_MINT_PER_HOUR`. Rate-limit responses publish a shared cooldown using Retry-After (60 seconds when absent). Budget exhaustion defers publication and preserves still-authorized credentials until expiry; it does not affect legacy token minting. These are conservative rollout ceilings, not measured capacity.
+Publication reserves the whole repository batch before minting and checks the shared cooldown before each request. A denied batch sends no mint requests.
 
-This is the storage contract only. There is no API read endpoint, worker publisher or sandbox client yet.
+The private executor accepts `POST /api/projects/<team>/internal/agent_egress/runs/<run>/executions/<execution>/github_read/`.
+It is absent from the shared API router. Run `products.tasks.backend.agent_egress_github_asgi:application` in a dedicated ASGI process, bound to loopback behind the private TLS forwarder. The listener accepts only the canonical path and local clients; environment aliases and other paths are refused before Django receives a body.
+The listener admits at most four requests per process without queueing and limits uploads to three seconds and 4 KiB, including chunked uploads without Content-Length. Slots cover the complete Django response and are released on error or disconnect. Extra requests return 503. Keep this process separate from the public web pool.
+After authentication, each team can have one GitHub read in flight per process. Additional reads return 429 with a one-second retry delay. This does not reserve pre-authentication or response-delivery capacity for other teams; the trusted forwarder must enforce per-team admission through response completion before rollout.
+It requires HTTPS from the local TLS forwarder and a separate `posthog:agent_egress_github` service JWT.
+Configure `AGENT_EGRESS_GITHUB_JWT_SECRETS` independently, newest first; an empty key list disables authentication.
+The JWT binds `team_id`, `sub` (run), `execution_id`, `region`, `repository`, `operation` and `body_sha256` (SHA-256 of the exact JSON request bytes). Include integer `iat` and `exp`, at most 30 seconds apart.
+Registry and Git credential-read tokens cannot authorize execution. A token can repeat only its signed request during that window, subject to the live grant and installation budget.
+
+The executor currently supports `pull_request_get` and `pull_request_list`. Get requires `pull_number`; list accepts `state`, `page` (1–100) and `per_page` (1–100, default 30).
+The other declared operations return `github_operation_unavailable` before contacting GitHub. Unknown fields, raw queries, caller-supplied URLs and redirects are refused.
+Responses return `repository`, `operation`, `credential_version`, `items`, `next_page` and `incomplete`. Items contain only approved PR, user and repository metadata fields; temporary clone credentials and unknown fields are omitted. Each page is a new authorized request; upstream Link URLs are never followed. Lists stop at page 100 and mark a full final page incomplete.
+
+Before reading grants, the executor charges a shared per-team/execution bucket: burst 60, refilling at two requests per second, unchanged by service-token rotation. Exhaustion returns 429; an unavailable bucket store returns 503.
+The executor charges a separate shared agent allowance per installation/resource before using the installation's existing `BATCH` budget through `github_request`, with source `agent_egress_github`. The allowance is one tenth of each shared window, rounded down with a minimum of one, with the default priority reserve. Unknown core tiers use 5,000/hour. New teams, runs and token versions do not reset it. Successful core responses update the shared observed installation tier.
+It inherits that limiter's reduced per-process fallback during Redis outages. Budget or upstream throttling returns 429 with `Retry-After`, without retrying inline.
+Requests are capped at 4 KiB and decompressed upstream responses at 2 MiB. Connect and idle-read timeouts are three seconds, with a ten-second read budget checked between chunks. This is not a hard transport deadline: a blocked header or body read can exceed it. A cancellable total deadline and a slow-upstream test remain rollout gates.
+The executor validates repository identity in returned PR objects and applies the actor's integration access, account-block and verified-domain policies before dispatch and after acquiring the release locks. Account-block decisions inherit the security facade's availability policy: evaluation errors allow access, and a cold process without a rule snapshot has no blocks. This is not a fail-closed account-policy guarantee; changing that contract needs the security service's strict decision API before restricted rollout.
+Grant reads load the credential with the run and task authority snapshot. The dedicated GitHub listener omits authorization session middleware, so each explicit actor check loads current rules before and after the upstream call. Private-channel membership is rechecked too. Inactive organizations and organizations pending deletion cannot publish or resolve API grants.
+API credentials are revalidated on publication and cannot be passed as Git transport credentials. Cleanup retries erase payloads left by older workers without replacing the original revocation audit fields.
+After preparing the result and checking the connection, a short transaction locks the task, then the run, matching task completion's lock order. It rechecks the actor, API scope and task deletion, then reads the current grant version and lease. Credential and lease expiry are checked against the clock after that final read. Withdrawal or rotation committed before that release decision discards the result. An already-authorized response cannot be recalled after release. No lock spans GitHub I/O, and no broader token is substituted.
+Explicit request authentication prevents ambient `.netrc` credentials from replacing the grant token. A response hook rejects redirects before Requests can buffer their bodies.
+
+The proxy API route and sandbox client remain unimplemented. Deployment still needs a private TLS path for this endpoint and the executor's outbound network policy.
+Before enabling it, deploy the dedicated private listener, verify its network isolation, and prove that public ingress cannot reach it. No current deployment or sandbox client uses this entrypoint.
 Deploy the new cleanup code everywhere before enabling API grant publication; older workers only clear Git credentials.
 
 ## Registration and time

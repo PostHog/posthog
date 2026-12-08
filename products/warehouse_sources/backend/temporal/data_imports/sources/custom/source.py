@@ -115,7 +115,7 @@ MAX_MANIFEST_RESOURCES = 50
 
 # Upper bound on the number of custom sources a single team/project may create.
 # Enforced in the external_data_source create endpoint.
-MAX_CUSTOM_SOURCES_PER_TEAM = 5
+MAX_CUSTOM_SOURCES_PER_TEAM = 30
 
 # Bounds on the create-time preview / test-read. Like the probe, preview runs
 # inline on the API request thread, so the row count is hard-capped: the default

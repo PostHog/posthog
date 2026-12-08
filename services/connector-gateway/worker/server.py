@@ -29,6 +29,7 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     HEADER_ACTION,
     HEADER_AUTHORIZATION,
     HEADER_DEADLINE_MS,
+    HEADER_IDEMPOTENT,
     HEADER_REQUEST_ID,
     MAX_REQUEST_BYTES,
     ActionRequest,
@@ -36,19 +37,26 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     ClaimMismatch,
     ConnectorAction,
     ContractError,
-    GatewayErrorKind,
+    GatewayError,
     InvalidToken,
     RequestClaims,
+    RoutingMismatch,
+    SourceError,
+    TransportError,
+    TransportErrorKind,
+    build_response,
     check_body_hash,
     check_request_claims,
+    check_routing_headers,
     decode_request,
     encode_response,
+    error_response,
     verify_request_token,
 )
 
 from . import metrics
 from .actions import REGISTRY, Deadline
-from .dispatch import Dispatcher, InlineDispatcher, error_response
+from .dispatch import Dispatcher, InlineDispatcher, transport_error
 from .probes import ProbeServer
 from .settings import WorkerSettings
 from .state import Admission, WorkerState
@@ -69,14 +77,9 @@ SHUTDOWN_GRACE_SECONDS = 5.0
 class _Rejected(Exception):
     """A call refused before any work started, so the caller can retry any action."""
 
-    def __init__(self, kind: GatewayErrorKind, message: str, *, expected: bool = False) -> None:
+    def __init__(self, kind: TransportErrorKind, message: str) -> None:
         super().__init__(message)
-        self.kind = kind
-        self.message = message
-        self.expected = expected
-
-    def response(self, duration_ms: int) -> ActionResponse:
-        return error_response(self.kind, self.message, retry_safe=True, expected=self.expected, duration_ms=duration_ms)
+        self.error = transport_error(kind, message, retry_safe=True)
 
 
 class _HeadersMiddleware(flight.ServerMiddleware):
@@ -129,23 +132,23 @@ class _CallLabels:
     action: str = _UNKNOWN
     source_type: str = _UNKNOWN
     request_id: str | None = field(default=None)
+    # Set once the body decodes, so an error answers with the request's own version and action.
+    request: ActionRequest | None = field(default=None)
 
 
 def deadline_seconds(header_value: str | None, request: ActionRequest) -> float:
     """The time the call may take: the router's remaining budget, never above the request's or the action's limit."""
-    limit = min(ACTIONS[request.action].timeout_seconds, request.deadline_seconds)
+    limit = min(ACTIONS[request.action].max_timeout_seconds, request.deadline_seconds)
     if header_value is None:
         return limit
     try:
         budget_ms = float(header_value)
     except ValueError:
-        raise _Rejected(GatewayErrorKind.BAD_REQUEST, f"{HEADER_DEADLINE_MS} must be a number of milliseconds")
+        raise _Rejected(TransportErrorKind.BAD_REQUEST, f"{HEADER_DEADLINE_MS} must be a number of milliseconds")
     if not math.isfinite(budget_ms):
-        raise _Rejected(GatewayErrorKind.BAD_REQUEST, f"{HEADER_DEADLINE_MS} must be a finite number")
+        raise _Rejected(TransportErrorKind.BAD_REQUEST, f"{HEADER_DEADLINE_MS} must be a finite number")
     if budget_ms <= 0:
-        raise _Rejected(
-            GatewayErrorKind.TIMEOUT, "the deadline passed before the call reached the worker", expected=True
-        )
+        raise _Rejected(TransportErrorKind.TIMEOUT, "the deadline passed before the call reached the worker")
     return min(budget_ms / 1000, limit)
 
 
@@ -170,6 +173,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         self._state = state
         self._jwt_keys = jwt_keys
         metrics.CAPACITY.set(state.capacity)
+        metrics.TRANSPORT_TLS.set(1 if tls else 0)
 
     # pyarrow-stubs types the result as `Action`, but pyarrow reads each item as an (type, description) tuple.
     def list_actions(self, context: flight.ServerCallContext) -> list[flight.ActionType]:  # type: ignore[override]
@@ -190,46 +194,42 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         try:
             encoded = self._handle(context, action, started, labels)
         except _Rejected as rejection:
-            encoded = self._encode(rejection.response(_elapsed_ms(started)))
+            encoded = self._encode(_refusal(action.type, labels, rejection.error, _elapsed_ms(started)))
         except Exception as error:
             logger.exception("connector_gateway_call_failed", action=labels.action, error_type=type(error).__name__)
-            encoded = self._encode(
-                error_response(
-                    GatewayErrorKind.INTERNAL,
-                    "the worker failed to run the call",
-                    retry_safe=False,
-                    expected=False,
-                    exception_type=type(error).__name__,
-                    duration_ms=_elapsed_ms(started),
-                )
+            internal = transport_error(
+                TransportErrorKind.INTERNAL, "the worker failed to run the call", retry_safe=False
             )
+            encoded = self._encode(_refusal(action.type, labels, internal, _elapsed_ms(started)))
         self._record(labels, encoded.outcome, started)
         return [encoded.data]
 
     def _handle(
         self, context: flight.ServerCallContext, action: flight.Action, started: float, labels: _CallLabels
     ) -> _EncodedResponse:
+        middleware = _headers(context)
+        labels.request_id = middleware.header(HEADER_REQUEST_ID)
         if action.body.size > MAX_REQUEST_BYTES:
             raise _Rejected(
-                GatewayErrorKind.BAD_REQUEST,
+                TransportErrorKind.BAD_REQUEST,
                 f"the request is {action.body.size} bytes, the limit is {MAX_REQUEST_BYTES}",
             )
         if self._state.draining:
-            raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
+            raise _Rejected(TransportErrorKind.DRAINING, "the worker is shutting down")
 
-        middleware = _headers(context)
         body = action.body.to_pybytes()
         claims = self._authenticate(middleware.header(HEADER_AUTHORIZATION), body)
         request = _decode(body)
+        labels.request = request
         labels.source_type = request.config.source_type[:_MAX_LABEL_LENGTH]
         labels.request_id = request.request_id
         try:
             check_request_claims(claims, request)
         except ClaimMismatch as mismatch:
-            raise _Rejected(GatewayErrorKind.UNAUTHENTICATED, str(mismatch))
+            raise _Rejected(TransportErrorKind.UNAUTHENTICATED, str(mismatch))
         _check_routing(action.type, middleware, request)
         if request.action not in self._dispatcher.actions():
-            raise _Rejected(GatewayErrorKind.BAD_REQUEST, f"the worker has no handler for {request.action}")
+            raise _Rejected(TransportErrorKind.BAD_REQUEST, f"the worker has no handler for {request.action}")
 
         seconds = deadline_seconds(middleware.header(HEADER_DEADLINE_MS), request)
         deadline = Deadline(expires_at=started + seconds, is_cancelled=context.is_cancelled)
@@ -238,21 +238,21 @@ class ConnectorGatewayServer(flight.FlightServerBase):
     def _authenticate(self, authorization: str | None, body: bytes) -> RequestClaims:
         scheme, _, token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not token:
-            raise _Rejected(GatewayErrorKind.UNAUTHENTICATED, "the call has no bearer token")
+            raise _Rejected(TransportErrorKind.UNAUTHENTICATED, "the call has no bearer token")
         try:
             claims = verify_request_token(token.strip(), self._jwt_keys)
             check_body_hash(claims, body)
         except (InvalidToken, ClaimMismatch) as error:
-            raise _Rejected(GatewayErrorKind.UNAUTHENTICATED, str(error))
+            raise _Rejected(TransportErrorKind.UNAUTHENTICATED, str(error))
         return claims
 
     def _dispatch(self, request: ActionRequest, deadline: Deadline) -> _EncodedResponse:
         admission = self._state.try_acquire()
         if admission is Admission.DRAINING:
-            raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
+            raise _Rejected(TransportErrorKind.DRAINING, "the worker is shutting down")
         if admission is Admission.BUSY:
             metrics.BUSY_TOTAL.inc()
-            raise _Rejected(GatewayErrorKind.BUSY, "every call slot of the worker is in use", expected=True)
+            raise _Rejected(TransportErrorKind.BUSY, "every call slot of the worker is in use")
         metrics.IN_FLIGHT.inc()
         try:
             # Encoding copies the result, so it stays inside the slot: the capacity also bounds that memory.
@@ -262,19 +262,23 @@ class ConnectorGatewayServer(flight.FlightServerBase):
             self._state.release()
 
     def _encode(self, response: ActionResponse) -> _EncodedResponse:
-        outcome = "ok" if response.error is None else str(response.error.kind)
         try:
-            return _EncodedResponse(data=encode_response(response), outcome=outcome)
+            return _EncodedResponse(data=encode_response(response), outcome=_outcome(response.error))
         except ContractError as error:
-            fallback = error_response(
-                GatewayErrorKind.INTERNAL,
-                f"the worker could not encode the response: {error}",
+            internal = transport_error(
+                TransportErrorKind.INTERNAL,
+                "the worker could not encode the response",
                 retry_safe=False,
-                expected=False,
-                exception_type=type(error).__name__,
-                duration_ms=response.duration_ms,
+                detail=str(error),
             )
-            return _EncodedResponse(data=encode_response(fallback), outcome=str(GatewayErrorKind.INTERNAL))
+            fallback = error_response(
+                response.action,
+                internal,
+                request_id=response.request_id,
+                duration_ms=response.duration_ms,
+                contract_version=response.contract_version,
+            )
+            return _EncodedResponse(data=encode_response(fallback), outcome=_outcome(internal))
 
     def _health(self) -> bytes:
         status = {
@@ -302,20 +306,39 @@ def _decode(body: bytes) -> ActionRequest:
     try:
         return decode_request(body)
     except ContractError as error:
-        raise _Rejected(GatewayErrorKind.BAD_REQUEST, str(error))
+        raise _Rejected(TransportErrorKind.BAD_REQUEST, str(error))
 
 
 def _check_routing(action_type: str, middleware: _HeadersMiddleware, request: ActionRequest) -> None:
-    # The router routes on the header and the token, never on the body, so all three must name the same call.
-    header_action = middleware.header(HEADER_ACTION)
-    if header_action != request.action or action_type != request.action:
-        raise _Rejected(
-            GatewayErrorKind.BAD_REQUEST,
-            f"the action type, the {HEADER_ACTION} header and the body name different actions",
-        )
-    header_request_id = middleware.header(HEADER_REQUEST_ID)
-    if header_request_id is not None and header_request_id != request.request_id:
-        raise _Rejected(GatewayErrorKind.BAD_REQUEST, f"the {HEADER_REQUEST_ID} header and the body differ")
+    # The router routes on the headers and the token, never on the body, so they must name the same call.
+    if action_type != request.action:
+        raise _Rejected(TransportErrorKind.BAD_REQUEST, "the action type and the body name different actions")
+    headers = {
+        name: value
+        for name in (HEADER_ACTION, HEADER_REQUEST_ID, HEADER_IDEMPOTENT)
+        if (value := middleware.header(name)) is not None
+    }
+    try:
+        check_routing_headers(request, headers)
+    except RoutingMismatch as mismatch:
+        raise _Rejected(TransportErrorKind.BAD_REQUEST, str(mismatch))
+
+
+def _refusal(action_type: str, labels: _CallLabels, error: TransportError, duration_ms: int) -> ActionResponse:
+    if labels.request is not None:
+        return build_response(labels.request, error=error, duration_ms=duration_ms)
+    return error_response(action_type, error, request_id=labels.request_id or "", duration_ms=duration_ms)
+
+
+def _outcome(error: GatewayError | None) -> str:
+    # Bounded values only, because the outcome is a metric label.
+    if error is None:
+        return "ok"
+    if isinstance(error, TransportError):
+        return error.kind.value
+    if isinstance(error, SourceError):
+        return "source_error"
+    return "token_refresh"
 
 
 def _headers(context: flight.ServerCallContext) -> _HeadersMiddleware:
@@ -353,7 +376,12 @@ def main() -> None:
     probes = ProbeServer(settings.http_host, settings.http_port, state)
     probes.start()
     state.mark_ready()
-    logger.info("connector_gateway_started", flight_port=server.port, http_port=probes.port, tls=tls is not None)
+    logger.info(
+        "connector_gateway_started",
+        flight_port=server.port,
+        http_port=probes.port,
+        transport="tls" if tls else "plaintext",
+    )
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())

@@ -30,7 +30,7 @@ def _is_retryable_matching_events_error(error: Exception) -> bool:
 def matching_events(team: Team, query: RecordingsQuery) -> MatchedEvents:
     """Raises ClickHouseAtCapacity for a ClickHouse error the client can retry."""
     try:
-        results, _, timings, _ = ReplayFiltersEventsSubQuery(query=query, team=team).get_event_ids_for_session()
+        query_result = ReplayFiltersEventsSubQuery(query=query, team=team).get_event_ids_for_session()
     except Exception as e:
         # A transient error that already carries a status (capacity 503, cluster memory 513) keeps it.
         if isinstance(e, exceptions.APIException) or not _is_retryable_matching_events_error(e):
@@ -39,6 +39,6 @@ def matching_events(team: Team, query: RecordingsQuery) -> MatchedEvents:
         raise ClickHouseAtCapacity() from e
 
     return MatchedEvents(
-        events=[MatchedRecordingEvent(uuid=str(row[0]), timestamp=row[1].isoformat()) for row in results],
-        timings=timings,
+        events=[MatchedRecordingEvent(uuid=str(row[0]), timestamp=row[1].isoformat()) for row in query_result.results],
+        timings=query_result.timings,
     )
