@@ -1309,6 +1309,50 @@ export const WarehouseSavedQueriesRunCreateBody = /* @__PURE__ */ zod
     .describe('Body of the `run` action.')
 
 /**
+ * Bulk update tags on multiple objects.
+ *
+ * PAT access: this action has no ``required_scopes=`` on the decorator —
+ * inheriting viewsets must add ``"bulk_update_tags"`` to their
+ * ``scope_object_write_actions`` list to accept personal API keys.
+ * Without that opt-in, ``APIScopePermission`` rejects PAT requests with
+ * "This action does not support personal API key access". Done per-viewset
+ * so granting ``<scope>:write`` for one resource doesn't leak access to
+ * sibling resources that share this mixin.
+ *
+ * Accepts:
+ * - {"ids": [...], "action": "add"|"remove"|"set", "tags": ["tag1", "tag2"]}
+ *
+ * Actions:
+ * - "add": Add tags to existing tags on each object
+ * - "remove": Remove specific tags from each object
+ * - "set": Replace all tags on each object with the provided list
+ */
+export const warehouseSavedQueriesBulkUpdateTagsCreateBodyIdsMax = 500
+
+export const warehouseSavedQueriesBulkUpdateTagsCreateBodyTagsItemMax = 255
+
+export const warehouseSavedQueriesBulkUpdateTagsCreateBodyTagsMax = 100
+
+export const WarehouseSavedQueriesBulkUpdateTagsCreateBody = /* @__PURE__ */ zod
+    .object({
+        ids: zod
+            .array(zod.uuid())
+            .max(warehouseSavedQueriesBulkUpdateTagsCreateBodyIdsMax)
+            .describe('List of object UUIDs to update tags on.'),
+        action: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .describe(
+                "'add' merges with existing tags, 'remove' deletes specific tags, 'set' replaces all tags.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
+            ),
+        tags: zod
+            .array(zod.string().max(warehouseSavedQueriesBulkUpdateTagsCreateBodyTagsItemMax))
+            .max(warehouseSavedQueriesBulkUpdateTagsCreateBodyTagsMax)
+            .describe('Tag names to add, remove, or set (up to 100 per request, 255 characters each).'),
+    })
+    .describe('Variant of ``BulkUpdateTagsRequestSerializer`` for resources keyed by UUID (e.g. event definitions).')
+
+/**
  * Report whether a query can be materialized incrementally, without running it.
  *
  * Parses the SQL only, so it is cheap enough to call from the editor as the user types. Lets

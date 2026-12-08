@@ -31,7 +31,7 @@ from posthog.hogql.query import HogQLQueryExecutor
 
 from posthog.constants import AvailableFeature
 from posthog.errors import CHQueryErrorS3Error, wrap_clickhouse_query_error
-from posthog.models import ActivityLog
+from posthog.models import ActivityLog, TaggedItem
 from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.rate_limit import ModelRenameBurstRateThrottle
@@ -4964,3 +4964,44 @@ class TestSavedQueryStateComesFromTheServingRun(APIBaseTest):
         job_table = DataModelingJob._meta.db_table
         job_selects = [q["sql"] for q in queries.captured_queries if f'FROM "{job_table}" WHERE' in q["sql"]]
         self.assertEqual(job_selects, [])
+
+
+class TestSavedQueryTags(APIBaseTest):
+    def _base(self) -> str:
+        return f"/api/environments/{self.team.id}/warehouse_saved_queries/"
+
+    def _create_view(self, name: str) -> DataWarehouseSavedQuery:
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team, name=name, query={"kind": "HogQLQuery", "query": "SELECT 1 AS amount"}
+        )
+
+    def _set_tags(self, views: list[DataWarehouseSavedQuery], tags: list[str]) -> None:
+        response = self.client.post(
+            f"{self._base()}bulk_update_tags/",
+            {"ids": [str(view.id) for view in views], "action": "set", "tags": tags},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["skipped"], [])
+
+    def test_bulk_tags_are_returned_normalized_on_list_and_retrieve(self) -> None:
+        view = self._create_view("revenue_view")
+
+        self._set_tags([view], ["Payments", " finance "])
+
+        listed = {row["name"]: row["tags"] for row in self.client.get(self._base()).json()["results"]}
+        self.assertEqual(listed["revenue_view"], ["finance", "payments"])
+        retrieved = self.client.get(f"{self._base()}{view.id}/").json()
+        self.assertEqual(retrieved["tags"], ["finance", "payments"])
+
+    def test_list_reads_tags_in_one_query(self) -> None:
+        views = [self._create_view(f"view_{index}") for index in range(3)]
+        self._set_tags(views, ["payments"])
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(self._base())
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual([row["tags"] for row in response.json()["results"]], [["payments"]] * 3)
+        tag_table = TaggedItem._meta.db_table
+        self.assertEqual(len([q for q in queries.captured_queries if f'FROM "{tag_table}"' in q["sql"]]), 1)

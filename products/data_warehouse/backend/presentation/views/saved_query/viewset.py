@@ -12,7 +12,7 @@ from django.db.models.fields.json import KeyTransform
 
 import structlog
 from asgiref.sync import async_to_sync
-from drf_spectacular.utils import OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from opentelemetry import trace
 from rest_framework import exceptions, filters, request, response, serializers, status, viewsets
 from rest_framework.decorators import action
@@ -23,6 +23,11 @@ from posthog.hogql.database.database import Database
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.tagged_item import (
+    BulkUpdateTagsUUIDRequestSerializer,
+    BulkUpdateTagsUUIDResponseSerializer,
+    TaggedItemViewSetMixin,
+)
 from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
@@ -302,12 +307,22 @@ class SavedQueryListQuerySerializer(serializers.Serializer):
     )
 
 
-class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
+@extend_schema_view(
+    bulk_update_tags=extend_schema(
+        request=BulkUpdateTagsUUIDRequestSerializer,
+        responses={200: BulkUpdateTagsUUIDResponseSerializer},
+    ),
+)
+class DataWarehouseSavedQueryViewSet(
+    TeamAndOrgViewSetMixin, AccessControlViewSetMixin, TaggedItemViewSetMixin, viewsets.ModelViewSet
+):
     """
     Create, Read, Update and Delete Warehouse Tables.
     """
 
     scope_object = "warehouse_view"
+    bulk_update_tags_request_serializer_class = BulkUpdateTagsUUIDRequestSerializer
+    bulk_tag_activity_scope = "DataWarehouseSavedQuery"
     queryset = DataWarehouseSavedQuery.objects.all()
     serializer_class = editing.DataWarehouseSavedQuerySerializer
     pagination_class = DataWarehouseSavedQueryPagination

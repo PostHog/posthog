@@ -331,6 +331,7 @@ class DataWarehouseSavedQuerySerializer(
         help_text="Whether incremental settings participated in any materialization run."
     )
     engine = view_state.ViewEngineSerializer(read_only=True, help_text=view_state.VIEW_ENGINE_HELP_TEXT)
+    tags = serializers.SerializerMethodField(help_text=view_state.TAGS_HELP_TEXT)
 
     class Meta:
         model = DataWarehouseSavedQuery
@@ -338,6 +339,7 @@ class DataWarehouseSavedQuerySerializer(
             "id",
             "deleted",
             "name",
+            "tags",
             "query",
             "incremental",
             "incremental_state",

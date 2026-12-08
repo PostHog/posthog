@@ -14,6 +14,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import SerializedField, serialize_fields
 
 from posthog.api.shared import UserBasicSerializer
+from posthog.api.tagged_item import current_tag_names
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
@@ -28,6 +29,8 @@ from products.data_modeling.backend.facade.models import (
 )
 
 from . import rendered_node_states, sync_cadence, view_description
+
+TAGS_HELP_TEXT = "The view's tags, lowercased and sorted. Set them with the bulk_update_tags action."
 
 # Only these two are still written to the column: MODIFIED on edit, CANCELLED by the cancel action.
 # Every other value was last written by the v1 materialization workflow, which no longer exists, so it
@@ -150,6 +153,10 @@ class DataWarehouseSavedQuerySerializerMixin:
             _load_serving_run(view)
         annotated_run = {field: getattr(view, f"serving_run_{field}") for field in SERVING_RUN_FIELDS}
         return ServingRun(**annotated_run) if annotated_run["status"] is not None else None
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_tags(self, view: DataWarehouseSavedQuery) -> list[str]:
+        return sorted(current_tag_names(view))
 
     @extend_schema_field(serializers.DateTimeField(allow_null=True))
     def get_last_run_at(self, view: DataWarehouseSavedQuery) -> datetime | None:
@@ -284,6 +291,7 @@ class DataWarehouseSavedQueryMinimalSerializer(
         "whole table, for example on the first run or after the query changes.",
     )
     engine = ViewEngineSerializer(read_only=True, help_text=VIEW_ENGINE_HELP_TEXT)
+    tags = serializers.SerializerMethodField(help_text=TAGS_HELP_TEXT)
 
     class Meta:
         model = DataWarehouseSavedQuery
@@ -291,6 +299,7 @@ class DataWarehouseSavedQueryMinimalSerializer(
             "id",
             "deleted",
             "name",
+            "tags",
             "created_by",
             "created_at",
             "description",

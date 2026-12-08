@@ -82,6 +82,9 @@ TAGGABLE_MODELS: tuple[TaggableModel, ...] = (
     TaggableModel(model_label="workflows.HogFlow", legacy_field="hog_flow", object_field=OBJECT_UUID),
     TaggableModel(model_label="messaging.MessageTemplate", legacy_field="message_template", object_field=OBJECT_UUID),
     TaggableModel(model_label="notebooks.Notebook", legacy_field="notebook", object_field=OBJECT_UUID),
+    TaggableModel(
+        model_label="data_modeling.DataWarehouseSavedQuery", legacy_field="saved_query", object_field=OBJECT_UUID
+    ),
 )
 
 _BY_LABEL: dict[str, TaggableModel] = {entry.model_label: entry for entry in TAGGABLE_MODELS}
