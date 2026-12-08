@@ -50,6 +50,9 @@ SESSIONS_V3_COVERAGE_START_BY_REGION: dict[str, datetime] = {
     "US": datetime(2026, 10, 1, tzinfo=UTC),
 }
 
+# min_timestamp of a raw row that holds no event: the last second DateTime64 supports, so it loses to every event.
+SESSIONS_V3_NO_EVENT_MIN_TIMESTAMP = "2299-12-31 23:59:59"
+
 RAW_SESSIONS_FIELDS: dict[str, FieldOrTable] = {
     "team_id": IntegerDatabaseField(name="team_id", nullable=False),
     "session_id_v7": UUIDDatabaseField(name="session_id_v7", nullable=False),
@@ -277,7 +280,7 @@ def select_from_sessions_table_v3(
     node: ast.SelectQuery,
     context: HogQLContext,
     extra_where: Optional[ast.Expr] = None,
-):
+) -> ast.SelectQuery:
     from posthog.hogql import ast
 
     table_name = "raw_sessions_v3"
@@ -488,11 +491,25 @@ def select_from_sessions_table_v3(
     if extra_where is not None:
         where = ast.And(exprs=[where, extra_where]) if where is not None else extra_where
 
+    session_has_events = ast.CompareOperation(
+        op=ast.CompareOperationOp.Lt,
+        left=ast.Call(name="min", args=[ast.Field(chain=[table_name, "min_timestamp"])]),
+        right=ast.Call(
+            name="toDateTime64",
+            args=[
+                ast.Constant(value=SESSIONS_V3_NO_EVENT_MIN_TIMESTAMP),
+                ast.Constant(value=6),
+                ast.Constant(value="UTC"),
+            ],
+        ),
+    )
+
     return ast.SelectQuery(
         select=select_fields,
         select_from=ast.JoinExpr(table=ast.Field(chain=[table_name])),
         group_by=group_by_fields,
         where=where,
+        having=session_has_events,
     )
 
 
@@ -577,7 +594,11 @@ def join_events_table_to_sessions_table_v3(
     if context.modifiers.sessionFilterGlobalJoin:
         session_filter = build_global_sessions_join_filter(node, join_to_add, context, LAZY_SESSIONS_STRING_FIELDS)
         if session_filter is not None:
-            sessions_query.having = session_filter
+            sessions_query.having = (
+                session_filter
+                if sessions_query.having is None
+                else ast.And(exprs=[sessions_query.having, session_filter])
+            )
             join_expr.join_type = "GLOBAL LEFT JOIN"
     join_expr.alias = join_to_add.to_table
     join_expr.constraint = ast.JoinConstraint(
