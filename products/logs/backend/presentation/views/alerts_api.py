@@ -1112,10 +1112,12 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         # Ending a snooze early restarts the checks, like turning the alert on.
         if "snooze_until" not in attrs:
             return False
+        # Setting or clearing a snooze moves a broken alert out of broken, which restarts its checks.
+        if stored.get("state") == LogsAlertConfiguration.State.BROKEN:
+            return True
         snoozed_until = stored.get("snooze_until")
         if snoozed_until is None or snoozed_until <= timezone.now():
-            # Clearing sets the alert to not firing even with no snooze to end, which restarts a broken alert.
-            return attrs["snooze_until"] is None and stored.get("state") == LogsAlertConfiguration.State.BROKEN
+            return False
         return attrs["snooze_until"] is None or attrs["snooze_until"] < snoozed_until
 
     def _require_access_to_locked(self, attrs: dict, locked: Mapping[str, Any]) -> None:
