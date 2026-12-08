@@ -736,7 +736,6 @@ class TestScoutSlackDelivery(BaseTest):
         assert lead["text"].endswith(": Checkout p99 doubled. Needs an owner.")
         lead_markdown = [block["text"] for block in lead["blocks"] if block["type"] == "markdown"]
         if thread_reports:
-            # The brief replaces the first section on the lead, so every section is in the thread.
             assert lead_markdown == []
             assert [post.kwargs["blocks"][0]["text"].split("\n")[0] for post in posts[1:]] == [
                 "Lead line.",
