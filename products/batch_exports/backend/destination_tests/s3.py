@@ -3,6 +3,7 @@ import collections.abc
 from posthog.storage.customer_s3 import (
     AWSCredentials,
     InvalidCredentialsError,
+    InvalidS3EndpointError,
     PolicyStatement,
     get_credentials_using_user_aws_role,
     s3_client,
@@ -152,8 +153,6 @@ class S3EnsureBucketTestStep(DestinationTestStep):
 
     async def _run_step(self) -> DestinationTestStepResult:
         """Run this test step."""
-        from botocore.exceptions import ClientError
-
         if self.aws_role_arn is not None:
             external_id = f"posthog-{self.organization_id}"
 
@@ -183,6 +182,8 @@ class S3EnsureBucketTestStep(DestinationTestStep):
             return DestinationTestStepResult(status=Status.FAILED, message="Endpoint URL is invalid.")
 
     async def _check_bucket(self, credentials: AWSCredentials) -> DestinationTestStepResult:
+        from botocore.exceptions import ClientError
+
         async with s3_client(
             credentials,
             region=self.region,
