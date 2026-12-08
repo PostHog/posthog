@@ -1131,6 +1131,7 @@ def translate_transactional_email(
         reply_to=reply_to,
         from_integration_id=sender.get("integrationId"),
         from_name=from_name,
+        from_email="" if "{{" in str(sender.get("email") or "") else str(sender.get("email") or ""),
         notes=tuple(notes),
         variables=_variable_names(texts, _VARIABLE),
         customer_attributes=_variable_names(texts, _CUSTOMER_ATTRIBUTE),

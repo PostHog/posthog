@@ -6,12 +6,14 @@ from typing import Any
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
 from unittest.mock import MagicMock, patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 import requests
 from parameterized import parameterized
 
 from posthog.models.integration import Integration
+from posthog.models.integration.email import EmailIntegration
 
 from products.access_control.backend.facade.testing import set_member_property_access
 from products.cohorts.backend.models.cohort import Cohort
@@ -538,6 +540,11 @@ def _customerio_answer(method: str, url: str, **_: Any) -> MagicMock:
     return response
 
 
+def _email_step_type(template: MessageTemplate) -> str:
+    assert template.transactional_hog_flow_id is not None
+    return HogFlow.objects.get(id=template.transactional_hog_flow_id).actions[1]["type"]
+
+
 class TestCustomerIOTransactionalMessages(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -634,6 +641,46 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert progress["last_error"] == error
         assert ("Add and verify a sending domain" in " ".join(progress["warnings"])) == skipped
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
+
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    @patch("products.workflows.backend.services.sandbox_email.provisioning.feature_enabled_or_false", return_value=True)
+    def test_without_a_verified_sender_imports_onto_the_test_sender_until_the_domain_verifies(self, _flag) -> None:
+        progress = self._import()
+
+        templates = {t.key: t for t in MessageTemplate.objects.filter(team_id=self.team.id)}
+        on_test_sender = {
+            key: (_email_step_type(template), template.content["email"]["from"].get("email"))
+            for key, template in templates.items()
+        }
+        assert on_test_sender == {
+            "customerio-transactional-7": ("email_sandbox", "hello@example.com"),
+            "customerio-transactional-7-fr": ("email_sandbox", ""),
+        }
+        assert progress["counts"] == {"needs_review": 1, "created": 1, "on_test_sender": 2, "empty": 1, "failed": 1}
+        notes = " ".join(note for item in progress["items"] for note in item["notes"])
+        assert "Once you verify example.com, it moves there on its own." in notes
+        assert "which is not a PostHog email sender yet" not in notes
+
+        sender = Integration.objects.create(
+            team=self.team,
+            kind="email",
+            integration_id="hello@example.com",
+            config={"email": "hello@example.com", "domain": "example.com", "provider": "maildev", "verified": False},
+        )
+        # Other organizations in the test database may hold example.com, which would ask for an ownership proof.
+        with (
+            patch("posthog.models.integration.email.reload_integrations_on_workers"),
+            patch.object(EmailIntegration, "_requires_organization_proof", return_value=False),
+        ):
+            EmailIntegration(sender).verify()
+        progress = self._import(api_key=None)
+
+        moved = {t.key: _email_step_type(t) for t in MessageTemplate.objects.filter(team_id=self.team.id)}
+        assert moved == {
+            "customerio-transactional-7": "function_email",
+            "customerio-transactional-7-fr": "function_email",
+        }
+        assert progress["counts"] == {"already_present": 2, "empty": 1, "failed": 1}
 
     def test_restricted_property_access_refuses_the_step(self) -> None:
         self._verified_sender()
