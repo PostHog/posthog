@@ -6,7 +6,7 @@ from typing import cast
 from django import forms
 from django.contrib import messages
 from django.db.models import Model
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
 from django.urls import reverse
 
 from posthog.admin.console.panels import Fact, Operation, Owner, Panel, ReasonForm, Tone
@@ -36,6 +36,7 @@ from products.ai_gateway.backend.facade import api
 from products.ai_gateway.backend.facade.contracts import (
     ChangeLogQuery,
     ChangeLogUnavailable,
+    OrganizationLedgerEntry,
     OrganizationWalletUnavailable,
     ProductPricingRule,
     ProductUsageUnavailable,
@@ -49,6 +50,8 @@ AI_GATEWAY = Owner(name="AI gateway", crest="ai-gateway")
 RECENT_TOP_UPS = 3
 WALLET_TOOL_KEY = "ai-gateway-wallet"
 ORGANIZATION_WALLET_TOOL_KEY = "ai-gateway-organization-wallet"
+LEDGER_ENTRIES_PER_PAGE = 50
+LEDGER_CURSOR_PARAM = "cursor"
 PRODUCTS_TOOL_KEY = "ai-gateway-products"
 LAST_30_DAYS = "last-30-days"
 THIS_MONTH = "this-month"
@@ -155,12 +158,11 @@ class AIGatewayPanel(Panel):
         facts = [access]
         if obj.llm_gateway_enabled_at:
             facts.append(Fact(label="Enrolled since", value=obj.llm_gateway_enabled_at.strftime("%b %-d, %Y")))
-        # The wallet balance is a blocking call to the gateway, so the team page links to it and shows the local
-        # top-up log instead.
+        # The balance is a blocking gateway call, so the page links to the wallet and shows the local top-up log.
         facts.append(
             Fact(
                 label="Wallet",
-                value="Balance and recent ledger",
+                value="Balance and ledger entries",
                 href=AIGatewayWalletTool.url_for(obj),
             )
         )
@@ -217,6 +219,13 @@ class AIGatewayPanel(Panel):
         return operations
 
 
+def _organization_wallet_url(organization_id: object) -> str:
+    return reverse(
+        RECORD_TYPES["organization"].tool_url_name,
+        kwargs={"pk": organization_id, "tool_key": ORGANIZATION_WALLET_TOOL_KEY},
+    )
+
+
 def _wallet_balance(wallet: TeamWallet) -> str:
     if not wallet.has_ledger:
         return "This region's gateway has no ledger, so there is no wallet to show."
@@ -227,12 +236,22 @@ def _wallet_balance(wallet: TeamWallet) -> str:
 
 @console.register_tool
 class AIGatewayWalletTool(ConsoleTool):
+    """A project's wallet. Staff with the control plane flag are sent to the wallet of its organization."""
+
     key = WALLET_TOOL_KEY
     title = "AI gateway wallet"
     owner = AI_GATEWAY
     group = "Billing"
     description = "The gateway balance and recent ledger entries of one project."
     subject = "team"
+
+    def app_page(self, request: HttpRequest) -> HttpResponse | None:
+        team = self.subject_of(request)
+        # The organization wallet is closed without the flag, so those staff keep the project's own page.
+        if team is None or not api.control_plane_enabled(cast(User, request.user)):
+            return None
+        assert isinstance(team, Team)
+        return HttpResponseRedirect(_organization_wallet_url(team.organization_id))
 
     def page(self, request: HttpRequest) -> Page:
         team = self.subject_of(request)
@@ -285,8 +304,8 @@ class AIGatewayOrganizationPanel(Panel):
             # The balance is a blocking call to the gateway, so the organization page links to it.
             Fact(
                 label="Wallet",
-                value="Balance and spend by product",
-                href=AIGatewayOrganizationWalletTool.url_for(obj),
+                value="Balance, spend by product, and ledger entries",
+                href=_organization_wallet_url(obj.pk),
             ),
         ]
 
@@ -339,13 +358,49 @@ def _usd(amount: Decimal) -> str:
     return f"{sign}${abs(amount):,.2f}"
 
 
+_LEDGER_KINDS = {
+    "debit": "Debit",
+    "topup": "Top-up",
+    "adjustment": "Adjustment",
+    "refund": "Refund",
+    "reversal": "Reversal",
+}
+_LEDGER_POOLS = {"prepaid": "Balance"}
+_NONE = Cell(text="None", muted=True)
+
+
+def _ledger_usd(amount: Decimal) -> str:
+    """One request costs a fraction of a cent, so an amount that is not whole cents shows the ledger's six places."""
+    places = 2 if amount == amount.quantize(Decimal("0.01")) else 6
+    return f"${amount:,.{places}f}"
+
+
+def _ledger_row(entry: OrganizationLedgerEntry) -> Row:
+    kind = _LEDGER_KINDS.get(entry.kind, entry.kind)
+    is_debit = entry.kind == "debit"
+    return Row(
+        cells=(
+            Cell(text=entry.when.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")),
+            Cell(text=f"{kind}, {entry.charge_kind}" if is_debit and entry.charge_kind else kind),
+            Cell(text="Organization", muted=True)
+            if entry.team_id is None
+            else Cell(text=str(entry.team_id), href=reverse("admin_console_team", kwargs={"pk": entry.team_id})),
+            # Only a debit is paid from a pool.
+            Cell(text=_LEDGER_POOLS.get(entry.pool_type, entry.pool_type)) if is_debit and entry.pool_type else _NONE,
+            Cell(text=_ledger_usd(entry.amount_usd)),
+            _NONE if entry.list_cost_usd is None else Cell(text=_ledger_usd(entry.list_cost_usd)),
+            _NONE if entry.reference is None else Cell(text=entry.reference, mono=True),
+        )
+    )
+
+
 @console.register_tool
 class AIGatewayOrganizationWalletTool(ConsoleTool):
     key = ORGANIZATION_WALLET_TOOL_KEY
     title = "AI gateway organization wallet"
     owner = AI_GATEWAY
     group = "Billing"
-    description = "One organization's AI balance and spend."
+    description = "One organization's AI balance, spend, and ledger entries."
     subject = "organization"
 
     def page(self, request: HttpRequest) -> Page:
@@ -426,7 +481,40 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                     "Charged and Free allocation used cover every product."
                 )
             )
+        blocks.extend(self._ledger_blocks(request, str(organization.pk), period))
         return Page(blocks=tuple(blocks))
+
+    def _ledger_blocks(self, request: HttpRequest, organization_id: str, period: str) -> list[Block]:
+        """The gateway's cursor gives no total and no way back, so the links open the next older page and the newest."""
+        cursor = request.GET.get(LEDGER_CURSOR_PARAM, "").strip() or None
+
+        def page_url(older_than: str | None) -> str:
+            query = QueryDict(mutable=True)
+            query["period"] = period
+            if older_than:
+                query[LEDGER_CURSOR_PARAM] = older_than
+            return f"{self.path(request)}?{query.urlencode()}"
+
+        links = [Link(label="Newest entries", href=page_url(None))] if cursor else []
+        try:
+            ledger = api.organization_ledger(organization_id, LEDGER_ENTRIES_PER_PAGE, cursor)
+        except OrganizationWalletUnavailable as unavailable:
+            blocks: list[Block] = [Notice(text=unavailable.detail)]
+        else:
+            blocks = [
+                Table(
+                    title="Recent ledger entries",
+                    columns=("When", "Kind", "Team", "Paid from", "Amount", "List cost", "Reference"),
+                    rows=tuple(_ledger_row(entry) for entry in ledger.entries),
+                    numeric_columns=(4, 5),
+                    empty_text="No older ledger entries." if cursor else "No ledger entries yet.",
+                )
+            ]
+            if ledger.next_cursor:
+                links.append(Link(label="Older entries", href=page_url(ledger.next_cursor)))
+        if links:
+            blocks.append(Links(items=tuple(links)))
+        return blocks
 
 
 class ChangeLogFilterForm(forms.Form):
