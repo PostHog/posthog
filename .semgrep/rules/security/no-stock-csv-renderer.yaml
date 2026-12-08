@@ -1,0 +1,19 @@
+rules:
+    - id: no-stock-csv-renderer
+      message: >-
+          Do not use the `rest_framework_csv` renderers directly. Use `SafeCSVRenderer` or
+          `SafePaginatedCSVRenderer` from `posthog.renderers`. The stock renderers write each
+          value as is, so a value that starts with `=`, `+`, `-` or `@` runs as a formula when
+          someone opens the file in a spreadsheet. Event and person values come from whoever
+          sends events, so they must not reach a CSV cell unchanged.
+      severity: ERROR
+      languages: [python]
+      pattern: rest_framework_csv.renderers.$RENDERER
+      metavariable-regex:
+          metavariable: $RENDERER
+          regex: .*Renderer.*
+      paths:
+          exclude:
+              # The safe subclasses live here, so this is the only place that may extend the stock classes.
+              - /posthog/renderers.py
+              - '**/.semgrep/**'

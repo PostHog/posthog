@@ -32,7 +32,6 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
-from rest_framework_csv import renderers as csvrenderers
 
 from posthog.schema import ActorsQuery, HogQLQuery, ProductKey
 
@@ -114,7 +113,7 @@ from posthog.models.utils import UUIDT
 from posthog.permissions import get_authenticator_scopes, request_subject
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.ph_client import feature_enabled_or_false
-from posthog.renderers import SafeJSONRenderer
+from posthog.renderers import SafeJSONRenderer, SafePaginatedCSVRenderer
 from posthog.scopes.checks import scopes_not_covered
 from posthog.storage.team_metadata_cache import load_cached_flag_settings
 from posthog.taxonomy.hidden_events import EVENTS_HIDDEN_IN_QUERY_BUILDERS, HIDDEN_EVENT_REASON
@@ -3909,7 +3908,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
         detail=True,
         renderer_classes=[
             *api_settings.DEFAULT_RENDERER_CLASSES,
-            csvrenderers.PaginatedCSVRenderer,
+            SafePaginatedCSVRenderer,
         ],
         required_scopes=["cohort:read", "person:read"],
     )

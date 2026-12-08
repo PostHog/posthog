@@ -1,10 +1,15 @@
+import csv
 import json
+from io import StringIO
+from typing import Any
 
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from posthog.renderers import SafeJSONRenderer
+from parameterized import parameterized
+
+from posthog.renderers import SafeCSVRenderer, SafeJSONRenderer, SafePaginatedCSVRenderer
 
 
 class TestCleanDataForJSON(SimpleTestCase):
@@ -117,3 +122,42 @@ class TestCleanDataForJSON(SimpleTestCase):
             SafeJSONRenderer().render({"value": object()})
 
         mock_capture.assert_not_called()
+
+
+class TestSafeCSVRenderers(SimpleTestCase):
+    ROWS = [
+        {
+            "event": "=1+1",
+            "distinct_id": "@SUM(A1)",
+            "properties": {"name": "+cmd", "phone": "-5", "plan": "free", "count": -5},
+        },
+        {"event": "$pageview", "distinct_id": "\tuser", "properties": {"name": "\rmax"}},
+        {"=HYPERLINK(1)": "x"},
+    ]
+
+    @parameterized.expand(
+        [
+            ("plain", SafeCSVRenderer(), ROWS),
+            ("paginated", SafePaginatedCSVRenderer(), {"next": None, "results": ROWS}),
+        ]
+    )
+    def test_writes_formula_like_headers_and_cells_as_text(self, _name: str, renderer: Any, data: Any) -> None:
+        output = renderer.render(data, renderer_context={}).decode()
+
+        self.assertEqual(
+            list(csv.reader(StringIO(output))),
+            [
+                [
+                    "'=HYPERLINK(1)",
+                    "distinct_id",
+                    "event",
+                    "properties.count",
+                    "properties.name",
+                    "properties.phone",
+                    "properties.plan",
+                ],
+                ["", "'@SUM(A1)", "'=1+1", "-5", "'+cmd", "'-5", "free"],
+                ["", "'\tuser", "$pageview", "", "'\rmax", "", ""],
+                ["x", "", "", "", "", "", ""],
+            ],
+        )

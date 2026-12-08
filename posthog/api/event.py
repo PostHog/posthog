@@ -19,7 +19,6 @@ from rest_framework import mixins, request, response, serializers, viewsets
 from rest_framework.exceptions import NotFound
 from rest_framework.renderers import BaseRenderer
 from rest_framework.settings import api_settings
-from rest_framework_csv import renderers as csvrenderers
 
 from posthog.schema import ProductKey
 
@@ -56,6 +55,7 @@ from posthog.rate_limit import (
     EventValuesBurstThrottle,
     EventValuesSustainedThrottle,
 )
+from posthog.renderers import SafePaginatedCSVRenderer
 from posthog.taxonomy.taxonomy import CORE_FILTER_DEFINITIONS_BY_GROUP
 from posthog.utils import convert_property_value, flatten, refresh_requested_by_client, relative_date_parse
 
@@ -194,7 +194,7 @@ class EventViewSet(
     scope_object = "query"
     renderer_classes = cast(
         tuple[type[BaseRenderer], ...],
-        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), csvrenderers.PaginatedCSVRenderer),
+        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), SafePaginatedCSVRenderer),
     )
     serializer_class = ClickhouseEventSerializer
     throttle_classes = [ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle]

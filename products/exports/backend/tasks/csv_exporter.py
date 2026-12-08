@@ -24,7 +24,6 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, ValidationError
 from requests.exceptions import HTTPError
-from rest_framework_csv.renderers import CSVRenderer
 
 from posthog.schema import FunnelVizType, NodeKind, QuerySchemaRoot, StepOrderValue
 
@@ -51,6 +50,7 @@ from posthog.hogql_queries.utils.result_series import (
 )
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.query_creator_access import creator_access_revoked, report_creator_access_revoked
+from posthog.renderers import SafeCSVRenderer
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.security.spreadsheet_safety import sanitize_formula_injection
 from posthog.tasks.exporter import EXPORT_TIMER
@@ -766,7 +766,7 @@ def _write_rows_to_jsonl(
     Returns:
         Tuple of (row_count, all_keys, seen_keys)
     """
-    renderer = CSVRenderer()
+    renderer = SafeCSVRenderer()
     all_keys: list[str] = []
     seen_keys: set[str] = set()
     row_count = 0

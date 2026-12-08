@@ -1,10 +1,14 @@
 import math
+from collections.abc import Iterator
+from typing import Any
 
 import orjson
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.utils.encoders import JSONEncoder
+from rest_framework_csv import renderers as csvrenderers
 
 from posthog.exceptions_capture import capture_exception
+from posthog.security.spreadsheet_safety import sanitize_formula_injection
 
 CleaningMarker = bool | dict[int, "CleaningMarker"]
 
@@ -47,3 +51,20 @@ class ServerSentEventRenderer(BaseRenderer):
 
     def render(self, data, accepted_media_type=None, renderer_context=None):
         return data
+
+
+class SafeCSVRenderer(csvrenderers.CSVRenderer):
+    """CSV renderer that writes formula-like values as text.
+
+    Event and person values come from whoever sends events. A spreadsheet runs a cell that starts with
+    =, +, - or @ as a formula, so each header and cell goes through sanitize_formula_injection, as the
+    export worker does. Use this class instead of the rest_framework_csv renderers.
+    """
+
+    def tablize(self, data: Any, header: Any = None, labels: Any = None) -> Iterator[list[Any]]:
+        for row in super().tablize(data, header=header, labels=labels):
+            yield [sanitize_formula_injection(cell) for cell in row]
+
+
+class SafePaginatedCSVRenderer(SafeCSVRenderer, csvrenderers.PaginatedCSVRenderer):
+    pass

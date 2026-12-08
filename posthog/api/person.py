@@ -29,7 +29,6 @@ from rest_framework.parsers import JSONParser
 from rest_framework.renderers import BaseRenderer
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
-from rest_framework_csv import renderers as csvrenderers
 
 from posthog.schema import ActionsNode, ActorsQuery, EventsNode, InsightActorsQuery, ProductKey, TrendsQuery
 
@@ -84,7 +83,7 @@ from posthog.rate_limit import (
     ProjectSecretApiKeyTeamRateThrottle,
     UserOrEmailRateThrottle,
 )
-from posthog.renderers import SafeJSONRenderer
+from posthog.renderers import SafeJSONRenderer, SafePaginatedCSVRenderer
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.slo.context import JsonValue, SloSpec, slo_operation
 from posthog.slo.types import SloArea, SloOperation
@@ -749,7 +748,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     psak_allowed_actions = ["bulk_delete"]
     renderer_classes = cast(
         tuple[type[BaseRenderer], ...],
-        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), csvrenderers.PaginatedCSVRenderer),
+        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), SafePaginatedCSVRenderer),
     )
     parser_classes = [JSONParser]
     queryset = Person.objects.none()

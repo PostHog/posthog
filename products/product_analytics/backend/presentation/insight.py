@@ -36,7 +36,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
 from rest_framework.utils.urls import replace_query_param
-from rest_framework_csv import renderers as csvrenderers
 
 from posthog.schema import (
     AccessControlFilterWarning,
@@ -140,7 +139,7 @@ from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
 )
-from posthog.renderers import SafeJSONRenderer
+from posthog.renderers import SafeCSVRenderer, SafeJSONRenderer
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.schema_migrations.upgrade_manager import upgrade_insight
 from posthog.scopes.checks import scopes_not_covered
@@ -2341,7 +2340,7 @@ class InsightViewSet(
     ]
     renderer_classes = cast(
         tuple[type[BaseRenderer], ...],
-        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), csvrenderers.CSVRenderer),
+        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), SafeCSVRenderer),
     )
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ["short_id"]

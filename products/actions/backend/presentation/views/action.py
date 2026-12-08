@@ -18,7 +18,6 @@ from rest_framework.decorators import action as drf_action
 from rest_framework.renderers import BaseRenderer
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
-from rest_framework_csv import renderers as csvrenderers
 
 from posthog.hogql.errors import QueryError
 from posthog.hogql.property import validate_regex
@@ -47,6 +46,7 @@ from posthog.models.event.event import MAX_SELECTOR_LENGTH, Selector, SelectorTo
 from posthog.models.property.util import build_selector_regex
 from posthog.models.tag import tagify_filter
 from posthog.permissions import is_service_auth, scopes_caller_lacks
+from posthog.renderers import SafePaginatedCSVRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
 from posthog.taxonomy.hidden_events import HIDDEN_EVENT_REASON, added_hidden_event
 
@@ -473,7 +473,7 @@ class ActionViewSet(
     }
     renderer_classes = cast(
         tuple[type[BaseRenderer], ...],
-        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), csvrenderers.PaginatedCSVRenderer),
+        (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), SafePaginatedCSVRenderer),
     )
     serializer_class = ActionSerializer
 
