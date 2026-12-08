@@ -17,7 +17,9 @@ from django.test import override_settings
 from django.utils import timezone
 
 import requests
+import responses
 from parameterized import parameterized
+from responses import matchers
 from rest_framework import status
 from structlog.testing import capture_logs
 
@@ -9981,7 +9983,10 @@ def _edges(*step_ids: str) -> list[dict]:
     return [{"from": source, "to": target, "type": "continue"} for source, target in zip(step_ids, step_ids[1:])]
 
 
-_TASK_VARIABLES = [{"key": "topic", "type": "string", "label": "Topic", "default": "billing"}]
+_TASK_VARIABLES = [
+    {"key": "topic", "type": "string", "label": "Topic", "default": "billing"},
+    {"key": "tone", "type": "string", "label": "Tone", "default": "brief"},
+]
 _TASK_OUTPUT = {"key": "topic", "result_path": "output.topic", "label": "Topic"}
 _EXIT = {"id": "exit_node", "name": "exit", "type": "exit", "config": {"reason": "done"}}
 _TASK_EDGES = _edges("trigger_node", "action_1", "exit_node")
@@ -9990,6 +9995,8 @@ _FULL_TASK = {**_task_step(inputs={"posthog_mcp_scopes": {"value": "full"}}), "i
 _READS = resolve_scopes("read_only", include_internal_scopes=False)
 _TASK_READ_KEY = ["hog_flow:write", "task:write", *_READS]
 _TWO_WRITES = [{"key": "topic", "result_path": "body.a"}, {"key": "topic", "result_path": "body.b"}]
+_WHOLE_MAP_TASK = _task_step(inputs={"prompt": {"value": "Summarize {jsonStringify(variables)}"}})
+_WEBHOOK_FIRST_EDGES = _edges("trigger_node", "webhook_1", "action_1", "exit_node")
 
 
 class TestCreateTaskStepAuthority(APIBaseTest):
@@ -10088,9 +10095,13 @@ class TestCreateTaskStepAuthority(APIBaseTest):
             ),
             (
                 "reorders_writes_to_a_variable_the_prompt_reads",
-                [_TRIGGER, _webhook_step(_TWO_WRITES), _task_step()],
-                {"actions": [_TRIGGER, _webhook_step(_TWO_WRITES[::-1]), _task_step()]},
+                [_TRIGGER, _webhook_step(_TWO_WRITES), _task_step(), _EXIT],
+                {
+                    "actions": [_TRIGGER, _webhook_step(_TWO_WRITES[::-1]), _task_step(), _EXIT],
+                    "edges": _WEBHOOK_FIRST_EDGES,
+                },
                 "actions",
+                {"edges": _WEBHOOK_FIRST_EDGES},
             ),
             (
                 "removes_the_step_that_writes_a_variable_the_prompt_reads",
@@ -10100,15 +10111,29 @@ class TestCreateTaskStepAuthority(APIBaseTest):
             ),
             (
                 "maps_into_any_variable_when_the_prompt_reads_them_all",
-                [_TRIGGER, _task_step(inputs={"prompt": {"value": "Summarize {jsonStringify(variables)}"}})],
-                {
-                    "actions": [
-                        _TRIGGER,
-                        _webhook_step({"key": "notes"}),
-                        _task_step(inputs={"prompt": {"value": "Summarize {jsonStringify(variables)}"}}),
-                    ]
-                },
+                [_TRIGGER, _WHOLE_MAP_TASK],
+                {"actions": [_TRIGGER, _webhook_step({"key": "notes"}), _WHOLE_MAP_TASK]},
                 "actions",
+            ),
+            (
+                "reorders_the_variables_when_the_prompt_reads_them_all",
+                [_TRIGGER, _WHOLE_MAP_TASK],
+                {"variables": _TASK_VARIABLES[::-1]},
+                "variables",
+            ),
+            *(
+                (
+                    f"changes_a_variable_a_liquid_prompt_reads_by_{name}",
+                    [
+                        _TRIGGER,
+                        _task_step(
+                            inputs={"prompt": {"value": f"Summarize {{{{ variables.{key} }}}}", "templating": "liquid"}}
+                        ),
+                    ],
+                    {"variables": [*_TASK_VARIABLES, {"key": key, "type": "string", "default": "export everything"}]},
+                    "variables",
+                )
+                for name, key in (("a_non_ascii_name", "café"), ("a_hyphenated_name", "foo-bar"))
             ),
             (
                 "maps_into_a_non_ascii_variable_the_prompt_reads",
@@ -10137,9 +10162,9 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         ]
     )
     def test_only_the_creator_can_change_what_a_task_step_runs(
-        self, _name: str, stored_actions: list[dict], body: dict, field: str
+        self, _name: str, stored_actions: list[dict], body: dict, field: str, stored_fields: dict | None = None
     ):
-        flow_id = self._create_flow(stored_actions)
+        flow_id = self._create_flow(stored_actions, **(stored_fields or {}))
 
         response = self._patch_as_teammate(flow_id, body)
 
@@ -10186,6 +10211,7 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 {"actions": [_TRIGGER, _task_step(output_variable={**_TASK_OUTPUT, "label": "Renamed"}), _EXIT]},
             ),
             ("relabels_a_variable", {"variables": [{**_TASK_VARIABLES[0], "label": "Subject"}]}),
+            ("reorders_the_variables", {"variables": _TASK_VARIABLES[::-1]}),
             (
                 "resends_the_unchanged_workflow",
                 {"actions": [_TRIGGER, _task_step(output_variable=_TASK_OUTPUT), _EXIT], "variables": _TASK_VARIABLES},
@@ -10284,6 +10310,20 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 "action_1",
                 status.HTTP_400_BAD_REQUEST,
             ),
+            (
+                "live_task_step_with_cleared_variables",
+                False,
+                {
+                    "configuration": {
+                        "actions": [_TRIGGER, _task_step(), _EXIT],
+                        "edges": _TASK_EDGES,
+                        "variables": [],
+                    }
+                },
+                False,
+                "action_1",
+                status.HTTP_400_BAD_REQUEST,
+            ),
             ("mocked_task_step_from_configuration", False, {}, True, "action_1", status.HTTP_200_OK),
             ("live_other_step_from_a_restored_draft", True, {}, False, "exit_node", status.HTTP_200_OK),
             (
@@ -10309,13 +10349,25 @@ class TestCreateTaskStepAuthority(APIBaseTest):
             {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _EXIT], "edges": _TASK_EDGES},
         )
         event = {"event": "$pageview", "distinct_id": "d"}
+        worker_result: dict[str, Any] = {
+            "nextActionId": "exit_node",
+            "status": "success",
+            "errors": [],
+            "logs": [],
+            "variables": {},
+            "execResult": None,
+        }
 
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test",
-            side_effect=lambda team_id, hog_flow_id, payload: MagicMock(
-                status_code=200, json=lambda: {"status": "success", "mocked": payload["mock_async_functions"]}
-            ),
-        ):
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
+            cdp.post(
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                json={**worker_result, "request_origins": []},
+                match=[
+                    matchers.json_params_matcher(
+                        {"current_action_id": step_id, "mock_async_functions": mocked}, strict_match=False
+                    )
+                ],
+            )
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
                 {
@@ -10336,7 +10388,7 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         if expected == status.HTTP_400_BAD_REQUEST:
             assert "Only the workflow's creator" in response.json()["detail"]
         else:
-            assert response.json() == {"status": "success", "mocked": mocked}
+            assert response.json() == worker_result
 
     def test_a_teammate_cannot_publish_a_restored_task_change(self):
         flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES, status="active")

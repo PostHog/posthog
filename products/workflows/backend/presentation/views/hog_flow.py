@@ -1515,7 +1515,10 @@ def _live_run_scout_notes_by_action(instance: WorkflowEditState) -> dict[str, st
 
 
 _TASK_STEP_TYPES: Final = frozenset({"function", *STEP_TYPE_TEMPLATE_IDS})
-_UNRESOLVED_VARIABLES_READ: Final = re.compile(r"\bvariables\b(?!\.[A-Za-z_$]|\s*\[\s*['\"][^'\"\]]+['\"]\s*\])")
+_UNRESOLVED_VARIABLES_READ: Final = re.compile(
+    r"\bvariables\b(?!\.[A-Za-z_$]|\s*\[\s*['\"][^'\"\]]+['\"]\s*\])"
+    r"|\bvariables\.[A-Za-z_$][A-Za-z0-9_$]*(?=[^\x00-\x7f]|-)"
+)
 
 TaskStepInputs = dict[str, tuple[Any, Any]]
 
@@ -1532,7 +1535,7 @@ class OutputWrite:
 class TaskStepFingerprint:
     inputs: TaskStepInputs
     writes: list[OutputWrite]
-    variable_values: dict[str, Any]
+    variable_values: tuple[tuple[str, Any], ...]
     output_fields: dict[str, Any]
 
 
@@ -1633,7 +1636,9 @@ def _task_step_fingerprints(
         result[task_id] = TaskStepFingerprint(
             inputs=inputs,
             writes=own_writes + fed_writes,
-            variable_values={key: values.get(key) for key in (values if reads is None else sorted(reads))},
+            variable_values=tuple(values.items())
+            if reads is None
+            else tuple((key, values.get(key)) for key in sorted(reads)),
             output_fields={
                 write.key: [definitions.get(write.key, {}).get(field) for field in ("type", "description")]
                 for write in own_writes
