@@ -14,13 +14,6 @@ https://docs.djangoproject.com/en/2.2/ref/settings/
 
 import os
 
-# The connector gateway worker's settings module sits in this package, so this file runs before it.
-# Its environment defaults must be in place before the modules below read the environment.
-if os.environ.get("DJANGO_SETTINGS_MODULE") == "posthog.settings.connector_gateway":
-    from posthog.settings.connector_gateway_env import set_environment_defaults
-
-    set_environment_defaults()
-
 # :TRICKY: Imported before anything else to support overloads
 from posthog.settings.overrides import *
 
