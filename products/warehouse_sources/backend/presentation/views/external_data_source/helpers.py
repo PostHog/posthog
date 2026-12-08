@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from django.db.models import Q, QuerySet
@@ -21,6 +21,7 @@ from products.data_warehouse.backend.facade.api import (
     is_multi_schema_capable_sql_source,
     source_namespace_is_blank,
 )
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.contracts import (
     UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE,
     UPDATE_SHARED_CREDENTIALS_PARAM,
@@ -37,6 +38,7 @@ from products.warehouse_sources.backend.facade.source_config import (
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
     DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
+    NEW_SOURCE_TYPE_PAUSED_MESSAGE,
     SOURCE_TYPE_PAUSED_MESSAGE,
     AnySource,
     Config,
@@ -53,7 +55,7 @@ from products.warehouse_sources.backend.facade.source_secrets import (
     redact_error_message as redact_error_message,
     source_secret_values,
 )
-from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode
+from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode, SourceKey
 from products.warehouse_sources.backend.presentation.views.external_data_source.source_type_field import (
     resolve_known_source_key,
 )
@@ -155,11 +157,12 @@ class SourceTypePausedAPIError(APIException):
     default_code = "source_type_paused"
 
 
-def refuse_if_source_type_paused(team_id: int, source_type: object) -> None:
+def refuse_if_source_type_paused(team_id: int, source_type: object, *, new_source: bool = False) -> None:
     """Refuse a request that would connect to a source of a type `warehouse-sources-paused` pauses.
 
     The submitted name is resolved to its registry key first, because the endpoints accept other
-    spellings of a type and the flag matches the registry key.
+    spellings of a type and the flag matches the registry key. With `new_source`, the message says
+    that setup is paused, because a source that does not exist yet has no syncs or data to keep.
     """
     if not isinstance(source_type, str) or not source_type:
         return
@@ -168,7 +171,7 @@ def refuse_if_source_type_paused(team_id: int, source_type: object) -> None:
     except ValueError:
         return
     if is_source_type_paused(team_id, str(source_key)):
-        raise SourceTypePausedAPIError()
+        raise SourceTypePausedAPIError(NEW_SOURCE_TYPE_PAUSED_MESSAGE if new_source else None)
 
 
 def _exception_text(error: Exception) -> str:
@@ -556,15 +559,31 @@ def get_direct_connection_metadata(
     team_id: int,
     source_model: ExternalDataSource | None = None,
     fallback: dict[str, Any] | None = None,
+    executor: ConnectorExecutor | None = None,
+    source_type: SourceKey | None = None,
 ) -> dict[str, Any]:
-    metadata_fetcher = getattr(source_impl, "get_connection_metadata", None)
-    if not callable(metadata_fetcher):
-        return fallback or {}
+    """Fetch a direct source's connection metadata, or `fallback` when it has none or the probe fails.
+
+    The call runs through `executor` when the caller passes it together with `source_type`. `source_impl`
+    still classifies a failure.
+    """
+    fetch_metadata: Callable[[bool], Any]
+    if executor is not None and source_type is not None:
+        fetch_metadata = lambda require_ssl: executor.get_connection_metadata(  # noqa: E731
+            source_type, source_config, team_id, require_ssl=require_ssl
+        )
+    else:
+        metadata_fetcher = getattr(source_impl, "get_connection_metadata", None)
+        if not callable(metadata_fetcher):
+            return fallback or {}
+        fetch_metadata = lambda require_ssl: metadata_fetcher(  # noqa: E731
+            source_config, team_id, require_ssl=require_ssl
+        )
 
     require_ssl = source_model is not None and source_requires_ssl(source_model, source_config)
 
     try:
-        metadata = metadata_fetcher(source_config, team_id, require_ssl=require_ssl)
+        metadata = fetch_metadata(require_ssl)
     except Exception as error:
         # Connection metadata is best-effort — we fall back below regardless. An expected
         # user/upstream connection failure (unreachable or misconfigured host, refused connection,

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from django.apps import apps
 from django.utils import timezone
 
+import posthoganalytics
 from asgiref.sync import async_to_sync, sync_to_async
 from social_django.models import UserSocialAuth
 
@@ -1086,9 +1087,16 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
             SignalReport.objects.filter(id=report.id).update(summary="A newer fix", content_revision_count=1)
         return pinned
 
+    real_flag = posthoganalytics.get_feature_flag
     with (
         patch.object(tasks_facade, "create_and_run_task", side_effect=_fake_create_and_run_task) as mock_create,
         patch("products.signals.backend.auto_start.resolve_agent_runtime", side_effect=resolve_runtime),
+        patch(
+            "posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: (
+                "plain" if key == "scout-report-writing-style" else real_flag(key, *args, **kwargs)
+            ),
+        ),
         patch("products.signals.backend.github_optional.ResearchAccessPolicy.enabled", return_value=pilot),
         patch(
             "products.signals.backend.github_optional.ResearchAccessPolicy.repository_available",
@@ -1115,6 +1123,11 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
     assert (mock_create.call_count == 1) is (
         autostart_enabled is not False and (not pilot or repository_available) and not held_back_as_unchosen
     )
+
+    if mock_create.call_count:
+        description = mock_create.call_args.kwargs["description"]
+        assert "Write everything you produce in plain, direct language." in description
+        assert "Simplified Technical English" not in description
 
     if concurrent_edit:
         assert "A newer fix" in mock_create.call_args.kwargs["description"]

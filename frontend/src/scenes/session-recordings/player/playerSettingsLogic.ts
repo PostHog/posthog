@@ -7,7 +7,6 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
 import {
     ReplayLayout,
-    isFeedReplayLayout,
     isNewReplayLayout,
     replayLayoutFrom,
     staffReplayLayout,
@@ -18,7 +17,6 @@ import { AutoplayDirection, ReplayTabs, SessionRecordingSidebarStacking } from '
 
 export type WatchPanelSection = 'overview' | 'observations' | 'debug'
 const WATCH_PANEL_OPEN_BY_DEFAULT: WatchPanelSection[] = ['observations']
-export type WatchPanelLayout = Record<string, number>
 export type WatchDebugDock = 'bottom' | 'right'
 
 export enum TimestampFormat {
@@ -70,7 +68,6 @@ export interface playerSettingsLogicValues {
         nonce: number
         section: WatchPanelSection
     } | null
-    watchPanelLayout: WatchPanelLayout | null
     watchPanelOpenSections: WatchPanelSection[]
 }
 
@@ -151,9 +148,6 @@ export interface playerSettingsLogicActions {
     setWatchPanelCollapsed: (collapsed: boolean) => {
         collapsed: boolean
     }
-    setWatchPanelLayout: (layout: WatchPanelLayout) => {
-        layout: WatchPanelLayout
-    }
     setWatchPanelOpenSections: (sections: WatchPanelSection[]) => {
         sections: WatchPanelSection[]
     }
@@ -218,7 +212,6 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
         setWatchPanelOpenSections: (sections: WatchPanelSection[]) => ({ sections }),
         openWatchPanelSection: (section: WatchPanelSection) => ({ section }),
         clearWatchPanelFocus: true,
-        setWatchPanelLayout: (layout: WatchPanelLayout) => ({ layout }),
         setWatchPanelCollapsed: (collapsed: boolean) => ({ collapsed }),
         setWatchDebugDock: (dock: WatchDebugDock) => ({ dock }),
         dismissDebugHint: true,
@@ -364,11 +357,6 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
                 clearWatchPanelFocus: () => null,
             },
         ],
-        watchPanelLayout: [
-            null as WatchPanelLayout | null,
-            { persist: true },
-            { setWatchPanelLayout: (_, { layout }) => layout },
-        ],
         watchPanelCollapsed: [true, { persist: true }, { setWatchPanelCollapsed: (_, { collapsed }) => collapsed }],
     })),
 
@@ -458,7 +446,7 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
             })
         },
         setDebugMode: ({ open }) => {
-            if (open && values.watchDebugDock === 'bottom' && !isFeedReplayLayout(values.replayLayout)) {
+            if (open && values.watchDebugDock === 'bottom') {
                 actions.openWatchPanelSection('debug')
             }
         },

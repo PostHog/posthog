@@ -1,5 +1,4 @@
 import time
-from dataclasses import replace
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -31,10 +30,10 @@ from products.warehouse_sources.backend.connector_gateway.resolve import (
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 
 _TARGET_READ = "products.managed_warehouse.backend.facade.api.get_managed_warehouse_target"
-ACTION = ConnectorAction.SOURCE_VALIDATE_CREDENTIALS
+ACTION = ConnectorAction.SOURCE_VALIDATE
 OLD_TOKEN = "fake-old-access-token-4c1d"
 NEW_TOKEN = "fake-new-access-token-8a7e"
-_WINDOW = ACTIONS[ACTION].timeout_seconds + REFRESH_MARGIN_SECONDS
+_WINDOW = ACTIONS[ACTION].max_timeout_seconds + REFRESH_MARGIN_SECONDS
 
 
 def _inputs(*integration_ids: int | str) -> dict[str, Any]:
@@ -197,7 +196,8 @@ class TestRefreshIntegrations(_ProviderRefreshTest):
         first = self._row(external_id="acct-1")
         second = self._row(external_id="acct-2")
         config = self._resolve(_inputs(first.id))
-        config = replace(config, integrations=[*config.integrations, *self._resolve(_inputs(second.id)).integrations])
+        second_snapshots = self._resolve(_inputs(second.id)).integrations
+        config = config.model_copy(update={"integrations": [*config.integrations, *second_snapshots]})
 
         refreshed = refresh_integrations(self.team.id, config, integration_ids=[second.id])
 

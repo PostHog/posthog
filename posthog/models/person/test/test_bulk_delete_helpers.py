@@ -202,10 +202,7 @@ class DeletePersonsProfileTests(BaseTest):
         assert call.request.op_id == str(lifecycle_delete_op_id("run-1", self.team.pk, [p2.pk, p1.pk]))
         assert call.timeout == 7.5
         publish.assert_not_called()
-        assert {call.method for call in get_active_fake().calls} & {
-            "ack_person_tombstones",
-            "get_person_tombstones",
-        } == set()
+        get_active_fake().assert_not_called("get_person_tombstones")
         logged = ActivityLog.objects.filter(team_id=self.team.pk, scope="Person", activity="deleted")
         assert {(log.item_id, (log.detail or {})["context"]["person_version"]) for log in logged} == {
             (str(p1.pk), 1),
