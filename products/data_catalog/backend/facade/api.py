@@ -26,8 +26,8 @@ from ..logic.join_candidates import (
     JoinCandidatesRefused,
     SourceNotFound,
     TooManyJoinCandidates,
-    can_view_source,
     save_join_candidates,
+    viewable_source_team_id,
 )
 from ..logic.metric_reads import (
     get_metric_summary,
@@ -94,7 +94,7 @@ from .models import Metric, RelationshipProposal, TableCertification
 __all__ = [
     "AIConsentMissing",
     "CatalogAttention",
-    "can_view_source",
+    "viewable_source_team_id",
     "catalog_attention",
     "BULK_SKIP_NOT_FOUND",
     "DESCRIPTION_TOO_LONG_MESSAGE",

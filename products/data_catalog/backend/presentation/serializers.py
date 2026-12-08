@@ -600,7 +600,9 @@ class JoinCandidatesRequestSerializer(serializers.Serializer):
 
 
 class JoinCandidatesResponseSerializer(serializers.Serializer):
-    saved = serializers.IntegerField(help_text="How many join candidates the call stored.")
+    saved = serializers.IntegerField(
+        help_text="How many new join candidates the call stored. A join that is already stored does not count again."
+    )
 
 
 class MetricRunCountsSerializer(serializers.Serializer):

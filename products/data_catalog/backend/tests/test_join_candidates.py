@@ -94,6 +94,7 @@ def _persons(**changes: Any) -> JoinCandidateSpec:
         pytest.param(_orm(table_name="public.invented"), True, id="unknown table"),
         pytest.param(_orm(column_name="invented"), True, id="unknown column"),
         pytest.param(_orm(table_name="public.events_raw", column_name=" \t"), True, id="blank column"),
+        pytest.param(_orm(table_name="public.events_raw", column_name="org_id "), True, id="column with a space"),
         pytest.param(_orm(target_source_id=ELSEWHERE), True, id="target source not in the project"),
         pytest.param(_orm(target_source_id=None), True, id="no target source"),
         pytest.param(_orm(target_table_name="invented"), True, id="unknown target table"),
@@ -263,12 +264,14 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
     ) -> None:
         assert self._post([self._orm()])["status"] == status.HTTP_200_OK
         JoinCandidate.objects.for_team(self.team.pk).update(status=before, drop_reason="no_match")
+        first_change = JoinCandidate.objects.for_team(self.team.pk).get().updated_at
         self.client.force_login(User.objects.create_and_join(self.organization, "second@example.com", "testtest"))
 
-        assert self._post([self._orm(origin="vendor_id")])["status"] == status.HTTP_200_OK
+        assert self._post([self._orm(origin="vendor_id")]) == {"status": status.HTTP_200_OK, "body": {"saved": 0}}
 
         stored = JoinCandidate.objects.for_team(self.team.pk).get()
         assert (stored.status, stored.origin, stored.created_by_id) == (after, "vendor_id", self.user.id)
+        assert stored.updated_at > first_change
 
     @parameterized.expand([("another organization's source", False), ("a deleted source", True)])
     def test_a_source_the_team_cannot_use_is_not_found(self, _name: str, own_team: bool) -> None:
@@ -292,6 +295,31 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
 
         assert result["status"] == status.HTTP_400_BAD_REQUEST
         assert self._stored() == []
+
+    def test_a_source_at_the_cap_takes_its_stored_joins_again_but_no_new_one(self) -> None:
+        assert self._post([self._orm()])["status"] == status.HTTP_200_OK
+
+        with patch("products.data_catalog.backend.logic.join_candidates.MAX_CANDIDATES_PER_SOURCE", 1):
+            resent = self._post([self._orm()])
+            new = self._post([self._orm(target_table_name="public.users")])
+
+        assert (resent["status"], new["status"]) == (status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST)
+        assert len(self._stored()) == 1
+
+    def test_a_source_of_a_child_environment_takes_candidates_on_the_project_route(self) -> None:
+        environment = Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Child environment"
+        )
+        source = _source(environment, "Postgres")
+        ExternalDataSchema.objects.create(name="accounts", team_id=environment.pk, source=source)
+
+        result = self._post(
+            [{"table_name": "accounts", "column_name": "distinct_id", "target_kind": "persons", "origin": "identify"}],
+            source_id=source.id,
+        )
+
+        assert result == {"status": status.HTTP_200_OK, "body": {"saved": 1}}
+        assert JoinCandidate.objects.for_team(environment.pk).filter(source_id=source.id).count() == 1
 
     @parameterized.expand(
         [

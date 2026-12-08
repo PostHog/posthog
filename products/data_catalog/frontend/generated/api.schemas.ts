@@ -243,7 +243,7 @@ export interface JoinCandidatesRequestApi {
 }
 
 export interface JoinCandidatesResponseApi {
-    /** How many join candidates the call stored. */
+    /** How many new join candidates the call stored. A join that is already stored does not count again. */
     saved: number
 }
 

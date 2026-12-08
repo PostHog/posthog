@@ -18,7 +18,12 @@ from posthog.models import User
 from posthog.models.scoping.manager import resolve_effective_team_id
 
 from products.authorization.backend.facade.contracts import Subject
-from products.warehouse_sources.backend.facade.catalog_hints import SourceTable, TooManyTables, listed_source_tables
+from products.warehouse_sources.backend.facade.catalog_hints import (
+    SourceTable,
+    TooManyTables,
+    listed_source_tables,
+    source_team_id,
+)
 
 from ..facade.enums import JoinCandidateOrigin, JoinCandidateStatus, JoinCandidateTargetKind
 from ..models import JoinCandidate
@@ -181,13 +186,26 @@ def _resolve_table_join(
 def _column_refusal(column_name: str, table: SourceTable, listed_name: str) -> str | None:
     if not column_name.strip():
         return f"A join needs the column of table '{listed_name}' that holds the key."
+    # The probe matches names exactly, so a stored space would never match the synced column.
+    if column_name != column_name.strip():
+        return f"Column '{column_name}' of table '{listed_name}' starts or ends with a space."
     if table.columns is not None and column_name not in table.columns:
         return f"Column '{column_name}' is not in table '{listed_name}'."
     return None
 
 
-def can_view_source(*, team_id: int, source_id: UUID, subject: Subject | None) -> bool:
-    return source_id in listed_source_tables(team_id, {source_id: ()}, subject=subject)
+def viewable_source_team_id(*, team_id: int, source_id: UUID, subject: Subject | None) -> int | None:
+    """The team that holds the source, when the subject may view it.
+
+    A project route also serves the sources of its child environments. Their tables keep the environment's team, and a
+    probe queries one environment, so the candidates are checked and probed in the source's own team.
+    """
+    team_of_source = source_team_id(team_id, source_id)
+    if team_of_source is None or source_id not in listed_source_tables(
+        team_of_source, {source_id: ()}, subject=subject
+    ):
+        return None
+    return team_of_source
 
 
 def save_join_candidates(
@@ -198,7 +216,7 @@ def save_join_candidates(
     user: User | None,
     subject: Subject | None,
 ) -> int:
-    """Store the candidates for the source and return how many were stored.
+    """Store the candidates for the source and return how many of them were new.
 
     Raises ``SourceNotFound`` when the team has no live source with ``source_id`` that the subject may view,
     ``JoinCandidatesRefused`` and stores nothing when any candidate is refused, and ``TooManyJoinCandidates``
@@ -247,7 +265,8 @@ def save_join_candidates(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"data-catalog-join-candidates:{source_id}"]
             )
         existing = set(stored.filter(fingerprint__in=list(rows)).values_list("fingerprint", flat=True))
-        if stored.count() + len(rows.keys() - existing) > MAX_CANDIDATES_PER_SOURCE:
+        new = len(rows.keys() - existing)
+        if stored.count() + new > MAX_CANDIDATES_PER_SOURCE:
             raise TooManyJoinCandidates(
                 f"A source holds at most {MAX_CANDIDATES_PER_SOURCE} join candidates. Send the joins between "
                 "the tables that people query most."
@@ -263,4 +282,4 @@ def save_join_candidates(
         stored.filter(fingerprint__in=list(rows), status=JoinCandidateStatus.DROPPED).update(
             status=JoinCandidateStatus.PENDING, drop_reason=""
         )
-    return len(rows)
+    return new

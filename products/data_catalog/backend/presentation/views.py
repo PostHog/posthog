@@ -811,7 +811,8 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # source without access answers like a missing one, so the call cannot probe its tables.
         subject = request_subject(request)
         source_id = request.validated_data["source_id"]
-        if not api.can_view_source(team_id=self.team_id, source_id=source_id, subject=subject):
+        source_team_id = api.viewable_source_team_id(team_id=self.team_id, source_id=source_id, subject=subject)
+        if source_team_id is None:
             raise NotFound("This project has no live warehouse source with this id.")
         # DRF runs `throttle_classes` before the access check above, so a caller without access could use up the
         # bucket that the source's other callers share.
@@ -830,7 +831,7 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ]
         try:
             saved = api.save_join_candidates(
-                team_id=self.team_id,
+                team_id=source_team_id,
                 source_id=source_id,
                 candidates=candidates,
                 user=cast(User, request.user),
