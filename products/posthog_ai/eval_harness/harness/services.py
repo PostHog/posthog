@@ -21,9 +21,11 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import InterfaceError, OperationalError, close_old_connections, connections
 
+import redis
 import requests
 from redis.exceptions import (
     ConnectionError as RedisConnectionError,
+    ResponseError as RedisResponseError,
     TimeoutError as RedisTimeoutError,
 )
 
@@ -43,7 +45,7 @@ from .ports import (
     AI_GATEWAY_PORT,
     AI_GATEWAY_REDIS_URL,
     FLAGS_SERVICE_PORT,
-    FLAGS_SERVICE_REDIS_URL,
+    FLAGS_SERVICE_REDIS_PORT,
     MCP_PORT,
     PERSONHOG_REPLICA_PORT,
     PERSONHOG_ROUTER_PORT,
@@ -56,6 +58,23 @@ logger = logging.getLogger(__name__)
 LONG_LIVED_SUBPROCESSES = LongLivedSubprocessManager()
 FLAGS_SERVICE_EMPTY_BUCKET = "posthog-ai-eval-empty"
 FLAGS_SERVICE_READY_TIMEOUT_SECONDS = 60
+FLAGS_SERVICE_UNREACHABLE_S3_ENDPOINT = "http://127.0.0.1:1"
+FLAGS_SERVICE_RUST_LOG = "info,feature_flags::flags_body_log=off"
+FLAGS_SERVICE_ENV_PASSTHROUGH = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
+FLAGS_SERVICE_REDIS_CONTAINER = "posthog-ai-eval-flags-redis"
+FLAGS_SERVICE_REDIS_IMAGE = "redis:7.2-alpine"
+FLAGS_SERVICE_REDIS_START_TIMEOUT_SECONDS = 120
+FLAGS_SERVICE_REDIS_READY_TIMEOUT_SECONDS = 30
+DOCKER_CLIENT_ENV_PASSTHROUGH = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+)
 GEOIP_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 _ZIP_FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 
@@ -598,19 +617,102 @@ def start_personhog() -> Callable[[], None]:
     return stop
 
 
+def _passthrough_env(names: tuple[str, ...]) -> dict[str, str]:
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def _wait_for_redis_ready(url: str, *, timeout_seconds: float) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    client = redis.Redis.from_url(url, socket_timeout=1, socket_connect_timeout=1)
+    last_error: Exception | None = None
+    try:
+        while time.monotonic() < deadline:
+            try:
+                client.ping()
+                return
+            except (RedisConnectionError, RedisTimeoutError, RedisResponseError) as error:
+                last_error = error
+                time.sleep(0.25)
+    finally:
+        client.close()
+    raise SubprocessStartupError(
+        f"The feature-flags service Redis did not answer PING within {timeout_seconds:.0f}s: {last_error}"
+    )
+
+
+def start_flags_service_redis() -> tuple[str, Callable[[], None]]:
+    """Start a Redis container for the feature-flags service and return its URL and a stop callback.
+
+    The dev Redis has no password, and a Docker sandbox can reach it, so a sandbox could plant
+    flag definitions that the service trusts before it reads Postgres. This container takes a
+    random password for each run, passed through the container's environment so it never shows
+    up in the command line or the harness logs. A sandbox that reaches the port can't
+    authenticate. The container is removed when it stops, and a leftover one from a killed run
+    is removed first.
+    """
+    password = secrets.token_urlsafe(24)
+    docker_env = _passthrough_env(DOCKER_CLIENT_ENV_PASSTHROUGH)
+    try:
+        subprocess.run(
+            ["docker", "rm", "--force", FLAGS_SERVICE_REDIS_CONTAINER],
+            env=docker_env,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except FileNotFoundError as error:
+        raise SubprocessStartupError(
+            "docker is not on PATH. The feature-flags service needs a Redis container for each eval run."
+        ) from error
+
+    _, stop = LONG_LIVED_SUBPROCESSES.start(
+        name="feature-flags-redis",
+        port=FLAGS_SERVICE_REDIS_PORT,
+        cmd=[
+            "docker",
+            "run",
+            "--rm",
+            "--name",
+            FLAGS_SERVICE_REDIS_CONTAINER,
+            "--publish",
+            f"127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}:6379",
+            "--env",
+            "REDIS_PASSWORD",
+            FLAGS_SERVICE_REDIS_IMAGE,
+            "sh",
+            "-c",
+            'exec redis-server --requirepass "$REDIS_PASSWORD" --save "" --appendonly no',
+        ],
+        cwd=Path(settings.BASE_DIR),
+        env={**docker_env, "REDIS_PASSWORD": password},
+        log_prefix="feature-flags-redis",
+        readiness_timeout=FLAGS_SERVICE_REDIS_START_TIMEOUT_SECONDS,
+    )
+    url = f"redis://:{password}@127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}/0"
+    try:
+        _wait_for_redis_ready(url, timeout_seconds=FLAGS_SERVICE_REDIS_READY_TIMEOUT_SECONDS)
+    except Exception:
+        stop()
+        raise
+    return url, stop
+
+
 def start_flags_service() -> Callable[[], None]:
     """Start the Rust feature-flags service against the eval test databases.
 
-    Django's flag test evaluation calls this service. Eval team ids overlap with dev team
-    ids, so its caches must never hold a dev team's flags. The service has no switch to turn
-    its caches off, so they point at Redis DB 6 and at a bucket that doesn't exist, and every
-    flag read falls through to the test database. Don't point the bucket at
-    ``settings.OBJECT_STORAGE_BUCKET``: that would serve dev flags for overlapping team ids.
+    Django's flag test evaluation calls this service. Every flag read must come from the test
+    database, never from a cache a dev service or a sandbox could have written:
 
-    ``AWS_*`` variables from the shell are dropped so a dev profile or session token can't
-    send the S3 client to real AWS. Only the local object storage credentials are passed. Each
-    read misses the empty bucket, so one 500 ms attempt keeps that miss from slowing every
-    flag request.
+    - Its Redis caches live in a container the harness starts for each run, with a random
+      password. Eval team ids overlap with dev team ids, so the dev Redis would also serve a
+      dev team's flags.
+    - The service has no switch to turn its S3 fallback off, so it points at a local port
+      nothing listens on. Each read fails at once and falls through to Postgres, and with an
+      endpoint set the S3 client never falls back to real AWS.
+    - Cookieless mode is off, so the cookieless client, which takes no password, never reads
+      the dev Redis.
+    - The environment is built from an allowlist, so optional backends such as the realtime
+      cohort database and request body logging stay off unless the harness sets them.
     """
     persons_url = os.environ.get("PERSONS_DB_WRITER_URL")
     if not persons_url:
@@ -621,7 +723,8 @@ def start_flags_service() -> Callable[[], None]:
 
     rust_dir = Path(settings.BASE_DIR) / "rust"
     database_url = _default_test_database_url()
-    env = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
+    redis_url, stop_redis = start_flags_service_redis()
+    env = _passthrough_env(FLAGS_SERVICE_ENV_PASSTHROUGH)
     env.update(
         {
             "ADDRESS": f"127.0.0.1:{FLAGS_SERVICE_PORT}",
@@ -629,33 +732,41 @@ def start_flags_service() -> Callable[[], None]:
             "WRITE_DATABASE_URL": database_url,
             "PERSONS_READ_DATABASE_URL": persons_url,
             "PERSONS_WRITE_DATABASE_URL": persons_url,
-            "REDIS_URL": FLAGS_SERVICE_REDIS_URL,
-            "REDIS_READER_URL": FLAGS_SERVICE_REDIS_URL,
-            "FLAGS_REDIS_URL": FLAGS_SERVICE_REDIS_URL,
-            "FLAGS_REDIS_READER_URL": FLAGS_SERVICE_REDIS_URL,
+            "BEHAVIORAL_COHORTS_READ_DATABASE_URL": "",
+            "REDIS_URL": redis_url,
+            "REDIS_READER_URL": redis_url,
+            "FLAGS_REDIS_URL": redis_url,
+            "FLAGS_REDIS_READER_URL": redis_url,
+            "COOKIELESS_DISABLED": "true",
             "CACHE_TTL_SECONDS": "1",
-            "OBJECT_STORAGE_ENDPOINT": settings.OBJECT_STORAGE_ENDPOINT,
+            "OBJECT_STORAGE_ENDPOINT": FLAGS_SERVICE_UNREACHABLE_S3_ENDPOINT,
             "OBJECT_STORAGE_BUCKET": FLAGS_SERVICE_EMPTY_BUCKET,
             "HYPERCACHE_S3_TIMEOUT_MS": "500",
             "AWS_MAX_ATTEMPTS": "1",
-            "AWS_ACCESS_KEY_ID": settings.OBJECT_STORAGE_ACCESS_KEY_ID or "",
-            "AWS_SECRET_ACCESS_KEY": settings.OBJECT_STORAGE_SECRET_ACCESS_KEY or "",
+            "AWS_ACCESS_KEY_ID": "eval-unused",
+            "AWS_SECRET_ACCESS_KEY": "eval-unused",
             "AWS_EC2_METADATA_DISABLED": "true",
             "INTERNAL_REQUEST_TOKEN": settings.INTERNAL_REQUEST_TOKEN,
+            "SECRET_KEY": settings.SECRET_KEY,
+            "FLAGS_SECRET_KEYS": ",".join(settings.FLAGS_SECRET_KEYS),
             "MAXMIND_DB_PATH": str(Path(settings.BASE_DIR) / "share" / "GeoLite2-City.mmdb"),
-            "RUST_LOG": "info",
+            "RUST_LOG": FLAGS_SERVICE_RUST_LOG,
         }
     )
 
     logger.info("Starting the feature-flags service on port %d", FLAGS_SERVICE_PORT)
-    process, stop = LONG_LIVED_SUBPROCESSES.start(
-        name="feature-flags",
-        port=FLAGS_SERVICE_PORT,
-        cmd=[str(_cargo_target_dir(rust_dir) / "debug" / "feature-flags")],
-        cwd=rust_dir,
-        env=env,
-        log_prefix="feature-flags",
-    )
+    try:
+        process, stop_service = LONG_LIVED_SUBPROCESSES.start(
+            name="feature-flags",
+            port=FLAGS_SERVICE_PORT,
+            cmd=[str(_cargo_target_dir(rust_dir) / "debug" / "feature-flags")],
+            cwd=rust_dir,
+            env=env,
+            log_prefix="feature-flags",
+        )
+    except Exception:
+        stop_redis()
+        raise
     try:
         _wait_for_http_ready(
             "feature-flags service",
@@ -664,9 +775,17 @@ def start_flags_service() -> Callable[[], None]:
             process=process,
         )
     except Exception:
-        stop()
+        stop_service()
+        stop_redis()
         raise
     logger.info("feature-flags service ready on port %d", FLAGS_SERVICE_PORT)
+
+    def stop() -> None:
+        try:
+            stop_service()
+        finally:
+            stop_redis()
+
     return stop
 
 

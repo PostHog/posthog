@@ -26,7 +26,7 @@ from redis.exceptions import (
 from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness import long_lived_subprocess
 from products.posthog_ai.eval_harness.harness import services
-from products.posthog_ai.eval_harness.harness.ports import FLAGS_SERVICE_PORT, FLAGS_SERVICE_REDIS_URL
+from products.posthog_ai.eval_harness.harness.ports import FLAGS_SERVICE_PORT, FLAGS_SERVICE_REDIS_PORT
 from products.posthog_ai.eval_harness.harness.services import (
     ensure_ai_gateway_binary,
     maintain_ai_gateway_mint_key,
@@ -264,8 +264,11 @@ def test_run_mcp_flag_overrides_rejects_a_malformed_value(monkeypatch: pytest.Mo
         run_mcp_flag_overrides()
 
 
-def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
-    stop = MagicMock()
+EVAL_REDIS_URL = f"redis://:run-password@127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}/0"
+
+
+def _start_flags_service(tmp_path: Path, environ: dict[str, str], start_return):
+    stop_redis = MagicMock()
     eval_database = SimpleNamespace(
         settings_dict={
             "USER": "posthog",
@@ -275,53 +278,149 @@ def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
             "NAME": "test_posthog_ai_eval",
         }
     )
-
-    with (
-        patch.dict(
-            os.environ,
-            {
-                "PERSONS_DB_WRITER_URL": "postgres://posthog@db:5432/test_posthog_ai_eval_persons",
-                "FLAGS_REDIS_URL": "redis://redis7:6379/1",
-                "FLAGS_REDIS_READER_URL": "redis://redis7:6379/1",
-                "CACHE_TTL_SECONDS": "300",
-                "AWS_PROFILE": "a-real-profile",
-                "AWS_SESSION_TOKEN": "a-real-session",
-            },
-        ),
-        patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
-        patch("products.posthog_ai.eval_harness.harness.services.settings.INTERNAL_REQUEST_TOKEN", "run-token"),
-        patch("products.posthog_ai.eval_harness.harness.services.connections", {"default": eval_database}),
-        patch(
-            "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
-            return_value=(MagicMock(), stop),
-        ) as start,
-        patch("products.posthog_ai.eval_harness.harness.services._wait_for_http_ready") as wait_for_ready,
-    ):
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, environ, clear=True))
+        stack.enter_context(patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path))
+        stack.enter_context(
+            patch("products.posthog_ai.eval_harness.harness.services.settings.INTERNAL_REQUEST_TOKEN", "run-token")
+        )
+        stack.enter_context(
+            patch("products.posthog_ai.eval_harness.harness.services.connections", {"default": eval_database})
+        )
+        stack.enter_context(
+            patch(
+                "products.posthog_ai.eval_harness.harness.services.start_flags_service_redis",
+                return_value=(EVAL_REDIS_URL, stop_redis),
+            )
+        )
+        start = stack.enter_context(
+            patch(
+                "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
+                return_value=start_return,
+            )
+        )
+        wait_for_ready = stack.enter_context(
+            patch("products.posthog_ai.eval_harness.harness.services._wait_for_http_ready")
+        )
         result = services.start_flags_service()
+    return result, start, wait_for_ready, stop_redis
+
+
+def test_flags_service_reads_only_the_eval_databases_and_its_own_redis(tmp_path: Path) -> None:
+    stop_service = MagicMock()
+
+    result, start, wait_for_ready, stop_redis = _start_flags_service(
+        tmp_path,
+        {
+            "PATH": "/usr/bin",
+            "PERSONS_DB_WRITER_URL": "postgres://posthog@db:5432/test_posthog_ai_eval_persons",
+            "FLAGS_REDIS_URL": "redis://redis7:6379/1",
+            "BEHAVIORAL_COHORTS_READ_DATABASE_URL": "postgres://posthog@db:5432/behavioral_cohorts",
+            "FLAGS_LOG_BODIES_TEAMS": "all",
+            "QUOTA_LIMITING_REDIS_URL": "redis://redis7:6379/2",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317",
+            "AWS_PROFILE": "a-real-profile",
+            "AWS_SESSION_TOKEN": "a-real-session",
+        },
+        (MagicMock(), stop_service),
+    )
 
     env = start.call_args.kwargs["env"]
     assert start.call_args.kwargs["port"] == FLAGS_SERVICE_PORT
     assert env["ADDRESS"] == f"127.0.0.1:{FLAGS_SERVICE_PORT}"
+    assert env["PATH"] == "/usr/bin"
     assert env["READ_DATABASE_URL"] == "postgres://posthog:p%40ss%20word@db:5432/test_posthog_ai_eval"
     assert env["WRITE_DATABASE_URL"] == env["READ_DATABASE_URL"]
     assert env["PERSONS_READ_DATABASE_URL"] == "postgres://posthog@db:5432/test_posthog_ai_eval_persons"
     assert env["PERSONS_WRITE_DATABASE_URL"] == env["PERSONS_READ_DATABASE_URL"]
+    assert env["BEHAVIORAL_COHORTS_READ_DATABASE_URL"] == ""
     assert {
         env["REDIS_URL"],
         env["REDIS_READER_URL"],
         env["FLAGS_REDIS_URL"],
         env["FLAGS_REDIS_READER_URL"],
-    } == {FLAGS_SERVICE_REDIS_URL}
-    assert env["CACHE_TTL_SECONDS"] == "1"
-    assert env["HYPERCACHE_S3_TIMEOUT_MS"] == "500"
-    assert env["AWS_MAX_ATTEMPTS"] == "1"
+    } == {EVAL_REDIS_URL}
+    assert env["COOKIELESS_DISABLED"] == "true"
+    assert env["OBJECT_STORAGE_ENDPOINT"] == services.FLAGS_SERVICE_UNREACHABLE_S3_ENDPOINT
     assert env["OBJECT_STORAGE_BUCKET"] != settings.OBJECT_STORAGE_BUCKET
-    assert "AWS_PROFILE" not in env
-    assert "AWS_SESSION_TOKEN" not in env
+    assert env["AWS_ACCESS_KEY_ID"] != settings.OBJECT_STORAGE_ACCESS_KEY_ID
+    assert env["RUST_LOG"] == "info,feature_flags::flags_body_log=off"
+    for inherited in (
+        "FLAGS_LOG_BODIES_TEAMS",
+        "QUOTA_LIMITING_REDIS_URL",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "AWS_PROFILE",
+        "AWS_SESSION_TOKEN",
+        "PERSONS_DB_WRITER_URL",
+    ):
+        assert inherited not in env
     assert env["INTERNAL_REQUEST_TOKEN"] == "run-token"
     assert wait_for_ready.call_args.args[1] == f"http://127.0.0.1:{FLAGS_SERVICE_PORT}/_readiness"
+
+    stop_service.assert_not_called()
+    stop_redis.assert_not_called()
+    result()
+    stop_service.assert_called_once()
+    stop_redis.assert_called_once()
+
+
+def test_flags_service_redis_keeps_its_password_out_of_the_command(tmp_path: Path) -> None:
+    stop = MagicMock()
+    with (
+        patch.dict(os.environ, {"PATH": "/usr/bin", "DOCKER_CONTEXT": "orbstack", "SECRET_KEY": "dev"}, clear=True),
+        patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
+        patch("products.posthog_ai.eval_harness.harness.services.secrets.token_urlsafe", return_value="run-password"),
+        patch("products.posthog_ai.eval_harness.harness.services.subprocess.run") as docker_rm,
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
+            return_value=(MagicMock(), stop),
+        ) as start,
+        patch("products.posthog_ai.eval_harness.harness.services._wait_for_redis_ready") as wait_for_redis,
+    ):
+        url, result = services.start_flags_service_redis()
+
+    cmd = start.call_args.kwargs["cmd"]
+    env = start.call_args.kwargs["env"]
+    assert docker_rm.call_args.args[0] == ["docker", "rm", "--force", services.FLAGS_SERVICE_REDIS_CONTAINER]
+    assert "run-password" not in " ".join(cmd)
+    assert f"127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}:6379" in cmd
+    assert env == {"PATH": "/usr/bin", "DOCKER_CONTEXT": "orbstack", "REDIS_PASSWORD": "run-password"}
+    assert url == f"redis://:run-password@127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}/0"
+    assert wait_for_redis.call_args.args[0] == url
     assert result is stop
-    stop.assert_not_called()
+
+
+def test_flags_service_redis_that_never_answers_is_stopped(tmp_path: Path) -> None:
+    stop = MagicMock()
+    with (
+        patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
+        patch("products.posthog_ai.eval_harness.harness.services.subprocess.run"),
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
+            return_value=(MagicMock(), stop),
+        ),
+        patch(
+            "products.posthog_ai.eval_harness.harness.services._wait_for_redis_ready",
+            side_effect=SubprocessStartupError("no PING"),
+        ),
+        pytest.raises(SubprocessStartupError, match="no PING"),
+    ):
+        services.start_flags_service_redis()
+
+    stop.assert_called_once()
+
+
+def test_wait_for_redis_ready_retries_until_ping_answers() -> None:
+    client = MagicMock()
+    client.ping.side_effect = [RedisConnectionError("refused"), RedisTimeoutError("slow"), True]
+    with (
+        patch("products.posthog_ai.eval_harness.harness.services.redis.Redis.from_url", return_value=client),
+        patch("products.posthog_ai.eval_harness.harness.services.time.sleep"),
+    ):
+        services._wait_for_redis_ready("redis://:pw@127.0.0.1:1/0", timeout_seconds=5)
+
+    assert client.ping.call_count == 3
+    client.close.assert_called_once()
 
 
 @pytest.mark.parametrize("process_exited", [True, False], ids=["exits_during_setup", "never_ready"])
@@ -329,6 +428,7 @@ def test_flags_service_that_never_gets_ready_is_stopped(
     tmp_path: Path, requests_mock: requests_mock.Mocker, process_exited: bool
 ) -> None:
     stop = MagicMock()
+    stop_redis = MagicMock()
     process = MagicMock(returncode=1)
     process.poll.return_value = 1 if process_exited else None
     requests_mock.get(f"http://127.0.0.1:{FLAGS_SERVICE_PORT}/_readiness", status_code=503, text="not ready")
@@ -341,6 +441,10 @@ def test_flags_service_that_never_gets_ready_is_stopped(
             {"default": SimpleNamespace(settings_dict={"NAME": "test_posthog_ai_eval"})},
         ),
         patch(
+            "products.posthog_ai.eval_harness.harness.services.start_flags_service_redis",
+            return_value=(EVAL_REDIS_URL, stop_redis),
+        ),
+        patch(
             "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
             return_value=(process, stop),
         ),
@@ -351,6 +455,7 @@ def test_flags_service_that_never_gets_ready_is_stopped(
         services.start_flags_service()
 
     stop.assert_called_once()
+    stop_redis.assert_called_once()
 
 
 @pytest.mark.parametrize("failures,retries,recovers", [(1, 2, True), (3, 2, False), (1, 0, False)])
