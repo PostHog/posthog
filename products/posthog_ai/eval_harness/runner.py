@@ -367,7 +367,10 @@ async def _with_sandbox_changes(
         repository = _case_repository(context)
         if not repository:
             return artifacts
-        changes = await asyncio.to_thread(_read_sandbox_changes, run_id, context.team_id, repository)
+        changes = await asyncio.wait_for(
+            asyncio.to_thread(_read_sandbox_changes, run_id, context.team_id, repository),
+            timeout=SANDBOX_CHANGES_TIMEOUT_SECONDS,
+        )
     except Exception:
         logger.warning("Could not read the sandbox's git changes for run %s", run_id, exc_info=True)
         return artifacts

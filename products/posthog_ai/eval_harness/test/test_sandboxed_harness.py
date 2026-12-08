@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import asyncio
 import subprocess
 from collections.abc import Awaitable, Callable
@@ -629,6 +630,26 @@ class TestSandboxChanges:
 
         with (
             patch.object(runner, "get_task_run", return_value=SimpleNamespace(state=state)),
+            patch.object(runner, "get_sandbox_class_for_sandbox_id", return_value=sandbox_class),
+        ):
+            updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
+
+        assert updated == artifacts
+
+    def test_a_stalled_sandbox_lookup_keeps_the_log_parsed_artifacts(self) -> None:
+        artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"], git_diff="log diff")
+        context = CustomPromptSandboxContext(team_id=1, user_id=1, repository="posthog/hedgebox")
+
+        stdout = f"src/app/page.tsx\n{runner._SANDBOX_DIFF_MARKER}\n{_PAGE_DIFF}"
+        sandbox_class, _ = _sandbox_returning(ExecutionResult(stdout=stdout, stderr="", exit_code=0))
+
+        def stall(*_args: object, **_kwargs: object) -> SimpleNamespace:
+            time.sleep(0.3)
+            return SimpleNamespace(state={"sandbox_id": "sb-1"})
+
+        with (
+            patch.object(runner, "SANDBOX_CHANGES_TIMEOUT_SECONDS", 0.05),
+            patch.object(runner, "get_task_run", side_effect=stall),
             patch.object(runner, "get_sandbox_class_for_sandbox_id", return_value=sandbox_class),
         ):
             updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
