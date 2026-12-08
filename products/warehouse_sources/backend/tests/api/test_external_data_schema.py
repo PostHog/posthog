@@ -8082,6 +8082,85 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "email" not in ambiguous_fields
         assert "_email" not in ambiguous_fields
 
+    def test_available_columns_exposes_source_names_and_resolves_or_rejects_alias_selections(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_contacts_aliases",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/contacts_aliases/*",
+            queryable_folder="contacts_aliases__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "_email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        # Legacy schema where `observe_and_project_table` recorded normalized storage names (`email`, `_email`)
+        # and the user deselected `_email` -> saved `enabled_columns = ["id", "email"]`.
+        schema = ExternalDataSchema.objects.create(
+            name="contacts_aliases",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=False,
+            enabled_columns=["id", "email"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "column_source_names": {"id": "id", "email": "Email", "_email": "email"},
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                        {"name": "_email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        # HogQL resolves the legacy alias-based selection against the snapshot mapping: exposes `email`
+        # (source `Email`) and hides `_email` (deselected source `email`).
+        legacy_fields = table.hogql_definition().fields
+        assert "id" in legacy_fields
+        assert "email" in legacy_fields
+        assert "_email" not in legacy_fields
+
+        # The schema API translates legacy metadata to exact source identifiers and exposes storage names
+        # only as `hogql_name` display labels, while returning resolved `enabled_columns` for the picker.
+        get_response = self.client.get(f"/api/projects/{self.team.id}/external_data_schemas/{schema.id}/")
+        assert get_response.status_code == 200, get_response.json()
+        available_by_name = {col["name"]: col for col in get_response.json()["available_columns"]}
+        assert set(available_by_name) == {"id", "Email", "email"}
+        assert available_by_name["Email"]["hogql_name"] == "email"
+        assert available_by_name["email"]["hogql_name"] == "_email"
+        assert get_response.json()["enabled_columns"] == ["id", "Email"]
+
+        # Mixed ambiguous alias PATCH (`["id", "email", "_email"]`) is rejected.
+        ambiguous_patch = self.client.patch(
+            f"/api/projects/{self.team.id}/external_data_schemas/{schema.id}/",
+            {"enabled_columns": ["id", "email", "_email"]},
+            format="json",
+        )
+        assert ambiguous_patch.status_code == 400, ambiguous_patch.json()
+
+        # Submitting exact source identifier `["id", "Email"]` succeeds, marks source-identifier space,
+        # and keeps `_email` hidden in HogQL.
+        patch_response = self.client.patch(
+            f"/api/projects/{self.team.id}/external_data_schemas/{schema.id}/",
+            {"enabled_columns": ["id", "Email"]},
+            format="json",
+        )
+        assert patch_response.status_code == 200, patch_response.json()
+        schema.refresh_from_db()
+        assert schema.enabled_columns == ["id", "Email"]
+        assert schema.sync_type_config.get("enabled_columns_are_source_names") is True
+        table.refresh_from_db()
+        assert set(table.columns or {}) == {"id", "email"}
+        assert "email" in table.hogql_definition().fields
+        assert "_email" not in table.hogql_definition().fields
+
     def test_pending_mask_hides_prefixed_storage_alias_and_suppresses_bounds(self) -> None:
         from products.warehouse_sources.backend.models.column_statistics import (
             WarehouseColumnStatistics,

@@ -336,42 +336,49 @@ class PipelineV3(Generic[ResumableData]):
         self._preferred_storage_names: dict[str, str] = {}
         self._reserved_storage_names: set[str] = set()
         config = models.schema.sync_type_config if isinstance(models.schema.sync_type_config, dict) else {}
-        raw_meta_cols = (models.schema.schema_metadata or {}).get("columns")
-        if isinstance(raw_meta_cols, list):
-            for col in raw_meta_cols:
-                col_name = col.get("name") if isinstance(col, dict) else None
-                if isinstance(col_name, str) and col_name.strip():
-                    self._known_source_columns.add(col_name)
         raw_prior_source_map = config.get("column_source_names")
-        if isinstance(raw_prior_source_map, dict):
-            for source_name in raw_prior_source_map.values():
-                if isinstance(source_name, str) and source_name.strip():
+        prior_source_map = (
+            {k: v for k, v in raw_prior_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_prior_source_map, dict)
+            else None
+        )
+        raw_prior_ambiguous = config.get("ambiguous_storage_columns")
+        prior_ambiguous = (
+            {name for name in raw_prior_ambiguous if isinstance(name, str)}
+            if isinstance(raw_prior_ambiguous, list)
+            else set()
+        )
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            canonical_source_column_names,
+        )
+
+        for col_name in canonical_source_column_names(models.schema.schema_metadata, prior_source_map, prior_ambiguous):
+            if col_name.strip():
+                self._known_source_columns.add(col_name)
+        if prior_source_map:
+            for source_name in prior_source_map.values():
+                if source_name.strip():
                     self._known_source_columns.add(source_name)
         preserves_prior_rows = (
             self._is_incremental or models.schema.is_append or source_response.replace_scope is not None
         ) and not self._reset_pipeline
         if preserves_prior_rows:
-            raw_ambiguous = config.get("ambiguous_storage_columns")
-            ambiguous = (
-                {name for name in raw_ambiguous if isinstance(name, str)} if isinstance(raw_ambiguous, list) else set()
-            )
-            if isinstance(raw_prior_source_map, dict):
-                for storage_name, source_name in raw_prior_source_map.items():
-                    if isinstance(storage_name, str) and isinstance(source_name, str):
-                        self._reserved_storage_names.add(storage_name)
-                        if storage_name not in ambiguous:
-                            self._preferred_storage_names.setdefault(source_name, storage_name)
-            self._reserved_storage_names.update(ambiguous)
-            if isinstance(raw_meta_cols, list):
-                for col in raw_meta_cols:
-                    col_name = col.get("name") if isinstance(col, dict) else None
-                    if isinstance(col_name, str) and col_name.strip():
-                        try:
-                            if normalize_column_name(col_name) == col_name:
-                                self._reserved_storage_names.add(col_name)
-                                self._preferred_storage_names.setdefault(col_name, col_name)
-                        except ValueError:
-                            continue
+            if prior_source_map:
+                for storage_name, source_name in prior_source_map.items():
+                    self._reserved_storage_names.add(storage_name)
+                    if storage_name not in prior_ambiguous:
+                        self._preferred_storage_names.setdefault(source_name, storage_name)
+            self._reserved_storage_names.update(prior_ambiguous)
+            for col_name in canonical_source_column_names(
+                models.schema.schema_metadata, prior_source_map, prior_ambiguous
+            ):
+                if col_name.strip():
+                    try:
+                        if normalize_column_name(col_name) == col_name:
+                            self._reserved_storage_names.add(col_name)
+                            self._preferred_storage_names.setdefault(col_name, col_name)
+                    except ValueError:
+                        continue
 
         self._source_resume_manager = resumable_source_manager
         self._resumable_source_manager = resolve_resume_manager(resumable_source_manager, self._resource)
@@ -1310,6 +1317,49 @@ class PipelineV3(Generic[ResumableData]):
 
             cleanup_memory(pa_memory_pool, py_table if "py_table" in locals() else None)
 
+    def _resolved_enabled_columns(self):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            metadata_uses_storage_aliases,
+            resolve_column_selection_to_source_names,
+        )
+
+        raw_enabled = self._schema.enabled_columns
+        if raw_enabled is None:
+            return None
+        enabled = [col for col in raw_enabled if isinstance(col, str)]
+        config = self._schema.sync_type_config if isinstance(self._schema.sync_type_config, dict) else {}
+        is_source_space = config.get("enabled_columns_are_source_names") is True
+        raw_legacy_map = config.get("legacy_enabled_columns_mapping")
+        raw_legacy_ambig = config.get("legacy_enabled_columns_ambiguous")
+        if not is_source_space and isinstance(raw_legacy_map, dict):
+            selection_mapping: dict[str, str] | None = {
+                k: v for k, v in raw_legacy_map.items() if isinstance(k, str) and isinstance(v, str)
+            }
+            selection_ambiguous: list[str] | None = (
+                [c for c in raw_legacy_ambig if isinstance(c, str)] if isinstance(raw_legacy_ambig, list) else None
+            )
+            uses_aliases = True
+        else:
+            raw_map = config.get("column_source_names")
+            selection_mapping = (
+                {k: v for k, v in raw_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_map, dict)
+                else None
+            )
+            raw_ambig = config.get("ambiguous_storage_columns")
+            selection_ambiguous = [c for c in raw_ambig if isinstance(c, str)] if isinstance(raw_ambig, list) else None
+            raw_metadata = self._schema.schema_metadata
+            uses_aliases = (not is_source_space) and metadata_uses_storage_aliases(
+                raw_metadata if isinstance(raw_metadata, dict) else None, selection_mapping
+            )
+        return resolve_column_selection_to_source_names(
+            enabled,
+            column_source_names=selection_mapping,
+            known_source_columns=self._known_source_columns,
+            ambiguous_storage_columns=selection_ambiguous,
+            selection_uses_storage_aliases=uses_aliases,
+        )
+
     async def _process_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> None:
         pa_table = _append_debug_column_to_pyarrows_table(drop_internal_columns(pa_table), self._load_id)
         source_column_names = pa_table.column_names
@@ -1333,9 +1383,10 @@ class PipelineV3(Generic[ResumableData]):
         if self._uses_delta_write_column_selection:
             # The loader deletes rows by the replace scope's column, so a column selection must keep it.
             replace_scope = self._resource.replace_scope
+            resolved_selection = self._resolved_enabled_columns()
             pa_table = await observe_and_project_table(
                 pa_table,
-                self._schema.enabled_columns,
+                resolved_selection.columns if resolved_selection is not None else None,
                 [*(self._resource.primary_keys or []), *([replace_scope.column] if replace_scope else [])],
                 self._schema.incremental_field,
                 [
@@ -1351,6 +1402,7 @@ class PipelineV3(Generic[ResumableData]):
                 protected_columns=self._revenue_analytics_protected_columns,
                 column_source_names=batch_column_source_names,
                 known_source_columns=self._known_source_columns,
+                reject_empty_fallback=bool(resolved_selection and resolved_selection.rejected_ambiguous),
             )
 
         # Reserve storage names across all batches of this run (including full refreshes) so distinct
@@ -1443,11 +1495,14 @@ class PipelineV3(Generic[ResumableData]):
         # Column-picker bookkeeping — a failure here must not fail an otherwise successful sync.
         if self._observed_columns:
             observed = list(self._observed_columns.values())
+            has_saved_enabled_columns = self._schema.enabled_columns is not None
             try:
                 await database_sync_to_async_pool(update_sync_type_config_keys)(
                     self._schema.id,
                     self._job.team_id,
-                    mutate=lambda config: merge_observed_columns_into_schema_metadata(config, observed),
+                    mutate=lambda config: merge_observed_columns_into_schema_metadata(
+                        config, observed, has_saved_enabled_columns=has_saved_enabled_columns
+                    ),
                 )
             except Exception:
                 await self._logger.aexception("V3 Pipeline: Failed to persist observed columns into schema_metadata")

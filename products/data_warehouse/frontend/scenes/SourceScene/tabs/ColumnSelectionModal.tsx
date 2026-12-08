@@ -220,7 +220,10 @@ function useColumnSelection(
         if (!term) {
             return available
         }
-        return available.filter((column) => column.name.toLowerCase().includes(term))
+        return available.filter(
+            (column) =>
+                column.name.toLowerCase().includes(term) || (column.hogql_name?.toLowerCase().includes(term) ?? false)
+        )
     }, [available, filter])
 
     const persistedSelection = (): string[] | null => computePersisted(selected)
@@ -364,6 +367,9 @@ export function ColumnSelectionPicker({
                             label={
                                 <div className="flex flex-wrap items-center gap-2">
                                     <code>{column.name}</code>
+                                    {column.hogql_name && column.hogql_name !== column.name && (
+                                        <span className="text-xs text-muted-alt">({column.hogql_name})</span>
+                                    )}
                                     {column.data_type && (
                                         <span className="text-xs text-muted-alt">{column.data_type}</span>
                                     )}

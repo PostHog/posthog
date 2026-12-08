@@ -22,6 +22,7 @@ from posthog.hogql.database.database import Database
 from posthog.api.log_entries import LogEntryPagination, LogEntryRequestSerializer, log_entries_response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user import User
 from posthog.permissions import AccessControlPermission, is_service_auth, scopes_caller_lacks
@@ -105,6 +106,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     add_table_failure_message,
     ambiguous_masked_columns,
     assert_history_table_droppable,
+    canonical_source_column_names,
     check_access_rules_copy,
     collision_alias_masked_columns,
     drop_history_table,
@@ -124,6 +126,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     is_incremental_history_enabled_for_team,
     known_source_key,
     masking_key_unavailable,
+    metadata_uses_storage_aliases,
     new_history_naming,
     pin_history_naming,
     pinned_history_naming,
@@ -137,6 +140,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     reserved_column_collisions,
     reserved_column_names,
     resnapshot_stays_in_buffer,
+    resolve_column_selection_to_source_names,
     source_type_supports_cdc,
     stage_access_rules_copy,
     stage_handed_over_reset,
@@ -877,13 +881,114 @@ def _apply_primary_key_columns(
         )
 
 
+@frozen
+class _SchemaSnapshotMapping:
+    column_source_names: dict[str, str] | None
+    ambiguous_storage_columns: set[str]
+
+
+def _schema_snapshot_mapping(schema: ExternalDataSchema) -> _SchemaSnapshotMapping:
+    """Resolve the active snapshot's server-owned storage-to-source mapping for a schema."""
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    table = schema.table
+    if table is not None:
+        table_key = str(table.id)
+        if table.queryable_folder:
+            raw_by_folder = config.get("snapshot_column_mappings_by_folder")
+            folder_entry = (
+                raw_by_folder.get(f"{table_key}:{table.queryable_folder}") if isinstance(raw_by_folder, dict) else None
+            )
+            if isinstance(folder_entry, dict) and isinstance(folder_entry.get("mapping"), dict):
+                raw_ambig = folder_entry.get("ambiguous")
+                return _SchemaSnapshotMapping(
+                    column_source_names={
+                        k: v for k, v in folder_entry["mapping"].items() if isinstance(k, str) and isinstance(v, str)
+                    },
+                    ambiguous_storage_columns={c for c in raw_ambig if isinstance(c, str)}
+                    if isinstance(raw_ambig, list)
+                    else set(),
+                )
+        raw_folders = config.get("column_source_names_folder_by_table_id")
+        recorded_folder = raw_folders.get(table_key) if isinstance(raw_folders, dict) else None
+        if isinstance(recorded_folder, str) and recorded_folder and table.queryable_folder != recorded_folder:
+            raw_ambig_by_table = config.get("ambiguous_storage_columns_by_table_id")
+            raw_table_ambig = raw_ambig_by_table.get(table_key) if isinstance(raw_ambig_by_table, dict) else None
+            return _SchemaSnapshotMapping(
+                column_source_names=None,
+                ambiguous_storage_columns={c for c in raw_table_ambig if isinstance(c, str)}
+                if isinstance(raw_table_ambig, list)
+                else set(),
+            )
+        raw_by_table = config.get("column_source_names_by_table_id")
+        raw_table_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
+        if isinstance(raw_table_map, dict):
+            raw_ambig_by_table = config.get("ambiguous_storage_columns_by_table_id")
+            raw_table_ambig = raw_ambig_by_table.get(table_key) if isinstance(raw_ambig_by_table, dict) else None
+            return _SchemaSnapshotMapping(
+                column_source_names={
+                    k: v for k, v in raw_table_map.items() if isinstance(k, str) and isinstance(v, str)
+                },
+                ambiguous_storage_columns={c for c in raw_table_ambig if isinstance(c, str)}
+                if isinstance(raw_table_ambig, list)
+                else set(),
+            )
+    raw_map = config.get("column_source_names")
+    raw_ambig = config.get("ambiguous_storage_columns")
+    return _SchemaSnapshotMapping(
+        column_source_names={k: v for k, v in raw_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_map, dict)
+        else None,
+        ambiguous_storage_columns={c for c in raw_ambig if isinstance(c, str)}
+        if isinstance(raw_ambig, list)
+        else set(),
+    )
+
+
+def _resolved_saved_enabled_columns(schema: ExternalDataSchema) -> list[str] | None:
+    """Resolve any legacy alias-based `schema.enabled_columns` into exact source identifiers."""
+    if schema.enabled_columns is None:
+        return None
+    enabled = [c for c in schema.enabled_columns if isinstance(c, str)]
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    if config.get("enabled_columns_are_source_names") is True:
+        return enabled
+    snapshot = _schema_snapshot_mapping(schema)
+    metadata = schema.schema_metadata if isinstance(schema.schema_metadata, dict) else None
+    raw_legacy_map = config.get("legacy_enabled_columns_mapping")
+    raw_legacy_ambig = config.get("legacy_enabled_columns_ambiguous")
+    if isinstance(raw_legacy_map, dict):
+        selection_mapping: dict[str, str] | None = {
+            k: v for k, v in raw_legacy_map.items() if isinstance(k, str) and isinstance(v, str)
+        }
+        selection_ambiguous: set[str] = (
+            {c for c in raw_legacy_ambig if isinstance(c, str)} if isinstance(raw_legacy_ambig, list) else set()
+        )
+        uses_aliases = True
+    else:
+        selection_mapping = snapshot.column_source_names
+        selection_ambiguous = snapshot.ambiguous_storage_columns
+        uses_aliases = metadata_uses_storage_aliases(metadata, selection_mapping)
+    known = canonical_source_column_names(metadata, snapshot.column_source_names, snapshot.ambiguous_storage_columns)
+    resolved = resolve_column_selection_to_source_names(
+        enabled,
+        column_source_names=selection_mapping,
+        known_source_columns=known,
+        ambiguous_storage_columns=selection_ambiguous,
+        selection_uses_storage_aliases=uses_aliases,
+    )
+    return resolved.columns
+
+
 def _source_column_names(instance: ExternalDataSchema) -> set[str]:
     """The columns discovery recorded, which are the source's own."""
-    metadata = instance.schema_metadata or {}
-    columns = metadata.get("columns") if isinstance(metadata, dict) else None
-    if not isinstance(columns, list):
-        return set()
-    return {column["name"] for column in columns if isinstance(column, dict) and isinstance(column.get("name"), str)}
+    snapshot = _schema_snapshot_mapping(instance)
+    return set(
+        canonical_source_column_names(
+            instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None,
+            snapshot.column_source_names,
+            snapshot.ambiguous_storage_columns,
+        )
+    )
 
 
 SENSITIVITY_SCHEMA = {
@@ -1634,9 +1739,16 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             else f"{schema.source.source_type.lower()}_{schema.name.lower()}"
         )
         hogql_by_raw = get_hogql_column_name_mapping(table_name_without_prefix)
+        snapshot = _schema_snapshot_mapping(schema)
+        storage_to_source = snapshot.column_source_names or {}
+        ambiguous_storage = snapshot.ambiguous_storage_columns
+        source_to_storage: dict[str, str] = {}
+        for storage_name, source_name in storage_to_source.items():
+            if storage_name not in ambiguous_storage:
+                source_to_storage.setdefault(source_name, storage_name)
 
-        def _with_hogql_name(entry: dict[str, Any]) -> dict[str, Any]:
-            mapped = hogql_by_raw.get(entry["name"])
+        def _with_hogql_name(entry: dict[str, Any], *, storage_name: str | None = None) -> dict[str, Any]:
+            mapped = hogql_by_raw.get(entry["name"]) or storage_name or source_to_storage.get(entry["name"])
             if mapped and mapped != entry["name"]:
                 return {**entry, "hogql_name": mapped}
             return entry
@@ -1644,18 +1756,41 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         metadata = schema.schema_metadata or {}
         columns = metadata.get("columns") if isinstance(metadata, dict) else None
         if isinstance(columns, list):
-            sql_columns = [
-                _with_hogql_name(
-                    {
-                        "name": column["name"],
-                        "data_type": column.get("data_type"),
-                        "is_nullable": column.get("is_nullable"),
-                        "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
-                    }
+            uses_aliases = metadata_uses_storage_aliases(
+                metadata if isinstance(metadata, dict) else None, snapshot.column_source_names
+            )
+            sql_columns: list[dict[str, Any]] = []
+            seen_names: set[str] = set()
+            for column in columns:
+                if not isinstance(column, dict):
+                    continue
+                raw_name = column.get("name")
+                if not isinstance(raw_name, str):
+                    continue
+                label_storage: str | None
+                if uses_aliases:
+                    if raw_name in ambiguous_storage:
+                        continue
+                    source_name = storage_to_source.get(raw_name, raw_name)
+                    label_storage = raw_name if raw_name != source_name else None
+                else:
+                    source_name = raw_name
+                    raw_storage = column.get("storage_name")
+                    label_storage = raw_storage if isinstance(raw_storage, str) and raw_storage != source_name else None
+                if source_name in seen_names:
+                    continue
+                seen_names.add(source_name)
+                sql_columns.append(
+                    _with_hogql_name(
+                        {
+                            "name": source_name,
+                            "data_type": column.get("data_type"),
+                            "is_nullable": column.get("is_nullable"),
+                            "sensitivity": classify_column_sensitivity(source_name, column.get("data_type")),
+                        },
+                        storage_name=label_storage,
+                    )
                 )
-                for column in columns
-                if isinstance(column, dict) and isinstance(column.get("name"), str)
-            ]
             if sql_columns:
                 return sql_columns
         # `schema_metadata` is only written on source creation and explicit schema reload
@@ -1663,12 +1798,27 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # non-SQL sources. So it's empty for non-SQL sources and for SQL schemas discovered/added later
         # or not yet reloaded. Fall back to the synced table's universal column store so the Descriptions
         # UI can still list columns (and surface their existing annotations) and let users edit them.
-        return [
-            _with_hogql_name(
-                {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+        fallback_columns: list[dict[str, Any]] = []
+        seen_fallback: set[str] = set()
+        for column in table.get_user_facing_columns(raw_names=True) if table is not None else []:
+            storage_name = column["name"]
+            if storage_name in ambiguous_storage:
+                continue
+            source_name = storage_to_source.get(storage_name, storage_name)
+            if source_name in seen_fallback:
+                continue
+            seen_fallback.add(source_name)
+            fallback_columns.append(
+                _with_hogql_name(
+                    {
+                        **column,
+                        "name": source_name,
+                        "sensitivity": classify_column_sensitivity(source_name, column.get("data_type")),
+                    },
+                    storage_name=storage_name if storage_name != source_name else None,
+                )
             )
-            for column in (table.get_user_facing_columns(raw_names=True) if table is not None else [])
-        ]
+        return fallback_columns
 
     @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_revenue_analytics_protected_columns(self, schema: ExternalDataSchema) -> list[str]:
@@ -1905,6 +2055,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             else "consolidated"
         )
         ret["latest_error"] = redact_schema_error(instance, self.context)
+        if ret.get("enabled_columns") is not None:
+            ret["enabled_columns"] = _resolved_saved_enabled_columns(instance)
         return ret
 
     def _run_temporal_side_effect(self, callback: Callable[[], None]) -> None:
@@ -2059,18 +2211,34 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError("Column selection is not supported for this source type.")
                 if not isinstance(enabled_columns, list) or not all(isinstance(c, str) for c in enabled_columns):
                     raise ValidationError("enabled_columns must be a list of column-name strings or null.")
-                metadata = instance.schema_metadata or {}
-                metadata_columns = metadata.get("columns") if isinstance(metadata, dict) else None
-                known = (
-                    {col.get("name") for col in metadata_columns if isinstance(col, dict)}
-                    if isinstance(metadata_columns, list)
-                    else set()
+                snapshot = _schema_snapshot_mapping(instance)
+                metadata = instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None
+                known = set(
+                    canonical_source_column_names(
+                        metadata, snapshot.column_source_names, snapshot.ambiguous_storage_columns
+                    )
                 )
+                resolved_input = resolve_column_selection_to_source_names(
+                    enabled_columns,
+                    column_source_names=snapshot.column_source_names,
+                    known_source_columns=known,
+                    ambiguous_storage_columns=snapshot.ambiguous_storage_columns,
+                    selection_uses_storage_aliases=False,
+                )
+                if resolved_input.rejected_ambiguous:
+                    raise ValidationError(
+                        f"Ambiguous columns in enabled_columns: {sorted(resolved_input.rejected_ambiguous)}. "
+                        "Select columns using their exact source names."
+                    )
+                if resolved_input.columns != enabled_columns:
+                    enabled_columns = resolved_input.columns
+                    validated_data["enabled_columns"] = enabled_columns
+                    enabled_columns_changed = enabled_columns != instance.enabled_columns
                 if known:
                     # Discovery keeps a stored column that left the source when dropping it would empty the
                     # selection, and the column picker sends it back unseen. Drop it here, but never save an
                     # empty selection, which would read every column.
-                    stored = set(instance.enabled_columns or [])
+                    stored = set(_resolved_saved_enabled_columns(instance) or []) | set(instance.enabled_columns or [])
                     stale = [c for c in enabled_columns if c not in known and c in stored]
                     if stale:
                         enabled_columns = [c for c in enabled_columns if c not in stale]
@@ -2102,6 +2270,12 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     enabled_columns, revenue_analytics_protected_columns(instance), known_for_ra
                 ):
                     raise ValidationError(ra_error)
+            updated_config = dict(validated_data.get("sync_type_config") or instance.sync_type_config or {})
+            updated_config["enabled_columns_are_source_names"] = True
+            updated_config.pop("legacy_enabled_columns_mapping", None)
+            updated_config.pop("legacy_enabled_columns_ambiguous", None)
+            instance.sync_type_config = updated_config
+            validated_data["sync_type_config"] = updated_config
 
         masked_columns_changed = _validate_masked_columns(instance, validated_data, data)
         if masked_columns_changed:
@@ -2674,7 +2848,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 validated_data["initial_sync_complete"] = False
 
         effective_enabled_columns = (
-            validated_data["enabled_columns"] if "enabled_columns" in validated_data else instance.enabled_columns
+            validated_data["enabled_columns"]
+            if "enabled_columns" in validated_data
+            else _resolved_saved_enabled_columns(instance)
         )
         previous_incremental_field = original_sync_type_config.get("incremental_field")
         resulting_incremental_field = (instance.sync_type_config or {}).get("incremental_field")
@@ -2735,12 +2911,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             for table in tables_by_id.values():
                 if table.id != instance.table_id:
                     require_companion_table_editor(request, view, table)
-            raw_meta_cols = (instance.schema_metadata or {}).get("columns")
-            known_source_columns = (
-                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
-                if isinstance(raw_meta_cols, list)
-                else None
-            )
             raw_source_map = (instance.sync_type_config or {}).get("column_source_names")
             column_source_names = (
                 {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
@@ -2753,6 +2923,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             )
             raw_by_table = (instance.sync_type_config or {}).get("column_source_names_by_table_id")
             raw_ambig_by_table = (instance.sync_type_config or {}).get("ambiguous_storage_columns_by_table_id")
+            schema_metadata = instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None
             for table in tables_by_id.values():
                 current_columns = table.columns or {}
                 table_key = str(table.id)
@@ -2774,6 +2945,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     effective_ambiguous = None
                 else:
                     effective_ambiguous = ambiguous_storage_columns
+                known_source_columns = (
+                    canonical_source_column_names(schema_metadata, effective_source_map, effective_ambiguous) or None
+                )
                 # A history table also carries its validity and partition columns, which no source column selects.
                 # Use strict projection (fall_back_to_all_columns=False) so replacing the only synced column with
                 # an unsynced column still prunes metadata, drops stale stats, and invalidates downstream models.
@@ -3684,6 +3858,8 @@ class ExternalDataSchemaListSerializer(serializers.ModelSerializer):
     def to_representation(self, instance: ExternalDataSchema) -> dict[str, Any]:
         ret = super().to_representation(instance)
         ret["latest_error"] = redact_schema_error(instance, self.context)
+        if ret.get("enabled_columns") is not None:
+            ret["enabled_columns"] = _resolved_saved_enabled_columns(instance)
         return ret
 
 

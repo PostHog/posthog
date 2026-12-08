@@ -1504,6 +1504,11 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import (
             filter_dwh_columns_by_enabled_columns,
         )
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            canonical_source_column_names,
+            metadata_uses_storage_aliases,
+            resolve_column_selection_to_source_names,
+        )
 
         # Intersect across constrained owners so an ambiguous legacy name match (e.g. `orders` vs `"Orders"`)
         # fails closed instead of letting an unrelated sibling with `enabled_columns=None` widen the projection.
@@ -1515,17 +1520,37 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             raw_inc = row.sync_type_config.get("incremental_field")
             incremental_field = raw_inc if isinstance(raw_inc, str) else None
             raw_metadata = row.sync_type_config.get("schema_metadata")
-            raw_meta_cols = raw_metadata.get("columns") if isinstance(raw_metadata, dict) else None
-            known_source_columns = (
-                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
-                if isinstance(raw_meta_cols, list)
-                else None
-            )
+            metadata = raw_metadata if isinstance(raw_metadata, dict) else None
             column_source_names = self._effective_column_source_names(row)
             ambiguous_storage_columns = self._effective_ambiguous_storage_columns(row)
+            known_source_columns = (
+                canonical_source_column_names(metadata, column_source_names, ambiguous_storage_columns) or None
+            )
+            is_source_space = row.sync_type_config.get("enabled_columns_are_source_names") is True
+            raw_legacy_map = row.sync_type_config.get("legacy_enabled_columns_mapping")
+            raw_legacy_ambig = row.sync_type_config.get("legacy_enabled_columns_ambiguous")
+            if not is_source_space and isinstance(raw_legacy_map, dict):
+                selection_mapping: dict[str, str] | None = {
+                    k: v for k, v in raw_legacy_map.items() if isinstance(k, str) and isinstance(v, str)
+                }
+                selection_ambiguous: list[str] | None = (
+                    [c for c in raw_legacy_ambig if isinstance(c, str)] if isinstance(raw_legacy_ambig, list) else None
+                )
+                uses_aliases = True
+            else:
+                selection_mapping = column_source_names
+                selection_ambiguous = ambiguous_storage_columns
+                uses_aliases = (not is_source_space) and metadata_uses_storage_aliases(metadata, column_source_names)
+            resolved_selection = resolve_column_selection_to_source_names(
+                [col for col in row.enabled_columns if isinstance(col, str)],
+                column_source_names=selection_mapping,
+                known_source_columns=known_source_columns,
+                ambiguous_storage_columns=selection_ambiguous,
+                selection_uses_storage_aliases=uses_aliases,
+            )
             filtered = filter_dwh_columns_by_enabled_columns(
                 columns,
-                [col for col in row.enabled_columns if isinstance(col, str)],
+                resolved_selection.columns,
                 primary_keys,
                 incremental_field,
                 fall_back_to_all_columns=False,

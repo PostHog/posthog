@@ -676,6 +676,63 @@ class TestReplaceScopeHandOff:
         assert staged_both[0].column("email").to_pylist() == ["upper@example.com"]
         assert staged_both[1].column("_email").to_pylist() == ["lower@example.com"]
         assert pipeline_both._column_source_names == {"id": "id", "email": "Email", "_email": "email"}
+        # Picker metadata records exact source identifiers (`Email` and `email`), never normalized storage aliases.
+        assert set(pipeline_both._observed_columns) == {"id", "Email", "email"}
+        assert pipeline_both._observed_columns["Email"]["storage_name"] == "email"
+        assert pipeline_both._observed_columns["email"]["storage_name"] == "_email"
+
+        # A legacy saved selection created from normalized Arrow names (`["id", "email"]` after deselecting
+        # `_email`) resolves against the snapshot mapping it came from: keeps source `Email`, drops source `email`.
+        pipeline_legacy = _make_pipeline()
+        pipeline_legacy._uses_delta_write_column_selection = True
+        pipeline_legacy._known_source_columns = {"id", "Email", "email"}
+        schema_legacy = cast(Any, pipeline_legacy._schema)
+        schema_legacy.enabled_columns = ["id", "email"]
+        schema_legacy.masked_columns = None
+        schema_legacy.incremental_field = None
+        schema_legacy.partitioning_keys_override = None
+        schema_legacy.partitioning_keys = None
+        schema_legacy.sync_type_config = {
+            "column_source_names": {"id": "id", "email": "Email", "_email": "email"},
+        }
+        schema_legacy.schema_metadata = {
+            "columns": [
+                {"name": "id", "data_type": "string", "is_nullable": False},
+                {"name": "email", "data_type": "string", "is_nullable": True},
+                {"name": "_email", "data_type": "string", "is_nullable": True},
+            ]
+        }
+        pipeline_legacy._resource.primary_keys = ["id"]
+        pipeline_legacy._resource.partition_keys = None
+        pipeline_legacy._resource.replace_scope = None
+        pipeline_legacy._resource.preserve_column_names = False
+        pipeline_legacy._resource.cdc_write_mode = None
+        pipeline_legacy._resource.column_hints = None
+
+        staged_legacy: list[pa.Table] = []
+
+        async def capture_legacy(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged_legacy.append(pa_table)
+            raise _Stop
+
+        with patch.object(pipeline_legacy, "_stage_batch", side_effect=capture_legacy):
+            with pytest.raises(_Stop):
+                await pipeline_legacy._process_batch(
+                    pa_table=pa.table({"id": ["1"], "Email": ["kept@example.com"]}),
+                    batch_index=0,
+                    row_count=1,
+                )
+            with pytest.raises(_Stop):
+                await pipeline_legacy._process_batch(
+                    pa_table=pa.table({"id": ["2"], "email": ["dropped@example.com"]}),
+                    batch_index=1,
+                    row_count=1,
+                )
+
+        assert staged_legacy[0].column("email").to_pylist() == ["kept@example.com"]
+        assert staged_legacy[1].column("email").to_pylist() == [None]
+        assert "_email" not in staged_legacy[1].column_names
+        assert pipeline_legacy._column_source_names == {"id": "id", "email": "Email"}
 
 
 class TestPreWriteMaintenanceBeforeAnAppendRestore:

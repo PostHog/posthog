@@ -282,6 +282,160 @@ def expand_masked_storage_names(
     return MaskedStorageNames(mapped_exact=mapped_exact, unmapped_folded=unmapped_folded)
 
 
+def metadata_uses_storage_aliases(
+    schema_metadata: Mapping[str, object] | None,
+    column_source_names: Mapping[str, str] | None,
+) -> bool:
+    """Return True when `schema_metadata["columns"]` holds legacy normalized Arrow names rather than source names."""
+    if not isinstance(schema_metadata, Mapping) or not column_source_names:
+        return False
+    if schema_metadata.get("observed_source_names") is True:
+        return False
+    raw_columns = schema_metadata.get("columns")
+    if not isinstance(raw_columns, list) or not raw_columns:
+        return False
+    meta_names = {col["name"] for col in raw_columns if isinstance(col, Mapping) and isinstance(col.get("name"), str)}
+    if not meta_names:
+        return False
+    return any(
+        storage_name != source_name and storage_name in meta_names and source_name not in meta_names
+        for storage_name, source_name in column_source_names.items()
+    )
+
+
+def canonical_source_column_names(
+    schema_metadata: Mapping[str, object] | None,
+    column_source_names: Mapping[str, str] | None = None,
+    ambiguous_storage_columns: Iterable[str] | None = None,
+) -> list[str]:
+    """Return exact source column names from `schema_metadata`, translating legacy storage aliases when present."""
+    raw_columns = schema_metadata.get("columns") if isinstance(schema_metadata, Mapping) else None
+    if not isinstance(raw_columns, list):
+        return []
+    ambiguous = {name for name in (ambiguous_storage_columns or ()) if isinstance(name, str)}
+    uses_aliases = metadata_uses_storage_aliases(schema_metadata, column_source_names)
+    mapping = column_source_names or {}
+    seen: set[str] = set()
+    names: list[str] = []
+    for col in raw_columns:
+        if not isinstance(col, Mapping):
+            continue
+        raw_name = col.get("name")
+        if not isinstance(raw_name, str) or not raw_name:
+            continue
+        if uses_aliases:
+            if raw_name in ambiguous:
+                continue
+            resolved_name = mapping.get(raw_name, raw_name)
+        else:
+            resolved_name = raw_name
+        if resolved_name not in seen:
+            seen.add(resolved_name)
+            names.append(resolved_name)
+    return names
+
+
+@frozen
+class ResolvedColumnSelection:
+    """Result of resolving a saved or submitted column selection to exact source identifiers."""
+
+    columns: list[str]
+    rejected_ambiguous: list[str]
+
+
+def resolve_column_selection_to_source_names(
+    selected_columns: Sequence[str],
+    *,
+    column_source_names: Mapping[str, str] | None,
+    known_source_columns: Iterable[str] | None = None,
+    ambiguous_storage_columns: Iterable[str] | None = None,
+    selection_uses_storage_aliases: bool = False,
+) -> ResolvedColumnSelection:
+    """Resolve storage-alias entries in a column selection against their snapshot mapping.
+
+    - When `selection_uses_storage_aliases` is True (legacy selections saved from normalized Arrow
+      names), every entry is resolved through `column_source_names`; entries in
+      `ambiguous_storage_columns` or colliding entries without a mapping are rejected.
+    - When `selection_uses_storage_aliases` is False, exact source names in `known_source_columns`
+      stay as-is; any storage-only alias (not in `known_source_columns`) is resolved against
+      `column_source_names` if unambiguous, or rejected if ambiguous or unresolvable.
+    """
+    mapping = column_source_names or {}
+    ambiguous = {name for name in (ambiguous_storage_columns or ()) if isinstance(name, str)}
+    known_source = {name for name in (known_source_columns or ()) if isinstance(name, str)}
+    source_values = set(mapping.values())
+    all_source_names = known_source | source_values
+    renamed_storage_to_source = {
+        storage_name: source_name for storage_name, source_name in mapping.items() if storage_name != source_name
+    }
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    rejected: list[str] = []
+
+    def _add(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            resolved.append(name)
+
+    if selection_uses_storage_aliases:
+        folded_groups: dict[str, set[str]] = {}
+        for source_name in all_source_names:
+            folded_groups.setdefault(_normalize_for_match(source_name), set()).add(source_name)
+        colliding_folded = {folded for folded, group in folded_groups.items() if len(group) > 1}
+        for col in selected_columns:
+            if col in ambiguous:
+                rejected.append(col)
+                continue
+            if col in mapping:
+                _add(mapping[col])
+                continue
+            folded = _normalize_for_match(col)
+            if (not mapping and (folded in colliding_folded or col.startswith("_"))) or folded in colliding_folded:
+                rejected.append(col)
+                continue
+            _add(col)
+        return ResolvedColumnSelection(columns=resolved, rejected_ambiguous=rejected)
+
+    selected_set = set(selected_columns)
+    has_storage_only_alias = any(
+        col not in all_source_names and (col in renamed_storage_to_source or col in ambiguous)
+        for col in selected_columns
+    )
+    for col in selected_columns:
+        if col in ambiguous and col not in all_source_names:
+            rejected.append(col)
+            continue
+        if col in all_source_names:
+            if (
+                has_storage_only_alias
+                and col in renamed_storage_to_source
+                and any(
+                    other not in all_source_names and renamed_storage_to_source.get(other) == col
+                    for other in selected_set
+                )
+            ):
+                rejected.append(col)
+                continue
+            _add(col)
+            continue
+        if col in renamed_storage_to_source:
+            target = renamed_storage_to_source[col]
+            if target in selected_set and target in renamed_storage_to_source:
+                rejected.append(col)
+                continue
+            _add(target)
+            continue
+        if col.startswith("_") and not mapping:
+            base = col.lstrip("_")
+            if base and any(_normalize_for_match(src).lstrip("_") == base for src in all_source_names):
+                rejected.append(col)
+                continue
+        _add(col)
+
+    return ResolvedColumnSelection(columns=resolved, rejected_ambiguous=rejected)
+
+
 def is_storage_column_masked(
     column_name: str,
     mapped_exact: Collection[str],

@@ -611,6 +611,7 @@ def apply_enabled_columns_projection(
     *,
     column_source_names: Mapping[str, str] | None = None,
     known_source_columns: Collection[str] | None = None,
+    reject_empty_fallback: bool = False,
 ) -> tuple[pa.Table, list[str]]:
     """Drop table columns not selected in `enabled_columns`. Returns `(table, dropped_names)`.
 
@@ -662,6 +663,8 @@ def apply_enabled_columns_projection(
     if not dropped_names:
         return table, []
     if all(name in INTERNAL_COLUMN_NAMES for name in kept_names):
+        if reject_empty_fallback:
+            return table.select(kept_names), dropped_names
         selection_matches_known = bool(known_source_columns) and any(
             col in retained_raw
             or (fold_column_name(col) not in colliding_folded and fold_column_name(col) in retained_folded)
@@ -685,14 +688,16 @@ async def observe_and_project_table(
     protected_columns: Collection[str] | None = None,
     column_source_names: Mapping[str, str] | None = None,
     known_source_columns: Collection[str] | None = None,
+    reject_empty_fallback: bool = False,
 ) -> pa.Table:
     """Shared observe-then-project step for `_uses_delta_write_column_selection` pipelines.
 
-    Unions the batch's columns into `observed_columns` (for the column picker) before dropping
-    non-enabled ones, so a pinned selection never hides a column from the picker. `log_message`
-    is logged with the dropped column names appended, letting each pipeline keep its own wording.
+    Unions the batch's source columns into `observed_columns` (for the column picker) before
+    dropping non-enabled ones, so a pinned selection never hides a column from the picker.
+    `log_message` is logged with the dropped column names appended, letting each pipeline keep its
+    own wording.
     """
-    for observed_column in observed_schema_metadata_columns(table.schema):
+    for observed_column in observed_schema_metadata_columns(table.schema, column_source_names=column_source_names):
         observed_columns[observed_column["name"]] = observed_column
 
     table, dropped_names = apply_enabled_columns_projection(
@@ -704,6 +709,7 @@ async def observe_and_project_table(
         protected_columns=protected_columns,
         column_source_names=column_source_names,
         known_source_columns=known_source_columns,
+        reject_empty_fallback=reject_empty_fallback,
     )
     if dropped_names:
         await logger.adebug(f"{log_message}: {dropped_names}")
@@ -729,21 +735,37 @@ def source_uses_delta_write_column_selection(source_type: str) -> bool:
     return not source.supports_column_selection
 
 
-def observed_schema_metadata_columns(schema: pa.Schema) -> list[dict[str, Any]]:
+def observed_schema_metadata_columns(
+    schema: pa.Schema,
+    *,
+    column_source_names: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """`schema_metadata["columns"]`-shaped entries from a pre-projection arrow schema.
 
     Captured before `apply_enabled_columns_projection` so the persisted catalog keeps listing
     columns the source returns even while they're being dropped — otherwise a pinned selection
     would make deselected (and newly-added upstream) columns invisible to the column picker.
+    Records exact source identifiers as ``name`` when ``column_source_names`` is provided,
+    keeping any distinct normalized storage name as ``storage_name`` for display labels.
     """
-    return [
-        {"name": field.name, "data_type": str(field.type), "is_nullable": field.nullable}
-        for field in schema
-        if field.name not in INTERNAL_COLUMN_NAMES
-    ]
+    result: list[dict[str, Any]] = []
+    for field in schema:
+        if field.name in INTERNAL_COLUMN_NAMES:
+            continue
+        source_name = column_source_names.get(field.name, field.name) if column_source_names else field.name
+        entry: dict[str, Any] = {"name": source_name, "data_type": str(field.type), "is_nullable": field.nullable}
+        if source_name != field.name:
+            entry["storage_name"] = field.name
+        result.append(entry)
+    return result
 
 
-def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed_columns: list[dict[str, Any]]) -> None:
+def merge_observed_columns_into_schema_metadata(
+    config: dict[str, Any],
+    observed_columns: list[dict[str, Any]],
+    *,
+    has_saved_enabled_columns: bool = False,
+) -> None:
     """Union observed column entries into `sync_type_config["schema_metadata"]["columns"]` in place.
 
     Existing entries keep their position and are refreshed with the observed type/nullability;
@@ -751,6 +773,10 @@ def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed
     projection or an upstream removal never shrinks the picker. Designed as a `mutate` callback
     for `update_sync_type_config_keys`.
     """
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+        metadata_uses_storage_aliases,
+    )
+
     metadata = config.get("schema_metadata")
     if not isinstance(metadata, dict):
         metadata = {}
@@ -759,16 +785,65 @@ def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed
     if not isinstance(columns, list):
         columns = []
     metadata["columns"] = columns
+
+    raw_prior_map = config.get("column_source_names")
+    prior_map = (
+        {k: v for k, v in raw_prior_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_prior_map, dict)
+        else None
+    )
+    was_legacy_alias_catalog = metadata_uses_storage_aliases(metadata, prior_map)
+    if was_legacy_alias_catalog and has_saved_enabled_columns and not config.get("enabled_columns_are_source_names"):
+        # Preserve the snapshot mapping that any legacy alias-based `enabled_columns` came from
+        # before upgrading `schema_metadata` to exact source identifiers.
+        if prior_map is not None:
+            config.setdefault("legacy_enabled_columns_mapping", dict(prior_map))
+        raw_prior_ambig = config.get("ambiguous_storage_columns")
+        if isinstance(raw_prior_ambig, list):
+            config.setdefault("legacy_enabled_columns_ambiguous", [c for c in raw_prior_ambig if isinstance(c, str)])
+
+    observed_source_names = {
+        obs["name"] for obs in observed_columns if isinstance(obs, dict) and isinstance(obs.get("name"), str)
+    }
+    observed_renamed_storage = {
+        obs["storage_name"]
+        for obs in observed_columns
+        if isinstance(obs, dict)
+        and isinstance(obs.get("storage_name"), str)
+        and obs.get("storage_name") != obs.get("name")
+    }
+    if was_legacy_alias_catalog and prior_map:
+        observed_renamed_storage.update(
+            storage_name for storage_name, source_name in prior_map.items() if storage_name != source_name
+        )
+    if observed_renamed_storage:
+        # Drop stale legacy storage-alias entries (e.g. `_email`) that are not themselves real source names.
+        columns[:] = [
+            col
+            for col in columns
+            if not (
+                isinstance(col, dict)
+                and isinstance(col.get("name"), str)
+                and col["name"] in observed_renamed_storage
+                and col["name"] not in observed_source_names
+            )
+        ]
+
+    metadata["observed_source_names"] = True
     entries_by_name = {
         column.get("name"): column for column in columns if isinstance(column, dict) and column.get("name")
     }
     for observed in observed_columns:
         existing = entries_by_name.get(observed["name"])
         if existing is None:
-            columns.append(observed)
+            columns.append(dict(observed))
         else:
             existing["data_type"] = observed["data_type"]
             existing["is_nullable"] = observed["is_nullable"]
+            if "storage_name" in observed:
+                existing["storage_name"] = observed["storage_name"]
+            else:
+                existing.pop("storage_name", None)
 
 
 BINARY_ID_COLUMN_NAMES = {"id", "uuid", "guid"}

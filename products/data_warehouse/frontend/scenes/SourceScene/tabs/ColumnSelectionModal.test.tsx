@@ -163,4 +163,32 @@ describe('ColumnSelectionPicker', () => {
         fireEvent.click(within(rowFor('receipt_email')).getByRole('checkbox'))
         expect(latestSelected).toEqual(['id', 'amount_captured'])
     })
+
+    test('displays storage names as labels while submitting exact source identifiers', () => {
+        let latestSelected: string[] | null = null
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                schema={{
+                    id: 'contacts',
+                    primary_key_columns: ['id'],
+                    available_columns: [
+                        { name: 'id', data_type: 'string', sensitivity: null },
+                        { name: 'Email', hogql_name: 'email', data_type: 'string', sensitivity: 'email' },
+                        { name: 'email', hogql_name: '_email', data_type: 'string', sensitivity: 'email' },
+                    ],
+                }}
+                onChange={(selected) => {
+                    latestSelected = selected
+                }}
+            />
+        )
+
+        expect(within(rowFor('Email')).getByText('(email)')).toBeInTheDocument()
+        expect(within(rowFor('email')).getByText('(_email)')).toBeInTheDocument()
+
+        // Deselecting source `email` (stored as `_email`) submits exact source identifier `Email`, not `email`.
+        fireEvent.click(within(rowFor('email')).getByRole('checkbox'))
+        expect(latestSelected).toEqual(['id', 'Email'])
+    })
 })

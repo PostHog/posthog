@@ -1953,6 +1953,43 @@ def test_observed_schema_metadata_columns_excludes_internal_columns():
     ]
 
 
+def test_observed_schema_metadata_columns_records_source_names_and_storage_labels():
+    schema = pa.schema(
+        [
+            pa.field("id", pa.string(), nullable=False),
+            pa.field("email", pa.string()),
+            pa.field("_email", pa.string()),
+        ]
+    )
+
+    observed = observed_schema_metadata_columns(
+        schema,
+        column_source_names={"id": "id", "email": "Email", "_email": "email"},
+    )
+    assert observed == [
+        {"name": "id", "data_type": "string", "is_nullable": False},
+        {"name": "Email", "data_type": "string", "is_nullable": True, "storage_name": "email"},
+        {"name": "email", "data_type": "string", "is_nullable": True, "storage_name": "_email"},
+    ]
+
+    # Upgrading a legacy storage-alias schema_metadata preserves the legacy mapping for saved selections
+    # and drops stale storage-alias entries like `_email`.
+    config: dict[str, Any] = {
+        "column_source_names": {"id": "id", "email": "Email", "_email": "email"},
+        "schema_metadata": {
+            "columns": [
+                {"name": "id", "data_type": "string", "is_nullable": False},
+                {"name": "email", "data_type": "string", "is_nullable": True},
+                {"name": "_email", "data_type": "string", "is_nullable": True},
+            ]
+        },
+    }
+    merge_observed_columns_into_schema_metadata(config, observed, has_saved_enabled_columns=True)
+    assert config["schema_metadata"]["observed_source_names"] is True
+    assert [col["name"] for col in config["schema_metadata"]["columns"]] == ["id", "email", "Email"]
+    assert config["legacy_enabled_columns_mapping"] == {"id": "id", "email": "Email", "_email": "email"}
+
+
 def test_merge_observed_columns_creates_schema_metadata_from_empty_config():
     config: dict[str, Any] = {}
 
