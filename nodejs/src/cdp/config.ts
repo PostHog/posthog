@@ -684,7 +684,6 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET:
             isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-push-jwt' : '',
-        // Devices registered before bindings existed have none, so enforce waits until the count shows they re-registered.
         CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE: 'shadow',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         TASKS_CREATE_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-tasks-create-jwt' : '',

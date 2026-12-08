@@ -18,19 +18,6 @@ const DEVICE_BINDING_MAC_PURPOSE = 'posthog:workflows:push_device_binding'
 
 const DEVICE_BINDING_PATTERN = new RegExp(`^v${DEVICE_BINDING_VERSION}\\.[0-9a-f]{64}$`)
 
-const VERIFICATION_MODE_PRECEDENCE: Record<string, number> = { disabled: 0, optional: 1, required: 2 }
-
-export function strictestVerificationMode(modes: unknown[]): string {
-    let strictest = 'disabled'
-    for (const mode of modes) {
-        const candidate = typeof mode === 'string' ? mode : 'disabled'
-        if ((VERIFICATION_MODE_PRECEDENCE[candidate] ?? 0) > (VERIFICATION_MODE_PRECEDENCE[strictest] ?? 0)) {
-            strictest = candidate
-        }
-    }
-    return strictest
-}
-
 /** Upper bound on devices addressed for one person and app in a single send. */
 export const MAX_DEVICE_TOKENS_PER_APP = 20
 
@@ -189,6 +176,46 @@ export function getDevicePushSubscriptions(
     appIdentifier: string,
     encryptedFields: EncryptedFields
 ): DeviceSubscription[] {
+    return readDevicePushSubscriptions(personProperties, appIdentifier, encryptedFields, MAX_DEVICE_TOKENS_PER_APP)
+}
+
+export type DeviceBindingStatus = 'verified' | 'unbound' | 'mismatched'
+
+export interface ClassifiedDeviceSubscription extends DeviceSubscription {
+    binding: DeviceBindingStatus
+}
+
+export function classifyDevicePushSubscriptions(
+    personProperties: Record<string, any> | undefined,
+    recipient: { teamId: number; appIdentifier: string; distinctId: string },
+    encryptedFields: EncryptedFields,
+    bindingKeys: string
+): ClassifiedDeviceSubscription[] {
+    const subscriptions = readDevicePushSubscriptions(
+        personProperties,
+        recipient.appIdentifier,
+        encryptedFields,
+        Infinity
+    )
+    return subscriptions.map((subscription) => {
+        const { token, propertyKeys } = subscription
+        const binding = personProperties?.[deviceBindingKey(recipient.appIdentifier, token)]
+        if (binding === undefined) {
+            return { ...subscription, binding: 'unbound' }
+        }
+        const verified =
+            propertyKeys.includes(deviceSubscriptionKey(recipient.appIdentifier, token)) &&
+            bindingMatches(binding, { ...recipient, token }, bindingKeys)
+        return { ...subscription, binding: verified ? 'verified' : 'mismatched' }
+    })
+}
+
+function readDevicePushSubscriptions(
+    personProperties: Record<string, any> | undefined,
+    appIdentifier: string,
+    encryptedFields: EncryptedFields,
+    limit: number
+): DeviceSubscription[] {
     if (!personProperties) {
         return []
     }
@@ -230,7 +257,7 @@ export function getDevicePushSubscriptions(
         const subscription = { propertyKeys: [propertyKey], token }
         seen.set(token, subscription)
         subscriptions.push(subscription)
-        if (subscriptions.length >= MAX_DEVICE_TOKENS_PER_APP) {
+        if (subscriptions.length >= limit) {
             break
         }
     }

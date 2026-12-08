@@ -60,8 +60,8 @@ import {
 } from './services/messaging/email.service'
 import { EmailTrackingCodeSigner, emailLinkSigningKeys } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
-import { PushNotificationService, parseWorkflowDeviceBindingMode } from './services/messaging/push-notification.service'
-import { PushVerificationModesService } from './services/messaging/push-verification-modes.service'
+import { PushDeviceBindingRequirementsService } from './services/messaging/push-device-binding-requirements.service'
+import { PushNotificationService, workflowDeviceBindingPolicy } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
 import { SandboxEmailRuntime } from './services/messaging/sandbox/sandbox-email-runtime'
@@ -672,8 +672,11 @@ export function createCdpCoreServices(
         workflowsActivationReporter,
         messageAssetsService,
         config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET,
-        new PushVerificationModesService(deps.postgres),
-        parseWorkflowDeviceBindingMode(config.CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE)
+        workflowDeviceBindingPolicy(
+            config.CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE,
+            config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET,
+            new PushDeviceBindingRequirementsService(deps.postgres)
+        )
     )
 
     const hogExecutorAsync = new HogExecutorAsyncService(

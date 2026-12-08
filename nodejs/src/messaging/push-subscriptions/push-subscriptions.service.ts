@@ -7,7 +7,6 @@ import {
     deviceBindingKey,
     deviceSubscriptionKey,
     encodeDeviceBinding,
-    strictestVerificationMode,
 } from '~/cdp/utils/push-subscription-utils'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 
@@ -69,6 +68,8 @@ export type PushHandlerResult = {
 export const MAX_BODY_BYTES = 16 * 1024
 
 const BILLING_LIMITED_RETRY_AFTER_SECONDS = 3600
+
+const VERIFICATION_MODE_PRECEDENCE: Record<string, number> = { disabled: 0, optional: 1, required: 2 }
 
 type PushIntegration = { config: Record<string, any> }
 
@@ -211,9 +212,7 @@ export class PushSubscriptionsService {
         }
 
         const operation = request.method === 'POST' ? 'register' : 'unregister'
-        const verificationMode = strictestVerificationMode(
-            integrations.map((integration) => integration.config.push_identity_verification)
-        )
+        const verificationMode = strictestVerificationMode(integrations)
         let identityVerification: PushHandlerResult['identityVerification']
         if (verificationMode === 'optional' || verificationMode === 'required') {
             const identityToken = data.identity_token
@@ -356,6 +355,17 @@ export class PushSubscriptionsService {
 
 function hasOwn(data: Record<string, any>, field: string): boolean {
     return Object.prototype.hasOwnProperty.call(data, field)
+}
+
+function strictestVerificationMode(integrations: PushIntegration[]): string {
+    let mode = 'disabled'
+    for (const integration of integrations) {
+        const candidate = (integration.config.push_identity_verification as string | undefined) ?? 'disabled'
+        if ((VERIFICATION_MODE_PRECEDENCE[candidate] ?? 0) > (VERIFICATION_MODE_PRECEDENCE[mode] ?? 0)) {
+            mode = candidate
+        }
+    }
+    return mode
 }
 
 /** The order Django's `get_token` uses for a body-carrying request. Query parameters are not read:
