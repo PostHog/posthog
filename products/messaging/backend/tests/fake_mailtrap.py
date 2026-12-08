@@ -194,6 +194,9 @@ ACCOUNT: dict[str, Any] = {
         suppression(6, "spam complaint", "both@example.com", "bulk"),
         suppression(7, "hard bounce", "", "transactional"),
         suppression(8, "greylisted", "unknown-kind@example.com"),
+        # Mailtrap marks a contact unsubscribed when its address is anywhere in the suppression list.
+        suppression(10, "unsubscription", "chloé.unsub@example.com", "bulk"),
+        suppression(11, "unsubscription", "dan@example.com", "bulk"),
     ],
 }
 

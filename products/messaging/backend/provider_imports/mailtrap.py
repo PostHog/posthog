@@ -113,6 +113,11 @@ MAX_SUPPRESSION_BYTES = 200 * 1024 * 1024
 SUPPRESSION_ENTRY_OVERHEAD_BYTES = 512
 # Unsubscribed contacts one opt-outs run reads, so a cursor that never ends can't page forever.
 MAX_OPT_OUT_CONTACTS = 500_000
+# Contacts the contacts step reads, invalid ones included, for the same reason.
+MAX_SCANNED_CONTACTS = 500_000
+TOO_MANY_SCANNED_CONTACTS_MESSAGE = (
+    "This Mailtrap account has more contacts than one import reads. Upload your people as a CSV file instead."
+)
 TOO_MANY_SUPPRESSIONS_MESSAGE = (
     "This Mailtrap account has more suppressions than PostHog can import at once. Contact support to import it."
 )
@@ -127,7 +132,7 @@ CONTACT_OPT_OUT_STEPS = ("suppressions", "opt_outs")
 # What each step reads, named when the token can't read it. Mailtrap's token permissions are per resource.
 _READS: Mapping[str, str] = {
     "suppressions": "suppressions",
-    "opt_outs": "contacts",
+    "opt_outs": "contacts and suppressions",
     "contacts": "contacts",
     "templates": "templates",
     "domains": "sending domains",
@@ -220,11 +225,16 @@ class MailtrapImportProvider(ImportProvider):
             label="Unsubscribed contacts",
             description=(
                 "Opts contacts who unsubscribed in Mailtrap out of all marketing email, by email address. This works "
-                "whether or not you import the contacts as people."
+                "whether or not you import the contacts as people. Contacts Mailtrap suppressed for another reason, "
+                "such as a bounce, are left to Suppressions."
             ),
             count_labels=(
                 ("opted_out", "Newly opted out"),
                 ("kept_opted_in", "Opted in to all email in PostHog, left opted in. Check them before you send"),
+                (
+                    "suppressed",
+                    "Suppressed in Mailtrap for another reason, such as a bounce, which Suppressions imports",
+                ),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
             ),
@@ -543,23 +553,48 @@ def _fetch_opt_outs(
 ) -> Iterator[ImportPage]:
     read = 0
     padded = _padded_opt_ins(context.team_id)
+    unsubscribes = _unsubscribe_addresses(client)
     for page in client.contact_pages(_after(checkpoint), status="unsubscribed"):
         read += len(page.data)
         if read > MAX_OPT_OUT_CONTACTS:
             raise ImportTooLarge(TOO_MANY_OPT_OUTS_MESSAGE)
         yield ImportPage(
             processed=len(page.data),
-            save=partial(_save_opt_outs, context, padded, page.data),
+            save=partial(_save_opt_outs, context, padded, unsubscribes, page.data),
             checkpoint=_next_checkpoint(page.next_after),
         )
 
 
-def _save_opt_outs(context: ImportContext, padded: frozenset[str], contacts: list[dict[str, Any]]) -> SavedPage:
+def _unsubscribe_addresses(client: MailtrapClient) -> frozenset[str]:
+    """The addresses Mailtrap suppresses because the person unsubscribed. A contact's status is "unsubscribed" for any
+    address on the suppression list, a bounce or complaint included, so only these become opt-outs:
+    https://docs.mailtrap.io/api-docs/email-marketing/contacts/contacts/get-a-list-of-contacts"""
+    addresses: set[str] = set()
+    read = 0
+    for page in client.suppression_pages():
+        read += len(page.data)
+        if read > MAX_SUPPRESSION_ENTRIES:
+            raise ImportTooLarge(TOO_MANY_SUPPRESSIONS_MESSAGE)
+        addresses.update(
+            address
+            for entry in page.data
+            if str(entry.get("type") or "").strip().lower() == _UNSUBSCRIBED
+            and (address := normalized_email(entry.get("email")))
+        )
+    return frozenset(addresses)
+
+
+def _save_opt_outs(
+    context: ImportContext, padded: frozenset[str], unsubscribes: frozenset[str], contacts: list[dict[str, Any]]
+) -> SavedPage:
     # The filter asked for unsubscribed contacts, and this checks again in case Mailtrap ignored it.
-    unsubscribed = {
-        email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
+    suppressed = {
+        email
         for contact in contacts
         if contact.get("status") == "unsubscribed" and (email := exact_email(contact.get("email")))
+    }
+    unsubscribed = {
+        email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in suppressed if normalized_email(email) in unsubscribes
     }
     changed = import_opt_outs_changed(context.team_id, unsubscribed, context.created_by_id)
     opted_in = _opted_in(context.team_id, unsubscribed, padded)
@@ -569,6 +604,7 @@ def _save_opt_outs(context: ImportContext, padded: frozenset[str], contacts: lis
             "opted_out": len(changed),
             "kept_opted_in": len(opted_in),
             "already_present": len(unsubscribed.keys() - changed - opted_in),
+            "suppressed": len(suppressed) - len(unsubscribed),
             "invalid": sum(1 for contact in contacts if exact_email(contact.get("email")) is None),
         },
         warnings=_opted_in_warnings(len(opted_in)),
@@ -629,12 +665,13 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in lists}
     # A list's cohort only needs each member's address, because the everyone list sends their fields.
     addresses: dict[str, dict[str, str]] = {}
+    # Suppressed in Mailtrap for any reason. They stay out of every cohort.
     unsubscribed: set[str] = set()
-    # Someone can unsubscribe after the opt-out steps read the list, so this save opts them out too.
-    opt_outs: dict[str, list[str]] = {}
     read = 0
     for page in client.contact_pages():
         read += len(page.data)
+        if read > MAX_SCANNED_CONTACTS:
+            raise ImportTooLarge(TOO_MANY_SCANNED_CONTACTS_MESSAGE)
         for contact in page.data:
             fields = contact.get("fields")
             row = contacts.add(contact.get("email"), fields if isinstance(fields, dict) else {})
@@ -642,8 +679,6 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
                 continue
             if contact.get("status") == "unsubscribed":
                 unsubscribed.add(row["email"].lower())
-                if email := exact_email(contact.get("email")):
-                    opt_outs[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
             list_ids = contact.get("list_ids")
             on_lists = [
                 list_id
@@ -678,7 +713,7 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
     ]
     yield ImportPage(
         processed=read,
-        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings, opt_outs=opt_outs),
+        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings),
     )
 
 
@@ -827,19 +862,9 @@ class _SkippedTemplate:
 def _skipped(converted: ConvertedTemplate) -> _SkippedTemplate | None:
     if not converted.has_content:
         return _SkippedTemplate(count="no_content", note="This template has no content in Mailtrap.")
-    if converted.as_written:
-        what = "this template, because it isn't valid Handlebars or is too large"
-    elif tags := converted.unconverted_blocks:
-        what = ", ".join(tags[:3]) + (f" and {len(tags) - 3} more" if len(tags) > 3 else "")
-    else:
-        return None
-    return _SkippedTemplate(
-        count="unconverted",
-        note=(
-            f"PostHog can't convert {what}, so this template wasn't imported: every recipient would get every branch. "
-            "Rebuild it in PostHog."
-        ),
-    )
+    if converted.skip_reason:
+        return _SkippedTemplate(count="unconverted", note=converted.skip_reason)
+    return None
 
 
 def _fetch_domains(client: MailtrapClient) -> Iterator[ImportPage]:

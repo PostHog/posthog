@@ -146,7 +146,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         }
         assert self._preferences()["transactional-leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
-        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 2, 1, 1)
+        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 4, 1, 1)
         # PostHog has no per-domain blocks, so a block Mailtrap kept to one sending domain now covers every sender.
         domain_scoped = [
             entry
@@ -282,8 +282,8 @@ class TestMailtrapImport(_MailtrapTestCase):
             Cohort.objects.filter(team_id=self.team.id, name="Mailtrap contacts").values_list("description", flat=True)
         ) == {"Imported from Mailtrap contacts of account 3814.", "Imported from Mailtrap contacts of account 5150."}
 
-    def test_someone_who_unsubscribes_after_the_opt_out_steps_is_opted_out_by_the_contacts_step(self) -> None:
-        PeopleImportRecorder(self)
+    def test_a_contact_suppressed_after_the_opt_out_steps_is_left_out_of_the_cohorts(self) -> None:
+        people = PeopleImportRecorder(self)
         run = runs.start_run(self.team.id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
         for step in ("suppressions", "opt_outs"):
             runs.run_step(self.team.id, run.id, step, attempt=1)
@@ -295,7 +295,41 @@ class TestMailtrapImport(_MailtrapTestCase):
         with self.captureOnCommitCallbacks(execute=True):
             runs.run_step(self.team.id, run.id, "contacts", attempt=1)
 
-        assert self._preferences()["ana@example.com"] == {"$all": "OPTED_OUT"}
+        run.refresh_from_db()
+        everyone = run.progress["contacts"]["people_imports"][0]
+        assert {person["distinct_id"]: person.get("member", True) for person in people.people(everyone)}[
+            "ana@example.com"
+        ] is False
+        # Mailtrap's status says only that the address is suppressed, not that the person withdrew consent.
+        assert "ana@example.com" not in self._preferences()
+
+    def test_a_contact_suppressed_for_a_bounce_isnt_opted_out_of_marketing(self) -> None:
+        self.state.account["contacts"].append(
+            {
+                **self.state.account["contacts"][0],
+                "id": "bounced-contact",
+                "email": "bounced@example.com",
+                "status": "unsubscribed",
+            }
+        )
+
+        run = self._run(["opt_outs"])
+
+        # Mailtrap lists the contact as unsubscribed because of a hard bounce, which the Suppressions step imports.
+        assert "bounced@example.com" not in self._preferences()
+        assert run.progress["opt_outs"]["counts"]["suppressed"] == 1
+
+    def test_contacts_past_the_scan_limit_fail_the_step_even_when_none_is_valid(self) -> None:
+        PeopleImportRecorder(self)
+        self.state.account["contacts"].extend(
+            {**self.state.account["contacts"][0], "id": f"invalid-{n}", "email": f"not-an-email-{n}"} for n in range(20)
+        )
+        run = runs.start_run(self.team.id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
+        for step in ("suppressions", "opt_outs"):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
+
+        with patch.object(mailtrap, "MAX_SCANNED_CONTACTS", 10), self.assertRaises(ImportTooLarge):
+            runs.run_step(self.team.id, run.id, "contacts", attempt=1)
 
     def test_templates_convert_to_liquid_keyed_by_uuid_and_skip_what_exists_or_is_empty(self) -> None:
         MessageTemplate.objects.create(team=self.team, name="Mine", key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b")
@@ -492,7 +526,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         self, step: str, path: str, what: str, cursor: str, max_requests: int
     ) -> None:
         setattr(self.state, cursor, True)
-        self.state.grow("suppressions", 1000)
+        if step == "suppressions":
+            self.state.grow("suppressions", 1000)
         run = runs.start_run(self.team.id, "mailtrap", [step], FULL_TOKEN, self.user.id)
 
         with self.assertRaises(ImportProviderUnavailable):
