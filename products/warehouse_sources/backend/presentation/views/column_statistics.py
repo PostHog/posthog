@@ -136,15 +136,16 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             [(stat_table_id, col_name, computed_at) for _, stat_table_id, col_name, computed_at in stat_rows],
         )
         self._masked_stat_pairs: set[tuple[uuid.UUID, str]] = masked_pairs
-        if excluded_pairs:
-            excluded_ids = [
-                stat_id
-                for stat_id, stat_table_id, col_name, _ in stat_rows
-                if (stat_table_id, col_name) in excluded_pairs
-            ]
-            if excluded_ids:
-                queryset = queryset.exclude(id__in=excluded_ids)
-        return queryset.order_by(self.ordering)
+        allowed_ids = [
+            stat_id
+            for stat_id, stat_table_id, col_name, _ in stat_rows
+            if (stat_table_id, col_name) not in excluded_pairs
+        ]
+        if not allowed_ids:
+            return queryset.none()
+        # Allowlist the exact row IDs classified above so a row inserted between this query and
+        # DRF serialization cannot bypass visibility filtering or mask redaction.
+        return queryset.filter(id__in=allowed_ids).order_by(self.ordering)
 
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()

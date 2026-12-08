@@ -172,20 +172,28 @@ def delete_stale_column_statistics(
     *,
     removed_columns: Iterable[str] | None = None,
 ) -> None:
-    """Delete stored column statistics for columns no longer selected or whose legacy key collided with a removed column."""
+    """Delete stored column statistics for columns no longer selected or whose key collided with another column."""
     if table_id is None:
         return
-    retained_keys = {stat_column_storage_key(col) for col in retained_columns if isinstance(col, str)}
-    ambiguous_legacy_keys: set[str] = set()
+    retained_by_key: dict[str, set[str]] = {}
+    for col in retained_columns:
+        if isinstance(col, str):
+            retained_by_key.setdefault(stat_column_storage_key(col), set()).add(col)
+    retained_keys = set(retained_by_key.keys())
+    ambiguous_keys: set[str] = {key for key, cols in retained_by_key.items() if len(cols) > 1}
     for col in removed_columns or ():
+        exact_key = stat_column_storage_key(col)
+        if exact_key != col:
+            # A >400-char column shares its shortened key with any literal column of that name.
+            ambiguous_keys.add(exact_key)
         legacy_key = _legacy_stat_column_key(col)
-        if legacy_key is not None and legacy_key != stat_column_storage_key(col):
-            ambiguous_legacy_keys.add(legacy_key)
+        if legacy_key is not None and legacy_key != col:
+            ambiguous_keys.add(legacy_key)
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id)
     stale = [
         stat_id
         for stat_id, name in statistics.values_list("id", "column_name")
-        if name not in retained_keys or name in ambiguous_legacy_keys
+        if name not in retained_keys or name in ambiguous_keys
     ]
     if stale:
         statistics.filter(id__in=stale).delete()
@@ -303,6 +311,11 @@ def visible_stat_columns_by_table(
                         all_known_physical.add(storage_name)
 
         raw_exact_keys = {stat_column_storage_key(col) for col in raw_columns if isinstance(col, str)}
+        raw_exact_key_to_physical: dict[str, set[str]] = {}
+        for col in raw_columns:
+            if isinstance(col, str):
+                raw_exact_key_to_physical.setdefault(stat_column_storage_key(col), set()).add(col)
+        exact_key_to_physical: dict[str, set[str]] = {}
         deselected_legacy_collisions: dict[str, set[str]] = {}
         masked_legacy_collisions: dict[str, set[str]] = {}
         masked_exact_stat_keys: set[str] = set()
@@ -314,6 +327,7 @@ def visible_stat_columns_by_table(
                         masked_exact_stat_keys.add(legacy_short)
         for col in all_known_physical:
             exact_key = stat_column_storage_key(col)
+            exact_key_to_physical.setdefault(exact_key, set()).add(col)
             legacy_key = _legacy_stat_column_key(col)
             if mask_state is not None and mask_state.is_masked_or_pending(col):
                 masked_exact_stat_keys.add(exact_key)
@@ -331,6 +345,17 @@ def visible_stat_columns_by_table(
             if allowed_exact_keys is not None and col_name not in allowed_exact_keys:
                 excluded_pairs.add((table.id, col_name))
                 continue
+            colliding_physical = exact_key_to_physical.get(col_name)
+            if colliding_physical and len(colliding_physical) > 1:
+                recomputed_single = (
+                    len(raw_exact_key_to_physical.get(col_name, ())) == 1
+                    and invalidated_at is not None
+                    and computed_at is not None
+                    and computed_at > invalidated_at
+                )
+                if not recomputed_single:
+                    excluded_pairs.add((table.id, col_name))
+                    continue
             colliding_deselected = deselected_legacy_collisions.get(col_name)
             if colliding_deselected:
                 all_have_own_rows = colliding_deselected <= stored_names

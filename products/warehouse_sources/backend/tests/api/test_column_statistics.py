@@ -305,3 +305,112 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         assert stat.has_min_max is False
         assert stat.min_value is None
         assert stat.max_value is None
+
+    def test_shortened_key_colliding_with_literal_column_is_discarded_and_deleted(self) -> None:
+        from products.warehouse_sources.backend.facade.api import list_column_statistics
+        from products.warehouse_sources.backend.models.column_statistics import (
+            delete_stale_column_statistics,
+            stat_column_storage_key,
+        )
+
+        long_col = "deeply_nested_field_" * 25
+        short_key = stat_column_storage_key(long_col)
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Postgres")
+        table = DataWarehouseTable.objects.create(
+            name="postgres_short_key_collision",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="https://bucket.s3/data/*",
+            columns={
+                "id": {"clickhouse": "String"},
+                long_col: {"clickhouse": "Nullable(String)"},
+                short_key: {"clickhouse": "Nullable(String)"},
+            },
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="short_key_collision",
+            table=table,
+            enabled_columns=["id", short_key],
+            should_sync=False,
+        )
+        self._make_stat(table, "id", row_count=10, min_value="1", max_value="10", has_min_max=True)
+        colliding_stat = self._make_stat(
+            table,
+            short_key,
+            row_count=10,
+            min_value="long_secret_a",
+            max_value="long_secret_z",
+            has_min_max=True,
+        )
+
+        list_response = self.client.get(self._url(f"?table_id={table.id}"))
+        assert list_response.status_code == 200, list_response.json()
+        assert [row["column_name"] for row in list_response.json()["results"]] == ["id"]
+        assert self.client.get(self._url(f"{colliding_stat.id}/")).status_code == 404
+        assert [stat.column_name for stat in list_column_statistics(self.team.pk) if stat.table_id == table.id] == [
+            "id"
+        ]
+
+        delete_stale_column_statistics(
+            self.team.pk,
+            table.id,
+            retained_columns=["id", short_key],
+            removed_columns=[long_col],
+        )
+        remaining = list(
+            WarehouseColumnStatistics.objects.for_team(self.team.pk)
+            .filter(table=table)
+            .values_list("column_name", flat=True)
+        )
+        assert remaining == ["id"]
+
+    def test_concurrently_inserted_masked_stat_row_cannot_bypass_redaction(self) -> None:
+        from unittest import mock
+
+        from products.warehouse_sources.backend.facade.api import (
+            visible_stat_columns_by_table as real_visible_stat_columns_by_table,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Stripe")
+        table = DataWarehouseTable.objects.create(
+            name="stripe_concurrent_stats",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="https://bucket.s3/data/*",
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            table=table,
+            masked_columns=["email"],
+            should_sync=True,
+        )
+        self._make_stat(table, "id", row_count=10, min_value="cus_1", max_value="cus_9", has_min_max=True)
+
+        def classify_then_insert(team_id: int, stat_rows: list) -> tuple[set, set]:
+            result = real_visible_stat_columns_by_table(team_id, stat_rows)
+            self._make_stat(
+                table,
+                "email",
+                row_count=10,
+                min_value="plain_a@example.com",
+                max_value="plain_z@example.com",
+                has_min_max=True,
+            )
+            return result
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.column_statistics.visible_stat_columns_by_table",
+            side_effect=classify_then_insert,
+        ):
+            response = self.client.get(self._url(f"?table_id={table.id}"))
+
+        assert response.status_code == 200, response.json()
+        assert [row["column_name"] for row in response.json()["results"]] == ["id"]

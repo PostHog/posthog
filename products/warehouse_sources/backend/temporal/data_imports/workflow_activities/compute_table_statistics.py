@@ -831,11 +831,20 @@ def _write_statistics(
 
     masked_cols, source_map, known_cols = masked_state()
     mapped_exact, unmapped_folded = expand_masked_storage_names(masked_cols or (), source_map, known_cols)
+    columns_by_key: dict[str, list[str]] = {}
+    for column_name in stats_by_column:
+        columns_by_key.setdefault(stat_column_storage_key(column_name), []).append(column_name)
+    colliding_keys = {key for key, cols in columns_by_key.items() if len(cols) > 1}
+    written_columns: list[str] = []
     for column_name, stat in stats_by_column.items():
+        if stat_column_storage_key(column_name) in colliding_keys:
+            # Two distinct physical columns share one shortened storage key; skip writing an ambiguous row.
+            continue
         if is_storage_column_masked(column_name, mapped_exact, unmapped_folded):
             # A masked column's bounds are plaintext until its rebuild lands, and digests after it.
             stat = dataclasses.replace(stat, min_value=None, max_value=None, has_min_max=False)
         _upsert_statistics(team, table, column_name, row_count, stat, delta_version, basis)
+        written_columns.append(column_name)
     # A mask saved during the writes clears the bounds after its commit. This second read covers a mask
     # saved before that point, so no lock on the schema row is needed.
     post_masked, post_source_map, post_known_cols = masked_state()
@@ -846,7 +855,7 @@ def _write_statistics(
         column_source_names=post_source_map,
         known_source_columns=post_known_cols,
     )
-    delete_stale_column_statistics(team.id, table.id, stats_by_column.keys())
+    delete_stale_column_statistics(team.id, table.id, written_columns)
 
 
 def _upsert_statistics(
