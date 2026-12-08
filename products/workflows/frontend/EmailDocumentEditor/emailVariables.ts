@@ -370,8 +370,10 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
 
 // Outlook shows what `<!--[if mso]> … <![endif]-->` holds, so that part of the email is html like the rest of it.
 const CONDITIONAL_COMMENT = /^(\[if[^\]]*\]>)([\s\S]*)(<!\[endif\])$/i
-const CONDITIONAL_CODE_START = /<!--|<(style|script)(?=[\s/>]|$)/gi
-const RAW_TEXT_ELEMENT = /^<(style|script|xmp|iframe|noembed|noframes|textarea|title)(?=[\s/>]|$)/i
+// Where these elements' content ends, and whether a `<!--` in it starts a comment, depends on the parser, so the email
+// check and the save could read a block that holds one differently.
+const PARSER_DEPENDENT_MARKUP =
+    /<!--|<!\[CDATA\[|<(?:style|script|xmp|iframe|noembed|noframes|noscript|textarea|title|plaintext)(?=[\s/>]|$)/i
 
 /** Where the comment that starts at `open` ends, read the way a browser reads it: `<!-->` and `--!>` end one too. */
 function commentEnd(html: string, open: number): { textEnd: number; end: number } {
@@ -386,33 +388,17 @@ function commentEnd(html: string, open: number): { textEnd: number; end: number 
     return { textEnd: Math.max(dashes, open + 4), end: dashes + 3 }
 }
 
+function conditionalHtml(comment: string): RegExpMatchArray | null {
+    const conditional = comment.match(CONDITIONAL_COMMENT)
+    return conditional && !PARSER_DEPENDENT_MARKUP.test(conditional[2]) ? conditional : null
+}
+
 /**
- * Applies `map` to the code in a comment's text, the part a Hog template must not read as variables: all of an ordinary
- * comment, but in a conditional comment only the style and script text, and everything after a comment opened inside it.
+ * Applies `map` to a comment's text when a Hog template must not read variables in it. The html of a conditional comment
+ * is left alone, because `withCheckedHogUrls` checks it like the rest of the email.
  */
 export function mapCommentCode(comment: string, map: (code: string) => string): string {
-    const conditional = comment.match(CONDITIONAL_COMMENT)
-    if (!conditional) {
-        return map(comment)
-    }
-    const [, start, html, end] = conditional
-    let out = ''
-    let from = 0
-    while (from < html.length) {
-        CONDITIONAL_CODE_START.lastIndex = from
-        const code = CONDITIONAL_CODE_START.exec(html)
-        const tagEnd = code?.[1] ? html.indexOf('>', code.index) : -1
-        if (!code || tagEnd === -1) {
-            out += code ? html.slice(from, code.index) + map(html.slice(code.index)) : html.slice(from)
-            break
-        }
-        const close = new RegExp(`</${code[1]}(?=[\\s/>]|$)`, 'gi')
-        close.lastIndex = tagEnd + 1
-        const codeEnd = close.exec(html)?.index ?? html.length
-        out += html.slice(from, tagEnd + 1) + map(html.slice(tagEnd + 1, codeEnd))
-        from = codeEnd
-    }
-    return `${start}${out}${end}`
+    return conditionalHtml(comment) ? comment : map(comment)
 }
 
 /**
@@ -423,9 +409,6 @@ export function mapCommentCode(comment: string, map: (code: string) => string): 
 export function withCheckedHogUrls(html: string): string {
     let out = ''
     let i = 0
-    // A browser reads the content of a style, script or similar element as text, so a `<!--` in it starts no comment.
-    // Tags in it are still checked, because inside svg or math the same elements hold markup.
-    let rawTextEnd = 0
     while (i < html.length) {
         const open = html.indexOf('<', i)
         if (open === -1) {
@@ -433,9 +416,9 @@ export function withCheckedHogUrls(html: string): string {
             break
         }
         out += html.slice(i, open)
-        if (html.startsWith('<!--', open) && open >= rawTextEnd) {
+        if (html.startsWith('<!--', open)) {
             const { textEnd, end } = commentEnd(html, open)
-            const conditional = html.slice(open + 4, textEnd).match(CONDITIONAL_COMMENT)
+            const conditional = conditionalHtml(html.slice(open + 4, textEnd))
             out += conditional
                 ? `<!--${conditional[1]}${withCheckedHogUrls(conditional[2])}${conditional[3]}${html.slice(textEnd, end)}`
                 : html.slice(open, end)
@@ -444,12 +427,6 @@ export function withCheckedHogUrls(html: string): string {
             const tag = checkedTag(html, open)
             out += tag.text
             i = tag.end
-            const rawText = html.slice(open, tag.end).match(RAW_TEXT_ELEMENT)
-            if (rawText) {
-                const close = new RegExp(`</${rawText[1]}(?=[\\s/>]|$)`, 'gi')
-                close.lastIndex = i
-                rawTextEnd = Math.max(rawTextEnd, close.exec(html)?.index ?? html.length)
-            }
         } else {
             out += '<'
             i = open + 1
