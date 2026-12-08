@@ -18,6 +18,7 @@ from posthog.ph_client import feature_enabled_or_false
 from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric, HogFlowABTestMode
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
+from products.workflows.backend.services.ab_test_pilot_gate import PILOT_MIN_OUTCOMES_PER_ARM, pilot_expected_outcomes
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
 from products.workflows.backend.services.workflow_classification import SANDBOX_EMAIL_ACTION_TYPE
 from products.workflows.backend.utils.durations import duration_minutes
@@ -490,6 +491,7 @@ def start_broadcast_ab_test(
     actions: list,
     edges: list,
     batch_job_id: str,
+    audience_filters: dict,
     experiment_refusal: str | None = None,
 ) -> dict[str, Any] | None:
     """Create the experiment of one A/B broadcast send, and return what its run carries, or None without a test."""
@@ -519,13 +521,32 @@ def start_broadcast_ab_test(
     deadline_hours = config.get("deadline_hours") or (4 if clicks else 24)
     # The goal window counts conversions, and stays whole even when the deadline judges the test sooner.
     days = ab_test_judging_days(actions, edges, step)
+    user = User.objects.get(id=user_id)
+    series = _workflow_events(_CLICK_EVENT, workflow_id) if clicks else _goal_series(config.get("goal") or {})
+    if config.get("mode") == "pilot":
+        expected = pilot_expected_outcomes(
+            team,
+            audience_filters=audience_filters,
+            series=series,
+            per_send=clicks,
+            deadline_hours=deadline_hours,
+            user=user,
+        )
+        if expected < PILOT_MIN_OUTCOMES_PER_ARM:
+            outcomes = "link clicks" if clicks else "conversions"
+            raise serializers.ValidationError(
+                {
+                    "mode": f"A pilot needs about {PILOT_MIN_OUTCOMES_PER_ARM} {outcomes} per 10% arm by its deadline, "
+                    f"and this send can expect about {expected}. Send it as a split test, or give it a later deadline."
+                }
+            )
     send_events = [
         {"key": "$workflow_id", "value": workflow_id, "operator": "exact", "type": "event"},
         {"key": "$workflow_batch_run_id", "value": batch_job_id, "operator": "exact", "type": "event"},
     ]
     experiment = experiments_api.create_experiment(
         team=team,
-        user=User.objects.get(id=user_id),
+        user=user,
         input_dto=CreateExperimentInput(
             name=f"{workflow_name}: send {batch_job_id}"[:400],
             feature_flag_key=f"broadcast-ab-{batch_job_id}",
@@ -541,11 +562,7 @@ def start_broadcast_ab_test(
                     },
                 }
             },
-            metrics=[
-                _funnel("Link clicks", _workflow_events(_CLICK_EVENT, workflow_id), days)
-                if clicks
-                else _funnel("Goal", _goal_series(config.get("goal") or {}), days)
-            ],
+            metrics=[_funnel("Link clicks" if clicks else "Goal", series, days)],
             metrics_secondary=[
                 _funnel(name, _workflow_events(event, workflow_id), days, goal="decrease")
                 for event, name in _GUARDRAIL_EVENTS

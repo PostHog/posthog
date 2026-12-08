@@ -146,6 +146,7 @@ def _schedule_ab_test(
         actions=hog_flow.actions,
         edges=hog_flow.edges,
         batch_job_id=batch_job_id,
+        audience_filters=(hog_flow.trigger or {}).get("filters", {}),
     )
     return None if ab_test is None else {**ab_test, "batch_job_id": batch_job_id}
 

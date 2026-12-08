@@ -107,7 +107,7 @@ class TestHogFlowScheduleAPI(APIBaseTest):
             trigger=BATCH_TRIGGER,
             actions=[
                 {"id": "trigger_node", "type": "trigger", "config": BATCH_TRIGGER},
-                {"id": "ab", "type": "ab_test", "config": {"arms": arms, "metric": "clicks", "mode": "pilot"}},
+                {"id": "ab", "type": "ab_test", "config": {"arms": arms, "metric": "clicks", "mode": "split"}},
                 {"id": "control_email", "type": "function_email", "config": {}},
                 {"id": "test_email", "type": "function_email", "config": {}},
             ],
@@ -131,9 +131,9 @@ class TestHogFlowScheduleAPI(APIBaseTest):
             ab_test = HogFlowSchedule.objects.get(hog_flow=workflow).ab_test
             assert ab_test is not None
             assert ab_test["flag_key"] == f"broadcast-ab-{ab_test['batch_job_id']}"
-            assert ab_test["mode"] == "pilot" and ab_test["experiment_id"]
+            assert ab_test["mode"] == "split" and ab_test["experiment_id"]
             # The scheduled send dispatches with this experiment, so its A/B test can't change under it.
-            split = {**workflow.actions[1], "config": {**workflow.actions[1]["config"], "mode": "split"}}
+            pilot = {**workflow.actions[1], "config": {**workflow.actions[1]["config"], "mode": "pilot"}}
             # The scheduler completes the schedule just before it creates the run, which keeps the test fixed too.
             for claimed in (False, True):
                 HogFlowSchedule.objects.filter(hog_flow=workflow).update(status="completed" if claimed else "active")
@@ -141,7 +141,7 @@ class TestHogFlowScheduleAPI(APIBaseTest):
                     save_validated_workflow(
                         team_id=self.team.id,
                         hog_flow_id=workflow.id,
-                        validated_data={"actions": [workflow.actions[0], split, *workflow.actions[2:]]},
+                        validated_data={"actions": [workflow.actions[0], pilot, *workflow.actions[2:]]},
                     )
             schedule_id = HogFlowSchedule.objects.get(hog_flow=workflow).id
             assert self.client.delete(self._schedule_detail_url(workflow.id, schedule_id)).status_code == 204
