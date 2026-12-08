@@ -189,7 +189,7 @@ _WHOLE_SECOND_INTERVALS = frozenset(
         "toIntervalYear",
     }
 )
-_SUB_MICROSECOND_FRACTION = re.compile(r"\.\d{7}")
+_SUB_MICROSECOND_FRACTION = re.compile(r"[.,]\d{7}")
 
 
 class PropertySwapper(CloningVisitor):

@@ -3211,6 +3211,7 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
             ("computed_nanosecond_bound", "coalesce(toDateTime64('2024-03-01 12:00:00.000000500', 9), NULL)"),
             ("nanosecond_bound_plus_interval", "toDateTime64('2024-03-01 12:00:00', 9) + INTERVAL 1 SECOND"),
             ("nanosecond_string", "'2024-03-01 12:00:00.000000500'"),
+            ("zoned_nanosecond_string_with_comma", "'2024-03-01 12:00:00,000000500+00:00'"),
         ]
     )
     def test_select_alias_keeps_its_comparison_when_the_bound_may_carry_nanoseconds(self, _name, bound):
