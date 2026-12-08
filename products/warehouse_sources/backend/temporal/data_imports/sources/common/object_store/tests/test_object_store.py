@@ -944,6 +944,35 @@ class TestReadTable:
 
         assert [(table.column_names, table.num_rows) for table in tables] == [(["id"], 0)]
 
+    @pytest.mark.parametrize(
+        "_name, text_width, min_largest_batch, max_largest_batch",
+        [
+            ("narrow_rows_fill_the_row_cap", 10, 150, 150),
+            ("wide_rows_stay_under_the_byte_budget", 20_000, 64, 100),
+        ],
+    )
+    def test_delta_batches_are_sized_by_row_width(
+        self,
+        _name: str,
+        text_width: int,
+        min_largest_batch: int,
+        max_largest_batch: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 2_000_000)
+        write_deltalake(
+            str(tmp_path / "notes"),
+            pa.table({"id": list(range(400)), "body": [f"{i:05d}" + "x" * text_width for i in range(400)]}),
+        )
+        store = local_store(tmp_path)
+
+        tables = list(iter_delta_tables(store.delta_uri("notes"), {}, "notes", batch_rows=150))
+
+        largest = max(table.num_rows for table in tables)
+        assert min_largest_batch <= largest <= max_largest_batch
+        assert sorted(row_id for table in tables for row_id in table.column("id").to_pylist()) == list(range(400))
+
 
 def _append(path: str) -> None:
     write_deltalake(path, pa.table({"id": [3], "day": ["b"]}), mode="append")

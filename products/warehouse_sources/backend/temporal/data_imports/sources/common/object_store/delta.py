@@ -23,7 +23,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     ObjectStorageError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.settings import (
+    DELTA_BATCH_BYTES,
     DELTA_BATCH_ROWS,
+    DELTA_MIN_BATCH_ROWS,
     DELTA_MISSING_RETRY_DELAYS_SECONDS,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
@@ -76,6 +78,25 @@ def _delta_errors(table_name: str) -> Iterator[None]:
         raise
 
 
+def _file_batch_rows(fragment: ds.FileFragment, max_rows: int) -> int:
+    """Rows per batch for one data file, so a batch of its widest row group decodes to about DELTA_BATCH_BYTES.
+
+    The row group sizes come from the Parquet footer, which the scan reads and caches anyway.
+    """
+    if not isinstance(fragment, ds.ParquetFileFragment):
+        return max_rows
+    fragment.ensure_complete_metadata()
+    metadata = fragment.metadata
+    widest_row_bytes = 0.0
+    for index in range(metadata.num_row_groups):
+        row_group = metadata.row_group(index)
+        if row_group.num_rows:
+            widest_row_bytes = max(widest_row_bytes, row_group.total_byte_size / row_group.num_rows)
+    if widest_row_bytes <= 0:
+        return max_rows
+    return max(DELTA_MIN_BATCH_ROWS, min(max_rows, int(DELTA_BATCH_BYTES // widest_row_bytes)))
+
+
 @frozen
 class DeltaRead:
     """One planned read of a Delta table.
@@ -99,23 +120,22 @@ class DeltaRead:
     def iter_tables(
         self, batch_rows: int = DELTA_BATCH_ROWS, with_version: bool = False, with_file_names: bool = False
     ) -> Iterator[pa.Table]:
-        """Stream the planned rows. The scan reads one fragment at a time on one thread to bound memory.
+        """Stream the planned rows. The scan reads one data file at a time on one thread to bound memory.
 
+        `batch_rows` caps the rows of a batch. A file with wide rows gets fewer, see `_file_batch_rows`.
         `with_file_names` adds the path of each row's data file, which a replace scope names rows by.
         """
         fragments = list(self.added_files) if self.added_files is not None else None
         if fragments is not None and not fragments:
             return
-        scans: list[tuple[str | None, list[ds.FileFragment] | None]]
-        if with_file_names:
-            # One scan per file, because a scan does not say which file a batch came from.
-            scans = [(fragment.path, [fragment]) for fragment in fragments or self.dataset.get_fragments()]
-        else:
-            scans = [(None, fragments)]
         yielded = False
         try:
-            for file_name, scan_fragments in scans:
-                for batch in self._scanner(scan_fragments, batch_rows).to_batches():
+            # One scan per file, so each file gets a batch size for its own row width, and a batch
+            # can name the file it came from.
+            for fragment in fragments if fragments is not None else self.dataset.get_fragments():
+                file_name = fragment.path if with_file_names else None
+                rows = _file_batch_rows(fragment, batch_rows)
+                for batch in self._scanner([fragment], rows).to_batches():
                     if batch.num_rows:
                         yielded = True
                         yield self._tagged(pa.Table.from_batches([batch]), with_version, with_file_names, file_name)
@@ -132,13 +152,11 @@ class DeltaRead:
             # never recreated.
             yield self._tagged(self.dataset.schema.empty_table(), with_version, with_file_names, None)
 
-    def _scanner(self, fragments: list[ds.FileFragment] | None, batch_rows: int) -> ds.Scanner:
-        dataset: ds.Dataset = self.dataset
-        if fragments is not None:
-            # Built from the snapshot's own fragments, so partition columns come back as in a full read.
-            dataset = ds.FileSystemDataset(
-                cast(list[ds.Fragment], fragments), self.dataset.schema, self.dataset.format, self.dataset.filesystem
-            )
+    def _scanner(self, fragments: list[ds.FileFragment], batch_rows: int) -> ds.Scanner:
+        # Built from the snapshot's own fragments, so partition columns come back as in a full read.
+        dataset = ds.FileSystemDataset(
+            cast(list[ds.Fragment], fragments), self.dataset.schema, self.dataset.format, self.dataset.filesystem
+        )
         return dataset.scanner(batch_size=batch_rows, batch_readahead=1, fragment_readahead=1, use_threads=False)
 
     def _tagged(self, table: pa.Table, with_version: bool, with_file_names: bool, file_name: str | None) -> pa.Table:
