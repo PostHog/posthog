@@ -955,6 +955,12 @@ def add_insight_to_dashboard(
     dashboard = Dashboard.objects.filter(team_id=insight_team_id, pk=dashboard_id).first()
     if dashboard is None:
         raise DashboardNotFound(str(dashboard_id))
+    # An insight save takes this lock before checking its query, so the query read here is the one the tile shows.
+    from products.product_analytics.backend.facade.api import lock_insight_for_evaluation
+    from products.product_analytics.backend.facade.models import Insight
+
+    if lock_insight_for_evaluation(team_id=insight_team_id, insight_id=insight_id):
+        query = Insight.objects_including_soft_deleted.values_list("query", flat=True).get(pk=insight_id)
     live_tile = DashboardTile.objects.filter(insight_id=insight_id, dashboard=dashboard).first()
     if live_tile is not None:
         return PlacedInsightTile(id=live_tile.id, dashboard_id=dashboard.id, added=False)
