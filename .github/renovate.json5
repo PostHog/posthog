@@ -1,7 +1,8 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: [
-    'config:best-practices',
+    // The settings every PostHog repository shares: https://github.com/PostHog/renovate-config
+    'github>PostHog/renovate-config',
     ':dependencyDashboardApproval',
     // Renovate titles an update of a production dependency `fix(deps)`. This repo titles every dependency PR `chore(deps)`
     ':semanticCommitTypeAll(chore)',
@@ -56,6 +57,8 @@
   vulnerabilityAlerts: {
     enabled: false,
   },
+  // The shared preset turns OSV alerts on. With `vulnerabilityAlerts` off, Renovate would disable every package that has an advisory
+  osvVulnerabilityAlerts: false,
   ignorePaths: [
     'common/hogql_parser/**',
   ],
@@ -171,12 +174,12 @@
         'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
       ],
     },
-    // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
-    // Go modules and GitHub releases have no package manager cooldown, so this is their only one
+    // The shared preset waits 7 days for every release, which matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
+    // Docker Hub dates a tag by its last push, so each official image refresh would restart the wait,
+    // and the workflow Go pin in the same group would go ahead. The Chrome for Testing list has no release dates
     {
-      matchDatasources: ['npm', 'pypi', 'crate', 'go', 'github-tags', 'github-releases'],
-      matchUpdateTypes: ['major', 'minor', 'patch'],
-      minimumReleaseAge: '7 days',
+      matchDatasources: ['docker', 'custom.chrome-for-testing'],
+      minimumReleaseAge: null,
     },
     // Keep in sync with the names without a version in minimumReleaseAgeExclude in the root pnpm-workspace.yaml.
     // `matchFileNames` limits the rule to the root lock file, because each nested workspace has its own list,
@@ -732,7 +735,7 @@
       pinDigests: false,
     },
     // The workflow, image and uv install copies of Go and uv move in one PR.
-    // Renovate gets no release dates for the images, so the release age rule does not cover them, and the PR waits for approval.
+    // The images skip the release age wait, so the PR waits for approval.
     // Approve it once the workflow pins are in it, which happens after their 7-day release age.
     // It touches Python and Node files, so it needs the label that lets a PR mix merge queue lanes
     {
