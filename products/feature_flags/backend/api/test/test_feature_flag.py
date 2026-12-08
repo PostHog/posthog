@@ -4501,6 +4501,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     def test_all_activity_returns_only_entries_for_flags_the_list_shows(
         self, _name, level, is_creator, access_control, denied_key, expected_keys
     ):
+        self.organization.available_product_features = [{"key": AvailableFeature.AUDIT_LOGS, "name": "Audit logs"}]
+        self.organization.save()
         if access_control:
             enable_access_control(self.organization, role_based=True)
 
@@ -4521,6 +4523,12 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual({keys_by_item_id[entry["item_id"]] for entry in response.json()["results"]}, expected_keys)
+        for audit_log in ("activity_log", "advanced_activity_logs"):
+            audit_response = self.client.get(f"/api/projects/{self.team.id}/{audit_log}/", {"scopes": "FeatureFlag"})
+            self.assertEqual(audit_response.status_code, status.HTTP_200_OK)
+            self.assertEqual(
+                {keys_by_item_id[entry["item_id"]] for entry in audit_response.json()["results"]}, expected_keys
+            )
         flag_list = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
         self.assertEqual(
             {flag["key"] for flag in flag_list.json()["results"]}, expected_keys - {"soft-deleted", "hard-deleted"}

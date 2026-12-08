@@ -121,6 +121,17 @@ def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int
     return queryset.exclude(Q(scope="Dashboard") & Q(detail__type="dashboard_v2") & Q(item_id__in=hidden_ids))
 
 
+def restrict_feature_flag_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
+    """Hide activity of flags that the viewer's `feature_flag` object rules keep out of their flag list.
+
+    A lazy import keeps the feature flags product off this module's path.
+    """
+    from products.feature_flags.backend.facade import api as feature_flags_api  # noqa: PLC0415
+
+    unreadable = feature_flags_api.unreadable_flag_activity(team_id=team_id, user_id=user.id)
+    return queryset if unreadable is None else queryset.exclude(unreadable)
+
+
 def restrict_canvas_activity_for_org(queryset: QuerySet[ActivityLog], organization_id, user) -> QuerySet[ActivityLog]:
     """Org-wide equivalent of `restrict_canvas_activity`. The org route has no single
     `team_id`, so deny canvases hidden by channel visibility or source policy across the
@@ -481,6 +492,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
         queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_feature_flag_activity(queryset, self.team_id, self.request.user)
 
         return queryset
 
@@ -784,6 +796,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
         queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_feature_flag_activity(queryset, self.team_id, self.request.user)
 
         return queryset.order_by(*activity_log_ordering(self.request))
 

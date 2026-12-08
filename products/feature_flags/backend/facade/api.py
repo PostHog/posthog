@@ -31,7 +31,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from django.db import OperationalError, router
-from django.db.models import F
+from django.db.models import F, Q
 
 import structlog
 from rest_framework.exceptions import ValidationError
@@ -43,6 +43,7 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.coverage import write_needs_approval
+from products.feature_flags.backend import activity_access
 from products.feature_flags.backend.api.feature_flag import (
     FeatureFlagSerializer,
     validate_stored_cohort_references as _validate_stored_cohort_references,
@@ -545,3 +546,11 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
         if len(found) == limit:
             break
     return found
+
+
+def unreadable_flag_activity(*, team_id: int, user_id: int) -> Q | None:
+    """The `ActivityLog` rows of flags that the user's flag list hides, or None when it hides none.
+
+    Exclude these rows from an activity feed, as the flag activity feed does.
+    """
+    return activity_access.unreadable_flag_activity(team_id=team_id, user_id=user_id)

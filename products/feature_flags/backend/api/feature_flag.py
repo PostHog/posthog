@@ -24,8 +24,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, Optional, cast
 from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.db import IntegrityError, OperationalError, router, transaction
-from django.db.models import Count, Prefetch, Q, QuerySet, TextField, deletion
-from django.db.models.functions import Cast
+from django.db.models import Count, Prefetch, Q, QuerySet, deletion
 from django.http.request import RawPostDataException
 
 import grpc
@@ -130,13 +129,14 @@ from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import cohorts_evaluated_for_flags
 from products.dashboards.backend.facade import api as dashboards_api
 from products.experiments.backend.facade.contracts import LinkedExperiment
+from products.feature_flags.backend.activity_access import readable_flag_item_ids
 from products.feature_flags.backend.api.code_analysis import FeatureFlagCodeAnalysisMixin
 from products.feature_flags.backend.api.filters_schema import (
     FEATURE_FLAG_OPERATOR_ALIASES,
@@ -7411,33 +7411,14 @@ class FeatureFlagViewSet(
         activity_page = load_activity(
             scope="FeatureFlag",
             team_id=self.team_id,
-            item_ids=self._readable_activity_item_ids(),
+            item_ids=None
+            if is_service_auth(request)
+            else readable_flag_item_ids(team_id=self.team_id, user_id=cast(User, request.user).id),
             limit=limit,
             page=page,
         )
 
         return activity_page_response(activity_page, limit, page, request)
-
-    def _readable_activity_item_ids(self) -> QuerySet | None:
-        """The item ids of the flags whose activity this caller may read, or None when they may read every entry.
-
-        A hard-deleted flag keeps its access rules, but the list filter has no row left to apply them to.
-        Only a caller whom no flag access rule restricts sees the entries of a hard-deleted flag.
-        A creator does not count, because the creator exemption needs the flag's row.
-        """
-        # QUERY keeps every flag for an org admin, as the flag list does.
-        visible = authorization.list_objects(
-            resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=self.team_id), action=Action.QUERY
-        )
-        if not visible.restricts:
-            return None
-        return (
-            self._filter_collection_by_access_level(
-                self._filter_queryset_by_parents_lookups(FeatureFlag.objects_including_soft_deleted.all())
-            )
-            .annotate(item_id=Cast("id", output_field=TextField()))
-            .values("item_id")
-        )
 
     @extend_schema(
         responses={200: FeatureFlagStatusResponseSerializer},
