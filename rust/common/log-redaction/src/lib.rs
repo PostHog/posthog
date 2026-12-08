@@ -68,8 +68,7 @@ const CREDENTIAL_SUFFIXES: &[&str] = &[
     "apikey",
 ];
 
-// Each key prefix has the shortest key that counts as a credential after it. A short `sk-` or
-// `AKIA` word is common in log text, so it stays.
+// A short `sk-` or `AKIA` word is common in log text, so each prefix has a minimum key length.
 const KEY_PREFIXES: &[(&str, usize)] = &[
     ("phs_", 1),
     ("phx_", 1),
@@ -121,14 +120,12 @@ static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the credential name suffix pattern is valid")
 });
 
-// A session replay id is a UUID, which on-call needs to find the recording. A Django session key
-// is never a UUID.
+// On-call needs the replay UUID to find a recording. A Django session key is never a UUID.
 static REPLAY_SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
         .expect("the replay session id pattern is valid")
 });
 
-// A public project token, or a masked hint of a key, tells on-call which team wrote a log line.
 static PUBLIC_TOKEN_FORMS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-z0-9_-]{4}|\*{8})$")
         .expect("the public token pattern is valid")
@@ -166,7 +163,6 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})*").expect("the token pattern is valid")
 });
 
-// The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
 static KEY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     let mut prefixes: Vec<&str> = KEY_PREFIXES.iter().map(|&(prefix, _)| prefix).collect();
     prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
@@ -321,8 +317,7 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     Ok((end, format!("{lead}{kept}{REDACTED}")))
 }
 
-// In a URL, a `;` after a cookie value starts the next parameter, not another cookie. A header
-// name takes `:`, not `=`. A suffix name starts after `-` or `.`, so it is never a parameter.
+// In a URL, a `;` after a cookie value starts the next parameter, not another cookie.
 fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
     let starts_parameter = matches!(lead, "?" | "&" | "#" | ";")
         || ["%3f", "%26", "%23"]
@@ -333,18 +328,14 @@ fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
         && (separator.contains('=') || separator.to_ascii_lowercase().contains("%3d"))
 }
 
-// A cookie header holds several cookies, so the rest of the first value and the pairs after it
-// go too. A cookie value takes each character that RFC 6265 allows. A `'` before a space,
-// punctuation or the end closes a quoted log string, so it ends the value. A value can be
-// quoted, or quoted with JSON escapes.
+// A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
+// a space, punctuation or the end closes a quoted log string.
 fn cookie_end(text: &str, from: usize) -> usize {
     let end = cookie_pairs_end(text, from);
     open_pair_start(text, from, end).unwrap_or(end)
 }
 
-// A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`.
-// When that pair has an empty value, a scheme word or an authorization name, the assignment scan
-// reads it again.
+// A space cuts `authorization=Basic <credential>` short, so the assignment scan reads that pair again.
 fn open_pair_start(text: &str, from: usize, end: usize) -> Option<usize> {
     if !text[end..].starts_with(char::is_whitespace) {
         return None;
@@ -409,8 +400,7 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-// A quote that does not close, as in a cut header, counts as part of the value when a value
-// character follows it.
+// A quote that never closes, as in a cut header, counts as part of the value.
 fn open_quote_end(text: &str, from: usize) -> usize {
     let bytes = text.as_bytes();
     let after = match bytes.get(from..from + 2) {

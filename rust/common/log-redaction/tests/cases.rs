@@ -14,8 +14,7 @@ fn cases(kind: &str) -> Vec<(Value, Value)> {
         .collect()
 }
 
-// The crate keeps its own copy of the shared lists, because a service image holds only `rust/`.
-// Each listed name, suffix and prefix must have the same effect here as in Node and Python.
+// A service image holds only `rust/`, so the crate keeps its own copy of the shared lists.
 #[test]
 fn applies_each_shared_credential_entry() {
     for line in CREDENTIALS.lines() {

@@ -73,8 +73,7 @@ const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-// any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string, so it ends
-// the value. It may be quoted, or JSON-escaped quoted. A quote that does not close counts as part of the value.
+// any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
 const COOKIE_VALUE = String.raw`(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|\\?"(?=[^\s;,"'\\]))?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
@@ -172,8 +171,7 @@ const cookieEnd = (text: string, from: number): number => {
     return openPairStart(text, from, end) ?? end
 }
 
-// A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`. When that pair has
-// an empty value, a scheme word or an authorization name, the assignment scan reads it again.
+// A space cuts `authorization=Basic <credential>` short, so the assignment scan reads that pair again.
 const openPairStart = (text: string, from: number, end: number): number | null => {
     if (!/\s/.test(text[end] ?? '')) {
         return null
