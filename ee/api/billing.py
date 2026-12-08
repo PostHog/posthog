@@ -3,6 +3,7 @@ import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
+from enum import StrEnum
 from typing import Any, Literal, NoReturn, Optional, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -64,9 +65,10 @@ from ee.billing.exports import (  # noqa: F401
 )
 from ee.billing.grants import (
     BILLING_LIMIT_TODAYS_USAGE_KEYS,
+    BillingFlagUnavailable,
     _billing_limit_todays_usage_enabled,
-    _member_billing_usage_spend_read_access_enabled,
-    _owner_only_billing_enabled,
+    member_billing_usage_spend_read_access_on,
+    owner_only_billing_confirmed_off,
 )
 from ee.models import License
 from ee.settings import BILLING_SERVICE_URL
@@ -224,7 +226,32 @@ BILLING_PROJECT_ACCESS_DENIED_MESSAGE = (
 )
 
 
-def user_has_billing_access(user: User, organization: Organization) -> bool:
+class BillingRoleDenialReason(StrEnum):
+    BILLING_ACCESS = "billing_access_required"
+    BILLING_USAGE_SPEND_ACCESS = "billing_usage_spend_access_required"
+
+
+BILLING_ROLE_DENIAL_MESSAGES: dict[BillingRoleDenialReason, str] = {
+    BillingRoleDenialReason.BILLING_ACCESS: BILLING_ACCESS_DENIED_MESSAGE,
+    BillingRoleDenialReason.BILLING_USAGE_SPEND_ACCESS: BILLING_USAGE_SPEND_ACCESS_DENIED_MESSAGE,
+}
+
+
+class BillingRoleDenied(PermissionDenied):
+    """A 403 because the user's organization role does not give the billing access the request needs.
+
+    The response keeps `code: permission_denied`, which clients use to detect any permission denial.
+    It adds `extra.reason`, so a client such as the MCP can tell this denial from a retryable one
+    without parsing the message. The reason values are a contract with those clients: do not rename them.
+    """
+
+    def __init__(self, reason: BillingRoleDenialReason) -> None:
+        super().__init__(detail=BILLING_ROLE_DENIAL_MESSAGES[reason])
+        self.extra = {"reason": reason.value}
+
+
+def _billing_access(user: User, organization: Organization) -> bool:
+    """Raises `BillingFlagUnavailable` when the owner-only billing flag lookup raises."""
     membership = OrganizationMembership.objects.filter(user=user, organization=organization).only("level").first()
     if not membership:
         return False
@@ -236,7 +263,14 @@ def user_has_billing_access(user: User, organization: Organization) -> bool:
         return False
 
     # Only a confirmed disabled flag lets admins through. Unknown flag state fails closed to owners.
-    return _owner_only_billing_enabled(user, organization) is False
+    return owner_only_billing_confirmed_off(user, organization)
+
+
+def user_has_billing_access(user: User, organization: Organization) -> bool:
+    try:
+        return _billing_access(user, organization)
+    except BillingFlagUnavailable:
+        return False
 
 
 def _todays_usage_value(usage_key: str, usage: dict[str, Any]) -> int:
@@ -268,7 +302,8 @@ def _todays_usage_by_usage_key(organization: Organization) -> dict[str, int]:
     return todays_usage_by_usage_key
 
 
-def user_has_billing_usage_spend_read_access(user: User, organization: Organization) -> bool:
+def _billing_usage_spend_read_access(user: User, organization: Organization) -> bool:
+    """Raises `BillingFlagUnavailable` when a billing flag lookup raises."""
     membership = OrganizationMembership.objects.filter(user=user, organization=organization).only("level").first()
     if not membership:
         return False
@@ -277,7 +312,7 @@ def user_has_billing_usage_spend_read_access(user: User, organization: Organizat
         return True
 
     # Only a confirmed disabled flag lets non-owners through. Unknown flag state fails closed to owners.
-    if _owner_only_billing_enabled(user, organization) is not False:
+    if not owner_only_billing_confirmed_off(user, organization):
         return False
 
     if membership.effective_level >= OrganizationMembership.Level.ADMIN:
@@ -286,7 +321,31 @@ def user_has_billing_usage_spend_read_access(user: User, organization: Organizat
     if membership.effective_level < OrganizationMembership.Level.MEMBER:
         return False
 
-    return _member_billing_usage_spend_read_access_enabled(user, organization)
+    return member_billing_usage_spend_read_access_on(user, organization)
+
+
+_BILLING_ROLE_CHECKS: dict[BillingRoleDenialReason, Callable[[User, Organization], bool]] = {
+    BillingRoleDenialReason.BILLING_ACCESS: _billing_access,
+    BillingRoleDenialReason.BILLING_USAGE_SPEND_ACCESS: _billing_usage_spend_read_access,
+}
+
+
+def require_billing_role(user: User, organization: Organization, reason: BillingRoleDenialReason) -> None:
+    """Raise a 403 unless the user's organization role gives the billing access that `reason` names.
+
+    A role without that access gets `BillingRoleDenied`, whose reason tells clients to stop asking. A
+    flag lookup that raises gets a plain 403 without a reason, because the same request can pass once
+    the lookup works again."""
+    try:
+        allowed = _BILLING_ROLE_CHECKS[reason](user, organization)
+    except BillingFlagUnavailable:
+        raise PermissionDenied(BILLING_ROLE_DENIAL_MESSAGES[reason])
+    if not allowed:
+        raise BillingRoleDenied(reason)
+
+
+def request_user_has_billing_access(request: Request, organization: Organization) -> bool:
+    return isinstance(request.user, User) and user_has_billing_access(request.user, organization)
 
 
 def is_token_auth_request(request: Request) -> bool:
@@ -309,7 +368,8 @@ class HasBillingAccess(permissions.BasePermission):
         if not isinstance(request.user, User):
             return False
 
-        return user_has_billing_access(request.user, org)
+        require_billing_role(request.user, org, BillingRoleDenialReason.BILLING_ACCESS)
+        return True
 
 
 class HasBillingUsageSpendReadAccess(permissions.BasePermission):
@@ -328,7 +388,8 @@ class HasBillingUsageSpendReadAccess(permissions.BasePermission):
         if not isinstance(request.user, User):
             return False
 
-        return user_has_billing_usage_spend_read_access(request.user, org)
+        require_billing_role(request.user, org, BillingRoleDenialReason.BILLING_USAGE_SPEND_ACCESS)
+        return True
 
 
 class BillingNotManagedByPartner(permissions.BasePermission):
@@ -965,8 +1026,9 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         org = self._get_org()
         if is_token_auth_request(request):
-            if not org or not isinstance(request.user, User) or not user_has_billing_access(request.user, org):
+            if not org or not isinstance(request.user, User):
                 raise PermissionDenied(BILLING_ACCESS_DENIED_MESSAGE)
+            require_billing_role(request.user, org, BillingRoleDenialReason.BILLING_ACCESS)
 
         # If on Cloud and we have the property billing - return 404 as we always use legacy billing it it exists
         if hasattr(org, "billing"):
@@ -1440,12 +1502,15 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise ValidationError({"detail": "'campaign_slug' must be a string."})
 
         authorizer_actor: Optional[User] = None
-        if not HasBillingAccess().has_permission(request, self):
-            if not campaign_slug or campaign_slug not in USER_CLAIMABLE_CAMPAIGN_SLUGS:
-                raise PermissionDenied(BILLING_ACCESS_DENIED_MESSAGE)
-            authorizer_actor = _find_privileged_authorizer(organization)
-            if authorizer_actor is None:
-                raise PermissionDenied("No one in this organization has billing access to authorize this claim.")
+        if campaign_slug in USER_CLAIMABLE_CAMPAIGN_SLUGS:
+            if not request_user_has_billing_access(request, organization):
+                authorizer_actor = _find_privileged_authorizer(organization)
+                if authorizer_actor is None:
+                    raise PermissionDenied("No one in this organization has billing access to authorize this claim.")
+        elif not isinstance(request.user, User):
+            raise PermissionDenied(BILLING_ACCESS_DENIED_MESSAGE)
+        else:
+            require_billing_role(request.user, organization, BillingRoleDenialReason.BILLING_ACCESS)
 
         payload = {"code": code} if code else {"campaign_slug": campaign_slug}
 
@@ -1694,7 +1759,8 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         )
         if code == "permission_denied":
             # Billing evaluates the same permission from its own cache, so flag rollout windows
-            # can still return a downstream permission denial.
+            # can still return a downstream permission denial. The denial can clear on its own,
+            # so it carries no `extra.reason` that would tell the MCP to stop calling billing tools.
             raise PermissionDenied(HasBillingUsageSpendReadAccess.message) from error
         if isinstance(code, str) and code in BILLING_GUIDANCE_ERRORS:
             raise BILLING_GUIDANCE_ERRORS[code]() from error
