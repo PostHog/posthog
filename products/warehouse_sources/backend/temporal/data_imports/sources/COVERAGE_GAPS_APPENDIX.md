@@ -15508,10 +15508,10 @@ Re-audited 2026-11-19 against: <https://docs.x.com/x-ads-api/campaign-management
 - [ ] `Account history (GET /12/accounts/{account_id}/account_history)` — Skipped because X restricts this beta endpoint to allowlisted apps. It requires a separate request for each entity (high)
 - [x] `Promoted accounts (GET /12/accounts/{account_id}/promoted_accounts)` — X user accounts that line items promote (medium)
 - [x] `Accounts (GET /12/accounts)` — Name and time zone of the selected ad account (medium)
-- [ ] `Tweets (GET /12/accounts/{account_id}/tweets)` — Tweet text and metadata for promoted and organic tweets, resolves tweet ids on promoted_tweets (medium)
-- [ ] `Custom audiences (GET /12/accounts/{account_id}/custom_audiences)` — Audience definitions and sizes used for targeting (medium)
-- [ ] `Scheduled promoted tweets (GET /12/accounts/{account_id}/scheduled_promoted_tweets)` — Promoted tweets queued for later, a pending creative state (low)
-- [ ] `Tracking tags (GET /12/accounts/{account_id}/tracking_tags)` — Third party click and view trackers on creatives (low)
+- [x] `Tweets (GET /12/accounts/{account_id}/tweets)` — Tweet text and metadata for promoted and organic tweets, resolves tweet ids on promoted_tweets (medium)
+- [x] `Custom audiences (GET /12/accounts/{account_id}/custom_audiences)` — Audience definitions and sizes used for targeting (medium)
+- [x] `Scheduled promoted tweets (GET /12/accounts/{account_id}/scheduled_promoted_tweets)` — Promoted tweets queued for later, a pending creative state (low)
+- [x] `Tracking tags (GET /12/accounts/{account_id}/tracking_tags)` — Third party click and view trackers on creatives (low)
 - [ ] `Product catalogs and products (GET /12/product_catalogs; GET /12/product_catalogs/{product_catalog_id}/products)` — Dynamic product ad catalogs and items (low)
 - [ ] `Reach stats (GET /12/stats/accounts/{account_id}/reach/campaigns)` — Unique reach and average frequency per campaign, not in the standard metrics (low)
 
@@ -16343,7 +16343,7 @@ Today (8): `campaign_stats`, `campaigns`, `funding_instruments`, `lead_forms`, `
 
 Diffed against: <https://docs.x.com/x-ads-api/analytics.md>
 
-- [ ] `Tweets (GET /12/accounts/{account_id}/tweets)` — resolve tweet_id values on promoted tweets into ad text and creative content (high)
+- [x] `Tweets (GET /12/accounts/{account_id}/tweets)` — resolve tweet_id values on promoted tweets into ad text and creative content (high)
 - [ ] `Account media (GET /12/accounts/{account_id}/account_media)` — resolve account_media_id values on synced media creatives into media asset details (high)
 - [ ] `Promoted Tweet analytics (GET /12/stats/accounts/{account_id}, entity=PROMOTED_TWEET)` — compare individual ad performance within each line item (high)
 - [ ] `Segmented and historical analytics (POST /12/stats/jobs/accounts/{account_id}; GET /12/stats/jobs/accounts/{account_id})` — analyze performance by audience segment and recover historical data beyond the source backfill limit (high)
