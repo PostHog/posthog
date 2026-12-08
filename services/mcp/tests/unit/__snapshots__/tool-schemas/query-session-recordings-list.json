@@ -6,12 +6,26 @@
             "type": "string"
         },
         "date_from": {
-            "description": "Start of the date range. Supports relative dates like \"-7d\", \"-24h\" or ISO 8601 format. Default: \"-3d\".",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Start of the date range. Supports relative dates like \"-7d\", \"-24h\" or ISO 8601 format. Default: \"-3d\"."
         },
         "date_to": {
-            "description": "End of the date range. Supports relative dates or ISO 8601 format. Default: now.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "End of the date range. Supports relative dates or ISO 8601 format. Default: now."
         },
         "filter_test_accounts": {
             "description": "Exclude internal and test users. Default: false.",
@@ -538,8 +552,15 @@
                                         "type": "string"
                                     },
                                     "value": {
-                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags.",
-                                        "type": ["boolean", "string"]
+                                        "anyOf": [
+                                            {
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "type": "string"
+                                            }
+                                        ],
+                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags."
                                     }
                                 },
                                 "required": ["key", "value"],

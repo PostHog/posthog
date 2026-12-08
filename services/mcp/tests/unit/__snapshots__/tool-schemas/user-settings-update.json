@@ -2,14 +2,35 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "allow_impersonation": {
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ]
         },
         "allow_sidebar_suggestions": {
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ]
         },
         "anonymize_data": {
-            "description": "Whether PostHog should anonymize events captured for this user when identified.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether PostHog should anonymize events captured for this user when identified."
         },
         "current_password": {
             "description": "The user's current password. Required when changing `password` if the user already has a usable password set.",
@@ -18,7 +39,7 @@
         "email": {
             "format": "email",
             "maxLength": 254,
-            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+            "pattern": "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
             "type": "string"
         },
         "events_column_config": {},
@@ -45,8 +66,15 @@
             "type": "object"
         },
         "passkeys_enabled_for_2fa": {
-            "description": "Whether passkeys are enabled for 2FA authentication. Users can disable this to use only TOTP for 2FA while keeping passkeys for login.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether passkeys are enabled for 2FA authentication. Users can disable this to use only TOTP for 2FA while keeping passkeys for login."
         },
         "password": {
             "maxLength": 128,

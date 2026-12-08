@@ -216,6 +216,8 @@ catalog:
     lint-staged: ~15.4.3
     concurrently: ^10.0.6
     yaml: ^2.9.1
+    # 4.5+ changes date-time, union and JSON Schema behaviour: https://github.com/PostHog/posthog/pull/115271
+    zod: ~4.3.6
 
 # PostHog packages are released by our own workflows. posthog-js is also
 # uploaded to the browser SDK CDN from the posthog-js release workflow, so

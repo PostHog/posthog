@@ -15,8 +15,15 @@
             "type": "boolean"
         },
         "description": {
-            "description": "Updated scorer description.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Updated scorer description."
         },
         "id": {
             "description": "A UUID string identifying this score definition.",

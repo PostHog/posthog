@@ -158,7 +158,7 @@
         "uuid": "^11.1.1",
         "xml-js": "^1.6.11",
         "yaml": "catalog:",
-        "zod": "^4.3.6"
+        "zod": "catalog:"
     },
     "devDependencies": {
         "@babel/cli": "^7.29.7",

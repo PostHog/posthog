@@ -959,13 +959,34 @@
                                             "type": "object",
                                             "properties": {
                                                 "date_from": {
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "date_to": {
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "explicitDate": {
-                                                    "type": ["boolean", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "boolean"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 }
                                             },
                                             "additionalProperties": {}
@@ -994,7 +1015,14 @@
                                     ]
                                 },
                                 "filterTestAccounts": {
-                                    "type": ["boolean", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ]
                                 }
                             },
                             "additionalProperties": {}
@@ -1077,7 +1105,14 @@
             "properties": {
                 "insightId": {
                     "description": "The saved insight to explain: its numeric `id` or 8-character `short_id`.",
-                    "type": ["string", "number"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "number"
+                        }
+                    ]
                 },
                 "query": {
                     "description": "A TrendsQuery, or a FunnelsQuery that shows steps, to explain when the chart is not a saved insight. Pass this or `insightId`.",
@@ -1191,7 +1226,14 @@
             "properties": {
                 "insightId": {
                     "description": "The saved insight to explain: its numeric `id` or 8-character `short_id`.",
-                    "type": ["string", "number"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "number"
+                        }
+                    ]
                 },
                 "query": {
                     "description": "A TrendsQuery, or a FunnelsQuery that shows steps, to explain when the chart is not a saved insight. Pass this or `insightId`.",
@@ -1500,8 +1542,15 @@
             "type": "object",
             "properties": {
                 "insightId": {
-                    "description": "The insight to run: its numeric `id` or 8-character `short_id`.",
-                    "type": ["string", "number"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "number"
+                        }
+                    ],
+                    "description": "The insight to run: its numeric `id` or 8-character `short_id`."
                 },
                 "output_format": {
                     "default": "optimized",
@@ -1615,7 +1664,14 @@
                     },
                     "dataset_item_version_id": {
                         "description": "UUID of the hosted item version in the experiment's dataset revision.",
-                        "type": ["string", "null"]
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     },
                     "application_trace_id": {
                         "description": "Trace identifier for the application execution that produced this output.",
@@ -1812,7 +1868,7 @@
                             {
                                 "type": "string",
                                 "format": "date-time",
-                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
                             },
                             {
                                 "type": "null"
@@ -1824,10 +1880,24 @@
                         "type": "object",
                         "properties": {
                             "reasoning": {
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ]
                             },
                             "error_message": {
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ]
                             },
                             "metadata": {
                                 "anyOf": [
@@ -1983,7 +2053,14 @@
                         },
                         "true_is_failure": {
                             "description": "Whether true means failure. False, omitted, or null means true passes in offline evaluations.",
-                            "type": ["boolean", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "boolean"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
                         }
                     },
                     "additionalProperties": false,
@@ -2555,7 +2632,14 @@
                                 },
                                 "label": {
                                     "description": "What the score measures, e.g. `buying intent`.",
-                                    "type": ["string", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ]
                                 }
                             },
                             "required": ["min", "max"],
@@ -2748,7 +2832,14 @@
                 },
                 "filter_test_accounts": {
                     "description": "Leave out recordings from internal and test accounts.",
-                    "type": ["boolean", "null"]
+                    "anyOf": [
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 }
             },
             "additionalProperties": {}
@@ -2866,7 +2957,14 @@
                 },
                 "filter_test_accounts": {
                     "description": "Leave out recordings from internal and test accounts.",
-                    "type": ["boolean", "null"]
+                    "anyOf": [
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 }
             },
             "additionalProperties": {}
@@ -2943,7 +3041,14 @@
                                 },
                                 "label": {
                                     "description": "What the score measures, e.g. `buying intent`.",
-                                    "type": ["string", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ]
                                 }
                             },
                             "required": ["min", "max"],
@@ -3135,7 +3240,14 @@
                 },
                 "filter_test_accounts": {
                     "description": "Leave out recordings from internal and test accounts.",
-                    "type": ["boolean", "null"]
+                    "anyOf": [
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 }
             },
             "additionalProperties": {}
@@ -3272,7 +3384,14 @@
                         },
                         "true_is_failure": {
                             "description": "Whether true means failure. False, omitted, or null means true passes in offline evaluations.",
-                            "type": ["boolean", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "boolean"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
                         }
                     },
                     "additionalProperties": false,
@@ -3306,7 +3425,14 @@
                 },
                 "repository": {
                     "description": "Repository in organization/repo format.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 },
                 "branch": {
                     "description": "Base branch for the run.",
@@ -3326,7 +3452,7 @@
                     "anyOf": [
                         {
                             "type": "string",
-                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z||([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
                         },
                         {
                             "type": "null"
@@ -3382,7 +3508,7 @@
                     "anyOf": [
                         {
                             "type": "string",
-                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z||([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
                         },
                         {
                             "type": "null"
@@ -3430,11 +3556,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "value": {
                                                     "description": "Comparison value for the property filter. Supports strings, numbers, booleans, and arrays."
@@ -3476,11 +3616,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "operator": {
                                                     "type": "string",
@@ -3507,11 +3661,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "operator": {
                                                     "type": "string",
@@ -3539,11 +3707,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "operator": {
                                                     "type": "string",
@@ -3581,11 +3763,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "operator": {
                                                     "type": "string",
@@ -3616,11 +3812,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "operator": {
                                                     "type": "string",
@@ -3655,11 +3865,25 @@
                                                 },
                                                 "cohort_name": {
                                                     "description": "Resolved cohort name for cohort-type filters.",
-                                                    "type": ["string", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "group_type_index": {
                                                     "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                    "type": ["number", "null"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "null"
+                                                        }
+                                                    ]
                                                 },
                                                 "operator": {
                                                     "type": "string",
@@ -3681,15 +3905,36 @@
                             },
                             "variant": {
                                 "description": "Variant key override for multivariate flags.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ]
                             },
                             "aggregation_group_type_index": {
                                 "description": "Group type index for this condition set. None means person-level aggregation.",
-                                "type": ["number", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "number"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ]
                             },
                             "description": {
                                 "description": "Display-only name for this release condition group. It does not affect evaluation.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ]
                             },
                             "condition_id": {
                                 "description": "The condition_id this condition had when you read the flag. Send it unchanged when you keep, edit, or move the condition. Leave it off a new condition or one copied from a different flag. The update is refused when no condition on the flag has this ID.",
@@ -3736,7 +3981,14 @@
                 },
                 "aggregation_group_type_index": {
                     "description": "Group type index for group-based feature flags.",
-                    "type": ["number", "null"]
+                    "anyOf": [
+                        {
+                            "type": "number"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 },
                 "payloads": {
                     "description": "Optional payload values keyed by variant key.",
@@ -3750,7 +4002,14 @@
                 },
                 "feature_enrollment": {
                     "description": "Whether this flag has early access feature enrollment enabled. When true, the flag is evaluated against the person property $feature_enrollment/{flag_key}.",
-                    "type": ["boolean", "null"]
+                    "anyOf": [
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 },
                 "early_exit": {
                     "default": false,

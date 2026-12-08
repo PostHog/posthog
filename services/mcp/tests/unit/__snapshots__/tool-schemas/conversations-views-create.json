@@ -38,7 +38,14 @@
                             {
                                 "properties": {
                                     "id": {
-                                        "type": ["string", "number"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "number"
+                                            }
+                                        ]
                                     },
                                     "type": {
                                         "enum": ["user", "role"],
@@ -58,12 +65,26 @@
                     "type": "string"
                 },
                 "dateFrom": {
-                    "description": "Only include tickets updated on or after this date. Accepts absolute dates (2026-01-01) or relative ones (-7d). 'all' or null disables the bound.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only include tickets updated on or after this date. Accepts absolute dates (2026-01-01) or relative ones (-7d). 'all' or null disables the bound."
                 },
                 "dateTo": {
-                    "description": "Only include tickets updated on or before this date. Same format as dateFrom.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only include tickets updated on or before this date. Same format as dateFrom."
                 },
                 "priority": {
                     "description": "Ticket priorities to include. Empty or omitted means all priorities.",

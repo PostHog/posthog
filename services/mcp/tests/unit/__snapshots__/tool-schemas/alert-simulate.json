@@ -2,8 +2,15 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "alert": {
-            "description": "ID of the saved alert this preview is for. The AI detector reads the points that the alert's earlier AI checks fired on, the same way a live check does. Omit it for a new alert.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "ID of the saved alert this preview is for. The AI detector reads the points that the alert's earlier AI checks fired on, the same way a live check does. Omit it for a new alert."
         },
         "config": {
             "anyOf": [
@@ -12,8 +19,15 @@
                         {
                             "properties": {
                                 "check_ongoing_interval": {
-                                    "description": "When true, evaluate the current (still incomplete) time interval in addition to completed ones.",
-                                    "type": ["boolean", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "When true, evaluate the current (still incomplete) time interval in addition to completed ones."
                                 },
                                 "series_index": {
                                     "description": "Zero-based index of the series in the insight's query to monitor.",
@@ -31,8 +45,15 @@
                         {
                             "properties": {
                                 "column": {
-                                    "description": "Name of the result column to evaluate. When unset, the single numeric column is used (an error if the result has more than one numeric column).",
-                                    "type": ["string", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "Name of the result column to evaluate. When unset, the single numeric column is used (an error if the result has more than one numeric column)."
                                 },
                                 "evaluation": {
                                     "description": "How to read the result rows — an explicit choice, no implicit default.",
@@ -40,8 +61,15 @@
                                     "type": "string"
                                 },
                                 "label_column": {
-                                    "description": "Column whose value labels the evaluated row(s) in breach messages: every row in `any_row` mode, or the single evaluated row in `last_row`/`first_row`. When unset, the first non-evaluated column is used, falling back to the row number (any_row) or the value column name (last_row/first_row).",
-                                    "type": ["string", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "Column whose value labels the evaluated row(s) in breach messages: every row in `any_row` mode, or the single evaluated row in `last_row`/`first_row`. When unset, the first non-evaluated column is used, falling back to the row number (any_row) or the value column name (last_row/first_row)."
                                 },
                                 "type": {
                                     "default": "HogQLAlertConfig",
@@ -55,12 +83,26 @@
                         {
                             "properties": {
                                 "check_ongoing_interval": {
-                                    "description": "When true, evaluate the current (still in-progress) period; by default only completed periods are used.",
-                                    "type": ["boolean", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "When true, evaluate the current (still in-progress) period; by default only completed periods are used."
                                 },
                                 "funnel_step": {
-                                    "description": "Zero-based step index to evaluate. Null = the last step (overall conversion).",
-                                    "type": ["number", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "number"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "Zero-based step index to evaluate. Null = the last step (overall conversion)."
                                 },
                                 "metric": {
                                     "enum": ["conversion_from_start", "conversion_from_previous"],
@@ -78,8 +120,15 @@
                         {
                             "properties": {
                                 "check_ongoing_interval": {
-                                    "description": "When true, anchor on the trailing (possibly still accumulating) bucket instead of the last complete one.",
-                                    "type": ["boolean", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "When true, anchor on the trailing (possibly still accumulating) bucket instead of the last complete one."
                                 },
                                 "type": {
                                     "default": "MetricsAlertConfig",
@@ -92,7 +141,14 @@
                                             "additionalProperties": {
                                                 "properties": {
                                                     "all": {
-                                                        "type": ["boolean", "null"]
+                                                        "anyOf": [
+                                                            {
+                                                                "type": "boolean"
+                                                            },
+                                                            {
+                                                                "type": "null"
+                                                            }
+                                                        ]
                                                     },
                                                     "values": {
                                                         "description": "The selected values. Empty when `all` is true: All stands for every option of the variable.",
@@ -129,8 +185,15 @@
             "description": "Per-insight-kind alert config. For SQL insights, selects the evaluated column and read direction (last_row/first_row) so the preview matches the alert; ignored for trends."
         },
         "date_from": {
-            "description": "Relative date string for how far back to simulate (e.g. '-24h', '-30d', '-4w'). If not provided, uses the detector's minimum required samples. Trends insights only — a SQL query's own rows are the series.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Relative date string for how far back to simulate (e.g. '-24h', '-30d', '-4w'). If not provided, uses the detector's minimum required samples. Trends insights only — a SQL query's own rows are the series."
         },
         "detector_config": {
             "anyOf": [
@@ -147,16 +210,37 @@
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -168,8 +252,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "zscore",
@@ -177,8 +268,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size for calculating mean/std (default: 30)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size for calculating mean/std (default: 30)"
                                             }
                                         },
                                         "type": "object"
@@ -190,16 +288,37 @@
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -211,8 +330,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "mad",
@@ -220,8 +346,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size for calculating median/MAD (default: 30)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size for calculating median/MAD (default: 30)"
                                             }
                                         },
                                         "type": "object"
@@ -229,24 +362,52 @@
                                     {
                                         "properties": {
                                             "multiplier": {
-                                                "description": "IQR multiplier for fence calculation (default: 1.5, use 3.0 for far outliers)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "IQR multiplier for fence calculation (default: 1.5, use 3.0 for far outliers)"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -263,8 +424,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size for calculating quartiles (default: 30)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size for calculating quartiles (default: 30)"
                                             }
                                         },
                                         "type": "object"
@@ -272,24 +440,52 @@
                                     {
                                         "properties": {
                                             "lower_bound": {
-                                                "description": "Lower bound - values below this are anomalies",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Lower bound - values below this are anomalies"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -306,8 +502,15 @@
                                                 "type": "string"
                                             },
                                             "upper_bound": {
-                                                "description": "Upper bound - values above this are anomalies",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Upper bound - values above this are anomalies"
                                             }
                                         },
                                         "type": "object"
@@ -319,16 +522,37 @@
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -340,8 +564,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "ecod",
@@ -349,8 +580,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -362,16 +600,37 @@
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -383,8 +642,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "copod",
@@ -392,8 +658,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -401,24 +674,52 @@
                                     {
                                         "properties": {
                                             "n_estimators": {
-                                                "description": "Number of trees in the forest (default: 100)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Number of trees in the forest (default: 100)"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -430,8 +731,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "isolation_forest",
@@ -439,8 +747,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -460,24 +775,52 @@
                                                 "description": "Distance method: 'largest', 'mean', 'median' (default: 'largest')"
                                             },
                                             "n_neighbors": {
-                                                "description": "Number of neighbors to consider (default: 5)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Number of neighbors to consider (default: 5)"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -489,8 +832,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "knn",
@@ -498,8 +848,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -507,24 +864,52 @@
                                     {
                                         "properties": {
                                             "n_bins": {
-                                                "description": "Number of histogram bins (default: 10)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Number of histogram bins (default: 10)"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -536,8 +921,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "hbos",
@@ -545,8 +937,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -554,24 +953,52 @@
                                     {
                                         "properties": {
                                             "n_neighbors": {
-                                                "description": "Number of neighbors for LOF (default: 20)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Number of neighbors for LOF (default: 20)"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -583,8 +1010,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "lof",
@@ -592,8 +1026,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -601,28 +1042,63 @@
                                     {
                                         "properties": {
                                             "kernel": {
-                                                "description": "SVM kernel type (default: \"rbf\")",
-                                                "type": ["string", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "string"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "SVM kernel type (default: \"rbf\")"
                                             },
                                             "nu": {
-                                                "description": "Upper bound on training errors fraction (default: 0.1)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Upper bound on training errors fraction (default: 0.1)"
                                             },
                                             "preprocessing": {
                                                 "anyOf": [
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -634,8 +1110,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "ocsvm",
@@ -643,8 +1126,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -656,16 +1146,37 @@
                                                     {
                                                         "properties": {
                                                             "diffs_n": {
-                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                                             },
                                                             "lags_n": {
-                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                                             },
                                                             "smooth_n": {
-                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                                                "type": ["number", "null"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "null"
+                                                                    }
+                                                                ],
+                                                                "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                                             }
                                                         },
                                                         "type": "object"
@@ -677,8 +1188,15 @@
                                                 "description": "Preprocessing transforms applied before detection"
                                             },
                                             "threshold": {
-                                                "description": "Anomaly probability threshold (default: 0.9)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Anomaly probability threshold (default: 0.9)"
                                             },
                                             "type": {
                                                 "default": "pca",
@@ -686,8 +1204,15 @@
                                                 "type": "string"
                                             },
                                             "window": {
-                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                                                "type": ["number", "null"]
+                                                "anyOf": [
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "null"
+                                                    }
+                                                ],
+                                                "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                                             }
                                         },
                                         "type": "object"
@@ -717,16 +1242,37 @@
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -738,8 +1284,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)"
                         },
                         "type": {
                             "default": "zscore",
@@ -747,8 +1300,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size for calculating mean/std (default: 30)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size for calculating mean/std (default: 30)"
                         }
                     },
                     "type": "object"
@@ -760,16 +1320,37 @@
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -781,8 +1362,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold [0-1]. Points above this probability are flagged (default: 0.9)"
                         },
                         "type": {
                             "default": "mad",
@@ -790,8 +1378,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size for calculating median/MAD (default: 30)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size for calculating median/MAD (default: 30)"
                         }
                     },
                     "type": "object"
@@ -799,24 +1394,52 @@
                 {
                     "properties": {
                         "multiplier": {
-                            "description": "IQR multiplier for fence calculation (default: 1.5, use 3.0 for far outliers)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "IQR multiplier for fence calculation (default: 1.5, use 3.0 for far outliers)"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -833,8 +1456,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size for calculating quartiles (default: 30)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size for calculating quartiles (default: 30)"
                         }
                     },
                     "type": "object"
@@ -842,24 +1472,52 @@
                 {
                     "properties": {
                         "lower_bound": {
-                            "description": "Lower bound - values below this are anomalies",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Lower bound - values below this are anomalies"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -876,8 +1534,15 @@
                             "type": "string"
                         },
                         "upper_bound": {
-                            "description": "Upper bound - values above this are anomalies",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Upper bound - values above this are anomalies"
                         }
                     },
                     "type": "object"
@@ -889,16 +1554,37 @@
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -910,8 +1596,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "ecod",
@@ -919,8 +1612,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -932,16 +1632,37 @@
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -953,8 +1674,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "copod",
@@ -962,8 +1690,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -971,24 +1706,52 @@
                 {
                     "properties": {
                         "n_estimators": {
-                            "description": "Number of trees in the forest (default: 100)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Number of trees in the forest (default: 100)"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -1000,8 +1763,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "isolation_forest",
@@ -1009,8 +1779,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -1030,24 +1807,52 @@
                             "description": "Distance method: 'largest', 'mean', 'median' (default: 'largest')"
                         },
                         "n_neighbors": {
-                            "description": "Number of neighbors to consider (default: 5)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Number of neighbors to consider (default: 5)"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -1059,8 +1864,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "knn",
@@ -1068,8 +1880,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -1077,24 +1896,52 @@
                 {
                     "properties": {
                         "n_bins": {
-                            "description": "Number of histogram bins (default: 10)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Number of histogram bins (default: 10)"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -1106,8 +1953,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "hbos",
@@ -1115,8 +1969,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -1124,24 +1985,52 @@
                 {
                     "properties": {
                         "n_neighbors": {
-                            "description": "Number of neighbors for LOF (default: 20)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Number of neighbors for LOF (default: 20)"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -1153,8 +2042,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "lof",
@@ -1162,8 +2058,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -1171,28 +2074,63 @@
                 {
                     "properties": {
                         "kernel": {
-                            "description": "SVM kernel type (default: \"rbf\")",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "SVM kernel type (default: \"rbf\")"
                         },
                         "nu": {
-                            "description": "Upper bound on training errors fraction (default: 0.1)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Upper bound on training errors fraction (default: 0.1)"
                         },
                         "preprocessing": {
                             "anyOf": [
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -1204,8 +2142,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "ocsvm",
@@ -1213,8 +2158,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -1226,16 +2178,37 @@
                                 {
                                     "properties": {
                                         "diffs_n": {
-                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Order of differencing. 0 = raw values, 1 = first-order diffs (default: 0)"
                                         },
                                         "lags_n": {
-                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Number of lag features. 0 = none, >0 = include n lagged values (default: 0)"
                                         },
                                         "smooth_n": {
-                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "Moving average window size. 0 = no smoothing, >1 = smooth over n points (default: 0)"
                                         }
                                     },
                                     "type": "object"
@@ -1247,8 +2220,15 @@
                             "description": "Preprocessing transforms applied before detection"
                         },
                         "threshold": {
-                            "description": "Anomaly probability threshold (default: 0.9)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Anomaly probability threshold (default: 0.9)"
                         },
                         "type": {
                             "default": "pca",
@@ -1256,8 +2236,15 @@
                             "type": "string"
                         },
                         "window": {
-                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Rolling window size — how many historical data points to train on (default: based on calculation interval)"
                         }
                     },
                     "type": "object"
@@ -1303,16 +2290,37 @@
                                 {
                                     "properties": {
                                         "min_absolute_change": {
-                                            "description": "The value is at least this far from the expected value, in the series' units",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "The value is at least this far from the expected value, in the series' units"
                                         },
                                         "min_relative_change": {
-                                            "description": "The value is at least this fraction away from the expected value. 1 = 100%",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "The value is at least this fraction away from the expected value. 1 = 100%"
                                         },
                                         "quantile": {
-                                            "description": "The value is beyond this forecast quantile. Above: 0.55 to 0.95 in steps of 0.05, or 0.99. Below: 0.01, or 0.05 to 0.45 in steps of 0.05.",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "The value is beyond this forecast quantile. Above: 0.55 to 0.95 in steps of 0.05, or 0.99. Below: 0.01, or 0.05 to 0.45 in steps of 0.05."
                                         }
                                     },
                                     "type": "object"
@@ -1328,16 +2336,37 @@
                                 {
                                     "properties": {
                                         "min_absolute_change": {
-                                            "description": "The value is at least this far from the expected value, in the series' units",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "The value is at least this far from the expected value, in the series' units"
                                         },
                                         "min_relative_change": {
-                                            "description": "The value is at least this fraction away from the expected value. 1 = 100%",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "The value is at least this fraction away from the expected value. 1 = 100%"
                                         },
                                         "quantile": {
-                                            "description": "The value is beyond this forecast quantile. Above: 0.55 to 0.95 in steps of 0.05, or 0.99. Below: 0.01, or 0.05 to 0.45 in steps of 0.05.",
-                                            "type": ["number", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "number"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ],
+                                            "description": "The value is beyond this forecast quantile. Above: 0.55 to 0.95 in steps of 0.05, or 0.99. Below: 0.01, or 0.05 to 0.45 in steps of 0.05."
                                         }
                                     },
                                     "type": "object"
@@ -1367,8 +2396,15 @@
             "type": "number"
         },
         "insight": {
-            "description": "Numeric insight ID or saved insight short ID to simulate the detector on.",
-            "type": ["number", "string"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "string"
+                }
+            ],
+            "description": "Numeric insight ID or saved insight short ID to simulate the detector on."
         },
         "series_index": {
             "default": 0,

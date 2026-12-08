@@ -2,20 +2,48 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "data_freshness_seconds": {
-            "description": "How fresh the data should be, in seconds. Must be one of: 900 (15 min), 1800 (30 min), 3600 (1 h), 21600 (6 h), 43200 (12 h), 86400 (24 h, default), 604800 (7 d). Controls cache TTL and materialization sync frequency.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "How fresh the data should be, in seconds. Must be one of: 900 (15 min), 1800 (30 min), 3600 (1 h), 21600 (6 h), 43200 (12 h), 86400 (24 h, default), 604800 (7 d). Controls cache TTL and materialization sync frequency."
         },
         "description": {
-            "description": "Human-readable description of what this endpoint returns.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Human-readable description of what this endpoint returns."
         },
         "is_active": {
-            "description": "Whether this endpoint is available for execution via the API.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether this endpoint is available for execution via the API."
         },
         "is_materialized": {
-            "description": "Whether query results are materialized to S3.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether query results are materialized to S3."
         },
         "name": {
             "type": "string"
@@ -38,8 +66,15 @@
             "description": "List of tag names to associate with this endpoint. Replaces any existing tags."
         },
         "version": {
-            "description": "Target a specific version for updates (defaults to current version).",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Target a specific version for updates (defaults to current version)."
         }
     },
     "required": ["name"],

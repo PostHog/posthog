@@ -18,7 +18,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "anyOf": [
@@ -82,7 +89,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -110,7 +127,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -166,7 +190,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -194,7 +228,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -250,7 +291,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -279,7 +330,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -334,7 +392,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -362,7 +430,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -417,7 +492,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -445,7 +530,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -500,7 +592,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -525,15 +627,36 @@
                             {
                                 "properties": {
                                     "cohort_deleted": {
-                                        "description": "Set by the feature flag API when the cohort is deleted or does not exist.",
-                                        "type": ["boolean", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Set by the feature flag API when the cohort is deleted or does not exist."
                                     },
                                     "cohort_missing": {
-                                        "description": "Set by the feature flag API when the cohort does not exist, so it cannot be restored.",
-                                        "type": ["boolean", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Set by the feature flag API when the cohort does not exist, so it cannot be restored."
                                     },
                                     "cohort_name": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "key": {
                                         "const": "id",
@@ -541,7 +664,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "anyOf": [
@@ -621,7 +751,14 @@
                                         ]
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -676,7 +813,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -704,7 +851,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -759,7 +913,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -800,13 +964,27 @@
                                         ]
                                     },
                                     "group_type_index": {
-                                        "type": ["number", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "key": {
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -861,7 +1039,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -889,7 +1077,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -945,7 +1140,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -974,7 +1179,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "const": "flag_evaluates_to",
@@ -989,8 +1201,15 @@
                                         "type": "string"
                                     },
                                     "value": {
-                                        "description": "The value can be true, false, or a variant name",
-                                        "type": ["boolean", "string"]
+                                        "anyOf": [
+                                            {
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "type": "string"
+                                            }
+                                        ],
+                                        "description": "The value can be true, false, or a variant name"
                                     }
                                 },
                                 "required": ["key", "value"],
@@ -1002,7 +1221,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "type": {
                                         "const": "hogql",
@@ -1013,7 +1239,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1051,7 +1287,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1106,7 +1349,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1134,7 +1387,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1189,7 +1449,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1217,7 +1487,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1272,7 +1549,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1300,7 +1587,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1354,7 +1648,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1382,7 +1686,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1437,7 +1748,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1465,7 +1786,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1519,7 +1847,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1547,7 +1885,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1602,7 +1947,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1630,7 +1985,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1686,7 +2048,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1714,7 +2086,14 @@
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "operator": {
                                         "enum": [
@@ -1769,7 +2148,17 @@
                                         "anyOf": [
                                             {
                                                 "items": {
-                                                    "type": ["string", "number", "boolean"]
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "number"
+                                                        },
+                                                        {
+                                                            "type": "boolean"
+                                                        }
+                                                    ]
                                                 },
                                                 "type": "array"
                                             },
@@ -1804,7 +2193,14 @@
                                                                     "type": "string"
                                                                 },
                                                                 "label": {
-                                                                    "type": ["string", "null"]
+                                                                    "anyOf": [
+                                                                        {
+                                                                            "type": "string"
+                                                                        },
+                                                                        {
+                                                                            "type": "null"
+                                                                        }
+                                                                    ]
                                                                 },
                                                                 "operator": {
                                                                     "anyOf": [
@@ -1868,7 +2264,17 @@
                                                                     "anyOf": [
                                                                         {
                                                                             "items": {
-                                                                                "type": ["string", "number", "boolean"]
+                                                                                "anyOf": [
+                                                                                    {
+                                                                                        "type": "string"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "number"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "boolean"
+                                                                                    }
+                                                                                ]
                                                                             },
                                                                             "type": "array"
                                                                         },
@@ -1896,7 +2302,14 @@
                                                                     "type": "string"
                                                                 },
                                                                 "label": {
-                                                                    "type": ["string", "null"]
+                                                                    "anyOf": [
+                                                                        {
+                                                                            "type": "string"
+                                                                        },
+                                                                        {
+                                                                            "type": "null"
+                                                                        }
+                                                                    ]
                                                                 },
                                                                 "operator": {
                                                                     "enum": [
@@ -1952,7 +2365,17 @@
                                                                     "anyOf": [
                                                                         {
                                                                             "items": {
-                                                                                "type": ["string", "number", "boolean"]
+                                                                                "anyOf": [
+                                                                                    {
+                                                                                        "type": "string"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "number"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "boolean"
+                                                                                    }
+                                                                                ]
                                                                             },
                                                                             "type": "array"
                                                                         },
@@ -1981,7 +2404,14 @@
                                                                     "type": "string"
                                                                 },
                                                                 "label": {
-                                                                    "type": ["string", "null"]
+                                                                    "anyOf": [
+                                                                        {
+                                                                            "type": "string"
+                                                                        },
+                                                                        {
+                                                                            "type": "null"
+                                                                        }
+                                                                    ]
                                                                 },
                                                                 "operator": {
                                                                     "enum": [
@@ -2036,7 +2466,17 @@
                                                                     "anyOf": [
                                                                         {
                                                                             "items": {
-                                                                                "type": ["string", "number", "boolean"]
+                                                                                "anyOf": [
+                                                                                    {
+                                                                                        "type": "string"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "number"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "boolean"
+                                                                                    }
+                                                                                ]
                                                                             },
                                                                             "type": "array"
                                                                         },
@@ -2064,7 +2504,14 @@
                                                                     "type": "string"
                                                                 },
                                                                 "label": {
-                                                                    "type": ["string", "null"]
+                                                                    "anyOf": [
+                                                                        {
+                                                                            "type": "string"
+                                                                        },
+                                                                        {
+                                                                            "type": "null"
+                                                                        }
+                                                                    ]
                                                                 },
                                                                 "operator": {
                                                                     "enum": [
@@ -2120,7 +2567,17 @@
                                                                     "anyOf": [
                                                                         {
                                                                             "items": {
-                                                                                "type": ["string", "number", "boolean"]
+                                                                                "anyOf": [
+                                                                                    {
+                                                                                        "type": "string"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "number"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "boolean"
+                                                                                    }
+                                                                                ]
                                                                             },
                                                                             "type": "array"
                                                                         },
@@ -2148,7 +2605,14 @@
                                                                     "type": "string"
                                                                 },
                                                                 "label": {
-                                                                    "type": ["string", "null"]
+                                                                    "anyOf": [
+                                                                        {
+                                                                            "type": "string"
+                                                                        },
+                                                                        {
+                                                                            "type": "null"
+                                                                        }
+                                                                    ]
                                                                 },
                                                                 "type": {
                                                                     "const": "hogql",
@@ -2159,7 +2623,17 @@
                                                                     "anyOf": [
                                                                         {
                                                                             "items": {
-                                                                                "type": ["string", "number", "boolean"]
+                                                                                "anyOf": [
+                                                                                    {
+                                                                                        "type": "string"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "number"
+                                                                                    },
+                                                                                    {
+                                                                                        "type": "boolean"
+                                                                                    }
+                                                                                ]
                                                                             },
                                                                             "type": "array"
                                                                         },
@@ -2196,22 +2670,50 @@
                                         "type": "string"
                                     },
                                     "explicit_datetime": {
-                                        "description": "Absolute or relative (e.g. -30d) lower date bound — alternative to time_value/time_interval",
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Absolute or relative (e.g. -30d) lower date bound — alternative to time_value/time_interval"
                                     },
                                     "explicit_datetime_to": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "key": {
                                         "description": "Event name, or action id when event_type is 'actions'",
                                         "type": "string"
                                     },
                                     "label": {
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ]
                                     },
                                     "negation": {
-                                        "description": "Match persons who did NOT satisfy the criterion. Not the same as a low count — zero-occurrence persons never match count operators",
-                                        "type": ["boolean", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Match persons who did NOT satisfy the criterion. Not the same as a low count — zero-occurrence persons never match count operators"
                                     },
                                     "operator": {
                                         "anyOf": [
@@ -2266,8 +2768,15 @@
                                         "description": "Count comparison for performed_event_multiple, defaults to exact"
                                     },
                                     "operator_value": {
-                                        "description": "Count threshold for performed_event_multiple",
-                                        "type": ["number", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Count threshold for performed_event_multiple"
                                     },
                                     "time_interval": {
                                         "anyOf": [
@@ -2281,8 +2790,15 @@
                                         ]
                                     },
                                     "time_value": {
-                                        "description": "Relative time window size, paired with time_interval",
-                                        "type": ["number", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Relative time window size, paired with time_interval"
                                     },
                                     "type": {
                                         "const": "behavioral",

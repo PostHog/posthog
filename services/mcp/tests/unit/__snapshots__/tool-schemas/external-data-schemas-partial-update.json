@@ -74,8 +74,15 @@
             "type": "string"
         },
         "incremental_field": {
-            "description": "Column name used to track sync progress.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Column name used to track sync progress."
         },
         "incremental_field_lookback_seconds": {
             "anyOf": [

@@ -129,12 +129,26 @@
                 {
                     "properties": {
                         "max": {
-                            "description": "Optional inclusive maximum score.",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Optional inclusive maximum score."
                         },
                         "min": {
-                            "description": "Optional inclusive minimum score.",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Optional inclusive minimum score."
                         },
                         "passing_rule": {
                             "anyOf": [
@@ -160,8 +174,15 @@
                             "description": "Optional passing rule. Omit or set null for neutral scores. Each scorer version keeps its own rule."
                         },
                         "step": {
-                            "description": "Optional increment step for numeric input, for example 1 or 0.5.",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Optional increment step for numeric input, for example 1 or 0.5."
                         }
                     },
                     "type": "object"
@@ -173,8 +194,15 @@
                             "type": "string"
                         },
                         "true_is_failure": {
-                            "description": "Whether true means failure. False, omitted, or null means true passes in offline evaluations.",
-                            "type": ["boolean", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "boolean"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Whether true means failure. False, omitted, or null means true passes in offline evaluations."
                         },
                         "true_label": {
                             "description": "Optional label for a true value.",

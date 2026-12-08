@@ -5,12 +5,26 @@
             "description": "Explicit baseline window. Takes precedence over `query.compare`.",
             "properties": {
                 "date_from": {
-                    "description": "Start of the date range. Accepts ISO 8601 timestamps or relative formats: -7d, -1h, -1mStart, etc.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Start of the date range. Accepts ISO 8601 timestamps or relative formats: -7d, -1h, -1mStart, etc."
                 },
                 "date_to": {
-                    "description": "End of the date range. Same format as date_from. Omit or null for \"now\".",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "End of the date range. Same format as date_from. Omit or null for \"now\"."
                 }
             },
             "type": "object"
@@ -28,12 +42,26 @@
                     "description": "Date range for the services aggregation. Defaults to last hour.",
                     "properties": {
                         "date_from": {
-                            "description": "Start of the date range. Accepts ISO 8601 timestamps or relative formats: -7d, -1h, -1mStart, etc.",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Start of the date range. Accepts ISO 8601 timestamps or relative formats: -7d, -1h, -1mStart, etc."
                         },
                         "date_to": {
-                            "description": "End of the date range. Same format as date_from. Omit or null for \"now\".",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "End of the date range. Same format as date_from. Omit or null for \"now\"."
                         }
                     },
                     "type": "object"

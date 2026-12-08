@@ -25,6 +25,6 @@
         "@types/react-dom": "*",
         "react": "*",
         "react-dom": "*",
-        "zod": "*"
+        "zod": "catalog:"
     }
 }

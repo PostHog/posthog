@@ -18,15 +18,23 @@
                 }
             },
             "hooks": {
-                "type": [
-                    "string",
-                    "null"
+                "anyOf": [
+                    {
+                        "type": "string"
+                    },
+                    {
+                        "type": "null"
+                    }
                 ]
             },
             "uiApp": {
-                "type": [
-                    "string",
-                    "null"
+                "anyOf": [
+                    {
+                        "type": "string"
+                    },
+                    {
+                        "type": "null"
+                    }
                 ]
             },
             "request": {
@@ -44,7 +52,6 @@
                     },
                     "path": {
                         "type": "string",
-                        "format": "starts_with",
                         "pattern": "^\\/api\\/.*"
                     },
                     "pathParams": {
@@ -140,9 +147,13 @@
                         "additionalProperties": {}
                     },
                     "softDelete": {
-                        "type": [
-                            "string",
-                            "null"
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
                         ]
                     },
                     "transformBody": {
@@ -345,9 +356,13 @@
                         ]
                     },
                     "agentNote": {
-                        "type": [
-                            "string",
-                            "null"
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
                         ]
                     },
                     "informational": {
@@ -359,9 +374,13 @@
                                         "type": "string"
                                     },
                                     "purpose": {
-                                        "type": [
-                                            "string",
-                                            "null"
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
                                         ]
                                     }
                                 },

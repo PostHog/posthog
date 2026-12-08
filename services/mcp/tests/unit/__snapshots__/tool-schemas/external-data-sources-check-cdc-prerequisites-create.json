@@ -6,12 +6,26 @@
             "type": "string"
         },
         "cdc_publication_name": {
-            "description": "Self-managed publication name to check. Ignored in 'posthog' mode.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Self-managed publication name to check. Ignored in 'posthog' mode."
         },
         "cdc_slot_name": {
-            "description": "Self-managed replication slot name to check. Ignored in 'posthog' mode.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Self-managed replication slot name to check. Ignored in 'posthog' mode."
         },
         "payload": {
             "additionalProperties": {},

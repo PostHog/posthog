@@ -6,8 +6,15 @@
                 {
                     "properties": {
                         "id": {
-                            "description": "User ID or role UUID to filter by.",
-                            "type": ["string", "number"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "number"
+                                }
+                            ],
+                            "description": "User ID or role UUID to filter by."
                         },
                         "type": {
                             "description": "Assignee target type: user or role.\n\n* `user` - user\n* `role` - role",
@@ -32,8 +39,15 @@
                     "type": "string"
                 },
                 "date_to": {
-                    "description": "End of the date range as an ISO timestamp or relative date. Defaults to now when omitted.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "End of the date range as an ISO timestamp or relative date. Defaults to now when omitted."
                 }
             },
             "type": "object"
@@ -148,7 +162,14 @@
                             },
                             {
                                 "items": {
-                                    "type": ["string", "number"]
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "number"
+                                        }
+                                    ]
                                 },
                                 "type": "array"
                             }

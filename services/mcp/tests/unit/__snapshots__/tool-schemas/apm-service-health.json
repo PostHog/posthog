@@ -5,12 +5,26 @@
             "description": "An explicit baseline window. Overrides query.compare.",
             "properties": {
                 "date_from": {
-                    "description": "Relative (-30m, -6h, -7d) or ISO 8601.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Relative (-30m, -6h, -7d) or ISO 8601."
                 },
                 "date_to": {
-                    "description": "Same format. Omit or null for \"now\".",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Same format. Omit or null for \"now\"."
                 }
             },
             "type": "object"
@@ -28,19 +42,40 @@
                     "description": "The window to score. Defaults to the last hour.",
                     "properties": {
                         "date_from": {
-                            "description": "Relative (-30m, -6h, -7d) or ISO 8601.",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Relative (-30m, -6h, -7d) or ISO 8601."
                         },
                         "date_to": {
-                            "description": "Same format. Omit or null for \"now\".",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Same format. Omit or null for \"now\"."
                         }
                     },
                     "type": "object"
                 },
                 "environment": {
-                    "description": "Only this environment, matched without case on deployment.environment.name, then deployment.environment, then env.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only this environment, matched without case on deployment.environment.name, then deployment.environment, then env."
                 },
                 "limit": {
                     "default": 25,

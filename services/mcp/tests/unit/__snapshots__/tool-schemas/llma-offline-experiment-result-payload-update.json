@@ -9,7 +9,14 @@
             "description": "Top-level fields to update. Omitted fields keep their current values.",
             "properties": {
                 "error_message": {
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 },
                 "metadata": {
                     "anyOf": [
@@ -26,7 +33,14 @@
                     ]
                 },
                 "reasoning": {
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 }
             },
             "type": "object"

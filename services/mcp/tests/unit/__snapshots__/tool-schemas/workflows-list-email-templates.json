@@ -25,8 +25,15 @@
             "type": "string"
         },
         "transactional": {
-            "description": "With true, list only templates sent over the transactional email API. With false, only the others. Leave out to list all templates.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "With true, list only templates sent over the transactional email API. With false, only the others. Leave out to list all templates."
         }
     },
     "type": "object"

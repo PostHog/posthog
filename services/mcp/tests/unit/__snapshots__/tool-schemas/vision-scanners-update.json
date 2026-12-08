@@ -169,8 +169,15 @@
                     "description": "Events a recording must contain, such as `{\"id\": \"$pageview\", \"type\": \"events\", \"order\": 0}`. Each can carry `properties` that filter that event."
                 },
                 "filter_test_accounts": {
-                    "description": "Leave out recordings from internal and test accounts.",
-                    "type": ["boolean", "null"]
+                    "anyOf": [
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Leave out recordings from internal and test accounts."
                 },
                 "having_predicates": {
                     "anyOf": [
@@ -297,8 +304,15 @@
                             "description": "The range scores fall in.",
                             "properties": {
                                 "label": {
-                                    "description": "What the score measures, e.g. `buying intent`.",
-                                    "type": ["string", "null"]
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "What the score measures, e.g. `buying intent`."
                                 },
                                 "max": {
                                     "description": "Highest score.",

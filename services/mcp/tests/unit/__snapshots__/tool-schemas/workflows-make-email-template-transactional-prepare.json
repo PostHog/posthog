@@ -3,8 +3,15 @@
     "additionalProperties": false,
     "properties": {
         "from_integration_id": {
-            "description": "ID of the verified email sender integration the email is sent from. Defaults to the project's default sender. Ignored for push templates.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "ID of the verified email sender integration the email is sent from. Defaults to the project's default sender. Ignored for push templates."
         },
         "id": {
             "description": "A UUID string identifying this message template.",

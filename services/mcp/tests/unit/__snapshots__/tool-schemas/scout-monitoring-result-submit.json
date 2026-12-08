@@ -22,8 +22,15 @@
             "type": "string"
         },
         "expectation_matches": {
-            "description": "Whether the authored expectation holds: a boolean for sufficient evidence, null for unsupported or errored evidence.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether the authored expectation holds: a boolean for sufficient evidence, null for unsupported or errored evidence."
         },
         "explanation": {
             "description": "Explain the conclusion using evidence from the assignment's fixed window.",

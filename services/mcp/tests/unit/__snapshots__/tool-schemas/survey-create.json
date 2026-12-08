@@ -122,8 +122,15 @@
                             "type": "string"
                         },
                         "surveyPopupDelaySeconds": {
-                            "description": "Seconds to wait before a popover survey appears. Null shows it without a delay.",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Seconds to wait before a popover survey appears. Null shows it without a delay."
                         },
                         "tabPosition": {
                             "description": "Which edge of the page holds the tab of a widget survey with widgetType 'tab'.\n\n* `top` - top\n* `left` - left\n* `right` - right\n* `bottom` - bottom",
@@ -260,12 +267,26 @@
             "type": "string"
         },
         "enable_iframe_embedding": {
-            "description": "Allows an external_survey form to be embedded in an iframe. Use only when the user explicitly asks for iframe embedding.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Allows an external_survey form to be embedded in an iframe. Use only when the user explicitly asks for iframe embedding."
         },
         "enable_partial_responses": {
-            "description": "When at least one question is answered, the response is stored (true). The response is stored when all questions are answered (false).",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "When at least one question is answered, the response is stored (true). The response is stored when all questions are answered (false)."
         },
         "form_content": {
             "description": "Optional hosted-form content configuration for external_survey forms. Only include this when the user explicitly asks to customize the hosted form content beyond the standard question flow."
@@ -297,8 +318,15 @@
             "description": "For a recurring schedule, this field specifies the interval in days between each survey instance shown to the user, used alongside iteration_count for precise scheduling."
         },
         "linked_flag_id": {
-            "description": "Feature flag ID linked to this survey. Use only when the user explicitly wants the survey linked to a feature flag. Resolve the flag ID first, preferably with SQL in v2.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Feature flag ID linked to this survey. Use only when the user explicitly wants the survey linked to a feature flag. Resolve the flag ID first, preferably with SQL in v2."
         },
         "name": {
             "description": "Survey name. Anyone can read it. In-app surveys send it to every visitor's browser alongside the questions and appearance text, and a hosted survey shows it on its public page. Keep customer names and other private details out of it.",
@@ -1127,12 +1155,26 @@
             "description": "Complete survey question list. Prefer 1-3 questions unless the user explicitly asks for a longer survey. Use rating questions for NPS/CSAT, open for freeform feedback, and choice questions when the user wants structured answers. Questions can include inline translations on each question, keyed by language codes other than base_language (default 'en')."
         },
         "repeat_until_stopped": {
-            "description": "For a recurring schedule, keep repeating every iteration_frequency_days until the survey is stopped. When true, iteration_count is ignored and the survey never closes on its own after a final repeat.",
-            "type": ["boolean", "null"]
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "For a recurring schedule, keep repeating every iteration_frequency_days until the survey is stopped. When true, iteration_count is ignored and the survey never closes on its own after a final repeat."
         },
         "responses_limit": {
-            "description": "The maximum number of responses before automatically stopping the survey.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "The maximum number of responses before automatically stopping the survey."
         },
         "schedule": {
             "anyOf": [
@@ -1151,7 +1193,7 @@
             "anyOf": [
                 {
                     "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
                     "type": "string"
                 },
                 {
@@ -1165,8 +1207,15 @@
                 {
                     "properties": {
                         "aggregation_group_type_index": {
-                            "description": "Group type index for group-based feature flags.",
-                            "type": ["number", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Group type index for group-based feature flags."
                         },
                         "early_exit": {
                             "default": false,
@@ -1174,20 +1223,41 @@
                             "type": "boolean"
                         },
                         "feature_enrollment": {
-                            "description": "Whether this flag has early access feature enrollment enabled. When true, the flag is evaluated against the person property $feature_enrollment/{flag_key}.",
-                            "type": ["boolean", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "boolean"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Whether this flag has early access feature enrollment enabled. When true, the flag is evaluated against the person property $feature_enrollment/{flag_key}."
                         },
                         "groups": {
                             "description": "Release condition groups for the feature flag.",
                             "items": {
                                 "properties": {
                                     "aggregation_group_type_index": {
-                                        "description": "Group type index for this condition set. None means person-level aggregation.",
-                                        "type": ["number", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Group type index for this condition set. None means person-level aggregation."
                                     },
                                     "description": {
-                                        "description": "Display-only name for this release condition group. It does not affect evaluation.",
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Display-only name for this release condition group. It does not affect evaluation."
                                     },
                                     "properties": {
                                         "description": "Property conditions for this release condition group.",
@@ -1196,12 +1266,26 @@
                                                 {
                                                     "properties": {
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1242,12 +1326,26 @@
                                                 {
                                                     "properties": {
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1273,12 +1371,26 @@
                                                 {
                                                     "properties": {
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1309,12 +1421,26 @@
                                                 {
                                                     "properties": {
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1351,12 +1477,26 @@
                                                 {
                                                     "properties": {
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1394,12 +1534,26 @@
                                                             "type": "boolean"
                                                         },
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1425,12 +1579,26 @@
                                                 {
                                                     "properties": {
                                                         "cohort_name": {
-                                                            "description": "Resolved cohort name for cohort-type filters.",
-                                                            "type": ["string", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Resolved cohort name for cohort-type filters."
                                                         },
                                                         "group_type_index": {
-                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`.",
-                                                            "type": ["number", "null"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "null"
+                                                                }
+                                                            ],
+                                                            "description": "Group type index a `group` filter reads properties from. Defaults to the condition set's `aggregation_group_type_index`."
                                                         },
                                                         "key": {
                                                             "description": "Property key used in this feature flag condition.",
@@ -1462,8 +1630,15 @@
                                         "type": "number"
                                     },
                                     "variant": {
-                                        "description": "Variant key override for multivariate flags.",
-                                        "type": ["string", "null"]
+                                        "anyOf": [
+                                            {
+                                                "type": "string"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Variant key override for multivariate flags."
                                     }
                                 },
                                 "type": "object"

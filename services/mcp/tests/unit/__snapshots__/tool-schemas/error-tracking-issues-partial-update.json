@@ -2,15 +2,29 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "description": {
-            "description": "Optional issue description.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Optional issue description."
         },
         "id": {
             "type": "string"
         },
         "name": {
-            "description": "Optional issue display name.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Optional issue display name."
         },
         "resolved_until": {
             "anyOf": [

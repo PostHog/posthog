@@ -13,8 +13,15 @@
             "type": "string"
         },
         "text_content": {
-            "description": "Plain text representation of the notebook content for search.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Plain text representation of the notebook content for search."
         },
         "title": {
             "anyOf": [

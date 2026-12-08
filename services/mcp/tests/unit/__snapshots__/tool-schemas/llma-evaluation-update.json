@@ -44,8 +44,15 @@
             "type": "string"
         },
         "directory_id": {
-            "description": "Directory containing the evaluation. Pass null to move the evaluation to the top level.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Directory containing the evaluation. Pass null to move the evaluation to the top level."
         },
         "enabled": {
             "description": "Whether the evaluation runs automatically on new $ai_generation events.",
@@ -152,11 +159,25 @@
                             "type": "string"
                         },
                         "provider_key_id": {
-                            "description": "Optional team provider key to run this evaluation with; it must use the same provider. May be null when no key is pinned or after the selected key is removed.",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Optional team provider key to run this evaluation with; it must use the same provider. May be null when no key is pinned or after the selected key is removed."
                         },
                         "provider_key_name": {
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
                         }
                     },
                     "required": ["provider", "model"],
@@ -194,12 +215,26 @@
                     "description": "Boolean decision-model judges only. Minimum probability of true required for a true result, inclusive. Omit or set null to use 0.5. Applies to new runs; historical results are unchanged."
                 },
                 "max": {
-                    "description": "Inclusive maximum numeric score. Omit for no upper bound. Required for numeric decision models and must exceed min.",
-                    "type": ["number", "null"]
+                    "anyOf": [
+                        {
+                            "type": "number"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Inclusive maximum numeric score. Omit for no upper bound. Required for numeric decision models and must exceed min."
                 },
                 "min": {
-                    "description": "Inclusive minimum numeric score. Omit for no lower bound. Required for numeric decision models.",
-                    "type": ["number", "null"]
+                    "anyOf": [
+                        {
+                            "type": "number"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Inclusive minimum numeric score. Omit for no lower bound. Required for numeric decision models."
                 },
                 "options": {
                     "description": "Categorical output options. Keys identify stored results; labels are displayed to users.",

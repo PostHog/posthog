@@ -12,7 +12,7 @@
         "kea-router": "catalog:",
         "kea-subscriptions": "catalog:",
         "posthog-js": "catalog:",
-        "zod": "^4.0.0"
+        "zod": "catalog:"
     },
     "devDependencies": {
         "@storybook/react": "catalog:",

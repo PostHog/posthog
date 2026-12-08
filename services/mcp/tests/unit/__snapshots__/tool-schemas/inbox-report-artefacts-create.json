@@ -16,12 +16,26 @@
             "description": "Report reviewer_assignment.state read before selection began. Required when reviewer corrections are enabled.",
             "properties": {
                 "corrections_id": {
-                    "description": "Current corrections artefact ID, or null before corrections are stored.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Current corrections artefact ID, or null before corrections are stored."
                 },
                 "reviewers_id": {
-                    "description": "Current reviewer artefact ID, or null before the first list.",
-                    "type": ["string", "null"]
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Current reviewer artefact ID, or null before the first list."
                 }
             },
             "required": ["reviewers_id", "corrections_id"],

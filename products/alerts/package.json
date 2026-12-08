@@ -27,6 +27,6 @@
         "react": "*",
         "typescript": "catalog:compiler-api",
         "typescript-native": "catalog:",
-        "zod": "*"
+        "zod": "catalog:"
     }
 }

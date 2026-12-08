@@ -6,8 +6,15 @@
                 {
                     "properties": {
                         "id": {
-                            "description": "User ID or role UUID to assign the issue to.",
-                            "type": ["number", "string"]
+                            "anyOf": [
+                                {
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "string"
+                                }
+                            ],
+                            "description": "User ID or role UUID to assign the issue to."
                         },
                         "type": {
                             "description": "Assignment target type: user or role.\n\n* `user` - user\n* `role` - role",

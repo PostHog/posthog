@@ -6,12 +6,26 @@
             "type": "string"
         },
         "max_score": {
-            "description": "Scorer scanners only: count sessions scoring at or below this value.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Scorer scanners only: count sessions scoring at or below this value."
         },
         "min_score": {
-            "description": "Scorer scanners only: count sessions scoring at or above this value. Scorers require `min_score` and/or `max_score`. Not applicable to other scanner types.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Scorer scanners only: count sessions scoring at or above this value. Scorers require `min_score` and/or `max_score`. Not applicable to other scanner types."
         },
         "tag": {
             "anyOf": [

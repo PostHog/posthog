@@ -23,8 +23,15 @@
                             "type": "string"
                         },
                         "date_to": {
-                            "description": "ISO8601 date string. A calendar day without a time (`2026-09-01`) is inclusive to the last moment of that day.",
-                            "type": ["string", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "ISO8601 date string. A calendar day without a time (`2026-09-01`) is inclusive to the last moment of that day."
                         }
                     },
                     "required": ["date_from"],
@@ -543,8 +550,15 @@
                                         "type": "string"
                                     },
                                     "value": {
-                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags.",
-                                        "type": ["boolean", "string"]
+                                        "anyOf": [
+                                            {
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "type": "string"
+                                            }
+                                        ],
+                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags."
                                     }
                                 },
                                 "required": ["key", "value"],
@@ -620,11 +634,31 @@
                                                 "value": {
                                                     "anyOf": [
                                                         {
-                                                            "type": ["string", "number", "boolean"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "boolean"
+                                                                }
+                                                            ]
                                                         },
                                                         {
                                                             "items": {
-                                                                "type": ["string", "number", "boolean"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "string"
+                                                                    },
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "boolean"
+                                                                    }
+                                                                ]
                                                             },
                                                             "type": "array"
                                                         },
@@ -698,11 +732,31 @@
                                                 "value": {
                                                     "anyOf": [
                                                         {
-                                                            "type": ["string", "number", "boolean"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "boolean"
+                                                                }
+                                                            ]
                                                         },
                                                         {
                                                             "items": {
-                                                                "type": ["string", "number", "boolean"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "string"
+                                                                    },
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "boolean"
+                                                                    }
+                                                                ]
                                                             },
                                                             "type": "array"
                                                         },
@@ -776,11 +830,31 @@
                                                 "value": {
                                                     "anyOf": [
                                                         {
-                                                            "type": ["string", "number", "boolean"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "boolean"
+                                                                }
+                                                            ]
                                                         },
                                                         {
                                                             "items": {
-                                                                "type": ["string", "number", "boolean"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "string"
+                                                                    },
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "boolean"
+                                                                    }
+                                                                ]
                                                             },
                                                             "type": "array"
                                                         },
@@ -854,11 +928,31 @@
                                                 "value": {
                                                     "anyOf": [
                                                         {
-                                                            "type": ["string", "number", "boolean"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "boolean"
+                                                                }
+                                                            ]
                                                         },
                                                         {
                                                             "items": {
-                                                                "type": ["string", "number", "boolean"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "string"
+                                                                    },
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "boolean"
+                                                                    }
+                                                                ]
                                                             },
                                                             "type": "array"
                                                         },
@@ -887,11 +981,31 @@
                                                 "value": {
                                                     "anyOf": [
                                                         {
-                                                            "type": ["string", "number", "boolean"]
+                                                            "anyOf": [
+                                                                {
+                                                                    "type": "string"
+                                                                },
+                                                                {
+                                                                    "type": "number"
+                                                                },
+                                                                {
+                                                                    "type": "boolean"
+                                                                }
+                                                            ]
                                                         },
                                                         {
                                                             "items": {
-                                                                "type": ["string", "number", "boolean"]
+                                                                "anyOf": [
+                                                                    {
+                                                                        "type": "string"
+                                                                    },
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "boolean"
+                                                                    }
+                                                                ]
                                                             },
                                                             "type": "array"
                                                         },
@@ -1541,8 +1655,15 @@
                                                         "type": "string"
                                                     },
                                                     "value": {
-                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags.",
-                                                        "type": ["boolean", "string"]
+                                                        "anyOf": [
+                                                            {
+                                                                "type": "boolean"
+                                                            },
+                                                            {
+                                                                "type": "string"
+                                                            }
+                                                        ],
+                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags."
                                                     }
                                                 },
                                                 "required": ["key", "value"],
@@ -2065,8 +2186,15 @@
                                                         "type": "string"
                                                     },
                                                     "value": {
-                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags.",
-                                                        "type": ["boolean", "string"]
+                                                        "anyOf": [
+                                                            {
+                                                                "type": "boolean"
+                                                            },
+                                                            {
+                                                                "type": "string"
+                                                            }
+                                                        ],
+                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags."
                                                     }
                                                 },
                                                 "required": ["key", "value"],
@@ -2598,8 +2726,15 @@
                                                         "type": "string"
                                                     },
                                                     "value": {
-                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags.",
-                                                        "type": ["boolean", "string"]
+                                                        "anyOf": [
+                                                            {
+                                                                "type": "boolean"
+                                                            },
+                                                            {
+                                                                "type": "string"
+                                                            }
+                                                        ],
+                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags."
                                                     }
                                                 },
                                                 "required": ["key", "value"],
@@ -3122,8 +3257,15 @@
                                                         "type": "string"
                                                     },
                                                     "value": {
-                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags.",
-                                                        "type": ["boolean", "string"]
+                                                        "anyOf": [
+                                                            {
+                                                                "type": "boolean"
+                                                            },
+                                                            {
+                                                                "type": "string"
+                                                            }
+                                                        ],
+                                                        "description": "`true`/`false` for boolean flags, or a variant name string for multivariate flags."
                                                     }
                                                 },
                                                 "required": ["key", "value"],

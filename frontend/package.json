@@ -320,7 +320,7 @@
         "use-debounce": "catalog:",
         "use-resize-observer": "^8.0.0",
         "v86": "0.5.458",
-        "zod": "^4.3.6",
+        "zod": "catalog:",
         "zxcvbn": "^4.4.2"
     },
     "devDependencies": {

@@ -5,8 +5,15 @@
             "description": "Settings for this destination: target database, schema or dataset, bucket and prefix, file format. Credentials are not stored here. They live on the linked integration."
         },
         "integration": {
-            "description": "Integration holding this destination's credentials. Required for every type except the PostHog warehouse.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Integration holding this destination's credentials. Required for every type except the PostHog warehouse."
         },
         "migration_item_id": {
             "description": "The warehouse migration item that planned this destination. The integration must keep every setting the connect page prefilled from it, or creation fails before PostHog connects anywhere.",

@@ -7,12 +7,26 @@
                     "items": {
                         "properties": {
                             "breakdownProperty": {
-                                "description": "Breakdown property the color is scoped to, so the color applies only to tiles that break down by that property. Omit to apply it under every property.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "description": "Breakdown property the color is scoped to, so the color applies only to tiles that break down by that property. Omit to apply it under every property."
                             },
                             "breakdownType": {
-                                "description": "Breakdown type the value came from, such as `event`, `person`, `session`, or `cohort`.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "description": "Breakdown type the value came from, such as `event`, `person`, `session`, or `cohort`."
                             },
                             "breakdownValue": {
                                 "description": "The breakdown value this color applies to, as it appears in the chart legend.",
@@ -56,8 +70,15 @@
             "description": "Colors pinned to specific breakdown values across the dashboard's tiles. A list of entries, not an object keyed by breakdown value. Send an empty list to clear them."
         },
         "data_color_theme_id": {
-            "description": "ID of the color theme used for chart visualizations.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "ID of the color theme used for chart visualizations."
         },
         "delete_insights": {
             "default": false,
@@ -160,8 +181,15 @@
             "type": "array"
         },
         "use_dashboard": {
-            "description": "ID of an existing dashboard to duplicate.",
-            "type": ["number", "null"]
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "ID of an existing dashboard to duplicate."
         },
         "use_template": {
             "description": "Template key to create the dashboard from a predefined template.",

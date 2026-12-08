@@ -2,8 +2,15 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "expected_current_version_id": {
-            "description": "The `current_version_id` this document was built on, from canvas-layout-get (null only for a grid canvas that has never published a layout). A whole document replaces the head, so without the guard a layout the user changed after you read it is silently discarded.",
-            "type": ["string", "null"]
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "The `current_version_id` this document was built on, from canvas-layout-get (null only for a grid canvas that has never published a layout). A whole document replaces the head, so without the guard a layout the user changed after you read it is silently discarded."
         },
         "id": {
             "description": "ID of the grid canvas whose layout to publish.",
@@ -62,8 +69,15 @@
                         "description": "One placed widget on a grid canvas.",
                         "properties": {
                             "component": {
-                                "description": "Id of the component canvas this placement renders. Required once the placement is live.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "description": "Id of the component canvas this placement renders. Required once the placement is live."
                             },
                             "config": {
                                 "anyOf": [
@@ -81,8 +95,15 @@
                                 "description": "Per-placement settings, validated against the component's configSchema."
                             },
                             "generationTaskId": {
-                                "description": "Id of the agent task currently filling this placement, when one is running.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "description": "Id of the agent task currently filling this placement, when one is running."
                             },
                             "h": {
                                 "description": "Height, in grid rows.",
@@ -113,8 +134,15 @@
                                 "type": "string"
                             },
                             "version": {
-                                "description": "Component version to render: \"latest\" (the default — follows the component's published build) or a pinned source version id.",
-                                "type": ["string", "null"]
+                                "anyOf": [
+                                    {
+                                        "type": "string"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "description": "Component version to render: \"latest\" (the default — follows the component's published build) or a pinned source version id."
                             },
                             "w": {
                                 "description": "Width, in grid columns.",

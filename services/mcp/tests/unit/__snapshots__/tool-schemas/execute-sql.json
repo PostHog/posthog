@@ -20,13 +20,34 @@
                                     "additionalProperties": {},
                                     "properties": {
                                         "date_from": {
-                                            "type": ["string", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ]
                                         },
                                         "date_to": {
-                                            "type": ["string", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "string"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ]
                                         },
                                         "explicitDate": {
-                                            "type": ["boolean", "null"]
+                                            "anyOf": [
+                                                {
+                                                    "type": "boolean"
+                                                },
+                                                {
+                                                    "type": "null"
+                                                }
+                                            ]
                                         }
                                     },
                                     "type": "object"
@@ -37,7 +58,14 @@
                             ]
                         },
                         "filterTestAccounts": {
-                            "type": ["boolean", "null"]
+                            "anyOf": [
+                                {
+                                    "type": "boolean"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
                         },
                         "properties": {
                             "anyOf": [
