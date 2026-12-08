@@ -230,7 +230,7 @@ def _flag_dependency_trigger(flag: FeatureFlag) -> Trigger:
     return Trigger(
         job_type=FLAG_DEPENDENCY_UPDATED_JOB_TYPE,
         job_id=str(flag.pk),
-        payload={"flag_id": flag.pk, "flag_key": flag.key},
+        payload={"flag_id": flag.pk},
     )
 
 

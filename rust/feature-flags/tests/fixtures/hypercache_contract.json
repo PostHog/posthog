@@ -126,7 +126,6 @@
                         "properties": [
                             {
                                 "key": "2",
-                                "label": "minimal-flag",
                                 "operator": "flag_evaluates_to",
                                 "type": "flag",
                                 "value": true
@@ -159,7 +158,6 @@
                         "properties": [
                             {
                                 "key": "99999",
-                                "label": "nonexistent-flag",
                                 "operator": "flag_evaluates_to",
                                 "type": "flag",
                                 "value": true
@@ -209,7 +207,6 @@
                         "properties": [
                             {
                                 "key": "6",
-                                "label": "referenced-disabled-flag",
                                 "operator": "flag_evaluates_to",
                                 "type": "flag",
                                 "value": false

@@ -1814,7 +1814,6 @@ class TestServiceFlagsDataFormat(BaseTest):
                         "properties": [
                             {
                                 "key": str(minimal_flag.id),
-                                "label": "minimal-flag",
                                 "operator": "flag_evaluates_to",
                                 "type": "flag",
                                 "value": True,
@@ -1845,7 +1844,6 @@ class TestServiceFlagsDataFormat(BaseTest):
                         "properties": [
                             {
                                 "key": "99999",
-                                "label": "nonexistent-flag",
                                 "operator": "flag_evaluates_to",
                                 "type": "flag",
                                 "value": True,
@@ -1894,7 +1892,6 @@ class TestServiceFlagsDataFormat(BaseTest):
                         "properties": [
                             {
                                 "key": str(referenced_disabled.id),
-                                "label": "referenced-disabled-flag",
                                 "operator": "flag_evaluates_to",
                                 "type": "flag",
                                 "value": False,

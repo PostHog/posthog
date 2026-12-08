@@ -9803,6 +9803,47 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["keys"].get(str(flag.id)), "self-created-flag")
 
+    def test_member_denied_upstream_flag_does_not_read_its_key_from_a_dependent_flag(self) -> None:
+        enable_access_control(self.organization, role_based=True)
+        upstream = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="denied-upstream-key")
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=upstream.id, team=self.team, access_level="none"
+        )
+        created = self.client.post(
+            f"/api/projects/{self.team.pk}/feature_flags/",
+            {
+                "key": "dependent",
+                "filters": {
+                    "groups": [
+                        {
+                            "properties": [
+                                {
+                                    "key": str(upstream.id),
+                                    "type": "flag",
+                                    "value": True,
+                                    "operator": "flag_evaluates_to",
+                                    "label": upstream.key,
+                                }
+                            ],
+                            "rollout_percentage": 100,
+                        }
+                    ]
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.json())
+
+        self.client.force_login(self._create_user("member@posthog.com", level=OrganizationMembership.Level.MEMBER))
+        for url in (
+            f"/api/projects/{self.team.pk}/feature_flags/{created.json()['id']}/",
+            f"/api/projects/{self.team.pk}/feature_flags/",
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertIn("dependent", response.content.decode())
+            self.assertNotIn(upstream.key, response.content.decode())
+
 
 # Wiring guards for #50084 phase 3 enforcement. The validation rule matrix lives in
 # test_filters_schema.py and test_filters_validation.py; these prove the endpoint is wired

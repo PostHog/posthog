@@ -27,6 +27,7 @@ import { urls } from 'scenes/urls'
 import { FeatureFlagEvaluationRuntime, FeatureFlagFilters, FeatureFlagGroupType, FeatureFlagType } from '~/types'
 
 import { FeatureFlagReleaseConditionsChange } from 'products/feature_flags/frontend/FeatureFlagReleaseConditionsChange'
+import { LinkedFlagLink } from 'products/feature_flags/frontend/LinkedFlagLink'
 import {
     ConditionSetAspect,
     ConditionSetChange,
@@ -565,18 +566,11 @@ function describeLinkedCohortUpdate(logItem: ActivityLogItem, asNotification?: b
 // FLAG_DEPENDENCY_UPDATED_JOB_TYPE in
 // products/feature_flags/backend/flag_version_sync.py.
 function describeLinkedFlagUpdate(logItem: ActivityLogItem, asNotification?: boolean): HumanizedChange {
-    const { flag_id, flag_key } = logItem.detail.trigger?.payload ?? {}
+    const flagId = Number(logItem.detail.trigger?.payload?.flag_id) || null
     return {
         summary: activityLogSummary(
             logItem,
-            <>
-                Changed the definition of linked flag{' '}
-                {flag_id ? (
-                    <Link to={urls.featureFlag(flag_id)}>{flag_key || `#${flag_id}`}</Link>
-                ) : (
-                    flag_key || 'unknown'
-                )}
-            </>,
+            <>Changed the definition of linked flag {flagId ? <LinkedFlagLink flagId={flagId} /> : 'unknown'}</>,
             nameOrLinkToFlag(logItem.item_id, logItem.detail.name),
             undefined,
             getActorName(logItem)
@@ -586,11 +580,7 @@ function describeLinkedFlagUpdate(logItem: ActivityLogItem, asNotification?: boo
                 listParts={[
                     <Fragment key="flag-dependency-updated">
                         changed the definition of linked flag{' '}
-                        {flag_id ? (
-                            <Link to={urls.featureFlag(flag_id)}>{flag_key || `#${flag_id}`}</Link>
-                        ) : (
-                            <span>{flag_key || 'unknown'}</span>
-                        )}
+                        {flagId ? <LinkedFlagLink flagId={flagId} /> : <span>unknown</span>}
                     </Fragment>,
                 ]}
                 prefix={getActorName(logItem)}

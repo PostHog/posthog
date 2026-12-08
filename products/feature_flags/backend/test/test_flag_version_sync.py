@@ -258,7 +258,7 @@ class TestFlagVersionSync(BaseTest):
             assert entry.detail["trigger"] == {
                 "job_type": "flag_dependency_updated",
                 "job_id": str(flag_using_cohort.pk),
-                "payload": {"flag_id": flag_using_cohort.pk, "flag_key": flag_using_cohort.key},
+                "payload": {"flag_id": flag_using_cohort.pk},
             }
 
     def test_malformed_sibling_flag_does_not_block_save_or_bump(self):
@@ -345,7 +345,7 @@ class TestFlagDependencyVersionSync(BaseTest):
             assert flag.version == version, flag.key
         (entry,) = _updated_entries(rules_transitive)
         assert entry.detail is not None
-        assert entry.detail["trigger"]["payload"] == {"flag_id": base.pk, "flag_key": "base"}
+        assert entry.detail["trigger"]["payload"] == {"flag_id": base.pk}
         assert _updated_entries(unreadable) == []
 
     def test_flag_definition_change_bumps_versions_of_flags_depending_on_it(self):
@@ -530,7 +530,7 @@ class TestFlagDependencyVersionSync(BaseTest):
         assert detail["trigger"] == {
             "job_type": "flag_dependency_updated",
             "job_id": str(base.pk),
-            "payload": {"flag_id": base.pk, "flag_key": base.key},
+            "payload": {"flag_id": base.pk},
         }
 
         # Without the entry above this raises VersionHistoryIncomplete: version 2 exists

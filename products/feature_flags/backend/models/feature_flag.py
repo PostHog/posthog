@@ -23,6 +23,7 @@ from posthog.models.utils import RootTeamManager, RootTeamMixin, RootTeamQuerySe
 
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.experiments.backend.facade.feature_flags import flag_ids_with_live_experiment
+from products.feature_flags.backend.dependency_labels import without_flag_dependency_labels
 from products.feature_flags.backend.facade.config import (
     ConfigFormatError,
     ConfigV1,
@@ -330,6 +331,7 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
             update_fields = kwargs["update_fields"] = list(update_fields)
         if update_fields is None or "filters" in update_fields:
             self._require_string_variant_keys()
+            self.filters = without_flag_dependency_labels(self.filters)
         super().save(*args, **kwargs)
 
     def _tombstone_suffix(self) -> str:
