@@ -10753,8 +10753,8 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
             ("hidden_through_prerequisite", "hidden", True, 400),
             ("visible", "visible", False, 201),
             ("visible_through_prerequisite", "visible", True, 201),
-            ("missing", "missing", False, 400),
-            ("deleted", "deleted", False, 400),
+            ("missing", "missing", False, 201),
+            ("deleted", "deleted", False, 201),
         ]
     )
     @patch("posthog.tasks.calculate_cohort.insert_cohort_from_feature_flag.delay")

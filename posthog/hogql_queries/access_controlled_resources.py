@@ -119,7 +119,7 @@ class _WarehouseCatalog:
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
     # One entry once looked up. The list is shared with every catalog that `for_next_fingerprint` returns.
-    definitions_read_cohorts: list[bool] = field(default_factory=list)
+    definition_scopes: list[Optional[frozenset[str]]] = field(default_factory=list)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -131,22 +131,23 @@ class _WarehouseCatalog:
             looked_up_table_names=self.looked_up_table_names,
             view_queries=self.view_queries,
             looked_up_names=self.looked_up_names,
-            definitions_read_cohorts=self.definitions_read_cohorts,
+            definition_scopes=self.definition_scopes,
         )
 
-    def definitions_may_read_cohort_membership(self, *, expression_team_id: int) -> bool:
-        """Whether a definition that a query reaches without naming it may read cohort membership.
+    def definitions_scopes(self, *, expression_team_id: int) -> Optional[frozenset[str]]:
+        """The scopes that the definitions a query reaches without naming them add to its cache key.
 
         A saved expression is a field on a table, and a view link is a field that joins a table or a saved view. Neither
         shows in the query text. Either can read a saved view by name, so a team with any of them has every saved view
-        read. `expression_team_id` is the team whose expressions the HogQL database loads, which is the parent of a
-        child team.
+        read. A definition that may read cohort membership adds `cohort`. One that holds an insight selection gives None,
+        meaning every scope, as the selection does in a query. `expression_team_id` is the team whose expressions the
+        HogQL database loads, which is the parent of a child team.
         """
-        if not self.definitions_read_cohorts:
-            self.definitions_read_cohorts.append(self._look_up_definitions_reading_cohorts(expression_team_id))
-        return self.definitions_read_cohorts[0]
+        if not self.definition_scopes:
+            self.definition_scopes.append(self._look_up_definition_scopes(expression_team_id))
+        return self.definition_scopes[0]
 
-    def _look_up_definitions_reading_cohorts(self, expression_team_id: int) -> bool:
+    def _look_up_definition_scopes(self, expression_team_id: int) -> Optional[frozenset[str]]:
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.data_tools.backend.facade.models import (  # noqa: PLC0415
             DataWarehouseExpression,
@@ -166,13 +167,14 @@ class _WarehouseCatalog:
             )
         )
         if not expression_texts and not joins:
-            return False
-        if _may_read_cohort_membership([*expression_texts, *joins]):
-            return True
-        view_queries = DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list(
-            "query", flat=True
+            return frozenset()
+        view_queries = list(
+            DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list("query", flat=True)
         )
-        return any(_may_read_cohort_membership(query) for query in view_queries)
+        definitions = [*expression_texts, *joins, *view_queries]
+        if _mentions_insight_selection(definitions):
+            return None
+        return frozenset({"cohort"}) if _may_read_cohort_membership(definitions) else frozenset()
 
     def has_table(self, names: set[str]) -> bool:
         # Deferred to break the query_runner -> this module -> hogql import cycle.
@@ -353,24 +355,32 @@ def queried_access_controlled_resources(
     scopes = _queried_table_resources(
         query, team, bypassed_scopes=bypassed_scopes, modifiers=effective_modifiers, _catalog=_catalog
     )
-    if scopes is not None and (
-        _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters)
-        or (
-            _catalog is None
-            and _catalog_for_fingerprint(team.pk).definitions_may_read_cohort_membership(
-                expression_team_id=team.parent_team_id or team.pk
-            )
+    if scopes is not None and _catalog is None:
+        definition_scopes = _catalog_for_fingerprint(team.pk).definitions_scopes(
+            expression_team_id=team.parent_team_id or team.pk
         )
-    ):
+        scopes = None if definition_scopes is None else {*scopes, *definition_scopes}
+    if scopes is not None and _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters):
         scopes = {*scopes, "cohort"}
     return scopes
+
+
+def _mentions_insight_selection(value: object) -> bool:
+    """Whether any string in a stored definition names `matchesInsight`, read the way `_may_read_cohort_membership` reads
+    one."""
+    if isinstance(value, str):
+        return "matchesinsight" in value.replace("\\0", "").lower()
+    if isinstance(value, (list, tuple)):
+        return any(_mentions_insight_selection(item) for item in value)
+    if isinstance(value, dict):
+        return any(_mentions_insight_selection(item) for item in value.values())
+    return False
 
 
 def _may_read_cohort_membership(value: object, test_account_filters: object = None) -> bool:
     """Whether a query may read cohort membership. Any string value that mentions a cohort counts, so HogQL such as
     `IN COHORT`, `cohort()` or `cohort_people` counts in any expression field, and so does a cohort property filter or
-    breakdown. A saved action counts because its steps can filter on a cohort, and an insight selection counts because its
-    insight can apply a cohort through the test-account filters. Field names are not read, because default fields such as
+    breakdown. A saved action counts because its steps can filter on a cohort. Field names are not read, because default fields such as
     `cohortLabelStartIndex` name no cohort."""
     if isinstance(value, BaseModel):
         value = value.__dict__
@@ -378,7 +388,7 @@ def _may_read_cohort_membership(value: object, test_account_filters: object = No
         # HogQL drops a `\0` escape from a quoted name, so `co\0hort` names `cohort`. Every other escape decodes to a
         # character that is not a letter.
         lowered = value.replace("\\0", "").lower()
-        return any(name in lowered for name in ("cohort", "matchesaction", "matchesinsight"))
+        return "cohort" in lowered or "matchesaction" in lowered
     if isinstance(value, (list, tuple)):
         return any(_may_read_cohort_membership(item, test_account_filters) for item in value)
     if not isinstance(value, dict):
