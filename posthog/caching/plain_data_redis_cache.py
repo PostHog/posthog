@@ -11,6 +11,7 @@ class PlainDataRedisCache(RedisCache):
         try:
             return super().get(key, default, version, client)
         except ValueError:
-            logger.warning("plain_data_cache_refused_value", key=key)
-            self.delete(key, version=version)
+            # Keys can embed credentials such as a CLI device code, so the warning leaves the key out. The value is
+            # left in place: a read from a lagging replica can refuse a value the primary has since replaced.
+            logger.warning("plain_data_cache_refused_value")
             return default

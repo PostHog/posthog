@@ -33,6 +33,15 @@ class PostHogConfig(AppConfig):
 
             apply_orjson_jsonfield()
 
+        # DRF throttles key their history on the client IP, the user or a caller-chosen value, and read it on
+        # requests that are not authenticated yet. A throttle that names no cache of its own reads it through
+        # the plain-data cache, so a value planted at such a key cannot run code when it is unpickled.
+        from rest_framework.throttling import SimpleRateThrottle  # noqa: PLC0415
+
+        from posthog.caching.plain_data_cache import plain_data_cache  # noqa: PLC0415
+
+        SimpleRateThrottle.cache = plain_data_cache
+
         import posthog.storage.team_access_cache_signal_handlers  # noqa: F401
         from posthog.storage.gateway_credential_signal_handlers import (
             connect_signal_handlers as connect_gateway_credential_signal_handlers,

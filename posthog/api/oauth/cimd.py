@@ -29,10 +29,7 @@ from oauth2_provider.models import AbstractApplication
 from rest_framework import serializers
 from rest_framework.throttling import SimpleRateThrottle
 
-from posthog.caching.plain_data_cache import (
-    plain_data_cache,
-    plain_data_cache as cache,
-)
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.exceptions_capture import capture_exception
 from posthog.models.oauth import (
     OIDC_SIGNING_KEY_MISSING_MESSAGE,
@@ -125,7 +122,6 @@ class CIMDSustainedThrottle(IPThrottle):
 class CIMDGlobalThrottle(SimpleRateThrottle):
     """Rate limit total new CIMD application creation across all IPs."""
 
-    cache = plain_data_cache
     scope = "cimd_global"
     rate = "100/hour"
 

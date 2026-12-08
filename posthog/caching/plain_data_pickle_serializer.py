@@ -16,4 +16,9 @@ class PlainDataPickleSerializer(PickleSerializer):
     never resolve a class, so refusing every class stops a value planted in Redis from running code."""
 
     def loads(self, value: bytes) -> Any:
-        return _DenyAllUnpickler(io.BytesIO(value)).load()
+        try:
+            return _DenyAllUnpickler(io.BytesIO(value)).load()
+        except ValueError:
+            raise
+        except Exception as error:
+            raise ValueError("cache value is not a readable pickle") from error

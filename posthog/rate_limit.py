@@ -33,7 +33,6 @@ from posthog.auth import (
     ProjectSecretAPIKeyAuthentication,
     SessionAuthentication,
 )
-from posthog.caching.plain_data_cache import plain_data_cache
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.metrics import LABEL_PATH, LABEL_ROUTE, LABEL_TEAM_ID
@@ -178,7 +177,6 @@ THROTTLE_HISTORY_CACHE_ALIAS = "throttle_history"
 
 
 class PersonalApiKeyRateThrottle(SimpleRateThrottle):
-    cache = plain_data_cache
     DRF_UNITS_PER_REQUEST = 1
     reads_history_from_primary = False
     primary_cache = ConnectionProxy(caches, THROTTLE_HISTORY_CACHE_ALIAS)
@@ -372,7 +370,6 @@ class UserOrEmailRateThrottle(SimpleRateThrottle):
     """
 
     scope = "user"
-    cache = plain_data_cache
 
     def get_cache_key(self, request, view):
         if request.user and request.user.is_authenticated:
@@ -413,8 +410,6 @@ class IPThrottle(SimpleRateThrottle):
     This is a general purpose throttle that can be used to rate limit any endpoint by IP address.
     You should subclass this and set the rate and scope.
     """
-
-    cache = plain_data_cache
 
     def get_cache_key(self, request, view):
         from posthog.utils import get_ip_address
@@ -2055,7 +2050,6 @@ class MCPOAuthSustainedThrottle(UserRateThrottle):
 class MCPOAuthRedirectBurstThrottle(SimpleRateThrottle):
     """IP-based rate limit for the public oauth_redirect endpoint."""
 
-    cache = plain_data_cache
     scope = "mcp_oauth_redirect_burst"
     rate = "5/minute"
 
@@ -2066,7 +2060,6 @@ class MCPOAuthRedirectBurstThrottle(SimpleRateThrottle):
 class MCPOAuthRedirectSustainedThrottle(SimpleRateThrottle):
     """IP-based rate limit for the public oauth_redirect endpoint."""
 
-    cache = plain_data_cache
     scope = "mcp_oauth_redirect_sustained"
     rate = "50/hour"
 
