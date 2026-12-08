@@ -33,7 +33,8 @@ VARIABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REGEX_SPECIAL = set("\\^$.|?*+()[]{}")
 _PROMQL_CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 # Outside a string a value becomes PromQL text, so it may only be a metric name, a label or a duration.
-_PROMQL_BARE_VALUE = re.compile(r"[A-Za-z0-9_:.]+")
+# Grafana import stands variables in with private use characters while it checks dependencies.
+_PROMQL_BARE_VALUE = re.compile("[A-Za-z0-9_:.\U000f0000-\U000ffffd]+")
 _SQL_REFERENCE = re.compile(r"\$\{(?P<braced>[A-Za-z0-9_]+)(?::[A-Za-z0-9_]+)?\}|\$(?P<plain>[A-Za-z0-9_]+)")
 MATCH_ALL = ".*"
 _LINE_END = re.compile(r"[\r\n]")
