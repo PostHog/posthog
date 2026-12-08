@@ -379,6 +379,7 @@ export const Popover = React.forwardRef<HTMLDivElement, PopoverProps>(function P
     return (
         <>
             {clonedChildren && (
+                // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
                 <PopoverReferenceContext.Provider value={[visible, effectivePlacement]}>
                     {clonedChildren}
                 </PopoverReferenceContext.Provider>
@@ -387,6 +388,7 @@ export const Popover = React.forwardRef<HTMLDivElement, PopoverProps>(function P
                 // floating-ui@0.27 changed null to suppress the portal entirely
                 <FloatingPortal root={floatingContainer ?? undefined}>
                     <PopoverReferenceContext.Provider value={null /* Resetting the reference, since there's none */}>
+                        {/* oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values */}
                         <PopoverOverlayContext.Provider value={[visible, currentPopoverLevel]}>
                             <div
                                 className={clsx(

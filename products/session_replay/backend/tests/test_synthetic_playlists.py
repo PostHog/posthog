@@ -13,9 +13,9 @@ from posthog.models import Comment
 from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylist
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource, FrustrationSignalsPlaylistSource
@@ -267,6 +267,23 @@ class TestSyntheticPlaylists(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+
+    @parameterized.expand(
+        [
+            ("playlist_viewed", "playlist_viewed", {}),
+            ("bulk_delete", "recordings/bulk_delete", {"session_recording_ids": ["session-1"]}),
+        ]
+    )
+    def test_viewing_or_unpinning_a_synthetic_playlist_is_a_harmless_no_op(
+        self, _name: str, path: str, body: dict
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/session_recording_playlists/synthetic-watch-history/{path}",
+            body,
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
 
     def test_cannot_add_recordings_to_synthetic_playlist(self) -> None:
         base = f"/api/projects/{self.team.id}/session_recording_playlists/synthetic-watch-history/recordings"

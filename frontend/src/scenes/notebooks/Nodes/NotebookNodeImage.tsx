@@ -41,6 +41,7 @@ const Component = ({ attributes, updateAttributes }: NotebookNodeProps<NotebookN
     }, [file])
 
     const imageSource = useMemo(
+        // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
         () => (src ? src : file && file.type ? URL.createObjectURL(file) : undefined),
         [src, file]
     )

@@ -5,10 +5,14 @@ through the AI gateway, which ``run_mcp_evals`` says how to reach. ``jev`` sends
 the success criteria and the agent's answer to a System One model. On TypeSafe, which is approved
 only for experiments that send no customer data, grade runs against synthetic or PostHog-owned
 projects. The scenario text is data too, so ``jev`` refuses scenarios drafted from recorded usage.
+
+``python -m products.mcp_analytics.evals.offline_upload`` uploads the graded run to PostHog's
+offline experiments.
 """
 
 import json
 import asyncio
+import hashlib
 from pathlib import Path
 from typing import cast
 
@@ -67,7 +71,8 @@ class Command(BaseCommand):
             raise CommandError("--out would overwrite the report being graded")
 
         try:
-            run = TypeAdapter(AgentRunReport).validate_json(report_path.read_bytes())
+            saved = report_path.read_bytes()
+            run = TypeAdapter(AgentRunReport).validate_json(saved)
         except OSError as unreadable:
             raise CommandError(f"cannot read {report_path}: {unreadable.strerror}") from None
         except ValidationError as invalid:
@@ -108,6 +113,7 @@ class Command(BaseCommand):
             started_at=run.started_at,
             tool_names=run.tool_names,
             scenarios_digest=scenarios_digest(run.scenarios),
+            run_digest=hashlib.sha256(saved).hexdigest(),
             grader_models={name: models[name] for name in graders},
             grades=asyncio.run(_grade_all(run.trials, scenarios, graders, concurrency)),
         )

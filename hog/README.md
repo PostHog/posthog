@@ -426,6 +426,8 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 
 Without paths, the commands read `errorTracking.sources` from `posthog.json`, where `ignore` globs skip files. Each folder there must be inside the project. Pass a folder outside it on the command line.
 `upload` and `process` take `-` to read the paths from stdin, one per line, so a build tool can pass every file it wrote.
+When you pass JavaScript file paths, hog skips a readable bundle if it has neither a sourcemap reference nor an adjacent `.map` file.
+An unreadable bundle or an unresolved sourcemap reference fails the command. An upload also fails if none of the paths contain an artifact to upload.
 `--kind` skips detection.
 hog skips a bundle whose sourcemap is outside the selected paths and never opens that map, so it never reads, rewrites, uploads or deletes a file elsewhere.
 
@@ -470,6 +472,7 @@ hog uploads the same bytes and content hashes as posthog-cli, so either CLI can 
 - `posthog-cli sourcemap`, `hermes`, `proguard`, `dsym` and `symbol-sets upload` are `hog error-tracking`, with paths as arguments instead of `--directory` and `--path`
 - hog reads dSYM bundles itself, so it needs neither Xcode's `dwarfdump` nor `lipo`, and uploads dSYMs from Linux too
 - `--include-source` reads a binary's DWARF itself, with the same rules as posthog-cli, to bundle the source files it names. Where posthog-cli crashes on a malformed binary, hog uploads it without sources
+- `--source-root <folder>` with `--include-source` bundles only the source files inside that folder, as in posthog-cli. For Flutter `.symbols` files, pass your app's `lib` folder to leave out the Flutter SDK's sources.
 - native releases come from the flags, `posthog.json` or git, as in `posthog-cli symbol-sets upload`. hog doesn't read the release from the dSYM's `Info.plist`, as `posthog-cli dsym upload` does
 - `upload` sends only Hermes maps it detects. posthog-cli treats every JSON file in the folder as a map, and fails when it finds Metro's map there
 - hog walks folders in sorted order and skips `node_modules`, `.git` and symlinks, so two machines visit the same files in the same order

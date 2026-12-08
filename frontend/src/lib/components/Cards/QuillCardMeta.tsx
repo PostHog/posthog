@@ -44,14 +44,15 @@ export function QuillCardMeta({
                 {ribbonColor && ribbonColor !== InsightColor.White && (
                     <div className={clsx('CardMeta__ribbon', ribbonColor)} />
                 )}
-                <CardHeader className="min-w-0 flex-1 gap-y-0 py-2">
-                    <div className="flex min-w-0 flex-col">
+                {/* Named areas let the description run under the action column; only the heading and title rows share it. */}
+                <CardHeader className="min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-y-0 py-2 [grid-template-areas:'heading_action'_'title_action'_'desc_desc']">
+                    <div className="contents *:data-[slot=card-description]:[grid-area:desc] *:data-[slot=card-title]:[grid-area:title]">
                         {topHeading && (
                             <Text
                                 size="xxs"
                                 variant="muted"
                                 weight="semibold"
-                                className="uppercase tracking-wider empty:hidden"
+                                className="uppercase tracking-wider [grid-area:heading] empty:hidden"
                                 render={<div />}
                             >
                                 {topHeading}
@@ -59,7 +60,7 @@ export function QuillCardMeta({
                         )}
                         {content}
                     </div>
-                    <CardAction className="row-1 flex items-center gap-1">
+                    <CardAction className="flex items-center gap-1 [grid-area:action]">
                         {refreshControl}
                         {headerStatus}
                         {menuItems ? <QuillCardMoreMenu items={menuItems} tooltip={menuTooltip} /> : null}

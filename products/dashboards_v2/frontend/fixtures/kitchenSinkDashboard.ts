@@ -279,7 +279,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 query: { kind: NodeKind.TrendsQuery, series: [{ kind: NodeKind.EventsNode, event: '$pageview' }] },
                             },
                             viz: { type: 'line' },
-                            timeOverride: { from: 'now-24h', to: 'now' },
+                            filterOverrides: { values: [{ type: 'time', config: {}, value: { from: 'now-24h', to: 'now' } }] },
                         },
                     }),
                     tile('ks-q-multi', 0, 30, 24, 16, {
@@ -323,7 +323,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 },
                             ],
                             viz: { type: 'line' },
-                            timeOverride: { from: 'now-6h', to: 'now' },
+                            filterOverrides: { values: [{ type: 'time', config: {}, value: { from: 'now-6h', to: 'now' } }] },
                         },
                     }),
                 ]),

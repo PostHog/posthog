@@ -18,8 +18,6 @@ from posthog.hogql import ast
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models import User
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
-from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 
 from products.experiments.backend.facade.testing import create_experiment
@@ -38,13 +36,22 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     estimate_scanner_session_volume,
     project_monthly_observations,
 )
-from products.session_replay.backend.queries.sub_queries.group_key_resolver import GROUP_KEY_RESOLUTION_MAX_SECONDS
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.clickhouse import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
+from products.session_replay.backend.facade.contracts import GROUP_KEY_RESOLUTION_MAX_SECONDS
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 _NOW = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 _FROZEN_TIME = _NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # Construction-time sanitization (no DB needed).
+
+
+def _listing_query(**kwargs) -> RecordingsQuery:
+    with patch.object(session_replay_api, "recordings_listing", wraps=session_replay_api.recordings_listing) as listing:
+        _make_query(**kwargs)
+    return listing.call_args.kwargs["query"]
 
 
 def _make_query(**kwargs) -> ScannerCandidateQuery:
@@ -110,15 +117,14 @@ def test_sampling_rate_clamped_on_construction(raw, expected_internal):
 )
 def test_strips_schedule_controlled_inputs(stripped_field, value):
     raw_query = RecordingsQuery(**{stripped_field: value})
-    q = _make_query(query=raw_query)
-    assert getattr(q._inner._query, stripped_field) is None
+    assert getattr(_listing_query(query=raw_query), stripped_field) is None
 
 
 def test_inner_date_from_is_partition_prune_relative_to_watermark():
     last_swept_at = _NOW - dt.timedelta(hours=2)
-    q = _make_query(query=RecordingsQuery(date_from="-30d"), last_swept_at=last_swept_at)
-    assert q._inner._query.date_from is not None
-    assert q._inner._query.date_from != "-30d"
+    listing_query = _listing_query(query=RecordingsQuery(date_from="-30d"), last_swept_at=last_swept_at)
+    assert listing_query.date_from is not None
+    assert listing_query.date_from != "-30d"
 
 
 # Sampling predicate (no DB).

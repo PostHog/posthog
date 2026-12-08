@@ -6,14 +6,11 @@ import {
     KAFKA_CLICKHOUSE_TOPHOG,
     KAFKA_EVENTS_JSON,
     KAFKA_EVENTS_PLUGIN_INGESTION,
-    KAFKA_EVENTS_PLUGIN_INGESTION_ASYNC,
     KAFKA_EVENTS_PLUGIN_INGESTION_DLQ,
     KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
     KAFKA_GROUPS,
     KAFKA_INGESTION_WARNINGS,
     KAFKA_LOG_ENTRIES,
-    KAFKA_PERSON,
-    KAFKA_PERSON_DISTINCT_ID,
 } from '~/common/config/kafka-topics'
 import type { PostgresRouterConfig } from '~/common/utils/db/postgres'
 import { isDevEnv, isProdEnv } from '~/common/utils/env-utils'
@@ -80,12 +77,12 @@ export type KafkaConsumerBaseConfig = Pick<
 
 /**
  * Real-time lanes process live events and share `main`'s processing-time SLO.
- * Delayed lanes process backfilled or async events on their own timeline. The
+ * Delayed lanes process backfilled events on their own timeline. The
  * distinction is load-bearing for processing-time logic like dedup, so the lane
  * type is derived from these two sets to keep the categorization in one place.
  */
 export const REALTIME_INGESTION_LANES = ['main', 'overflow', 'turbo', 'team2'] as const
-export const DELAYED_INGESTION_LANES = ['historical', 'async'] as const
+export const DELAYED_INGESTION_LANES = ['historical'] as const
 
 export type IngestionLane = (typeof REALTIME_INGESTION_LANES)[number] | (typeof DELAYED_INGESTION_LANES)[number]
 
@@ -166,16 +163,10 @@ export type IngestionConsumerConfig = {
 
     // Person properties config
     PERSON_PROPERTIES_UPDATE_ALL: boolean
-    PERSON_JSONB_SIZE_ESTIMATE_ENABLE: number
 
     // Person merge config
+    // The most distinct ids one merge may move from a source person; a larger merge is dead-lettered with a warning.
     PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: number
-    PERSON_MERGE_ASYNC_TOPIC: string
-    PERSON_MERGE_ASYNC_ENABLED: boolean
-    PERSON_MERGE_SYNC_BATCH_SIZE: number
-    // The saga's per-source move guard in SYNC mode; an over-limit source
-    // comes back skipped_move_limit for the merge-mode policy.
-    PERSONHOG_SYNC_MERGE_MOVE_LIMIT: number
     PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: boolean
     // Teams for which the personhog store answers a merge whose target and sources already resolve
     // to one person, without the identity MergePersons call. The event's person update still runs.
@@ -298,11 +289,6 @@ export type IngestionConsumerConfig = {
     PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: string
     PROPERTY_DEFS_WRITE_DISABLED: boolean
 
-    // Ingestion caching
-    DISTINCT_ID_LRU_SIZE: number
-    EVENT_PROPERTY_LRU_SIZE: number
-    PERSON_INFO_CACHE_TTL: number
-
     // Ingestion pipeline
     INGESTION_PIPELINE: string | null
     PLUGIN_SERVER_EVENTS_INGESTION_PIPELINE: string | null
@@ -346,14 +332,9 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
 
         // Person properties config
         PERSON_PROPERTIES_UPDATE_ALL: false,
-        PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
 
         // Person merge config
-        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 0,
-        PERSON_MERGE_ASYNC_TOPIC: '',
-        PERSON_MERGE_ASYNC_ENABLED: false,
-        PERSON_MERGE_SYNC_BATCH_SIZE: 0,
-        PERSONHOG_SYNC_MERGE_MOVE_LIMIT: 10_000,
+        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 10_000,
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
         PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST: '',
         PERSON_MERGE_RESEND_WAIT_MS: 20_000,
@@ -462,11 +443,6 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: isDevEnv() ? '*' : '',
         PROPERTY_DEFS_WRITE_DISABLED: isProdEnv() ? true : false,
 
-        // Ingestion caching
-        DISTINCT_ID_LRU_SIZE: 10000,
-        EVENT_PROPERTY_LRU_SIZE: 10000,
-        PERSON_INFO_CACHE_TTL: 5 * 60,
-
         // Ingestion pipeline
         INGESTION_PIPELINE: null,
         PLUGIN_SERVER_EVENTS_INGESTION_PIPELINE: null,
@@ -499,20 +475,8 @@ export type IngestionOutputsConfig = {
     INGESTION_OUTPUT_OVERFLOW_TOPIC: string
     INGESTION_OUTPUT_OVERFLOW_PRODUCER: ProducerName
 
-    INGESTION_OUTPUT_ASYNC_TOPIC: string
-    INGESTION_OUTPUT_ASYNC_PRODUCER: ProducerName
-
     INGESTION_OUTPUT_GROUPS_TOPIC: string
     INGESTION_OUTPUT_GROUPS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSONS_TOPIC: string
-    INGESTION_OUTPUT_PERSONS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSON_DISTINCT_IDS_TOPIC: string
-    INGESTION_OUTPUT_PERSON_DISTINCT_IDS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC: string
-    INGESTION_OUTPUT_PERSON_MERGE_EVENTS_PRODUCER: ProducerName
 
     INGESTION_OUTPUT_APP_METRICS_TOPIC: string
     INGESTION_OUTPUT_APP_METRICS_PRODUCER: ProducerName
@@ -556,17 +520,8 @@ export function getDefaultIngestionOutputsConfig(): IngestionOutputsConfig {
         INGESTION_OUTPUT_DLQ_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_OVERFLOW_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
         INGESTION_OUTPUT_OVERFLOW_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
-        INGESTION_OUTPUT_ASYNC_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_ASYNC,
-        INGESTION_OUTPUT_ASYNC_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_GROUPS_TOPIC: KAFKA_GROUPS,
         INGESTION_OUTPUT_GROUPS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        INGESTION_OUTPUT_PERSONS_TOPIC: KAFKA_PERSON,
-        INGESTION_OUTPUT_PERSONS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        INGESTION_OUTPUT_PERSON_DISTINCT_IDS_TOPIC: KAFKA_PERSON_DISTINCT_ID,
-        INGESTION_OUTPUT_PERSON_DISTINCT_IDS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        // Empty topic skips the startup topic-existence check.
-        INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC: '',
-        INGESTION_OUTPUT_PERSON_MERGE_EVENTS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_APP_METRICS_TOPIC: KAFKA_APP_METRICS_2,
         INGESTION_OUTPUT_APP_METRICS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_LOG_ENTRIES_TOPIC: KAFKA_LOG_ENTRIES,

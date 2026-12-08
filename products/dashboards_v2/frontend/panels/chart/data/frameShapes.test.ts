@@ -2,10 +2,12 @@ import type { DataFrame } from '../../../query/queryTypes'
 import {
     MAX_CATEGORIES,
     boxPlotFromFrames,
+    calendarFromFrames,
     categoriesFromFrames,
     countryValuesFromFrames,
     flameFromFrames,
     flowsFromFrames,
+    hasNoScatterAxis,
     scatterFromFrames,
     slopeFromFrames,
     splitPrevious,
@@ -41,6 +43,31 @@ describe('frameShapes', () => {
         expect(categoriesFromFrames(frames).map((one) => one.data[0])).toEqual(expected)
     })
 
+    it('sums a calendar by day and hour from day and hour fields or from times, first day of the week on top', () => {
+        const cells: DataFrame = {
+            fields: [
+                { name: 'day', type: 'number', values: [7, 1] },
+                { name: 'hour', type: 'number', values: [9, 23] },
+                { name: 'value', type: 'number', values: [4, 2] },
+            ],
+        }
+        // 2026-11-01 is a Sunday.
+        const times: DataFrame = {
+            fields: [
+                { name: 'time', type: 'time', values: ['2026-11-01T09:00:00Z', '2026-11-08T09:30:00Z'] },
+                { name: 'value', type: 'number', values: [1, 5] },
+            ],
+        }
+
+        const calendar = calendarFromFrames([cells, times], 'monday')
+
+        expect(calendar?.yLabels).toEqual(['Sun', 'Sat', 'Fri', 'Thu', 'Wed', 'Tue', 'Mon'])
+        expect(calendar?.cells[0][9]).toBe(10)
+        expect(calendar?.cells[6][23]).toBe(2)
+        expect(calendarFromFrames([times], 'sunday', 'America/Los_Angeles')?.cells[6][1]).toBe(6)
+        expect(calendarFromFrames([total], 'sunday')).toBeNull()
+    })
+
     it('plots a series over times given as epoch numbers', () => {
         const frame: DataFrame = {
             fields: [
@@ -53,6 +80,19 @@ describe('frameShapes', () => {
             { x: 1000, y: 3 },
             { x: 2000, y: 4 },
         ])
+    })
+
+    it('finds nothing to plot a total against in a scatter chart', () => {
+        const pairs: DataFrame = {
+            fields: [
+                { name: 'x', type: 'number', values: [1] },
+                { name: 'y', type: 'number', values: [2] },
+            ],
+        }
+
+        expect(hasNoScatterAxis([total])).toBe(true)
+        expect(hasNoScatterAxis([series('a', [1])])).toBe(false)
+        expect(hasNoScatterAxis([pairs])).toBe(false)
     })
 
     it('summarizes each frame into interpolated quartiles, and an empty frame into no box', () => {
