@@ -918,22 +918,18 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
         other_key = ProjectSecretAPIKey.objects.create(
             team=self.team, label="other", secure_value="sha256$other", scopes=["endpoint:read"]
         )
-        auth = {"HTTP_AUTHORIZATION": f"Bearer {self.create_personal_api_key_with_scopes(['*'])}"}
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(['*'])}")
 
         created = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys/",
             data={"label": "minted", "scopes": ["llm_gateway:read"]},
             content_type="application/json",
-            **auth,
         )
-        rolled = self.client.post(
-            f"/api/projects/{self.team.id}/project_secret_api_keys/{gateway_key.id}/roll/", **auth
-        )
+        rolled = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{gateway_key.id}/roll/")
         widened = self.client.patch(
             f"/api/projects/{self.team.id}/project_secret_api_keys/{other_key.id}/",
             data={"scopes": ["endpoint:read", "llm_gateway:read"]},
             content_type="application/json",
-            **auth,
         )
 
         for refused in (created, rolled, widened):
