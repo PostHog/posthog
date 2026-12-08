@@ -1,6 +1,6 @@
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from posthog.test.base import APIBaseTest
@@ -23,6 +23,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import (
     MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE,
+    _existing_email_from_by_action,
     _prerender_email_documents,
     _stored_action_email_value,
     edit_workflow_content as original_edit_workflow_content,
@@ -868,6 +869,11 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
 
         ((rendered, _size),) = _prerender_email_documents(None, [step], from_draft=False).values()
         assert rendered["html"] == fake_render_email_document(AGENT_DOC).html
+
+    def test_a_stored_step_with_malformed_inputs_has_no_stored_sender(self, _renderer) -> None:
+        workflow = SimpleNamespace(actions=[{"id": "email_1", "config": {"inputs": "x"}}], draft=None)
+
+        assert _existing_email_from_by_action(cast(Any, workflow)) == {}
 
     def test_a_step_id_that_is_not_a_string_is_rendered_without_a_stored_email(self, renderer) -> None:
         step = _document_step("email_1", AGENT_DOC)
