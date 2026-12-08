@@ -169,6 +169,7 @@ __all__ = [
     "folded_stat_column_names",
     "hosted_upload_s3_path",
     "invalidate_team_warehouse_projection_revision",
+    "record_history_table_pending_masks",
     "schema_projection_revision",
     "team_warehouse_projection_revision",
 ]
@@ -1354,8 +1355,17 @@ def invalidate_team_warehouse_projection_revision(team_id: int) -> None:
     )
 
 
+def record_history_table_pending_masks(team_id: int, history_table_id: UUID, pending_columns: Sequence[str]) -> None:
+    """Persist pending masked column names on a retained history table until that table is reseeded or retired."""
+    from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import (
+        record_history_table_pending_masks as _record_history_table_pending_masks,
+    )
+
+    _record_history_table_pending_masks(team_id, history_table_id, pending_columns)
+
+
 def team_warehouse_projection_revision(team_id: int) -> str | None:
-    """Digest of a team's active column selections and masks for query cache partitioning, or None if unused."""
+    """Digest of a team's active or soft-deleted column selections and masks for query cache partitioning."""
     import json
     import uuid
     import hashlib
@@ -1377,7 +1387,7 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             return cached or None
 
     rows = (
-        _ExternalDataSchema.objects.filter(team_id=team_id, deleted=False)
+        _ExternalDataSchema.objects.filter(team_id=team_id)
         .filter(
             Q(enabled_columns__isnull=False)
             | Q(masked_columns__isnull=False)
@@ -1390,11 +1400,11 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             )
         )
         .order_by("id")
-        .values_list("id", "enabled_columns", "masked_columns", "table__columns", "sync_type_config")
+        .values_list("id", "deleted", "enabled_columns", "masked_columns", "table__columns", "sync_type_config")
     )
 
     entries: list[dict[str, object]] = []
-    for schema_id, enabled_columns, masked_columns, table_columns, sync_type_config in rows:
+    for schema_id, deleted, enabled_columns, masked_columns, table_columns, sync_type_config in rows:
         config = sync_type_config if isinstance(sync_type_config, dict) else {}
         has_masks = isinstance(masked_columns, list) and len(masked_columns) > 0
         has_rebuild_state = any(
@@ -1406,6 +1416,7 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
         entries.append(
             {
                 "id": str(schema_id),
+                "deleted": bool(deleted),
                 "enabled": sorted(name.lower() for name in enabled_columns if isinstance(name, str))
                 if isinstance(enabled_columns, list)
                 else None,

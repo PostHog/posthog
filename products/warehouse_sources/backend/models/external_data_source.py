@@ -370,6 +370,15 @@ class ExternalDataSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaField
         self.deleted_at = timezone.now()
         self.save()
 
+        from functools import partial
+
+        from django.db import transaction
+
+        from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+        invalidate_team_warehouse_projection_revision(self.team_id)
+        transaction.on_commit(partial(invalidate_team_warehouse_projection_revision, self.team_id))
+
         # Sources are not in the file system, so nothing else removes the stars that point at one,
         # and every user who starred it would keep a sidebar link to a deleted source.
         FileSystemShortcut.objects.filter(

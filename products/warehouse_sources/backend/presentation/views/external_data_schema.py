@@ -2733,6 +2733,12 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if masked_columns_changed:
             # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
             history_table = registered_history_table(updated_instance) or history_table_to_drop
+            if adds_a_mask and reseeds_history and history_table is not None:
+                from products.warehouse_sources.backend.facade.api import record_history_table_pending_masks
+
+                pending_for_history = (updated_instance.sync_type_config or {}).get("pending_masked_columns")
+                if isinstance(pending_for_history, list) and pending_for_history:
+                    record_history_table_pending_masks(updated_instance.team_id, history_table.id, pending_for_history)
             for table_id in {updated_instance.table_id, history_table.id if history_table else None}:
                 clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
                 if table_id is not None:

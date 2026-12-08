@@ -1179,6 +1179,9 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
         masked: set[str] = set()
         pending_masked: set[str] = set()
+        table_pending = (self.options or {}).get("pending_masked_columns")
+        if isinstance(table_pending, list):
+            pending_masked.update(fold_column_name(column) for column in table_pending if isinstance(column, str))
         for masked_list, sync_type_config in rows:
             row_masked = (
                 {fold_column_name(column) for column in masked_list if isinstance(column, str)}

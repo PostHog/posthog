@@ -7533,7 +7533,98 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         with mock.patch.object(ExternalDataSchema.objects, "filter", side_effect=racing_filter):
             stale_read = team_warehouse_projection_revision(self.team.pk)
         assert stale_read is None
-        assert team_warehouse_projection_revision(self.team.pk) is not None
+        post_mask_revision = team_warehouse_projection_revision(self.team.pk)
+        assert post_mask_revision is not None
+
+        schema.refresh_from_db()
+        schema.soft_delete()
+        post_delete_revision = team_warehouse_projection_revision(self.team.pk)
+        assert post_delete_revision is not None
+        assert post_delete_revision != post_mask_revision
+
+    def test_switching_cdc_mode_to_consolidated_keeps_pending_mask_on_retained_history_table(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            _invalidate_masked_materializations_for_schema,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_invoices",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/invoices/*",
+            queryable_folder="invoices__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_invoices_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/invoices_cdc/*",
+            queryable_folder="invoices_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="invoices",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={
+                "cdc_table_mode": "both",
+                "primary_key_columns": ["id"],
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        views = "products.warehouse_sources.backend.presentation.views.external_data_schema"
+        with (
+            mock.patch(f"{views}.trigger_external_data_workflow"),
+            mock.patch(f"{views}.external_data_workflow_exists", return_value=True),
+            mock.patch(f"{views}.sync_external_data_job_workflow"),
+            mock.patch(f"{views}.unpause_external_data_schedule"),
+            mock.patch(f"{views}.sync_cdc_extraction_schedule"),
+            mock.patch(f"{views}.ExternalDataSchemaSerializer._handle_cdc_publication_change", return_value=None),
+        ):
+            mask_resp = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+            assert mask_resp.status_code == 200, mask_resp.json()
+            history_table.refresh_from_db()
+            assert history_table.options.get("pending_masked_columns") == ["email"]
+
+            switch_resp = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"cdc_table_mode": "consolidated", "should_sync": True},
+            )
+        assert switch_resp.status_code == 200, switch_resp.json()
+        schema.refresh_from_db()
+
+        _invalidate_masked_materializations_for_schema(
+            schema,
+            expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation"),
+            history_reseeded=False,
+        )
+        schema.refresh_from_db()
+        history_table.refresh_from_db()
+        assert "mask_rebuild_pending" not in (schema.sync_type_config or {})
+        assert "email" in consolidated.hogql_definition().fields
+        assert history_table.options.get("pending_masked_columns") == ["email"]
+        assert "email" not in history_table.hogql_definition().fields
 
     def test_revenuecat_events_webhook_only_rejects_masked_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.REVENUECAT)
