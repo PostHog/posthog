@@ -35,6 +35,15 @@ SCOPE_IDS_MAX_COUNT = 100
 SCOPE_ID_MAX_LENGTH = 255
 
 
+# ── Sync frequency ──────────────────────────────────────────────────────────────
+# `SignalSourceConfig.config` key holding how often the warehouse tables behind a source sync. The inbox
+# offers 15 minutes at the fastest; a table can still sync faster when set from the warehouse itself.
+SYNC_FREQUENCY_KEY = "sync_frequency"
+SOURCE_SYNC_FREQUENCIES: tuple[str, ...] = ("15min", "30min", "1hour", "6hour", "12hour", "24hour")
+# Stored when a source is turned on without a value. `source_sync_frequency.py` says when each table takes it.
+DEFAULT_SOURCE_SYNC_FREQUENCY = "1hour"
+
+
 def scope_ids_problem(value: object) -> str | None:
     """Why `value` is not a valid scope allowlist, or None when it is. The API rejects the value
     with this message; the fetcher falls back to reading everything, so a malformed row never

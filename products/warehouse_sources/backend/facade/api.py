@@ -105,6 +105,8 @@ __all__ = [
     "list_revenue_source_settings",
     "get_schema",
     "list_schemas_for_source",
+    "list_syncing_schemas",
+    "editable_schema_ids",
     "github_repositories_syncing",
     "list_imported_schema_snapshots",
     "source_locations_for_tables",
@@ -172,6 +174,8 @@ _LAZY = {
     "github_repositories_for_job_inputs": "github_warehouse_repos",
     "github_source_credential": "github_warehouse_repos",
     "reconcile_github_repositories": "github_warehouse_repos",
+    # Re-issues a Temporal schedule, so temporalio stays off the ``django.setup()`` path.
+    "set_schema_sync_frequency": "logic.sync_frequency",
 }
 
 
@@ -460,6 +464,39 @@ def get_schema(schema_id: UUID, team_id: int) -> contracts.ExternalDataSchema:
 def list_schemas_for_source(source_id: UUID, team_id: int) -> list[contracts.ExternalDataSchema]:
     qs = _ExternalDataSchema.objects.select_related("source").filter(team_id=team_id, source_id=source_id)
     return [_to_schema(s) for s in qs]
+
+
+def list_syncing_schemas(team_id: int, source_types: Collection[str]) -> list[contracts.ExternalDataSchema]:
+    """The tables that live sources of these types sync, across every source of the team."""
+    qs = (
+        _ExternalDataSchema.objects.select_related("source")
+        .filter(team_id=team_id, should_sync=True, source__source_type__in=list(source_types))
+        .exclude(deleted=True)
+        .exclude(source__deleted=True)
+    )
+    return [_to_schema(s) for s in qs]
+
+
+def editable_schema_ids(
+    team_id: int, schema_ids: Collection[UUID], user_access_control: "UserAccessControl"
+) -> frozenset[UUID]:
+    """The ids among ``schema_ids`` whose sync settings this caller may change.
+
+    Mirrors the schema API: a table resolves through its warehouse table, then its source.
+    """
+    from products.access_control.backend.facade.user_access_control import (  # noqa: PLC0415
+        access_level_satisfied_for_resource,
+    )
+
+    schemas = list(
+        _ExternalDataSchema.objects.select_related("table", "source").filter(team_id=team_id, id__in=schema_ids)
+    )
+    editable: set[UUID] = set()
+    for schema in schemas:
+        level = user_access_control.get_user_access_level(schema.table or schema.source)
+        if level is not None and access_level_satisfied_for_resource("warehouse_table", level, "editor"):
+            editable.add(schema.id)
+    return frozenset(editable)
 
 
 def github_repositories_syncing(team_id: int, endpoint: str) -> frozenset[str]:

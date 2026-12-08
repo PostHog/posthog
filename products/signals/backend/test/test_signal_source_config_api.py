@@ -307,8 +307,10 @@ class TestSignalSourceConfigAPI(APIBaseTest):
             format="json",
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
-        assert response.json()["config"] == config
-        assert SignalSourceConfig.objects.get(id=response.json()["id"]).config == config
+        # Turning on a source that reads warehouse tables also stores the default sync frequency.
+        stored = {**config, "sync_frequency": "1hour"}
+        assert response.json()["config"] == stored
+        assert SignalSourceConfig.objects.get(id=response.json()["id"]).config == stored
 
     # --- List ---
 
@@ -907,6 +909,7 @@ class TestSignalSourceConfigSerializerValidation(SimpleTestCase):
             ({"config": {}, "config_remove": []},),
             ({"config_set": {"steering": None}},),
             ({"config_set": {"linear_team_ids": "invalid"}},),
+            ({"config_set": {"sync_frequency": "5min"}},),
         ]
     )
     def test_invalid_config_key_updates(self, data: dict[str, object]) -> None:

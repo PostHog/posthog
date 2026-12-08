@@ -85,6 +85,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.temporal.common.client import sync_connect
@@ -136,7 +137,7 @@ from products.signals.backend.billing import (
     report_pr_is_merged,
 )
 from products.signals.backend.briefing_reports import reports_for_person, reports_needing_person
-from products.signals.backend.contracts import alert_patterns_problem
+from products.signals.backend.contracts import DEFAULT_SOURCE_SYNC_FREQUENCY, SYNC_FREQUENCY_KEY, alert_patterns_problem
 from products.signals.backend.dismissal_notes import forward_dismissal_note, principal_may_steer_scouts
 from products.signals.backend.enums import ReportPriority, ReportTaskActionKind, ReviewerRemovalReason
 from products.signals.backend.error_tracking_reports import inbox_report_ids_for_error_tracking_issue
@@ -422,6 +423,12 @@ from products.signals.backend.source_filter_preview import preview_source_filter
 from products.signals.backend.source_filters import validate_source_filter, writable_sources
 from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.source_suggestions import current_source_suggestion
+from products.signals.backend.source_sync_frequency import (
+    apply_interval,
+    stored_interval,
+    tables_to_change,
+    warehouse_source_types,
+)
 from products.signals.backend.spend_reporting import SpendReporting
 from products.signals.backend.suggested_reviewer_index import report_ids_naming_reviewers
 from products.signals.backend.task_attribution import (
@@ -473,6 +480,7 @@ from products.signals.backend.trial.service import TrialService
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.access import code_access_required_response, usage_limit_response
 from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
+from products.warehouse_sources.backend.facade import api as warehouse_api
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 
 logger = structlog.get_logger(__name__)
@@ -894,6 +902,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         team_id = self._config_team_id(
             serializer.validated_data.get("source_product"), serializer.validated_data.get("source_type")
         )
+        apply_sync_frequency = self._prepare_sync_frequency(serializer, None)
         try:
             with TrialService(self.team).enroll_on_activation(
                 user=cast(User, self.request.user),
@@ -906,6 +915,9 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             raise serializers.ValidationError(
                 {"source_product": "A configuration for this source product and type already exists for this team."}
             )
+
+        if apply_sync_frequency is not None:
+            transaction.on_commit(apply_sync_frequency)
 
         if (
             instance.source_product == SignalSourceConfig.SourceProduct.ERROR_TRACKING
@@ -958,6 +970,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             if new_value is not None and new_value != getattr(instance, field):
                 raise serializers.ValidationError({field: f"{field} cannot be changed after creation."})
 
+        apply_sync_frequency = self._prepare_sync_frequency(serializer, instance)
         try:
             with TrialService(self.team).enroll_on_activation(
                 user=cast(User, self.request.user),
@@ -973,6 +986,66 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         if instance.enabled and not was_enabled:
             transaction.on_commit(partial(self._trigger_data_import_sync, instance))
+        if apply_sync_frequency is not None:
+            transaction.on_commit(apply_sync_frequency)
+
+    def _prepare_sync_frequency(
+        self, serializer: SignalSourceConfigSerializer, instance: SignalSourceConfig | None
+    ) -> Callable[[], object] | None:
+        """Store the default frequency on a source being turned on, and return the table changes to run after commit.
+
+        A chosen value is refused unless the caller may edit every table it changes. The default, and a stored
+        value on a source being turned on, only shorten the tables the caller may edit, so turning a source on
+        never needs warehouse access. See `source_sync_frequency.py`.
+        """
+        data = serializer.validated_data
+        was_enabled = instance.enabled if instance is not None else False
+        enabled = data.get("enabled", was_enabled if instance is not None else True)
+        previous_config = instance.config if instance is not None and isinstance(instance.config, dict) else {}
+        config = data["config"] if isinstance(data.get("config"), dict) else previous_config
+        chosen = SYNC_FREQUENCY_KEY in config and config[SYNC_FREQUENCY_KEY] != previous_config.get(SYNC_FREQUENCY_KEY)
+        if not chosen and not (enabled and not was_enabled):
+            return None
+        source_product = data.get("source_product", getattr(instance, "source_product", None))
+        source_type = data.get("source_type", getattr(instance, "source_type", None))
+        if not source_product or not source_type or not warehouse_source_types(source_product, source_type):
+            return None
+
+        if SYNC_FREQUENCY_KEY not in config:
+            config = {**config, SYNC_FREQUENCY_KEY: DEFAULT_SOURCE_SYNC_FREQUENCY}
+            data["config"] = config
+
+        interval = stored_interval(config)
+        if interval is None or not enabled:
+            return None
+        schema_ids = [
+            schema.id
+            for schema in tables_to_change(self.team_id, source_product, source_type, interval, shorten_only=not chosen)
+        ]
+        if not schema_ids:
+            return None
+        editable = self._editable_table_ids(schema_ids)
+        if chosen and editable != set(schema_ids):
+            if scopes_caller_lacks(self.request, ["external_data_source:write"]):
+                raise exceptions.PermissionDenied(
+                    "Changing how often this source syncs needs the external_data_source:write scope."
+                )
+            raise exceptions.PermissionDenied(
+                "You need editor access to every warehouse table behind this source to change how often it syncs."
+            )
+        if not editable:
+            return None
+        return partial(
+            apply_interval, self.team_id, sorted(editable), interval, source=f"{source_product}/{source_type}"
+        )
+
+    def _editable_table_ids(self, schema_ids: Sequence[uuid.UUID]) -> frozenset[uuid.UUID]:
+        if scopes_caller_lacks(self.request, ["external_data_source:write"]):
+            return frozenset()
+        # Service credentials are gated by scope and project membership, like the schema API.
+        if is_service_auth(self.request):
+            return frozenset(schema_ids)
+        return warehouse_api.editable_schema_ids(self.team_id, schema_ids, self.user_access_control)
 
     # Maps source_product to ExternalDataSourceType value for data import sources
     _DATA_IMPORT_SOURCE_TYPE_MAP: dict[str, str] = {
