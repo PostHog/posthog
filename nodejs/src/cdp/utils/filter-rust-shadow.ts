@@ -52,7 +52,7 @@ export type FilterShadowOutcome =
 export type FilterShadowBudget = 'deadline' | 'memory'
 
 /** Why a filter was not compared. Rust does not run it, so it costs nothing. */
-export type FilterShadowExclusion = 'node_error' | 'nondeterministic' | 'batch_cap' | 'too_deep'
+export type FilterShadowExclusion = 'node_error' | 'nondeterministic' | 'batch_cap' | 'too_deep' | 'event_budget'
 
 export type NodeFilterOutcome = { match: boolean } | { error: unknown }
 
@@ -118,7 +118,11 @@ const handles = new LRUCache<string, number>({
 const loggedDisagreements = new LRUCache<string, true>({ max: 10_000, ttl: 60 * 60 * 1000 })
 
 // Callers that evaluate several filters for one event share its globals object, so they share its sample.
+// The Rust call blocks the event loop, so they also share one Rust time budget.
 const sampledGlobals = new WeakMap<HogFunctionFilterGlobals, boolean>()
+const rustSpentMs = new WeakMap<HogFunctionFilterGlobals, number>()
+
+const EVENT_BUDGET_ERROR_PREFIX = 'Event budget'
 
 export class FilterRustShadow {
     private entries: FilterShadowEntry[] = []
@@ -187,19 +191,32 @@ export class FilterRustShadow {
         const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
         this.exclude('batch_cap', entries.length - compared.length)
 
+        const spentMs = rustSpentMs.get(filterGlobals) ?? 0
+        const budgetMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS - spentMs
+        if (budgetMs <= 0) {
+            this.exclude('event_budget', compared.length)
+            return
+        }
+
         const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
         let results: RustFilterResult[]
         try {
-            results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS })
+            results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS, budgetMs })
         } catch (error) {
             const thrown: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
             compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
             return
+        } finally {
+            rustSpentMs.set(filterGlobals, spentMs + performance.now() - start)
         }
 
         shadowBatchDuration.observe({ call_site: this.callSite }, performance.now() - start)
         shadowFiltersPerEvent.observe({ call_site: this.callSite }, compared.length)
         compared.forEach((entry, index) => {
+            if (results[index].error?.startsWith(EVENT_BUDGET_ERROR_PREFIX)) {
+                this.exclude('event_budget')
+                return
+            }
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, results[index].durationUs / 1000)
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
             this.count(entry, results[index], compareFilterOutcomes(entry, results[index]))

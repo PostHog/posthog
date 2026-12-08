@@ -127,7 +127,11 @@ export interface HogvmNodeModule {
         events: unknown[],
         options?: { parallel?: boolean; maxSteps?: number }
     ): Promise<RustExecResult[]>
-    executeFilters?(handles: number[], globals: unknown, options?: { timeoutMs?: number }): RustFilterResult[]
+    executeFilters?(
+        handles: number[],
+        globals: unknown,
+        options?: { timeoutMs?: number; budgetMs?: number }
+    ): RustFilterResult[]
 }
 
 let requiredModule: HogvmNodeModule | null | undefined = undefined

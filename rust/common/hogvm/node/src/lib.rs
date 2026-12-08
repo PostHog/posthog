@@ -312,6 +312,7 @@ pub fn execute_registered_batch(
 #[napi(object)]
 pub struct ExecuteFiltersOptions {
     pub timeout_ms: Option<f64>,
+    pub budget_ms: Option<f64>,
 }
 
 #[napi]
@@ -320,12 +321,14 @@ pub fn execute_filters(
     globals: Value,
     options: Option<ExecuteFiltersOptions>,
 ) -> NapiResult<Vec<filters::FilterResult>> {
-    let timeout_ms = options
-        .and_then(|o| o.timeout_ms)
-        .unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
+    let (timeout_ms, budget_ms) = match options {
+        Some(o) => (o.timeout_ms, o.budget_ms),
+        None => (None, None),
+    };
+    let timeout_ms = timeout_ms.unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
     catching_panics(|| {
         let programs = handles.into_iter().map(get_registered).collect();
-        filters::run_filters(programs, globals, timeout_ms)
+        filters::run_filters(programs, globals, timeout_ms, budget_ms)
     })
 }
 
@@ -365,6 +368,7 @@ mod tests {
         let handles: Vec<u32> = programs.into_iter().map(register_program).collect();
         let options = ExecuteFiltersOptions {
             timeout_ms: Some(timeout_ms),
+            budget_ms: None,
         };
         let results = execute_filters(handles.clone(), globals, Some(options)).expect("no panic");
         handles.into_iter().for_each(release_program);
@@ -446,6 +450,34 @@ mod tests {
             "{error}"
         );
         assert!(results[1].matched);
+    }
+
+    #[test]
+    fn filters_past_the_event_budget_stop_and_the_rest_do_not_run() {
+        let _guard = registry_guard();
+        let forever = register_program(json!(["_H", 1, 39, -2]));
+        let next = register_program(program(1));
+        let options = ExecuteFiltersOptions {
+            timeout_ms: Some(10_000.0),
+            budget_ms: Some(20.0),
+        };
+
+        let results =
+            execute_filters(vec![forever, next], json!({}), Some(options)).expect("no panic");
+
+        let errors: Vec<&str> = results
+            .iter()
+            .map(|r| r.error.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            errors,
+            vec![
+                "Event budget of 20 ms exceeded",
+                "Event budget of 20 ms exceeded"
+            ]
+        );
+        release_program(forever);
+        release_program(next);
     }
 
     #[test]

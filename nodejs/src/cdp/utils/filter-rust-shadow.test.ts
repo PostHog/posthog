@@ -10,6 +10,8 @@ import { currentRuntimeContractHash } from './filter-runtime'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from './hog-function-filtering'
 
 let rustResult: Omit<RustFilterResult, 'durationUs'> = { matched: true }
+let rustCostMs = 0
+let clockMs = 0
 
 jest.mock('../hog-transformations/rust-vm', () => {
     const actual = jest.requireActual('../hog-transformations/rust-vm')
@@ -17,7 +19,15 @@ jest.mock('../hog-transformations/rust-vm', () => {
     const addon = {
         registerProgram: () => nextHandle++,
         releaseProgram: () => undefined,
-        executeFilters: (handles: number[]) => handles.map(() => ({ durationUs: 1, ...rustResult })),
+        executeFilters: (handles: number[], _globals: unknown, options?: { budgetMs?: number }) => {
+            clockMs += rustCostMs
+            const overBudget = options?.budgetMs !== undefined && options.budgetMs < rustCostMs
+            return handles.map(() =>
+                overBudget
+                    ? { matched: false, error: `Event budget of ${options?.budgetMs} ms exceeded`, durationUs: 1 }
+                    : { durationUs: 1, ...rustResult }
+            )
+        },
     }
     return { ...actual, requireHogvmNodeModule: () => addon }
 })
@@ -33,6 +43,7 @@ describe('the Rust filter shadow', () => {
     })
     afterEach(() => {
         defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
+        rustCostMs = 0
         jest.restoreAllMocks()
     })
 
@@ -106,6 +117,11 @@ describe('the Rust filter shadow', () => {
             'Rust refuses the legacy header',
             { matched: false, error: 'invalid program: Invalid bytecode: Invalid bytecode marker: String("_h")' },
             'rust_unsupported/legacy',
+        ],
+        [
+            'Rust stops at the event budget',
+            { matched: false, error: 'Event budget of 50 ms exceeded' },
+            'excluded/event_budget',
         ],
     ])('counts %s', async (_case, rust, expected) => {
         const { outcomes, budgets } = await shadow(rust)
@@ -188,5 +204,23 @@ describe('the Rust filter shadow', () => {
         const second = await shadow({ matched: true }, { filterGlobals })
 
         expect([first.outcomes, second.outcomes]).toEqual([{ 'agree/none': 1 }, { 'agree/none': 1 }])
+    })
+
+    it('stops running Rust for an event once its filters spent the event budget', async () => {
+        jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
+        rustCostMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS * 0.6
+        const filterGlobals = globals()
+
+        const withinBudget = await shadow({ matched: true }, { filterGlobals })
+        const pastBudget = await shadow({ matched: true }, { filterGlobals })
+        const clockBeforeSpentEvent = clockMs
+        const spent = await shadow({ matched: true }, { filterGlobals })
+
+        expect([withinBudget.outcomes, pastBudget.outcomes, spent.outcomes]).toEqual([
+            { 'agree/none': 1 },
+            { 'excluded/event_budget': 1 },
+            { 'excluded/event_budget': 1 },
+        ])
+        expect(clockMs).toBe(clockBeforeSpentEvent)
     })
 })

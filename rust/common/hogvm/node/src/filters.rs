@@ -29,17 +29,46 @@ pub struct FilterResult {
     pub duration_us: f64,
 }
 
+/// One deadline for all the filters of an event, so one call cannot hold the event loop for the sum of their timeouts.
+#[derive(Clone, Copy)]
+struct EventBudget {
+    deadline: Instant,
+    ms: f64,
+}
+
+impl EventBudget {
+    fn start(ms: f64) -> Option<Self> {
+        let budget = Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok()?;
+        Some(Self {
+            deadline: Instant::now().checked_add(budget)?,
+            ms,
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if Instant::now() > self.deadline {
+            return Err(format!("Event budget of {} ms exceeded", self.ms));
+        }
+        Ok(())
+    }
+}
+
 pub fn run_filters(
     programs: Vec<Result<Program, String>>,
     globals: Value,
     timeout_ms: f64,
+    budget_ms: Option<f64>,
 ) -> Vec<FilterResult> {
+    let budget = budget_ms.and_then(EventBudget::start);
     let mut globals = Some(globals);
     // One context for the whole event, so the globals are not copied once per program.
     let mut context: Option<ExecutionContext> = None;
     programs
         .into_iter()
         .map(|program| {
+            if let Some(Err(e)) = budget.map(|budget| budget.check()) {
+                return failed(e, 0.0);
+            }
             let program = match program {
                 Ok(program) => program,
                 Err(e) => return failed(e, 0.0),
@@ -54,7 +83,7 @@ pub fn run_filters(
                     globals.take().expect("globals move into the first context"),
                 )),
             };
-            run_bounded(context, timeout_ms)
+            run_bounded(context, timeout_ms, budget)
         })
         .collect()
 }
@@ -69,9 +98,13 @@ fn filter_context(program: Program, globals: Value) -> ExecutionContext {
         .with_max_steps(usize::MAX)
 }
 
-fn run_bounded(context: &ExecutionContext, timeout_ms: f64) -> FilterResult {
+fn run_bounded(
+    context: &ExecutionContext,
+    timeout_ms: f64,
+    budget: Option<EventBudget>,
+) -> FilterResult {
     let start = Instant::now();
-    let outcome = drive(context, start, timeout_ms);
+    let outcome = drive(context, start, timeout_ms, budget);
     let duration_us = start.elapsed().as_secs_f64() * 1_000_000.0;
     match outcome {
         Ok(value) => FilterResult {
@@ -104,7 +137,12 @@ fn describe_json(value: &Value) -> String {
     }
 }
 
-fn drive(context: &ExecutionContext, start: Instant, timeout_ms: f64) -> Result<Value, String> {
+fn drive(
+    context: &ExecutionContext,
+    start: Instant,
+    timeout_ms: f64,
+    budget: Option<EventBudget>,
+) -> Result<Value, String> {
     let deadline = Duration::try_from_secs_f64(timeout_ms.max(0.0) / 1000.0)
         .ok()
         .and_then(|timeout| start.checked_add(timeout));
@@ -113,7 +151,7 @@ fn drive(context: &ExecutionContext, start: Instant, timeout_ms: f64) -> Result<
             "Execution timed out after {} seconds. Performed {ops} ops.",
             timeout_ms / 1000.0
         )),
-        _ => Ok(()),
+        _ => budget.map_or(Ok(()), |budget| budget.check()),
     };
 
     let mut vm = context.to_vm().map_err(|e| e.to_string())?;
