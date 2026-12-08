@@ -24,6 +24,7 @@ from posthog.hogql.hogql import HogQLContext
 
 from posthog.api.cohort import CohortFilters
 from posthog.clickhouse.client import sync_execute
+from posthog.constants import AvailableFeature
 from posthog.errors import CHQueryErrorS3Error
 from posthog.exceptions import (
     ClickHouseAtCapacity,
@@ -32,11 +33,13 @@ from posthog.exceptions import (
     ClickHouseQuerySizeExceeded,
     ClickHouseQueryTimeOut,
 )
+from posthog.models import OrganizationMembership
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.sql import INSERT_PERSON_STATIC_COHORT, PERSON_STATIC_COHORT_TABLE
 from posthog.settings import CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.util import (
@@ -45,6 +48,7 @@ from products.cohorts.backend.models.util import (
     ERROR_CODE_MESSAGES,
     STATIC_COHORT_READ_BACK_WAITS_SECONDS,
     CohortErrorCode,
+    CohortHasNoCreator,
     StaticCohortReadBackIncomplete,
     _recalculate_cohortpeople_for_team,
     _recalculate_cohortpeople_for_team_hogql,
@@ -57,6 +61,7 @@ from products.cohorts.backend.models.util import (
     insert_cohort_filter_actors_into_ch,
     insert_cohort_people_into_pg,
     insert_cohort_query_actors_into_ch,
+    insert_static_cohort,
     legacy_groups_to_filters,
     parse_error_code,
     print_cohort_hogql_query,
@@ -1538,6 +1543,39 @@ class TestCohortUtils(BaseTest):
                 for token in expected_tokens:
                     self.assertIn(token, sql)
                 insert_cohort_query_actors_into_ch(cohort, team=self.team)
+
+
+class TestCohortQueryFillAccess(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        tag = str(uuid.uuid4())
+        hidden_person = _create_person(uuid=str(uuid.uuid4()), team=self.team, distinct_ids=[f"hidden-{tag}"])
+        visible_person = _create_person(uuid=str(uuid.uuid4()), team=self.team, distinct_ids=[f"visible-{tag}"])
+        flush_persons_and_events()
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        self.visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True)
+        insert_static_cohort([hidden_person.uuid], self.hidden.pk, team_id=self.team.pk)
+        insert_static_cohort([visible_person.uuid], self.visible.pk, team_id=self.team.pk)
+        create_access_control(
+            team_id=self.team.pk, resource="cohort", resource_id=str(self.hidden.pk), access_level="none"
+        )
+
+    def test_query_cohort_fills_as_its_creator(self):
+        source = f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk} OR id IN COHORT {self.visible.pk}"
+        cohort = Cohort.objects.create(
+            team=self.team, is_static=True, created_by=self.user, query={"kind": "HogQLQuery", "query": source}
+        )
+        assert insert_cohort_query_actors_into_ch(cohort, team=self.team) == 1
+
+        cohort.created_by = None
+        with self.assertRaises(CohortHasNoCreator):
+            insert_cohort_query_actors_into_ch(cohort, team=self.team)
 
 
 class TestGetNestedCohortIds(BaseTest):

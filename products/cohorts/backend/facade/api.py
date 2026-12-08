@@ -11,7 +11,7 @@ import copy
 import json
 from collections.abc import Collection, Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from django.db import connection, router
 from django.db.models import QuerySet
@@ -24,11 +24,20 @@ from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_st
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
 from products.cohorts.backend.models.util import (
     get_nested_cohort_ids,
+    hidden_reads_in_cohort_query as _hidden_reads_in_cohort_query,
     list_cohort_member_ids,
     remove_static_cohort_members,
 )
 
+if TYPE_CHECKING:
+    from posthog.models import User
+
 _MEMBER_LOOKUP_CHUNK_SIZE = 1000
+
+
+def hidden_reads_in_cohort_query(query: dict[str, Any], *, team: Team, user: User) -> set[str]:
+    """What a cohort's source query reads that the user may not see in full. Empty when the user can read everything."""
+    return _hidden_reads_in_cohort_query(query, team=team, user=user)
 
 
 def cohort_exists_for_team(*, team_id: int, cohort_id: int) -> bool:

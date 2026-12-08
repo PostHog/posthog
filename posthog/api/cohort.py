@@ -144,7 +144,11 @@ from products.cohorts.backend.cohort_enablement import (
     turn_realtime_on,
     turn_realtime_on_for_included_cohorts,
 )
-from products.cohorts.backend.facade.api import get_dynamic_cohort_criteria, legacy_groups_criteria
+from products.cohorts.backend.facade.api import (
+    get_dynamic_cohort_criteria,
+    hidden_reads_in_cohort_query,
+    legacy_groups_criteria,
+)
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import (
     COHORT_REALTIME_SWITCH_FIELDS,
@@ -166,7 +170,6 @@ from products.cohorts.backend.models.util import (
     cohort_filters_have_values,
     get_all_cohort_dependencies,
     get_friendly_error_message,
-    hidden_reads_in_cohort_query,
     legacy_groups_to_filters,
     validate_actors_query_for_cohort,
 )
@@ -2746,7 +2749,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
     def _validate_query_access(self, attrs: dict) -> None:
         """A query fills a static cohort as the cohort's creator. A member who is not the creator may save a query only
         when they can read everything it reads, so the fill adds nobody that member couldn't find themselves."""
-        instance = cast(Optional[Cohort], self.instance)
+        instance = self.instance
         query = attrs.get("query")
         user = getattr(self.context.get("request"), "user", None)
         if not query or instance is None or not isinstance(user, User) or instance.created_by_id == user.pk:

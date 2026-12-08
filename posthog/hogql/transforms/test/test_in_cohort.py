@@ -1,5 +1,5 @@
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from posthog.test.base import (
@@ -33,13 +33,9 @@ from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
 from posthog.uuidt import UUIDT
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control, delete_access_control
 from products.cohorts.backend.models.cohort import Cohort
-from products.cohorts.backend.models.util import (
-    insert_cohort_query_actors_into_ch,
-    insert_static_cohort,
-    recalculate_cohortpeople,
-)
+from products.cohorts.backend.models.util import insert_static_cohort, recalculate_cohortpeople
 
 elements_chain_match = lambda x: parse_expr("match(elements_chain, {regex})", {"regex": ast.Constant(value=str(x))})
 not_call = lambda x: ast.Call(name="not", args=[x])
@@ -469,10 +465,15 @@ class TestInCohortAccessControl(BaseTest):
         self.dynamic_hidden = self._dynamic_cohort("Dynamic hidden", "hidden")
         self.dynamic_visible = self._dynamic_cohort("Dynamic visible", "visible")
 
-        for cohort in (self.static_hidden, self.dynamic_hidden):
-            AccessControl.objects.create(
-                team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
-            )
+        self.hidden_rules = [self._hide(cohort) for cohort in (self.static_hidden, self.dynamic_hidden)]
+
+    def _hide(self, cohort: Cohort | None) -> UUID:
+        return create_access_control(
+            team_id=self.team.pk,
+            resource="cohort",
+            resource_id=None if cohort is None else str(cohort.pk),
+            access_level="none",
+        )
 
     def _dynamic_cohort(self, name: str, person_name: str) -> Cohort:
         cohort = Cohort.objects.create(
@@ -520,9 +521,7 @@ class TestInCohortAccessControl(BaseTest):
                 name="Uncalculated hidden",
                 groups=[{"properties": [{"key": "name", "value": "hidden", "type": "person"}]}],
             )
-            AccessControl.objects.create(
-                team=self.team, resource="cohort", resource_id=str(nested.pk), access_level="none"
-            )
+            self._hide(nested)
         outer = Cohort.objects.create(
             team=self.team,
             name="Visible outer",
@@ -550,8 +549,9 @@ class TestInCohortAccessControl(BaseTest):
         assert self._names(query, user=self.user) == ["hidden", "visible"]
 
     def test_resource_level_deny_leaves_only_created_cohorts(self) -> None:
-        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
-        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=None, access_level="none")
+        for rule in self.hidden_rules:
+            delete_access_control(team_id=self.team.pk, access_control_id=rule)
+        self._hide(None)
         query = f"id IN COHORT {self.static_visible.pk} OR id IN COHORT {self.static_hidden.pk}"
         assert self._names(query, user=self.user) == []
 
@@ -612,14 +612,3 @@ class TestInCohortAccessControl(BaseTest):
         one = queries_for([self.static_hidden])
         three = queries_for([self.static_hidden, self.dynamic_hidden, self.static_visible])
         assert three == one + 2
-
-    def test_query_cohort_fills_as_its_creator(self):
-        source = f"SELECT id FROM persons WHERE id IN COHORT {self.static_hidden.pk} OR id IN COHORT {self.static_visible.pk}"
-        cohort = Cohort.objects.create(
-            team=self.team, is_static=True, created_by=self.user, query={"kind": "HogQLQuery", "query": source}
-        )
-        assert insert_cohort_query_actors_into_ch(cohort, team=self.team) == 1
-
-        cohort.created_by = None
-        with self.assertRaises(QueryError):
-            insert_cohort_query_actors_into_ch(cohort, team=self.team)
