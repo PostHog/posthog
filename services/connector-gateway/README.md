@@ -15,11 +15,11 @@ The worker has no database, Redis, Kafka, ClickHouse or Temporal access, and it 
 
 Each call is an Arrow Flight `DoAction`:
 
-- The action type is a `ConnectorAction` value, for example `source.validate_credentials`.
-- The body is an encoded `ActionRequest` (JSON, at most 1 MiB).
-- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB).
+- The action type is a `ConnectorAction` value, for example `source.validate`.
+- The body is an encoded `ActionRequest` (JSON, at most 1 MiB), with the typed args model of the action.
+- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB), with the typed result model of the action or an error.
 
-The contract is `products/warehouse_sources/backend/connector_gateway/contract.py`.
+The contract is the package `products/warehouse_sources/backend/connector_gateway/contract/`. `table.py` holds `ACTIONS`.
 The worker imports it only through `products/warehouse_sources/backend/facade/connector_gateway.py`.
 
 The worker checks each call in this order:
@@ -27,17 +27,21 @@ The worker checks each call in this order:
 1. The body size. pyarrow does not expose gRPC's receive size limit, and Arrow sets it to unlimited, so gRPC has already buffered the message at this point. The router enforces `MAX_REQUEST_BYTES` before it forwards a call, and the deployment must let only the router reach the Flight port.
 2. The worker is not draining.
 3. The `authorization: Bearer <token>` header holds a valid scoped service token, and the token's body hash matches the body.
-4. The body decodes with the contract.
+4. The body decodes with the contract: size, then version, then action, then the action's models.
 5. The token's team, action and request id match the body.
-6. The action type, the `x-connector-action` header and the body name the same action. When the `x-request-id` header is present, it matches the body.
+6. The action type matches the body, and `check_routing_headers` accepts the `x-connector-action`, `x-request-id` and `x-connector-idempotent` headers.
 7. A handler exists for the action.
 8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
 9. The deadline has not passed when the handler would start.
 
-A failure before the handler runs returns an error with `retry_safe: true`.
-A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
-An `internal` error carries the exception type and a fixed message, because the exception text can hold config values.
-The worker never logs a request body, a response body or a config value.
+A failure before the handler runs returns a `TransportError` with `retry_safe: true`.
+A handler returns the action's result model. Its failures map like this:
+
+- `ClassifiedSourceError(SourceError)`: the `SourceError` it holds.
+- `TokenRefreshRequired`: a `TokenRefreshError`, so Django refreshes the token and sends the call again.
+- Any other exception: a `SourceError` with code `unexpected`, the exception type and a fixed message, because the exception text can hold config values.
+- A result model of another action, or a response over 16 MiB: a `TransportError` of kind `internal`.
+  The worker never logs a request body, a response body or a config value.
 
 ### Deadline
 
@@ -80,16 +84,16 @@ So a pod that inherits a shared environment still cannot reach those stores thro
 
 ## Layout
 
-| Path                                    | What it holds                                                              |
-| --------------------------------------- | -------------------------------------------------------------------------- |
-| `worker/server.py`                      | The Flight server and `main()`                                             |
-| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ActionFailed` types |
-| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                          |
-| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`             |
-| `worker/state.py`                       | Readiness, draining and the call slots                                     |
-| `worker/settings.py`                    | The worker's runtime config, read from the environment                     |
-| `worker/metrics.py`                     | The Prometheus metrics                                                     |
-| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                     |
+| Path                                    | What it holds                                                                       |
+| --------------------------------------- | ----------------------------------------------------------------------------------- |
+| `worker/server.py`                      | The Flight server and `main()`                                                      |
+| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ClassifiedSourceError` types |
+| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                                   |
+| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`                      |
+| `worker/state.py`                       | Readiness, draining and the call slots                                              |
+| `worker/settings.py`                    | The worker's runtime config, read from the environment                              |
+| `worker/metrics.py`                     | The Prometheus metrics                                                              |
+| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                              |
 
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
@@ -137,7 +141,7 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 
 ## Metrics
 
-- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok` or a `GatewayErrorKind`.
+- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok`, a `TransportErrorKind`, `source_error` or `token_refresh`.
 - `connector_gateway_action_duration_seconds{action,outcome}`: call duration.
 - `connector_gateway_in_flight`: calls that run now.
 - `connector_gateway_capacity`: calls that can run at the same time.

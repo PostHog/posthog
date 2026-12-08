@@ -15,9 +15,7 @@ from pyarrow import flight
 
 from products.warehouse_sources.backend.facade.connector_gateway import (
     ACTIONS,
-    HEADER_ACTION,
     HEADER_AUTHORIZATION,
-    HEADER_REQUEST_ID,
     JWT_ALGORITHM,
     JWT_AUDIENCE,
     ActionRequest,
@@ -25,9 +23,12 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     ConnectorAction,
     ResolvedConfig,
     TeamContext,
+    ValidateResult,
+    build_request as build_contract_request,
     decode_response,
     encode_request,
     request_claims,
+    routing_headers,
 )
 
 from ..actions import ActionRegistry, Handler
@@ -36,21 +37,18 @@ from ..server import ConnectorGatewayServer, TlsMaterial, flight_location
 from ..state import WorkerState
 
 JWT_KEY = "test-connector-gateway-key"
-ACTION = ConnectorAction.SOURCE_VALIDATE_CREDENTIALS
+ACTION = ConnectorAction.SOURCE_VALIDATE
 
 
 def build_request(**overrides: Any) -> ActionRequest:
+    action = overrides.pop("action", ACTION)
     values: dict[str, Any] = {
         "request_id": "req-1",
-        "action": ACTION,
-        "team": TeamContext(team_id=7, organization_id="org-1", region="us", managed_warehouse_target=None),
-        "config": ResolvedConfig(
-            source_type="Postgres", job_inputs={"host": "db.example.com"}, integrations=[], api_version=None
-        ),
-        "args": {},
-        "deadline_seconds": ACTIONS[overrides.get("action", ACTION)].timeout_seconds,
+        "team": TeamContext(team_id=7, organization_id="org-1", region="us"),
+        "config": ResolvedConfig(source_type="Postgres", job_inputs={"host": "db.example.com"}),
+        "args": ACTIONS[action].args_model(),
     }
-    return ActionRequest(**{**values, **overrides})
+    return build_contract_request(action=action, **{**values, **overrides})
 
 
 def mint(claims: dict[str, Any], *, key: str = JWT_KEY, audience: str = JWT_AUDIENCE, ttl: float = 60) -> str:
@@ -59,11 +57,7 @@ def mint(claims: dict[str, Any], *, key: str = JWT_KEY, audience: str = JWT_AUDI
 
 def call_headers(request: ActionRequest, body: bytes, **claim_overrides: Any) -> dict[str, str]:
     token = mint({**request_claims(request, body), **claim_overrides})
-    return {
-        HEADER_AUTHORIZATION: f"Bearer {token}",
-        HEADER_ACTION: str(request.action),
-        HEADER_REQUEST_ID: request.request_id,
-    }
+    return {HEADER_AUTHORIZATION: f"Bearer {token}", **routing_headers(request)}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -120,9 +114,9 @@ def handled() -> list[ActionRequest]:
 
 @pytest.fixture
 def gateway(handled: list[ActionRequest]) -> Iterator[Gateway]:
-    def handler(request: ActionRequest, deadline: Any) -> dict[str, Any]:
+    def handler(request: ActionRequest, deadline: Any) -> ValidateResult:
         handled.append(request)
-        return {"valid": True, "team_id": request.team.team_id}
+        return ValidateResult(valid=True, message=f"team {request.team.team_id}")
 
     started = start_gateway({ACTION: handler})
     yield started
