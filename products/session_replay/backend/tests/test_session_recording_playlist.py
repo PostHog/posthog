@@ -509,7 +509,9 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         ]
         self.organization.save()
         flag_id = feature_flags_api.create_flag(
-            {"key": "playlist-exposure-flag", "filters": {}}, team=self.team, user=self.user
+            {"key": "playlist-exposure-flag", "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}},
+            team=self.team,
+            user=self.user,
         ).id
         experiment_id = create_experiment(
             team_id=self.team.id,
