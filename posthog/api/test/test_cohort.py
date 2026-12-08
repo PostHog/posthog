@@ -619,6 +619,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
         assert cohort.filters is not None
         leaf = cohort.filters["properties"]["values"][0]["values"][0]
         self.assertEqual((leaf["key"], leaf["type"], leaf["operator"]), ("email", "person", "is_set"))
+        self.assertEqual(cohort.groups, [])
         self.assertEqual(
             cohort.condition_type,
             {
@@ -672,6 +673,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
         self.assertEqual(
             (leaf["key"], leaf["type"], leaf["operator"], leaf["value"]), ("name", "person", "exact", "Alice")
         )
+        self.assertEqual(cohort.groups, [])
 
     @parameterized.expand(
         [
@@ -2966,25 +2968,6 @@ email@example.org,
                                 "field": "name",
                                 "before": "whatever",
                                 "after": "woohoo",
-                            },
-                            {
-                                "type": "Cohort",
-                                "action": "changed",
-                                "field": "groups",
-                                "before": [
-                                    {
-                                        "days": None,
-                                        "count": None,
-                                        "label": None,
-                                        "end_date": None,
-                                        "event_id": None,
-                                        "action_id": None,
-                                        "properties": {"prop": "5"},
-                                        "start_date": None,
-                                        "count_operator": None,
-                                    }
-                                ],
-                                "after": [{"properties": {"prop": "6"}}],
                             },
                             {
                                 "type": "Cohort",

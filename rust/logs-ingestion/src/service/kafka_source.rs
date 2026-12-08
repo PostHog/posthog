@@ -141,6 +141,7 @@ impl PartitionEpochs {
 pub struct FencingContext {
     pub epochs: PartitionEpochs,
     telemetry: ConsumerTelemetry,
+    revokes: std::sync::atomic::AtomicU64,
 }
 
 impl FencingContext {
@@ -148,6 +149,7 @@ impl FencingContext {
         Self {
             epochs: PartitionEpochs::default(),
             telemetry,
+            revokes: Default::default(),
         }
     }
 }
@@ -157,6 +159,8 @@ impl ClientContext for FencingContext {}
 impl ConsumerContext for FencingContext {
     fn pre_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
         if let Rebalance::Revoke(tpl) = rebalance {
+            self.revokes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.epochs.revoke(
                 tpl.elements()
                     .iter()
@@ -183,6 +187,7 @@ pub type LogsConsumer = StreamConsumer<FencingContext>;
 pub struct KafkaBatchSource {
     consumer: std::mem::ManuallyDrop<LogsConsumer>,
     dispatch_epochs: HashMap<(String, i32), u64>,
+    seen_revokes: u64,
 }
 
 impl KafkaBatchSource {
@@ -190,6 +195,7 @@ impl KafkaBatchSource {
         Self {
             consumer: std::mem::ManuallyDrop::new(consumer),
             dispatch_epochs: HashMap::new(),
+            seen_revokes: 0,
         }
     }
 
@@ -276,6 +282,15 @@ impl BatchSource for KafkaBatchSource {
             anyhow::bail!("fatal kafka consumer error {code:?}: {reason}");
         }
         batch
+    }
+
+    fn take_revoked(&mut self) -> bool {
+        let revokes = self
+            .consumer
+            .context()
+            .revokes
+            .load(std::sync::atomic::Ordering::Relaxed);
+        std::mem::replace(&mut self.seen_revokes, revokes) != revokes
     }
 
     fn epochs(&self, offsets: &OffsetsToStore) -> Vec<u64> {

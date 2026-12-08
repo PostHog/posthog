@@ -1,0 +1,1941 @@
+{
+  "base": {
+    "failure": "",
+    "growth_skipped": "",
+    "note": "",
+    "reference": "base code under the base policy",
+    "source": "the stored summary hoglint-summary-p8-342940755e6f46c371062f4c4dbc9f0f"
+  },
+  "check": {
+    "advisory_unknowns": [],
+    "attribution": {
+      "against": "the base",
+      "counts": {
+        "ambiguous": 0,
+        "inherited": 109,
+        "introduced": 1
+      }
+    },
+    "command": "check",
+    "counts": {
+      "accepted": 9060,
+      "advisory": 4864,
+      "advisory_unknowns": 0,
+      "moved": 0,
+      "new": 2,
+      "old_unknowns": 109
+    },
+    "exit_code": 2,
+    "findings": [
+      {
+        "blocking": true,
+        "identity": [
+          "products.visual_review.backend.facade.contracts",
+          "django.db.models"
+        ],
+        "line": 21,
+        "message": "products.visual_review.backend.facade.contracts reaches django.db.models: products.visual_review.backend.facade.contracts -> django.db.models",
+        "module": "products.visual_review.backend.facade.contracts",
+        "owners": [
+          "team-devex"
+        ],
+        "path": "products/visual_review/backend/facade/contracts.py",
+        "rule": "contracts-no-django",
+        "staged": null,
+        "status": "new",
+        "subjects": [
+          "products.visual_review.backend.facade.contracts",
+          "django.db.models"
+        ],
+        "unknown": false,
+        "witnesses": [
+          {
+            "column": 22,
+            "kind": "import",
+            "line": 21,
+            "path": "products/visual_review/backend/facade/contracts.py",
+            "surface": "django.db.models",
+            "targets": [
+              "django.db.models"
+            ]
+          }
+        ]
+      },
+      {
+        "blocking": true,
+        "identity": [
+          "products.event_definitions.backend.models.event_definition.EventDefinition",
+          "products.visual_review.backend.logic.ci_probe",
+          "in-collection"
+        ],
+        "line": 7,
+        "message": "products.visual_review.backend.logic.ci_probe uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape in-collection, which the rule does not allow",
+        "module": "products.visual_review.backend.logic.ci_probe",
+        "owners": [
+          "team-devex"
+        ],
+        "path": "products/visual_review/backend/logic/ci_probe.py",
+        "rule": "model-crossings",
+        "staged": null,
+        "status": "new",
+        "subjects": [
+          "products.visual_review.backend.logic.ci_probe",
+          "products.event_definitions.backend.models.event_definition"
+        ],
+        "unknown": false,
+        "witnesses": [
+          {
+            "column": 42,
+            "kind": "reference",
+            "line": 7,
+            "path": "products/visual_review/backend/logic/ci_probe.py",
+            "surface": "products.event_definitions.backend.models.event_definition.EventDefinition",
+            "targets": [
+              "products.event_definitions.backend.models.event_definition.EventDefinition"
+            ]
+          }
+        ]
+      },
+      {
+        "blocking": false,
+        "identity": [
+          "products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT",
+          "products.alerts.backend.facade.contracts",
+          "import"
+        ],
+        "line": 26,
+        "message": "products.alerts.backend.facade.contracts names products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT, which is not exported to it",
+        "module": "products.alerts.backend.facade.contracts",
+        "owners": [
+          "team-apm"
+        ],
+        "path": "products/alerts/backend/facade/contracts.py",
+        "rule": "public-surface",
+        "staged": null,
+        "status": "advisory",
+        "subjects": [
+          "products.alerts.backend.facade.contracts",
+          "products.cdp.backend.internal_events"
+        ],
+        "unknown": false,
+        "witnesses": [
+          {
+            "column": 49,
+            "kind": "import",
+            "line": 26,
+            "path": "products/alerts/backend/facade/contracts.py",
+            "surface": "products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT",
+            "targets": [
+              "products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT"
+            ]
+          }
+        ]
+      },
+      {
+        "blocking": false,
+        "identity": [
+          "products.event_definitions.backend.models.event_definition.EventDefinition",
+          "products.visual_review.backend.logic.ci_probe",
+          "import"
+        ],
+        "line": 3,
+        "message": "products.visual_review.backend.logic.ci_probe names products.event_definitions.backend.models.event_definition.EventDefinition, which is not exported to it",
+        "module": "products.visual_review.backend.logic.ci_probe",
+        "owners": [
+          "team-devex"
+        ],
+        "path": "products/visual_review/backend/logic/ci_probe.py",
+        "rule": "public-surface",
+        "staged": null,
+        "status": "advisory",
+        "subjects": [
+          "products.visual_review.backend.logic.ci_probe",
+          "products.event_definitions.backend.models.event_definition"
+        ],
+        "unknown": false,
+        "witnesses": [
+          {
+            "column": 71,
+            "kind": "import",
+            "line": 3,
+            "path": "products/visual_review/backend/logic/ci_probe.py",
+            "surface": "products.event_definitions.backend.models.event_definition.EventDefinition",
+            "targets": [
+              "products.event_definitions.backend.models.event_definition.EventDefinition"
+            ]
+          }
+        ]
+      }
+    ],
+    "format": 1,
+    "headline": "hoglint: this commit is blocked: 2 new findings, 1 other problem.",
+    "levels": {
+      "isolated": {
+        "fail": 51,
+        "pass": 52
+      }
+    },
+    "lines": null,
+    "notes": [],
+    "problems": [
+      {
+        "blocking": true,
+        "explain": "hoglint explain dynamic-imports",
+        "items": [
+          {
+            "cause": "introduced",
+            "key": "products.visual_review.backend.logic.ci_probe|dynamic-import|",
+            "kind": "not-modelled",
+            "line": 7,
+            "path": "products/visual_review/backend/logic/ci_probe.py",
+            "reason": "dynamic-import '' did not resolve",
+            "rule": "dynamic-imports",
+            "subjects": [
+              "products.visual_review.backend.logic.ci_probe"
+            ]
+          }
+        ],
+        "kind": "unknowns",
+        "notes": [],
+        "rows": [
+          "at products/visual_review/backend/logic/ci_probe.py:7: dynamic-import '' did not resolve"
+        ],
+        "title": "dynamic-imports: this place goes through a value that hoglint does not follow (a computed name, a variable or a call).",
+        "ways": [
+          {
+            "safety": "safe",
+            "text": "If the set of names is fixed, write each name out."
+          },
+          {
+            "safety": "person",
+            "text": "If the code must compute the name, stop and tell the person. The config declares such patterns."
+          }
+        ],
+        "why": "This commit adds code that hoglint cannot judge, so the commit cannot pass."
+      }
+    ],
+    "rules": {
+      "contracts-no-django": {
+        "advisory": false,
+        "explain": "hoglint explain contracts-no-django",
+        "ways": [
+          {
+            "safety": "care",
+            "text": "Break the chain at its first step. Move that import into the function that uses it, or under TYPE_CHECKING if only a type needs it."
+          },
+          {
+            "safety": "care",
+            "text": "Move the code that needs Django out of the contracts module."
+          }
+        ],
+        "why": "A contracts module must import without Django. Other products and tools import contracts where Django is not set up."
+      },
+      "dynamic-imports": {
+        "advisory": false,
+        "explain": "hoglint explain dynamic-imports",
+        "ways": [
+          {
+            "safety": "safe",
+            "text": "If the set of modules is fixed, import each module by its name."
+          },
+          {
+            "safety": "person",
+            "text": "If core loads modules by a pattern, stop and tell the person. A registry loader in the root config declares the pattern."
+          }
+        ],
+        "why": "Rules that read the import graph cannot judge a computed import. hoglint does not follow this channel."
+      },
+      "model-crossings": {
+        "advisory": false,
+        "explain": "hoglint explain model-crossings",
+        "ways": [
+          {
+            "safety": "care",
+            "text": "If the code reads a few values, call a facade function that returns them as values or as a contract type."
+          },
+          {
+            "safety": "care",
+            "text": "If the code changes the record, call a facade function that makes the change. Pass the id."
+          },
+          {
+            "safety": "person",
+            "text": "If no facade function fits, stop and tell the person. The owners of the product decide what its facade offers."
+          }
+        ],
+        "why": "Outside its product, a model may appear only as a type, a cast, value rows, a signal sender or in the team-extension registry. A query or a write from outside the product depends on the tables of that product."
+      },
+      "public-surface": {
+        "advisory": true,
+        "explain": "hoglint explain public-surface",
+        "ways": [
+          {
+            "safety": "safe",
+            "text": "If the facade of the product exports the same object, import it from the facade."
+          },
+          {
+            "safety": "care",
+            "text": "If the code belongs to the product, move it into the product."
+          },
+          {
+            "safety": "person",
+            "text": "If the facade must export a new name, stop and tell the person. The owners of the product decide what its facade exports."
+          },
+          {
+            "safety": "care",
+            "text": "For a patch target in a test: patch the name in the module of your own package that looks it up, or test through the product's facade instead of patching its internals."
+          }
+        ],
+        "why": "Code outside a product must use the product only through its facade. A name from inside the product makes a coupling that the owners of the product cannot see."
+      }
+    },
+    "unknowns": [
+      {
+        "blocking": true,
+        "cause": "introduced",
+        "key": "products.visual_review.backend.logic.ci_probe|dynamic-import|",
+        "kind": "not-modelled",
+        "line": 7,
+        "path": "products/visual_review/backend/logic/ci_probe.py",
+        "reason": "dynamic-import '' did not resolve",
+        "rule": "dynamic-imports",
+        "staged": null,
+        "subjects": [
+          "products.visual_review.backend.logic.ci_probe"
+        ]
+      },
+      {
+        "blocking": false,
+        "cause": "inherited",
+        "key": "bin.granian_preload|dynamic-import|",
+        "kind": "not-modelled",
+        "line": 60,
+        "path": "bin/granian_preload.py",
+        "reason": "dynamic-import '' did not resolve",
+        "rule": "dynamic-imports",
+        "staged": null,
+        "subjects": [
+          "bin.granian_preload"
+        ]
+      },
+      {
+        "blocking": false,
+        "cause": "inherited",
+        "key": "ee.hogai.core.agent_modes.test.test_toolkit_imports|dynamic-import|",
+        "kind": "not-modelled",
+        "line": 27,
+        "path": "ee/hogai/core/agent_modes/test/test_toolkit_imports.py",
+        "reason": "dynamic-import '' did not resolve",
+        "rule": "dynamic-imports",
+        "staged": null,
+        "subjects": [
+          "ee.hogai.core.agent_modes.test.test_toolkit_imports"
+        ]
+      }
+    ],
+    "verdict": "undecided"
+  },
+  "command": "compare",
+  "counts": {
+    "findings_new": 24,
+    "findings_resolved": 29,
+    "ledger_lines_added": 21,
+    "ledger_lines_removed": 14,
+    "new_group_edges": 2,
+    "old_unknowns": 109,
+    "rule_growth": 21,
+    "zero_net_swaps": 0
+  },
+  "exit_code": 2,
+  "format": 1,
+  "headline": "hoglint compare: the change cannot be decided: 2 growth keys grew from code; 1 removal-record or clean-package hits; 1 new unknowns.",
+  "sections": {
+    "admitted_exports": {
+      "fails": false,
+      "items": [],
+      "review": true,
+      "rows": [],
+      "title": "old couplings an export this change adds makes findings, in files it does not touch (review)"
+    },
+    "admitted_moves": {
+      "fails": false,
+      "items": [],
+      "review": true,
+      "rows": [],
+      "title": "admitted moves (review)"
+    },
+    "clean_package_hits": {
+      "fails": true,
+      "items": [
+        {
+          "identity": [
+            "products.event_definitions.backend.models.event_definition.EventDefinition",
+            "products.visual_review.backend.logic.ci_probe",
+            "import"
+          ],
+          "line": 3,
+          "package": "visual_review",
+          "path": "products/visual_review/backend/logic/ci_probe.py",
+          "rule": "public-surface",
+          "symbol": "products.event_definitions.backend.models.event_definition.EventDefinition",
+          "target": "event_definitions"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "visual_review had no public-surface row at the base; this change adds products/visual_review/backend/logic/ci_probe.py:3 (products.event_definitions.backend.models.event_definition.EventDefinition)"
+      ],
+      "title": "a package with no row of the rule takes its first (fails)"
+    },
+    "code_growth": {
+      "fails": true,
+      "items": [
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.visual_review.backend.facade.contracts"
+          ],
+          "rule": "contracts-no-django"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.event_definitions.backend.models.event_definition.EventDefinition",
+            "in-collection",
+            "visual_review"
+          ],
+          "rule": "model-crossings"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "contracts-no-django products.visual_review.backend.facade.contracts: 0 -> 1",
+        "model-crossings products.event_definitions.backend.models.event_definition.EventDefinition in-collection visual_review: 0 -> 1"
+      ],
+      "title": "code growth (fails)"
+    },
+    "excepted_growth": {
+      "fails": false,
+      "items": [],
+      "review": true,
+      "rows": [],
+      "title": "code growth a new exception allows (needs a person's review)"
+    },
+    "findings_new": {
+      "fails": false,
+      "items": [
+        {
+          "identity": [
+            "products.visual_review.backend.facade.contracts",
+            "django.db.models"
+          ],
+          "rule": "contracts-no-django"
+        },
+        {
+          "identity": [
+            "products.event_definitions.backend.models.event_definition.EventDefinition",
+            "products.visual_review.backend.logic.ci_probe",
+            "in-collection"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.canvas.backend.models.Canvas",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.cdp.backend.models.hog_functions.hog_function.HogFunction",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.cohorts.backend.models.cohort.Cohort",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.DashboardTile",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.Text",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard_widget.DashboardWidget",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.early_access_features.backend.models.EarlyAccessFeature",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.feature_flags.backend.models.feature_flag.FeatureFlag",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.notebooks.backend.models.Notebook",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.product_analytics.backend.models.insight.Insight",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.surveys.backend.models.Survey",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "identity": [
+            "products.event_definitions.backend.models.event_definition.EventDefinition",
+            "products.visual_review.backend.logic.ci_probe",
+            "import"
+          ],
+          "rule": "public-surface"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "contracts-no-django\tproducts.visual_review.backend.facade.contracts\tdjango.db.models",
+        "model-crossings\tproducts.event_definitions.backend.models.event_definition.EventDefinition\tproducts.visual_review.backend.logic.ci_probe\tin-collection",
+        "model-registrations\tproducts.actions.backend.models.action.Action\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.actions.backend.models.action.Action\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.canvas.backend.models.Canvas\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.cdp.backend.models.hog_functions.hog_function.HogFunction\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.cohorts.backend.models.cohort.Cohort\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard_tile.DashboardTile\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard_tile.Text\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard_widget.DashboardWidget\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.early_access_features.backend.models.EarlyAccessFeature\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.experiments.backend.models.experiment.Experiment\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.experiments.backend.models.experiment.ExperimentHoldout\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.experiments.backend.models.experiment.ExperimentSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.experiments.backend.models.experiment.ExperimentToSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-registrations\tproducts.feature_flags.backend.models.feature_flag.FeatureFlag\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.notebooks.backend.models.Notebook\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.product_analytics.backend.models.insight.Insight\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist\tposthog.api.file_system.deletion\tregistered",
+        "model-registrations\tproducts.surveys.backend.models.Survey\tposthog.api.file_system.deletion\tregistered",
+        "public-surface\tproducts.event_definitions.backend.models.event_definition.EventDefinition\tproducts.visual_review.backend.logic.ci_probe\timport"
+      ],
+      "title": "findings new"
+    },
+    "findings_resolved": {
+      "fails": false,
+      "items": [
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.canvas.backend.models.Canvas",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.DashboardTile",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.Text",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.dashboard_widget.DashboardWidget",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig",
+            "posthog.models.team.extensions",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.file_system.unfiled_file_saver",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.canvas.backend.models.Canvas",
+            "posthog.models.file_system.unfiled_file_saver",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.Dashboard",
+            "posthog.models.file_system.unfiled_file_saver",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.Dashboard",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.DashboardTile",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.DashboardWidget",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.dashboards.backend.models.Text",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.file_system.unfiled_file_saver",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig",
+            "posthog.models.team.extensions",
+            "reference"
+          ],
+          "rule": "public-surface"
+        },
+        {
+          "identity": [
+            "products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist",
+            "posthog.models.file_system.unfiled_file_saver",
+            "reference"
+          ],
+          "rule": "public-surface"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "model-crossings\tproducts.actions.backend.models.action.Action\tposthog.models.file_system.unfiled_file_saver\tregistered",
+        "model-crossings\tproducts.actions.backend.models.action.Action\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.canvas.backend.models.Canvas\tposthog.models.file_system.unfiled_file_saver\tregistered",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.models.file_system.unfiled_file_saver\tregistered",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard_tile.DashboardTile\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard_tile.Text\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard_widget.DashboardWidget\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.file_system.unfiled_file_saver\tregistered",
+        "model-crossings\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.experiments.backend.models.experiment.ExperimentHoldout\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.experiments.backend.models.experiment.ExperimentSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.experiments.backend.models.experiment.ExperimentToSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered",
+        "model-crossings\tproducts.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig\tposthog.models.team.extensions\tregistered",
+        "public-surface\tproducts.actions.backend.models.action.Action\tposthog.models.file_system.unfiled_file_saver\treference",
+        "public-surface\tproducts.actions.backend.models.action.Action\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.canvas.backend.models.Canvas\tposthog.models.file_system.unfiled_file_saver\treference",
+        "public-surface\tproducts.dashboards.backend.models.Dashboard\tposthog.models.file_system.unfiled_file_saver\treference",
+        "public-surface\tproducts.dashboards.backend.models.Dashboard\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.dashboards.backend.models.DashboardTile\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.dashboards.backend.models.DashboardWidget\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.dashboards.backend.models.Text\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.file_system.unfiled_file_saver\treference",
+        "public-surface\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.experiments.backend.models.experiment.ExperimentHoldout\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.experiments.backend.models.experiment.ExperimentSavedMetric\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.experiments.backend.models.experiment.ExperimentToSavedMetric\tposthog.models.resource_transfer.registered_models\treference",
+        "public-surface\tproducts.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig\tposthog.models.team.extensions\treference",
+        "public-surface\tproducts.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist\tposthog.models.file_system.unfiled_file_saver\treference"
+      ],
+      "title": "findings resolved"
+    },
+    "incomplete_ambiguous": {
+      "fails": true,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "incomplete, ambiguous replacement (blocks)"
+    },
+    "incomplete_exposed": {
+      "fails": true,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "incomplete, exposed by the scanner and policy change in code the base already had (blocks)"
+    },
+    "incomplete_inherited": {
+      "fails": false,
+      "items": [
+        {
+          "key": "bin.granian_preload|dynamic-import|",
+          "reason": "dynamic-import '' did not resolve",
+          "rule": "dynamic-imports"
+        },
+        {
+          "key": "ee.hogai.core.agent_modes.test.test_toolkit_imports|dynamic-import|",
+          "reason": "dynamic-import '' did not resolve",
+          "rule": "dynamic-imports"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "dynamic-imports: dynamic-import '' did not resolve",
+        "dynamic-imports: dynamic-import '' did not resolve"
+      ],
+      "title": "incomplete, inherited (reported)"
+    },
+    "incomplete_introduced": {
+      "fails": true,
+      "items": [
+        {
+          "key": "products.visual_review.backend.logic.ci_probe|dynamic-import|",
+          "reason": "dynamic-import '' did not resolve",
+          "rule": "dynamic-imports"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "dynamic-imports: dynamic-import '' did not resolve"
+      ],
+      "title": "incomplete, introduced (blocks)"
+    },
+    "ledger_lines_added": {
+      "fails": false,
+      "items": [
+        {
+          "count": 1,
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.canvas.backend.models.Canvas",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.cdp.backend.models.hog_functions.hog_function.HogFunction",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.cohorts.backend.models.cohort.Cohort",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.DashboardTile",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.Text",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard_widget.DashboardWidget",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.early_access_features.backend.models.EarlyAccessFeature",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.feature_flags.backend.models.feature_flag.FeatureFlag",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.notebooks.backend.models.Notebook",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.product_analytics.backend.models.insight.Insight",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.surveys.backend.models.Survey",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "model-registrations\tproducts.actions.backend.models.action.Action\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.actions.backend.models.action.Action\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.canvas.backend.models.Canvas\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.cdp.backend.models.hog_functions.hog_function.HogFunction\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.cohorts.backend.models.cohort.Cohort\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard_tile.DashboardTile\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard_tile.Text\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.dashboards.backend.models.dashboard_widget.DashboardWidget\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.early_access_features.backend.models.EarlyAccessFeature\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.experiments.backend.models.experiment.Experiment\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.experiments.backend.models.experiment.ExperimentHoldout\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.experiments.backend.models.experiment.ExperimentSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.experiments.backend.models.experiment.ExperimentToSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-registrations\tproducts.feature_flags.backend.models.feature_flag.FeatureFlag\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.notebooks.backend.models.Notebook\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.product_analytics.backend.models.insight.Insight\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist\tposthog.api.file_system.deletion\tregistered  1",
+        "model-registrations\tproducts.surveys.backend.models.Survey\tposthog.api.file_system.deletion\tregistered  1"
+      ],
+      "title": "ledger lines added"
+    },
+    "ledger_lines_removed": {
+      "fails": false,
+      "items": [
+        {
+          "count": 1,
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.canvas.backend.models.Canvas",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.DashboardTile",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard_tile.Text",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.dashboards.backend.models.dashboard_widget.DashboardWidget",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.file_system.unfiled_file_saver",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig",
+            "posthog.models.team.extensions",
+            "registered"
+          ],
+          "rule": "model-crossings"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "model-crossings\tproducts.actions.backend.models.action.Action\tposthog.models.file_system.unfiled_file_saver\tregistered  1",
+        "model-crossings\tproducts.actions.backend.models.action.Action\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.canvas.backend.models.Canvas\tposthog.models.file_system.unfiled_file_saver\tregistered  1",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.models.file_system.unfiled_file_saver\tregistered  1",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard.Dashboard\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard_tile.DashboardTile\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard_tile.Text\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.dashboards.backend.models.dashboard_widget.DashboardWidget\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.file_system.unfiled_file_saver\tregistered  1",
+        "model-crossings\tproducts.experiments.backend.models.experiment.Experiment\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.experiments.backend.models.experiment.ExperimentHoldout\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.experiments.backend.models.experiment.ExperimentSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.experiments.backend.models.experiment.ExperimentToSavedMetric\tposthog.models.resource_transfer.registered_models\tregistered  1",
+        "model-crossings\tproducts.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig\tposthog.models.team.extensions\tregistered  1"
+      ],
+      "title": "ledger lines removed"
+    },
+    "missing_removal_records": {
+      "fails": true,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "removal records the ledger must keep (fails)"
+    },
+    "new_crossings": {
+      "fails": false,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "new crossings, by target (for the target's owners; passes)"
+    },
+    "new_group_edges": {
+      "fails": false,
+      "items": [
+        {
+          "context": "prod",
+          "kind": "import",
+          "source": "visual_review",
+          "target": "event_definitions"
+        },
+        {
+          "context": "function_local+prod",
+          "kind": "reference",
+          "source": "visual_review",
+          "target": "event_definitions"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "visual_review event_definitions import prod",
+        "visual_review event_definitions reference function_local+prod"
+      ],
+      "title": "new group edges (pair, kind, context)"
+    },
+    "new_limit_sites": {
+      "fails": false,
+      "items": [
+        {
+          "def": "load",
+          "limit": "limit-9",
+          "operation": "`a computed module` handed on",
+          "site": "products/visual_review/backend/logic/ci_probe.py:7",
+          "what": "a module value computed from a name, handed on in a function body: what the recipient does with it is not followed"
+        }
+      ],
+      "review": true,
+      "rows": [
+        "limit-9 products/visual_review/backend/logic/ci_probe.py:7 in load: `a computed module` handed on: a module value computed from a name, handed on in a function body: what the recipient does with it is not followed"
+      ],
+      "title": "new or changed limit sites: the reading does not follow them (a person's review; never blocks)"
+    },
+    "policy_allowed_growth": {
+      "fails": false,
+      "items": [],
+      "review": true,
+      "rows": [],
+      "title": "code growth the change's own policy change allows (needs a person's review)"
+    },
+    "policy_changes": {
+      "fails": false,
+      "items": [
+        {
+          "change": "changed",
+          "entry": "django.hooks",
+          "label": "relax",
+          "why": "29 findings disappear"
+        },
+        {
+          "change": "removed",
+          "entry": "exception {\"match\": {\"dst.symbol\": \"products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist\", \"edge.label\": \"registered\", \"src.module\": \"posthog.models.file_system.unfiled_file_saver\"}, \"owners\": [\"team-replay\"], \"reason\": \"Session replay registers its playlist model with the file system's unfiled saver from ReplayConfig.ready, as actions, canvas, dashboards and experiments do, so core never imports it. The row is new only because the model moved out of core. Exit: the file system takes a facade-level registration instead of a model.\", \"review_by\": \"2027-03-01\", \"rule\": \"model-crossings\", \"scope\": \"prod\"}",
+          "label": "tighten",
+          "why": "exception removed"
+        },
+        {
+          "change": "changed",
+          "entry": "rules.core-internals",
+          "label": "neutral",
+          "why": "no effect on base or head code"
+        },
+        {
+          "change": "changed",
+          "entry": "rules.facade-bypass",
+          "label": "neutral",
+          "why": "no effect on base or head code"
+        },
+        {
+          "change": "changed",
+          "entry": "rules.model-crossings",
+          "label": "relax",
+          "why": "14 findings disappear"
+        },
+        {
+          "change": "added",
+          "entry": "rules.model-registrations",
+          "label": "tighten",
+          "why": "21 findings appear"
+        },
+        {
+          "change": "changed",
+          "entry": "rules.public-surface",
+          "label": "relax",
+          "why": "15 findings disappear"
+        }
+      ],
+      "review": true,
+      "rows": [
+        "relax    changed  django.hooks  (29 findings disappear)",
+        "tighten  removed  exception {\"match\": {\"dst.symbol\": \"products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist\", \"edge.label\": \"registered\", \"src.module\": \"posthog.models.file_system.unfiled_file_saver\"}, \"owners\": [\"team-replay\"], \"reason\": \"Session replay registers its playlist model with the file system's unfiled saver from ReplayConfig.ready, as actions, canvas, dashboards and experiments do, so core never imports it. The row is new only because the model moved out of core. Exit: the file system takes a facade-level registration instead of a model.\", \"review_by\": \"2027-03-01\", \"rule\": \"model-crossings\", \"scope\": \"prod\"}  (exception removed)",
+        "neutral  changed  rules.core-internals  (no effect on base or head code)",
+        "neutral  changed  rules.facade-bypass  (no effect on base or head code)",
+        "relax    changed  rules.model-crossings  (14 findings disappear)",
+        "tighten  added    rules.model-registrations  (21 findings appear)",
+        "relax    changed  rules.public-surface  (15 findings disappear)"
+      ],
+      "title": "policy entries changed"
+    },
+    "removal_comebacks": {
+      "fails": true,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "a coupling the ledger records as removed comes back (fails)"
+    },
+    "removal_records_in_use": {
+      "fails": true,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "a removal record this change adds names a coupling the code still has (fails)"
+    },
+    "rule_growth": {
+      "fails": false,
+      "items": [
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.actions.backend.models.action.Action",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.actions.backend.models.action.Action",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.canvas.backend.models.Canvas",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.cdp.backend.models.hog_functions.hog_function.HogFunction",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.cohorts.backend.models.cohort.Cohort",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.dashboards.backend.models.dashboard_tile.DashboardTile",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.dashboards.backend.models.dashboard_tile.Text",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.dashboards.backend.models.dashboard_widget.DashboardWidget",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.early_access_features.backend.models.EarlyAccessFeature",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "posthog.models.resource_transfer.registered_models",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.feature_flags.backend.models.feature_flag.FeatureFlag",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.notebooks.backend.models.Notebook",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.product_analytics.backend.models.insight.Insight",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        },
+        {
+          "after": 1,
+          "before": 0,
+          "key": [
+            "products.surveys.backend.models.Survey",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "rule": "model-registrations"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "model-registrations products.actions.backend.models.action.Action posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.actions.backend.models.action.Action posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.canvas.backend.models.Canvas posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.cdp.backend.models.hog_functions.hog_function.HogFunction posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.cohorts.backend.models.cohort.Cohort posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.dashboards.backend.models.dashboard.Dashboard posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.dashboards.backend.models.dashboard.Dashboard posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.dashboards.backend.models.dashboard_tile.DashboardTile posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.dashboards.backend.models.dashboard_tile.Text posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.dashboards.backend.models.dashboard_widget.DashboardWidget posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.early_access_features.backend.models.EarlyAccessFeature posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.experiments.backend.models.experiment.Experiment posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.experiments.backend.models.experiment.Experiment posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.experiments.backend.models.experiment.ExperimentHoldout posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.experiments.backend.models.experiment.ExperimentSavedMetric posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.experiments.backend.models.experiment.ExperimentToSavedMetric posthog.models.resource_transfer.registered_models registered: 0 -> 1",
+        "model-registrations products.feature_flags.backend.models.feature_flag.FeatureFlag posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.notebooks.backend.models.Notebook posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.product_analytics.backend.models.insight.Insight posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist posthog.api.file_system.deletion registered: 0 -> 1",
+        "model-registrations products.surveys.backend.models.Survey posthog.api.file_system.deletion registered: 0 -> 1"
+      ],
+      "title": "rule growth (passes)"
+    },
+    "shrink": {
+      "fails": false,
+      "items": [
+        {
+          "after": 0,
+          "before": 2,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.actions.backend.models.action.Action",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.canvas.backend.models.Canvas",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 2,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.dashboards.backend.models.dashboard.Dashboard",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.dashboards.backend.models.dashboard_tile.DashboardTile",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.dashboards.backend.models.dashboard_tile.Text",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.dashboards.backend.models.dashboard_widget.DashboardWidget",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 2,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.experiments.backend.models.experiment.Experiment",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.experiments.backend.models.experiment.ExperimentHoldout",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.experiments.backend.models.experiment.ExperimentSavedMetric",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.experiments.backend.models.experiment.ExperimentToSavedMetric",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        },
+        {
+          "after": 0,
+          "before": 1,
+          "causes": [
+            "scanner",
+            "policy"
+          ],
+          "key": [
+            "products.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig",
+            "registered",
+            "core"
+          ],
+          "rule": "model-crossings"
+        }
+      ],
+      "review": true,
+      "rows": [
+        "model-crossings products.actions.backend.models.action.Action registered core: 2 -> 0  [scanner+policy]",
+        "model-crossings products.canvas.backend.models.Canvas registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.dashboards.backend.models.dashboard.Dashboard registered core: 2 -> 0  [scanner+policy]",
+        "model-crossings products.dashboards.backend.models.dashboard_tile.DashboardTile registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.dashboards.backend.models.dashboard_tile.Text registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.dashboards.backend.models.dashboard_widget.DashboardWidget registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.experiments.backend.models.experiment.Experiment registered core: 2 -> 0  [scanner+policy]",
+        "model-crossings products.experiments.backend.models.experiment.ExperimentHoldout registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.experiments.backend.models.experiment.ExperimentSavedMetric registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.experiments.backend.models.experiment.ExperimentToSavedMetric registered core: 1 -> 0  [scanner+policy]",
+        "model-crossings products.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig registered core: 1 -> 0  [scanner+policy]"
+      ],
+      "title": "debt the new scanner, policy or environment no longer sees (review)"
+    },
+    "touched_debt": {
+      "fails": false,
+      "items": [
+        {
+          "count": 1,
+          "identity": [
+            "products.cdp.backend.models.hog_functions.hog_function.HogFunctionType",
+            "posthog.api.file_system.deletion",
+            "import"
+          ],
+          "rule": "facade-bypass"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.visual_review.backend.facade.contracts",
+            "CreateRunInput.__init__",
+            "field:metadata",
+            "builtins.dict"
+          ],
+          "rule": "facade-signature"
+        },
+        {
+          "count": 1,
+          "identity": [
+            "products.visual_review.backend.facade.contracts",
+            "Run.__init__",
+            "field:metadata",
+            "builtins.dict"
+          ],
+          "rule": "facade-signature"
+        }
+      ],
+      "review": false,
+      "rows": [
+        "facade-bypass\tproducts.cdp.backend.models.hog_functions.hog_function.HogFunctionType\tposthog.api.file_system.deletion\timport  1",
+        "facade-signature\tproducts.visual_review.backend.facade.contracts\tCreateRunInput.__init__\tfield:metadata\tbuiltins.dict  1",
+        "facade-signature\tproducts.visual_review.backend.facade.contracts\tRun.__init__\tfield:metadata\tbuiltins.dict  1"
+      ],
+      "title": "existing debt in touched modules (advisory)"
+    },
+    "unwatched_files": {
+      "fails": false,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "files that stop being watched (advisory: a change to one no longer runs the full suite)"
+    },
+    "zero_net_swaps": {
+      "fails": false,
+      "items": [],
+      "review": false,
+      "rows": [],
+      "title": "zero-net swaps"
+    }
+  },
+  "verdict": "undecided"
+}

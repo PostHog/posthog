@@ -1,3 +1,4 @@
+import { ProgramSites, programSites } from './callable-sites'
 import {
     CALLSTACK_LENGTH,
     DEFAULT_MAX_ASYNC_STEPS,
@@ -5,7 +6,7 @@ import {
     DEFAULT_TIMEOUT_MS,
     MAX_FUNCTION_ARGS_LENGTH,
 } from './constants'
-import { isHogCallable, isHogClosure, isHogError, isHogUpValue, newHogCallable, newHogClosure } from './objects'
+import { isHogError, isHogUpValue, newHogCallable, newHogClosure } from './objects'
 import { Operation, operations } from './operation'
 import { BYTECODE_STL } from './stl/bytecode'
 import { ASYNC_STL, STL } from './stl/stl'
@@ -15,6 +16,8 @@ import {
     CallFrame,
     ExecOptions,
     ExecResult,
+    HogCallable,
+    HogClosure,
     HogUpValue,
     STLFunction,
     Telemetry,
@@ -184,6 +187,7 @@ const isIndex = (value: unknown): boolean => Number.isInteger(value) && (value a
 function hasValidFrames(state: VMState): boolean {
     return (
         Array.isArray(state.stack) &&
+        (state.stackLength === undefined || (isIndex(state.stackLength) && state.stackLength <= state.stack.length)) &&
         Array.isArray(state.upvalues) &&
         state.upvalues.every((u) => isIndex(u?.id)) &&
         Array.isArray(state.callStack) &&
@@ -193,7 +197,9 @@ function hasValidFrames(state: VMState): boolean {
                 isIndex(f.ip) &&
                 isIndex(f.stackStart) &&
                 (f.argCount === undefined || isIndex(f.argCount)) &&
-                (f.chunk === undefined || typeof f.chunk === 'string')
+                (f.chunk === undefined || typeof f.chunk === 'string') &&
+                Array.isArray(f.closure?.upvalues) &&
+                f.closure.upvalues.every(isIndex)
         ) &&
         Array.isArray(state.throwStack) &&
         state.throwStack.every((t) => !!t && isIndex(t.callStackLen) && isIndex(t.stackLen) && isIndex(t.catchIp))
@@ -229,10 +235,88 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     let tempArray: any[]
     let tempMap: Map<string, any> = new Map()
 
+    const callables = new WeakSet<object>()
+    const closures = new WeakSet<object>()
+    const closureOf = (callable: HogCallable, upvalues?: number[]): HogClosure => {
+        const closure = newHogClosure(callable, upvalues)
+        closures.add(closure)
+        return closure
+    }
+
+    const globalFunction = (name: unknown): HogCallable | undefined => {
+        if (typeof name !== 'string') {
+            return undefined
+        }
+        const native = (type: 'async' | 'stl', argCount: number): HogCallable =>
+            newHogCallable(type, { name, argCount, upvalueCount: 0, ip: -1, chunk: type })
+        if (options?.asyncFunctions && Object.hasOwn(options.asyncFunctions, name) && options.asyncFunctions[name]) {
+            return native('async', 0)
+        }
+        if (Object.hasOwn(ASYNC_STL, name)) {
+            return native('async', ASYNC_STL[name].maxArgs ?? 0)
+        }
+        if (Object.hasOwn(STL, name)) {
+            return native('stl', STL[name].maxArgs ?? 0)
+        }
+        if (Object.hasOwn(BYTECODE_STL, name)) {
+            const argCount = BYTECODE_STL[name][0].length
+            return newHogCallable('stl', { name, argCount, upvalueCount: 0, ip: 0, chunk: `stl/${name}` })
+        }
+        return undefined
+    }
+
+    const chunkCode = (chunk: string): any[] | undefined => {
+        if (chunk.startsWith('stl/') && Object.hasOwn(BYTECODE_STL, chunk.substring(4))) {
+            return BYTECODE_STL[chunk.substring(4)][1]
+        }
+        return Object.hasOwn(bytecodes, chunk) ? bytecodes[chunk]?.bytecode : undefined
+    }
+    const sitesByChunk = new Map<string, ProgramSites | undefined>()
+    const sitesOf = (chunk: string): ProgramSites | undefined => {
+        if (!sitesByChunk.has(chunk)) {
+            const code = chunkCode(chunk)
+            sitesByChunk.set(chunk, Array.isArray(code) ? programSites(code) : undefined)
+        }
+        return sitesByChunk.get(chunk)
+    }
+    const startsInstruction = (saved: CallFrame): boolean => !!sitesOf(saved.chunk || 'root')?.starts.has(saved.ip)
+    if (vmState && !vmState.callStack.every(startsInstruction)) {
+        throw new HogVMException('Invalid call frame in VM state', 'contract')
+    }
+
+    const readsGlobal = (name: unknown): boolean =>
+        Object.keys(bytecodes).some((chunk) => sitesOf(chunk)?.globalReads.has(name as string))
+    const savedUpvalueIds = new Set(vmState?.upvalues.map((upvalue) => upvalue.id))
+    function callableOfOlderState(callable: Record<string, any>, upvalues: any[]): HogCallable | undefined {
+        const { name, chunk, ip } = callable
+        if (callable.__hogCallable__ !== 'local') {
+            return readsGlobal(name) ? globalFunction(name) : undefined
+        }
+        const site = typeof chunk === 'string' ? sitesOf(chunk)?.callables.get(ip) : undefined
+        const fits =
+            site &&
+            site.argCount === callable.argCount &&
+            site.upvalueCount === upvalues.length &&
+            upvalues.every((id) => savedUpvalueIds.has(id))
+        return fits ? newHogCallable('local', { ...site, ip, chunk }) : undefined
+    }
+    const savedByThisBuild = vmState?.stackLength !== undefined
+    function restoreClosure(value: Record<string, any>): HogClosure | undefined {
+        const { callable, upvalues } = value
+        if (!value.__hogClosure__ || typeof callable !== 'object' || callable === null || !Array.isArray(upvalues)) {
+            return undefined
+        }
+        const restored: HogCallable | undefined = savedByThisBuild ? callable : callableOfOlderState(callable, upvalues)
+        return restored && closureOf(restored, upvalues.slice(0, restored.upvalueCount))
+    }
+    const restoreValue = (value: any): any => convertJSToHog(value, undefined, restoreClosure)
+    const saveValue = (value: any): any => convertHogToJS(value, undefined, (holder) => closures.has(holder))
+    const savedStackLength = vmState?.stackLength ?? Math.max((vmState?.stack.length ?? 0) - 1, 0)
+
     const asyncSteps = vmState ? vmState.asyncSteps : 0
     const syncDuration = vmState ? vmState.syncDuration : 0
     const sortedUpValues: HogUpValue[] = vmState
-        ? vmState.upvalues.map((v) => ({ ...v, value: convertJSToHog(v.value) }))
+        ? vmState.upvalues.map((v) => ({ ...v, value: restoreValue(v.value) }))
         : []
     for (const upvalue of sortedUpValues) {
         if (!isHogUpValue(upvalue)) {
@@ -243,11 +327,11 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     for (const upvalue of sortedUpValues) {
         upvaluesById[upvalue.id] = upvalue
     }
-    const stack: any[] = vmState ? vmState.stack.map((v) => convertJSToHog(v)) : []
-    const memStack: number[] = stack.map((s) => calculateCost(s))
-    const callStack: CallFrame[] = vmState
-        ? vmState.callStack.map((v) => ({ ...v, closure: convertJSToHog(v.closure) }))
+    const stack: any[] = vmState
+        ? vmState.stack.map((value, index) => (index < savedStackLength ? restoreValue(value) : convertJSToHog(value)))
         : []
+    const memStack: number[] = stack.map((s) => calculateCost(s))
+    const callStack: CallFrame[] = vmState ? vmState.callStack.map((v) => ({ ...v })) : []
     const declaredFunctions: Record<string, [number, number]> = vmState ? vmState.declaredFunctions : {}
     let memUsed = memStack.reduce((acc, val) => acc + val, 0)
     let maxMemUsed = Math.max(vmState ? vmState.maxMemUsed : 0, memUsed)
@@ -408,8 +492,9 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     function getVMState(): VMState {
         return {
             bytecodes: bytecodes,
-            stack: stack.map((v) => convertHogToJS(v)),
-            upvalues: sortedUpValues.map((v) => ({ ...v, value: convertHogToJS(v.value) })),
+            stack: stack.map(saveValue),
+            stackLength: stack.length,
+            upvalues: sortedUpValues.map((v) => ({ ...v, value: saveValue(v.value) })),
             callStack: callStack.map((v) => ({
                 ...v,
                 closure: convertHogToJS(v.closure),
@@ -645,59 +730,8 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     }
                     if (chunkGlobals && Object.hasOwn(chunkGlobals, chain[0])) {
                         pushStack(convertJSToHog(getNestedValue(chunkGlobals, chain, true)))
-                    } else if (
-                        options?.asyncFunctions &&
-                        chain.length == 1 &&
-                        Object.hasOwn(options.asyncFunctions, chain[0]) &&
-                        options.asyncFunctions[chain[0]]
-                    ) {
-                        pushStack(
-                            newHogClosure(
-                                newHogCallable('async', {
-                                    name: chain[0],
-                                    argCount: 0, // TODO
-                                    upvalueCount: 0,
-                                    ip: -1,
-                                    chunk: 'async',
-                                })
-                            )
-                        )
-                    } else if (chain.length == 1 && Object.hasOwn(ASYNC_STL, chain[0])) {
-                        pushStack(
-                            newHogClosure(
-                                newHogCallable('async', {
-                                    name: chain[0],
-                                    argCount: ASYNC_STL[chain[0]].maxArgs ?? 0,
-                                    upvalueCount: 0,
-                                    ip: -1,
-                                    chunk: 'async',
-                                })
-                            )
-                        )
-                    } else if (chain.length == 1 && Object.hasOwn(STL, chain[0])) {
-                        pushStack(
-                            newHogClosure(
-                                newHogCallable('stl', {
-                                    name: chain[0],
-                                    argCount: STL[chain[0]].maxArgs ?? 0,
-                                    upvalueCount: 0,
-                                    ip: -1,
-                                    chunk: 'stl',
-                                })
-                            )
-                        )
-                    } else if (chain.length == 1 && Object.hasOwn(BYTECODE_STL, chain[0])) {
-                        pushStack(
-                            newHogClosure(
-                                newHogCallable('stl', {
-                                    name: chain[0],
-                                    argCount: BYTECODE_STL[chain[0]][0].length,
-                                    upvalueCount: 0,
-                                    ip: 0,
-                                    chunk: `stl/${chain[0]}`,
-                                })
-                            )
-                        )
+                    } else if (chain.length == 1 && globalFunction(chain[0])) {
+                        pushStack(closureOf(globalFunction(chain[0])!))
                     } else {
                         throw new HogVMException(`Global variable not found: ${chain.join('.')}`, 'contract')
                     }
@@ -809,13 +843,14 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                         ip: frame.ip + 1,
                         chunk: frame.chunk,
                     })
+                    callables.add(callable)
                     pushStack(callable)
                     frame.ip += bodyLength
                     break
                 }
                 case Operation.CLOSURE: {
                     const callable = popStack()
-                    if (!isHogCallable(callable)) {
+                    if (!callables.has(callable)) {
                         throw new HogVMException(`Invalid callable: ${JSON.stringify(callable)}`, 'contract')
                     }
                     const upvalueCount = next()
@@ -835,7 +870,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                             closureUpValues.push(frame.closure.upvalues[index])
                         }
                     }
-                    pushStack(newHogClosure(callable, closureUpValues))
+                    pushStack(closureOf(callable, closureUpValues))
                     break
                 }
                 case Operation.GET_UPVALUE: {
@@ -1046,11 +1081,8 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                 case Operation.CALL_LOCAL: {
                     checkTimeout()
                     const closure = popStack()
-                    if (!isHogClosure(closure)) {
+                    if (!closures.has(closure)) {
                         throw new HogVMException(`Invalid closure: ${JSON.stringify(closure)}`, 'contract')
-                    }
-                    if (!isHogCallable(closure.callable)) {
-                        throw new HogVMException(`Invalid callable: ${JSON.stringify(closure.callable)}`, 'contract')
                     }
                     temp = next() // args.length
                     if (temp > stack.length) {
@@ -1126,6 +1158,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                         const args = Array(temp)
                             .fill(null)
                             .map(() => popStack())
+                        frame.ip += 1
                         return {
                             result: undefined,
                             finished: false,

@@ -971,11 +971,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             executor = get_executor(instance.team_id)
             try:
                 if isinstance(source, (PostgresSource, MySQLSource)):
-                    credentials_valid, credentials_error = executor.validate_credentials_for_access_method(
+                    credentials_valid, credentials_error = executor.validate(
                         source_type_model,
                         cast(Any, source_config),
                         instance.team_id,
-                        instance.access_method,
+                        access_method=instance.access_method,
                         api_version=effective_api_version,
                     )
                 elif isinstance(source, CustomSource):
@@ -983,7 +983,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     # with the integration bound to it — not another source's, whose token the probe would
                     # otherwise mint and send to the submitted manifest host. owner_user_id additionally gates
                     # an as-yet-unbound integration to its creator.
-                    credentials_valid, credentials_error = executor.validate_credentials(
+                    credentials_valid, credentials_error = executor.validate(
                         source_type_model,
                         source_config,
                         instance.team_id,
@@ -992,7 +992,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                         api_version=effective_api_version,
                     )
                 else:
-                    credentials_valid, credentials_error = executor.validate_credentials(
+                    credentials_valid, credentials_error = executor.validate(
                         source_type_model, source_config, instance.team_id, api_version=effective_api_version
                     )
             except Exception as e:
@@ -1013,7 +1013,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     raise ValidationError(credentials_error)
                 connection_warning = helpers.UNVERIFIED_CONNECTION_WARNING.format(error=credentials_error)
             if instance.is_direct_query:
-                discovered_schemas = executor.get_schemas(
+                discovered_schemas = executor.discover_schemas(
                     source_type_model, source_config, instance.team_id, api_version=effective_api_version
                 )
                 validated_data["connection_metadata"] = helpers.get_direct_connection_metadata(
@@ -1626,7 +1626,12 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # A hard delete leaves no source row for the orphan-slot sweeper to find, so drop the slot
         # and publication created for this source first.
         if cdc_adapter is not None:
-            cdc_adapter.cleanup_resources(source)
+            try:
+                cdc_target = cdc_adapter.resolve_target(source)
+            except Exception:
+                base.logger.exception("Failed to read the new source for CDC cleanup", source_id=str(source.pk))
+            else:
+                cdc_adapter.cleanup_resources(cdc_target)
         SourceInputsStore.discard_created(source)
 
     def _create_external_data_source(
@@ -1743,7 +1748,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # Schema discovery and the payload checks run before the insert, so a failure leaves no source and
         # no credentials row. Discovery opens its own connection, so it must not run in a transaction.
         try:
-            source_schemas = executor.get_schemas(
+            source_schemas = executor.discover_schemas(
                 source_type_model, source_config, self.team_id, api_version=source.resolve_api_version(api_version)
             )
         except NotImplementedError:
@@ -2034,6 +2039,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # Direct-query table materialization is engine-specific; dispatch on the engine, not the
         # source type. None for non-direct-capable sources.
         direct_engine_adapter = get_direct_query_engine(new_source_model.direct_engine)
+
+        # The source is new, so its active CDC tables are the ones this loop creates. Tracking them
+        # here keeps each `add_table` from re-reading the growing schema set.
+        cdc_target = None
+        created_cdc_tables: list[str] = []
 
         # Create all ExternalDataSchema objects and enable syncing for active schemas
         for schema in payload_schemas:
@@ -2336,10 +2346,14 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             # without a runtime check. The adapter no-ops for self-managed / no-publication.
             if is_cdc_schema and should_sync and cdc_enabled and cdc_adapter is not None:
                 try:
+                    if cdc_target is None:
+                        cdc_target = cdc_adapter.resolve_target(new_source_model)
+                    created_cdc_tables.append(f"{metadata_source_schema}.{metadata_source_table_name}")
                     cdc_adapter.add_table(
-                        new_source_model,
+                        cdc_target,
                         cast(str, metadata_source_schema),
                         cast(str, metadata_source_table_name),
+                        created_cdc_tables,
                     )
                 except Exception as e:
                     message = add_table_failure_message(
@@ -2780,7 +2794,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     payload.pop(key, None)
 
         try:
-            source_schemas = executor.get_schemas(source_type_model, source_config, self.team_id)
+            source_schemas = executor.discover_schemas(source_type_model, source_config, self.team_id)
         except NotImplementedError:
             # Source doesn't implement schema discovery (e.g. an unreleased source) so it can't be
             # set up via this one-shot flow — a caller mistake, not a server error worth capturing.
@@ -2893,7 +2907,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         try:
             # preview_resource runs its own SSRF host check and bounded live read, so no
             # separate validate_credentials probe — the read is the credential check.
-            result = source.preview_resource(
+            result = get_executor(self.team_id).preview_resource(
+                source_type,
                 cast(CustomSourceConfig, source_config),
                 self.team_id,
                 serializer.validated_data["resource_name"],
@@ -3037,23 +3052,21 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
 
         try:
             if isinstance(source, (PostgresSource, MySQLSource)):
-                credentials_valid, credentials_error = executor.validate_credentials_for_access_method(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_model,
                     cast(Any, source_config),
                     self.team_id,
-                    access_method,
+                    access_method=access_method,
                     require_ssl=new_source_requires_ssl(source_config),
                 )
             elif isinstance(source, CustomSource):
                 # Create-time validation for an integration-backed manifest may only use an unbound integration
                 # owned by the requester, so the probe can't send another source's token to the submitted host.
-                credentials_valid, credentials_error = executor.validate_credentials(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_model, source_config, self.team_id, owner_user_id=self.request.user.id
                 )
             else:
-                credentials_valid, credentials_error = executor.validate_credentials(
-                    source_type_model, source_config, self.team_id
-                )
+                credentials_valid, credentials_error = executor.validate(source_type_model, source_config, self.team_id)
         except Exception as e:
             credentials_valid, credentials_error = helpers._credentials_validation_failed(source, self.team_id, e)
         if not credentials_valid:

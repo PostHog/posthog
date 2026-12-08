@@ -34,16 +34,16 @@ class _FakeExecutor:
         self._schema_name = schema_name
         self._pinned = pinned
 
-    def validate_credentials(self, *args: Any, **kwargs: Any) -> tuple[bool, str | None]:
-        self.calls.add("validate_credentials")
+    def validate(self, *args: Any, **kwargs: Any) -> tuple[bool, str | None]:
+        self.calls.add("validate")
         return True, None
 
-    def get_schemas(self, *args: Any, **kwargs: Any) -> list[SourceSchema]:
-        self.calls.add("get_schemas")
+    def discover_schemas(self, *args: Any, **kwargs: Any) -> list[SourceSchema]:
+        self.calls.add("discover_schemas")
         return [_source_schema(self._schema_name)]
 
-    def describe_pinned_schema(self, *args: Any, **kwargs: Any) -> SourceSchema | None:
-        self.calls.add("describe_pinned_schema")
+    def describe_schema(self, *args: Any, **kwargs: Any) -> SourceSchema | None:
+        self.calls.add("describe_schema")
         return _source_schema(self._schema_name) if self._pinned else None
 
 
@@ -74,11 +74,11 @@ class TestSchemaFieldDiscoveryRoutesThroughExecutor(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("incremental_fields", "Stripe", STRIPE_INPUTS, "Customer", False, {"validate_credentials", "get_schemas"}),
-            ("incremental_fields", "Postgres", POSTGRES_INPUTS, "public.orders", True, {"describe_pinned_schema"}),
-            ("sync_type_webhook_only_check", "Stripe", STRIPE_INPUTS, "Customer", False, {"get_schemas"}),
-            ("sync_type_xmin_check", "Postgres", POSTGRES_INPUTS, "public.orders", False, {"get_schemas"}),
-            ("sync_type_xmin_check", "Postgres", POSTGRES_INPUTS, "public.orders", True, {"describe_pinned_schema"}),
+            ("incremental_fields", "Stripe", STRIPE_INPUTS, "Customer", False, {"validate", "discover_schemas"}),
+            ("incremental_fields", "Postgres", POSTGRES_INPUTS, "public.orders", True, {"describe_schema"}),
+            ("sync_type_webhook_only_check", "Stripe", STRIPE_INPUTS, "Customer", False, {"discover_schemas"}),
+            ("sync_type_xmin_check", "Postgres", POSTGRES_INPUTS, "public.orders", False, {"discover_schemas"}),
+            ("sync_type_xmin_check", "Postgres", POSTGRES_INPUTS, "public.orders", True, {"describe_schema"}),
         ]
     )
     def test_discovery_calls_go_through_the_executor(
@@ -116,4 +116,4 @@ class TestSchemaFieldDiscoveryRoutesThroughExecutor(APIBaseTest):
         with patch(f"{SCHEMA_MODULE}.get_executor", return_value=executor):
             getattr(serializer, method)(schema)
 
-        assert executor.calls == {"get_schemas"}
+        assert executor.calls == {"discover_schemas"}

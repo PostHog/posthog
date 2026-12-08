@@ -3014,9 +3014,26 @@ export namespace Schemas {
      */
     export type AccessControlMemberAccessResources = {[key: string]: SubjectAccessEntry};
 
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface AccessControlMemberUser {
       /** The user's UUID. */
       uuid: string;
+      /** Whether this is a human or service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      type: UserTypeEnum;
       /** The user's first name. */
       first_name: string;
       /** The user's last name. */
@@ -3268,7 +3285,7 @@ export namespace Schemas {
       available_resource_levels: string[];
       /** Whether the caller may change access rules in this project. */
       can_edit: boolean;
-      /** One entry per organization member. */
+      /** One entry per member, including service accounts. */
       results: AccessControlMemberAccess[];
     }
 
@@ -4621,18 +4638,6 @@ export namespace Schemas {
       /** Plain-text email content. */
       readonly content: string;
     }
-
-    /**
-     * * `human` - Human
-     * * `service_account` - Service account
-     */
-    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
-
-
-    export const UserTypeEnum = {
-      Human: 'human',
-      ServiceAccount: 'service_account',
-    } as const;
 
     /**
      * * `engineering` - Engineering
@@ -37940,6 +37945,8 @@ export namespace Schemas {
       use_dashboard?: number | null;
       /** When deleting, also delete insights that are only on this dashboard. */
       delete_insights?: boolean;
+      /** IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise. */
+      readonly skipped_insights: readonly number[];
       _create_in_folder?: string;
     }
 
@@ -38041,6 +38048,8 @@ export namespace Schemas {
       deleted: number[];
       /** Dashboards that were not deleted. */
       skipped: DashboardBulkDeleteSkipped[];
+      /** IDs of insights kept despite `delete_insights` because you can't edit them. */
+      skipped_insights: number[];
     }
 
     /**
@@ -74802,7 +74811,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -80427,6 +80436,58 @@ export namespace Schemas {
       direct_people: number;
       /** Direct runs by scouts (scheduled agents), kept apart because one scout can run a metric many times a day. */
       scout_runs: number;
+    }
+
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
+    export interface ProposedMetric {
+      /** Proposed metric name. */
+      name: string;
+      /** What the proposed metric counts. */
+      description: string;
+      /** Proposed HogQL definition. */
+      definition: string;
+      /** Recurring measures that this proposal merges. */
+      measures: number;
+      /** Distinct people across the measures, without scouts. */
+      people: number;
+      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+      views: number;
+      /** Times a person or an agent wrote the most-built measure in the proposal, plus one per chart, notebook query or canvas query. */
+      built: number;
+      /** The saved charts with the most people. */
+      charts: ChartSource[];
+      /** Saved charts that are not listed in charts. */
+      other_charts: number;
+      /** Web app areas that ran it outside a saved chart. */
+      surfaces: SurfaceSource[];
+      /** Agent use, or null when no agent ran it. */
+      agents: AgentSource | null;
+      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+      complexity: number;
+      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. */
+      priority: number;
+    }
+
+    export interface MetricSuggestion {
+      /** ID of the suggestion. */
+      id: string;
+      /** The proposed metric and the places where people use it. */
+      proposal: ProposedMetric;
+    }
+
+    export interface MetricSuggestionList {
+      /** Whether proposed metrics are on for you. When false, results is empty and the refresh endpoint returns 404. */
+      enabled: boolean;
+      /** The project's proposed metrics from the latest run, best first. A proposal is left out when it may read a table or view you can't access. */
+      results: MetricSuggestion[];
     }
 
     /**
@@ -101315,7 +101376,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval?: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -132280,15 +132341,6 @@ export namespace Schemas {
       delivery_config?: DeliveryConfig;
     }
 
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
-    }
-
     export interface SuggestedMetric {
       /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
       key: string;
@@ -146453,10 +146505,22 @@ export namespace Schemas {
 
     export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
     /**
-     * Narrow the list to one organization membership id.
+     * Filter by organization membership ID.
      */
     member_id?: string;
+    /**
+     * Filter by account type. Omit to include humans and service accounts.
+     */
+    user_type?: OrganizationsProjectsAccessControlMembersRetrieveUserType;
     };
+
+    export type OrganizationsProjectsAccessControlMembersRetrieveUserType = typeof OrganizationsProjectsAccessControlMembersRetrieveUserType[keyof typeof OrganizationsProjectsAccessControlMembersRetrieveUserType];
+
+
+    export const OrganizationsProjectsAccessControlMembersRetrieveUserType = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
 
     export type OrganizationsProjectsAccessControlRoleObjectsRetrieveParams = {
     /**
@@ -161239,6 +161303,7 @@ export namespace Schemas {
      * * `survey` - survey
      * * `early_access_feature` - early_access_feature
      * * `hog_flow` - hog_flow
+     * * `canvas` - canvas
      */
     export type SearchListEntitiesItem = typeof SearchListEntitiesItem[keyof typeof SearchListEntitiesItem];
 
@@ -161258,6 +161323,7 @@ export namespace Schemas {
       Survey: 'survey',
       EarlyAccessFeature: 'early_access_feature',
       HogFlow: 'hog_flow',
+      Canvas: 'canvas',
     } as const;
 
     export type SessionRecordingPlaylistsListParams = {
@@ -161276,6 +161342,35 @@ export namespace Schemas {
 
     export type SessionRecordingsListParams = {
     /**
+     * Action filters, as a list of action filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    actions?: string;
+    /**
+     * Console log filters, as a list of log entry property filters. Send it JSON-encoded.
+     * @minLength 1
+     */
+    console_log_filters?: string;
+    /**
+     * Only recordings that started at or after this time: an ISO 8601 timestamp or a relative offset like '-7d'. Defaults to '-3d'.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * Only recordings that started at or before this time: an ISO 8601 timestamp or a relative offset.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Event filters, as a list of event filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    events?: string;
+    /**
+     * Leave out recordings from the project's internal and test users.
+     */
+    filter_test_accounts?: boolean;
+    /**
      * Number of results to return per page.
      */
     limit?: number;
@@ -161283,6 +161378,36 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * How the filters combine: 'AND' (default) or 'OR'.
+     * @minLength 1
+     */
+    operand?: string;
+    /**
+     * Field to sort by, such as 'start_time' (default), 'duration', 'active_seconds' or 'console_error_count'.
+     * @minLength 1
+     */
+    order?: string;
+    /**
+     * 'DESC' (default) or 'ASC'.
+     * @minLength 1
+     */
+    order_direction?: string;
+    /**
+     * Only recordings of this person.
+     * @minLength 1
+     */
+    person_uuid?: string;
+    /**
+     * Property filters the recordings must match, as a list of property filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    properties?: string;
+    /**
+     * Only these session IDs, as a list of strings. Send it JSON-encoded.
+     * @minLength 1
+     */
+    session_ids?: string;
     };
 
     export type SessionRecordingsConsoleLogsRetrieveParams = {

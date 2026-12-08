@@ -24,16 +24,12 @@ class _FakeExecutor:
     def __init__(self) -> None:
         self.calls: set[str] = set()
 
-    def validate_credentials(self, *args: Any, **kwargs: Any) -> tuple[bool, str | None]:
-        self.calls.add("validate_credentials")
+    def validate(self, *args: Any, **kwargs: Any) -> tuple[bool, str | None]:
+        self.calls.add("validate" if kwargs.get("access_method") is None else "validate_for_access_method")
         return True, None
 
-    def validate_credentials_for_access_method(self, *args: Any, **kwargs: Any) -> tuple[bool, str | None]:
-        self.calls.add("validate_credentials_for_access_method")
-        return True, None
-
-    def get_schemas(self, *args: Any, **kwargs: Any) -> list[SourceSchema]:
-        self.calls.add("get_schemas")
+    def discover_schemas(self, *args: Any, **kwargs: Any) -> list[SourceSchema]:
+        self.calls.add("discover_schemas")
         return [
             SourceSchema(
                 name="analytics.events" if args[0] == "Postgres" else "Customer",
@@ -45,8 +41,8 @@ class _FakeExecutor:
             )
         ]
 
-    def describe_pinned_schema(self, *args: Any, **kwargs: Any) -> SourceSchema | None:
-        self.calls.add("describe_pinned_schema")
+    def describe_schema(self, *args: Any, **kwargs: Any) -> SourceSchema | None:
+        self.calls.add("describe_schema")
         return None
 
     def get_endpoint_permissions(self, *args: Any, **kwargs: Any) -> dict[str, str | None]:
@@ -120,13 +116,13 @@ class TestSourceSetupRoutesThroughExecutor(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("store_credentials", {"validate_credentials"}),
-            ("setup", {"validate_credentials", "get_schemas", "get_endpoint_permissions"}),
-            ("create", {"validate_credentials", "get_schemas"}),
-            ("update", {"validate_credentials"}),
+            ("store_credentials", {"validate"}),
+            ("setup", {"validate", "discover_schemas", "get_endpoint_permissions"}),
+            ("create", {"validate", "discover_schemas"}),
+            ("update", {"validate"}),
             (
                 "update_direct",
-                {"validate_credentials_for_access_method", "get_schemas", "get_connection_metadata"},
+                {"validate_for_access_method", "discover_schemas", "get_connection_metadata"},
             ),
         ]
     )
