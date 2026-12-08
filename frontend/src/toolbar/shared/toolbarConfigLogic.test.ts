@@ -1319,6 +1319,12 @@ describe('toolbar toolbarConfigLogic', () => {
                 ',iss:https%3A%2F%2Feu.posthog.com',
             ],
             ['a self-hosted callback that names no issuer', { apiURL: 'http://localhost' }, 'http://localhost', ''],
+            [
+                'a callback with no issuer on a Cloud hostname with a port',
+                { posthog: { config: { ui_host: 'https://us.posthog.com:8443' } } },
+                'https://us.posthog.com:8443',
+                '',
+            ],
         ])('does not exchange %s', async (_label, props, uiHost, issuerField) => {
             localStorage.setItem(
                 PKCE_STORAGE_KEY,

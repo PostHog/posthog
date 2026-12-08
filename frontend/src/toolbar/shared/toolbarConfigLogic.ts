@@ -577,8 +577,8 @@ const TRUSTED_POSTHOG_CLOUD_HOSTNAMES = new Set([
 
 export function isPostHogCloudHost(uiHost: string): boolean {
     try {
-        const { protocol, hostname } = new URL(uiHost)
-        return protocol === 'https:' && TRUSTED_POSTHOG_CLOUD_HOSTNAMES.has(hostname)
+        const { protocol, hostname, port } = new URL(uiHost)
+        return protocol === 'https:' && port === '' && TRUSTED_POSTHOG_CLOUD_HOSTNAMES.has(hostname)
     } catch {
         return false
     }
