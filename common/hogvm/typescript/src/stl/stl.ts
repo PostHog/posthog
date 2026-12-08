@@ -666,6 +666,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'length($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     empty: {
         fn: (args) => {
@@ -687,6 +688,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'empty($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     notEmpty: {
         fn: (args) => {
@@ -696,6 +698,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'notEmpty($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     tuple: {
         fn: (args) => {
@@ -836,6 +839,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'jsonStringify($1)',
         minArgs: 1,
         maxArgs: 2,
+        pure: true,
     },
     JSONHas: {
         fn: ([obj, ...path]) => {
@@ -1269,6 +1273,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'keys($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     values: {
         fn: ([obj]) => {
@@ -1286,6 +1291,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'values($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     indexOf: {
         fn: ([arrOrString, elem]) => {
@@ -1298,6 +1304,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'indexOf($1, $2)',
         minArgs: 2,
         maxArgs: 2,
+        pure: true,
     },
     arrayPushBack: {
         fn: ([arr, item]) => {
@@ -1310,6 +1317,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'arrayPushBack($1, $2)',
         minArgs: 2,
         maxArgs: 2,
+        pure: true,
     },
     arrayPushFront: {
         fn: ([arr, item]) => {
@@ -1322,6 +1330,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'arrayPushFront($1, $2)',
         minArgs: 2,
         maxArgs: 2,
+        pure: true,
     },
     arrayPopBack: {
         fn: ([arr]) => {
@@ -1334,6 +1343,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'arrayPopBack($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     arrayPopFront: {
         fn: ([arr]) => {
@@ -1346,6 +1356,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'arrayPopFront($1)',
         minArgs: 1,
         maxArgs: 1,
+        pure: true,
     },
     arraySort: {
         fn: ([arr]) => {
@@ -1392,6 +1403,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'arrayStringConcat($1, $2)',
         minArgs: 1,
         maxArgs: 2,
+        pure: true,
     },
     has: {
         fn: ([arr, elem]) => {
@@ -1404,6 +1416,7 @@ export const STL: Record<string, STLFunction> = {
         example: 'has($1, $2)',
         minArgs: 2,
         maxArgs: 2,
+        pure: true,
     },
     now: {
         fn: () => {
