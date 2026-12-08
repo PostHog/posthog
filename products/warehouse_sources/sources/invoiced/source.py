@@ -6,7 +6,12 @@ from products.warehouse_sources.sources.invoiced.invoiced import (
     invoiced_source,
     validate_credentials,
 )
-from products.warehouse_sources.sources.invoiced.settings import ENDPOINTS, INCREMENTAL_FIELDS, INVOICED_ENDPOINTS
+from products.warehouse_sources.sources.invoiced.settings import (
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+    INVOICED_ENDPOINTS,
+    SHOULD_SYNC_DEFAULT,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -55,7 +60,7 @@ class InvoicedSource(ResumableSource[InvoicedSourceConfig, InvoicedResumeConfig]
             releaseStatus=ReleaseStatus.BETA,
             caption="""Enter your Invoiced API key to pull your accounts receivable and billing data into the PostHog Data warehouse.
 
-You can create an API key under **Settings → Developers → API Keys** in [Invoiced](https://www.invoiced.com). The key grants read access to your customers, invoices, payments, credit notes, credit balance adjustments, estimates, subscriptions, billing catalog, tax rates, collection tasks, and events.
+You can create an API key under **Settings → Developers → API Keys** in [Invoiced](https://www.invoiced.com). The key grants read access to your customers, contacts, invoices, payment plans, payments, credit notes, credit balance adjustments, estimates, subscriptions, pending line items, billing catalog, tax rates, collection tasks, notes, and events.
 """,
             iconPath="/static/services/invoiced.png",
             docsUrl="https://posthog.com/docs/cdp/sources/invoiced",
@@ -97,7 +102,7 @@ You can create an API key under **Settings → Developers → API Keys** in [Inv
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULT)
 
     def validate_credentials(
         self,

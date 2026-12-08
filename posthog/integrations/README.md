@@ -177,6 +177,10 @@ The primitives take and return plain data (`RowScope`, `RowFilter`, `CrossTeamFi
 | `ServiceBackend`              | The credentials service, over HTTP. Returns `FrozenIntegrationRecord`s. |
 | `FakeBackend` (tests)         | A dict in memory. Returns `FrozenIntegrationRecord`s.                   |
 
+The connector gateway service has no database.
+For each call it installs a `SnapshotBackend` (`products/warehouse_sources/backend/connector_gateway/snapshot_backend.py`) that holds the rows Django resolved for the call.
+It is read-only: a token refresh raises `TokenRefreshRequired`, and Django refreshes the token.
+
 `INTEGRATIONS_STORAGE_BACKEND` (`django` or `service`) chooses the backend of a deployment. No deployment uses `service` yet.
 
 `ServiceBackend` notes:
