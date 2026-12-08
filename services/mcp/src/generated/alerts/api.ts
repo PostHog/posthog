@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 8 enabled ops
+ * PostHog API - MCP 11 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -2869,6 +2869,18 @@ export const AlertsDestroyParams = () => zod.object({
 })
 
 /**
+ * This alert's notification destinations, one entry per destination, with credential-bearing URL components removed. Subscribers are listed on the alert instead.
+ */
+export const AlertsDestinationsListParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this alert configuration.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
  * Send this alert to a Slack channel as well as by email. The workspace must already be connected to the project. The returned `id` identifies the destination.
  */
 export const AlertsDestinationsCreateParams = () => zod.object({
@@ -2927,6 +2939,63 @@ export const AlertsDestinationsDeleteCreateBody = () => zod.object({
         .describe(
             'Destination IDs from the destinations list or from creating the destination, to delete with their HogFunctions.'
         ),
+})
+
+/**
+ * Open a PagerDuty incident when this alert starts firing, and resolve it when the alert stops. Only an alert whose pagerduty_available is true can take one. The returned `id` identifies the destination.
+ */
+export const AlertsDestinationsPagerdutyCreateParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this alert configuration.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const alertsDestinationsPagerdutyCreateBodyPagerdutySeverityDefault = `critical`
+export const alertsDestinationsPagerdutyCreateBodyPagerdutyRegionDefault = `us`
+
+export const AlertsDestinationsPagerdutyCreateBody = () => zod.object({
+    pagerduty_routing_key: zod
+        .string()
+        .describe('The 32-character integration key of a PagerDuty Events API v2 integration.'),
+    pagerduty_severity: zod
+        .enum(['critical', 'error', 'warning', 'info'])
+        .describe('\* `critical` - critical\n\* `error` - error\n\* `warning` - warning\n\* `info` - info')
+        .default(alertsDestinationsPagerdutyCreateBodyPagerdutySeverityDefault)
+        .describe(
+            'Severity of the incidents the alert opens.\n\n\* `critical` - critical\n\* `error` - error\n\* `warning` - warning\n\* `info` - info'
+        ),
+    pagerduty_region: zod
+        .enum(['us', 'eu'])
+        .describe('\* `us` - us\n\* `eu` - eu')
+        .default(alertsDestinationsPagerdutyCreateBodyPagerdutyRegionDefault)
+        .describe('Region of the PagerDuty account.\n\n\* `us` - us\n\* `eu` - eu'),
+})
+
+/**
+ * Send this alert's firings to a Discord or Microsoft Teams channel, or to any webhook. The returned `id` identifies the destination.
+ */
+export const AlertsDestinationsWebhookCreateParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this alert configuration.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const AlertsDestinationsWebhookCreateBody = () => zod.object({
+    type: zod
+        .enum(['discord', 'teams', 'webhook'])
+        .describe('\* `discord` - discord\n\* `teams` - teams\n\* `webhook` - webhook')
+        .describe(
+            'Destination type: a Discord or Microsoft Teams channel, or any webhook.\n\n\* `discord` - discord\n\* `teams` - teams\n\* `webhook` - webhook'
+        ),
+    webhook_url: zod
+        .string()
+        .describe('The https URL to send to. Its path and query are a credential, so reads show only the host.'),
 })
 
 /**

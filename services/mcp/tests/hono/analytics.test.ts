@@ -66,8 +66,21 @@ const ERROR_TRACKING_ALERT_CALLS: [string, Record<string, unknown>][] = [
         { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
     ],
 ]
+const INSIGHT_ALERT_DESTINATION_CALLS: [string, Record<string, unknown>][] = [
+    ['alert-destinations-list', { id: 'alert-id' }],
+    ['alert-destinations-create', { id: 'alert-id', slack_workspace_id: 1, slack_channel_id: 'C0FAKE0001' }],
+    [
+        'alert-destinations-webhook-create',
+        { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
+    ],
+    [
+        'alert-destinations-pagerduty-create',
+        { id: 'alert-id', pagerduty_routing_key: 'fake0000000000000000000000000000' },
+    ],
+]
 const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ...ERROR_TRACKING_ALERT_CALLS,
+    ...INSIGHT_ALERT_DESTINATION_CALLS,
     ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
     ['aeo-prompts-list', { brand: 'rival.example.org', include_brand_coverage: true }],
     ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
