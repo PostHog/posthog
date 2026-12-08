@@ -2836,11 +2836,13 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                 name: 'Feature requests',
                 href: urls.customerAnalyticsFeatureRequests(),
                 flag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
+                requiredFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP],
             },
             {
                 name: 'Tasks',
                 href: urls.customerAnalyticsTasks(),
                 flag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
+                requiredFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP],
             },
             {
                 name: 'Customer journeys',
