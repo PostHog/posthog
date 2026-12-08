@@ -1,5 +1,6 @@
 from typing import Any
 
+from django.conf import settings
 from django.http import HttpRequest
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema
@@ -12,20 +13,29 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.documentation import PostHogAutoSchema
+from posthog.ip_restrictions import get_ip_restriction_denial, get_restriction_client_ip
 from posthog.models import User
 from posthog.models.activity_logging.signal_handlers import log_account_switch_activity
 from posthog.ph_client import feature_enabled_or_false
+from posthog.rate_limit import IPThrottle
 from posthog.session.account_switching import (
     MAX_SIGNED_IN_ACCOUNTS,
+    AccountSet,
+    ParkedAccount,
     ParkedAccounts,
+    account_set_unlocked,
+    accounts_cookie_name,
     activate_parked_session,
     end_sessions,
     load_parked_accounts,
     park_active_session,
-    read_parked_session_keys,
-    write_parked_session_keys,
+    read_account_set,
+    store_account_set,
+    without_session,
+    write_accounts_cookie,
 )
 from posthog.session.activity import session_public_id
+from posthog.session.risk import RiskTier, evaluate_session_risk
 
 ACCOUNT_SWITCHING_FLAG = "account-switching"
 
@@ -38,6 +48,9 @@ class SignedInAccountSerializer(serializers.Serializer):
     first_name = serializers.CharField(help_text="The account's first name.")
     last_name = serializers.CharField(help_text="The account's last name.")
     is_current = serializers.BooleanField(help_text="Whether this is the account the browser uses now.")
+    requires_sign_in = serializers.BooleanField(
+        help_text="Whether switching to this account needs a sign-in first, as after a logout on this browser."
+    )
 
 
 class SignedInAccountsSerializer(serializers.Serializer):
@@ -49,6 +62,16 @@ class SignedInAccountsSerializer(serializers.Serializer):
 
 class SwitchAccountSerializer(serializers.Serializer):
     account_id = serializers.UUIDField(help_text="The `id` of a signed-in account that is not the current one.")
+
+
+class RemoveAccountSerializer(serializers.Serializer):
+    account_id = serializers.UUIDField(help_text="The `id` of a signed-in account that is not the current one.")
+
+
+class LoginAccountsThrottle(IPThrottle):
+    # Always on, unlike the global API throttles: the list reads session rows for anonymous callers.
+    scope = "login_accounts"
+    rate = "60/minute"
 
 
 class _AccountListSchema(PostHogAutoSchema):
@@ -67,14 +90,35 @@ def _session_user(request: Request) -> User | None:
     return user if isinstance(user, User) and user.is_authenticated else None
 
 
-def _serialize_account(user: User, *, session_key: str, is_current: bool) -> dict[str, Any]:
+def _serialize_account(user: User, *, session_key: str, is_current: bool, requires_sign_in: bool) -> dict[str, Any]:
     return {
         "id": session_public_id(session_key),
         "email": user.email,
         "first_name": user.first_name,
         "last_name": user.last_name,
         "is_current": is_current,
+        "requires_sign_in": requires_sign_in,
     }
+
+
+def _ip_denial(request: Request, user: User) -> str | None:
+    # A parked account answers to its organization's IP policy before its identity is shown or used,
+    # the same as a request made with its session.
+    if user.current_organization_id is None:
+        return None
+    return get_ip_restriction_denial(user, get_restriction_client_ip(request), str(user.current_organization_id))
+
+
+def _find_account(parked: ParkedAccounts, account_id: str) -> ParkedAccount | None:
+    return next((account for account in parked.usable if account.public_id == account_id), None)
+
+
+def _not_on_this_browser(account_set: AccountSet) -> Response:
+    response = Response(
+        {"detail": "This account is not signed in on this browser any more."}, status=status.HTTP_404_NOT_FOUND
+    )
+    write_accounts_cookie(response, account_set)
+    return response
 
 
 def _account_count(active_user: User | None, parked: ParkedAccounts) -> int:
@@ -89,32 +133,45 @@ class LoginAccountsViewSet(viewsets.ViewSet):
 
     include_in_api_docs = True
     permission_classes = (permissions.AllowAny,)
+    throttle_classes = [LoginAccountsThrottle]
     schema = _AccountListSchema()
 
-    def _load(self, request: Request) -> tuple[User | None, ParkedAccounts]:
+    def _load(self, request: Request) -> tuple[User | None, AccountSet, ParkedAccounts]:
         http_request: HttpRequest = request._request
         active_user = _session_user(request)
-        parked = load_parked_accounts(read_parked_session_keys(http_request), active_user=active_user)
-        return active_user, parked
+        account_set = read_account_set(http_request)
+        parked = load_parked_accounts(account_set.session_keys, active_user=active_user)
+        if parked.unusable_keys:
+            end_sessions(parked.unusable_keys)
+            account_set = store_account_set(
+                AccountSet(key=account_set.key, session_keys=parked.usable_keys, user_ids=account_set.user_ids)
+            )
+        return active_user, account_set, parked
 
     @extend_schema(responses={200: SignedInAccountsSerializer})
     def list(self, request: Request) -> Response:
-        active_user, parked = self._load(request)
+        active_user, account_set, parked = self._load(request)
+        unlocked = account_set_unlocked(request._request, account_set, active_user)
 
         accounts: list[dict[str, Any]] = []
         active_key = request.session.session_key
         if active_user is not None and active_key is not None:
-            accounts.append(_serialize_account(active_user, session_key=active_key, is_current=True))
+            accounts.append(
+                _serialize_account(active_user, session_key=active_key, is_current=True, requires_sign_in=False)
+            )
         accounts.extend(
-            _serialize_account(account.user, session_key=account.session_key, is_current=False)
+            _serialize_account(
+                account.user, session_key=account.session_key, is_current=False, requires_sign_in=not unlocked
+            )
             for account in parked.usable
+            if _ip_denial(request, account.user) is None
         )
 
         response = Response(
             SignedInAccountsSerializer({"accounts": accounts, "max_accounts": MAX_SIGNED_IN_ACCOUNTS}).data
         )
-        if parked.unusable_keys:
-            write_parked_session_keys(response, parked.usable_keys)
+        if accounts_cookie_name() in request.COOKIES:
+            write_accounts_cookie(response, account_set)
         return response
 
     @extend_schema(
@@ -143,18 +200,17 @@ class LoginAccountsViewSet(viewsets.ViewSet):
         ):
             raise PermissionDenied("Adding another account is not available.")
 
-        _, parked = self._load(request)
+        _, account_set, parked = self._load(request)
         if _account_count(active_user, parked) >= MAX_SIGNED_IN_ACCOUNTS:
             raise ValidationError(
                 f"You can sign in to at most {MAX_SIGNED_IN_ACCOUNTS} accounts on one browser.",
                 code="account_limit",
             )
 
-        end_sessions(parked.unusable_keys)
-        keys = park_active_session(request._request, parked)
+        account_set = park_active_session(request._request, active_user, account_set, parked)
 
         response = Response(status=status.HTTP_204_NO_CONTENT)
-        write_parked_session_keys(response, keys)
+        write_accounts_cookie(response, account_set)
         return response
 
     @extend_schema(
@@ -174,24 +230,59 @@ class LoginAccountsViewSet(viewsets.ViewSet):
 
         serializer = SwitchAccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        account_id = str(serializer.validated_data["account_id"])
 
-        _, parked = self._load(request)
-        account = next((account for account in parked.usable if account.public_id == account_id), None)
-
-        end_sessions(parked.unusable_keys)
-
+        active_user, account_set, parked = self._load(request)
+        account = _find_account(parked, str(serializer.validated_data["account_id"]))
         if account is None:
+            return _not_on_this_browser(account_set)
+
+        if not account_set_unlocked(request._request, account_set, active_user):
+            raise PermissionDenied("Sign in to this account to use it again.", code="sign_in_required")
+
+        ip_denial = _ip_denial(request, account.user)
+        if ip_denial is not None:
+            raise PermissionDenied(ip_denial)
+
+        account_set = activate_parked_session(request._request, account, account_set, parked)
+
+        if settings.SESSION_RISK_ENABLED and evaluate_session_risk(request._request) == RiskTier.HIGH:
+            request._request.session.flush()
             response = Response(
-                {"detail": "This account is not signed in on this browser any more."},
-                status=status.HTTP_404_NOT_FOUND,
+                {"detail": "Sign in to this account again.", "code": "sign_in_required"},
+                status=status.HTTP_403_FORBIDDEN,
             )
-            write_parked_session_keys(response, parked.usable_keys)
+            write_accounts_cookie(response, account_set)
             return response
 
-        keys = activate_parked_session(request._request, account, parked)
         log_account_switch_activity(account.user, request._request)
 
         response = Response(status=status.HTTP_204_NO_CONTENT)
-        write_parked_session_keys(response, keys)
+        write_accounts_cookie(response, account_set)
+        return response
+
+    @extend_schema(
+        request=RemoveAccountSerializer,
+        responses={
+            204: OpenApiResponse(description="The account is logged out on this browser."),
+            404: OpenApiResponse(description="The account is not signed in on this browser any more."),
+        },
+    )
+    @action(detail=False, methods=["post"])
+    def remove(self, request: Request) -> Response:
+        """Log out of an account that is signed in on this browser but is not the current one."""
+        _enforce_csrf(request)
+
+        serializer = RemoveAccountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        _, account_set, parked = self._load(request)
+        account = _find_account(parked, str(serializer.validated_data["account_id"]))
+        if account is None:
+            return _not_on_this_browser(account_set)
+
+        end_sessions([account.session_key])
+        account_set = store_account_set(without_session(account_set, account))
+
+        response = Response(status=status.HTTP_204_NO_CONTENT)
+        write_accounts_cookie(response, account_set)
         return response

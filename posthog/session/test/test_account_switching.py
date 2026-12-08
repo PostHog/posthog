@@ -11,10 +11,16 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework.test import APIClient
 
-from posthog.models import User
+from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.user import UserType
-from posthog.session.account_switching import MAX_SIGNED_IN_ACCOUNTS, ParkedSessionProblem, parked_session_problem
+from posthog.session.account_switching import (
+    MAX_SIGNED_IN_ACCOUNTS,
+    ParkedSessionProblem,
+    accounts_cookie_name,
+    parked_session_problem,
+)
 from posthog.session.backend import SessionStore
 from posthog.session.models import Session
 
@@ -120,6 +126,13 @@ class TestLoginAccountsAPI(APIBaseTest):
         self.assertEqual(response.status_code, 204, response.content)
         self.client.force_login(user)
 
+    def _sign_in_with_password(self, user: User) -> None:
+        response = self.client.post("/api/login", {"email": user.email, "password": "password"})
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def _switch(self, account_id: str) -> Any:
+        return self.client.post("/api/login/accounts/switch/", {"account_id": account_id})
+
     def _current_email(self) -> str | None:
         response = self.client.get("/api/users/@me/")
         return response.json()["email"] if response.status_code == 200 else None
@@ -132,7 +145,7 @@ class TestLoginAccountsAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, 204, response.content)
         self.assertIsNone(self._current_email())
-        self.assertTrue(Session.objects.filter(session_key=first_session_key).exists())
+        self.assertFalse(Session.objects.filter(session_key=first_session_key).exists())
         self.assertEqual(
             [(account["email"], account["is_current"]) for account in self._accounts()], [(self.user.email, False)]
         )
@@ -148,7 +161,6 @@ class TestLoginAccountsAPI(APIBaseTest):
         response = self.client.post("/api/login/accounts/switch/", {"account_id": accounts[1]["id"]})
 
         self.assertEqual(response.status_code, 204, response.content)
-        self.assertEqual(self.client.session.session_key, first_session_key)
         self.assertEqual(self._current_email(), self.user.email)
         self.assertEqual(
             [(account["email"], account["is_current"]) for account in self._accounts()],
@@ -233,12 +245,97 @@ class TestLoginAccountsAPI(APIBaseTest):
 
         self.assertFalse(Session.objects.filter(user_id__in=[self.user.pk, self.second_user.pk]).exists())
 
-    def test_logout_of_one_account_keeps_the_others(self, _flag) -> None:
-        self._add_account(self.second_user)
+    def test_logout_keeps_the_other_accounts_listed_but_locked(self, _flag) -> None:
+        self.client.post("/api/login/accounts/add/")
+        self._sign_in_with_password(self.second_user)
 
         self.client.post("/logout")
 
-        self.assertEqual([account["email"] for account in self._accounts()], [self.user.email])
+        accounts = self._accounts()
+        self.assertEqual(
+            [(account["email"], account["requires_sign_in"]) for account in accounts], [(self.user.email, True)]
+        )
+        response = self._switch(accounts[0]["id"])
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertEqual(response.json()["code"], "sign_in_required")
+        self.assertIsNone(self._current_email())
+
+    def test_signing_in_to_one_of_the_accounts_unlocks_the_others(self, _flag) -> None:
+        self.client.post("/api/login/accounts/add/")
+        self._sign_in_with_password(self.second_user)
+        self.client.post("/logout")
+
+        self._sign_in_with_password(self.second_user)
+
+        accounts = self._accounts()
+        self.assertEqual(
+            [(account["email"], account["requires_sign_in"]) for account in accounts],
+            [(self.second_user.email, False), (self.user.email, False)],
+        )
+        self.assertEqual(self._switch(accounts[1]["id"]).status_code, 204)
+        self.assertEqual(self._current_email(), self.user.email)
+
+    def test_signing_in_to_another_account_ends_the_parked_sessions(self, _flag) -> None:
+        self.client.post("/api/login/accounts/add/")
+        self._sign_in_with_password(self.second_user)
+        self.client.post("/logout")
+
+        self._sign_in_with_password(self.third_user)
+
+        self.assertEqual([account["email"] for account in self._accounts()], [self.third_user.email])
+        self.assertFalse(Session.objects.filter(user_id=self.user.pk).exists())
+
+    def test_the_accounts_cookie_holds_no_session_that_signs_in(self, _flag) -> None:
+        self._add_account(self.second_user)
+        accounts_cookie = self.client.cookies[accounts_cookie_name()].value
+
+        thief = APIClient()
+        thief.cookies[settings.SESSION_COOKIE_NAME] = accounts_cookie
+
+        self.assertEqual(thief.get("/api/users/@me/").status_code, 401)
+        self.assertNotIn(
+            accounts_cookie, Session.objects.filter(user_id=self.user.pk).values_list("session_key", flat=True)
+        )
+
+    def test_remove_logs_out_one_parked_account(self, _flag) -> None:
+        self._add_account(self.second_user)
+        self._add_account(self.third_user)
+        user_account = next(account for account in self._accounts() if account["email"] == self.user.email)
+
+        response = self.client.post("/api/login/accounts/remove/", {"account_id": user_account["id"]})
+
+        self.assertEqual(response.status_code, 204, response.content)
+        self.assertFalse(Session.objects.filter(user_id=self.user.pk).exists())
+        self.assertEqual(
+            [account["email"] for account in self._accounts()], [self.third_user.email, self.second_user.email]
+        )
+        self.assertEqual(self._current_email(), self.third_user.email)
+
+    def test_an_ip_restricted_account_is_hidden_and_cannot_be_switched_to(self, _flag) -> None:
+        restricted_organization = Organization.objects.create(name="Restricted")
+        restricted_user = User.objects.create_and_join(restricted_organization, "restricted@example.com", "password")
+        self._add_account(restricted_user)
+        self._add_account(self.second_user)
+        restricted_account = next(account for account in self._accounts() if account["email"] == restricted_user.email)
+        OrganizationIPRestrictions.objects.create(
+            organization=restricted_organization, enabled=True, ip_restrictions=["192.0.2.0/24"]
+        )
+
+        self.assertNotIn(restricted_user.email, [account["email"] for account in self._accounts()])
+        self.assertEqual(self._switch(restricted_account["id"]).status_code, 403)
+        self.assertEqual(self._current_email(), self.second_user.email)
+
+    def test_logout_ignores_a_personal_api_key_in_place_of_the_csrf_token(self, _flag) -> None:
+        self._add_account(self.second_user)
+        csrf_client = APIClient(enforce_csrf_checks=True)
+        csrf_client.cookies = self.client.cookies
+
+        response = csrf_client.post(
+            "/logout?personal_api_key=phx_invented", {"all_accounts": "true"}, format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Session.objects.filter(user_id=self.user.pk).exists())
 
     @parameterized.expand(
         [
@@ -257,6 +354,12 @@ class TestLoginAccountsAPI(APIBaseTest):
         response = self.client.get("/api/users/@me/", headers={"X-PostHog-Expected-User": expected_uuid})
 
         self.assertEqual(response.status_code, expected_status, response.content)
+
+    def test_a_logout_form_from_another_account_keeps_the_session(self, _flag) -> None:
+        response = self.client.post("/logout", {"expected_user": str(self.second_user.uuid)}, format="multipart")
+
+        self.assertRedirects(response, "/", fetch_redirect_response=False)
+        self.assertEqual(self._current_email(), self.user.email)
 
     def test_signed_out_without_parked_accounts_keeps_the_401(self, _flag) -> None:
         self.client.logout()

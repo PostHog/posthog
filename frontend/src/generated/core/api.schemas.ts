@@ -18,6 +18,8 @@ export interface SignedInAccountApi {
     last_name: string
     /** Whether this is the account the browser uses now. */
     is_current: boolean
+    /** Whether switching to this account needs a sign-in first, as after a logout on this browser. */
+    requires_sign_in: boolean
 }
 
 export interface SignedInAccountsApi {
@@ -25,6 +27,11 @@ export interface SignedInAccountsApi {
     accounts: SignedInAccountApi[]
     /** How many accounts can be signed in on one browser at a time. */
     max_accounts: number
+}
+
+export interface RemoveAccountApi {
+    /** The `id` of a signed-in account that is not the current one. */
+    account_id: string
 }
 
 export interface SwitchAccountApi {

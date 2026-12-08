@@ -114,6 +114,7 @@ import type {
     PropertyDefinitionsRetrieveParams,
     PropertyUsageMetricsRequestApi,
     PropertyUsageMetricsResponseApi,
+    RemoveAccountApi,
     RenameTagRequestApi,
     ResolvedWorkloadSubjectApi,
     RevokeOtherSessionsResponseApi,
@@ -217,6 +218,25 @@ export const loginAccountsAddCreate = async (options?: RequestInit): Promise<voi
     return apiMutator<void>(getLoginAccountsAddCreateUrl(), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getLoginAccountsRemoveCreateUrl = () => {
+    return `/api/login/accounts/remove/`
+}
+
+/**
+ * Log out of an account that is signed in on this browser but is not the current one.
+ */
+export const loginAccountsRemoveCreate = async (
+    removeAccountApi: RemoveAccountApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getLoginAccountsRemoveCreateUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(removeAccountApi),
     })
 }
 

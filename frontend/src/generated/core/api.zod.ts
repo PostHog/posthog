@@ -10,6 +10,13 @@
 import * as zod from 'zod'
 
 /**
+ * Log out of an account that is signed in on this browser but is not the current one.
+ */
+export const LoginAccountsRemoveCreateBody = /* @__PURE__ */ zod.object({
+    account_id: zod.uuid().describe('The `id` of a signed-in account that is not the current one.'),
+})
+
+/**
  * Make another account that is signed in on this browser the current one.
  */
 export const LoginAccountsSwitchCreateBody = /* @__PURE__ */ zod.object({

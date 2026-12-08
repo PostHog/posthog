@@ -80,6 +80,8 @@ WHITELISTED_PATHS = [
 
 WHITELISTED_PREFIXES = [
     "/static/",
+    # The browser's other accounts stay reachable when the current account owes a second factor.
+    "/api/login/accounts/",
     "/uploaded_media/",
     "/api/instance_status",
     "/api/signup",

@@ -382,8 +382,8 @@ class CsrfOrKeyViewMiddleware(CsrfViewMiddleware):
 
     def process_view(self, request, callback, callback_args, callback_kwargs):
         result = super().process_view(request, callback, callback_args, callback_kwargs)  # None if request accepted
-        # Admin pages authenticate by session only, so a personal API key never stands in for their CSRF token.
-        if request.path.startswith("/admin/"):
+        # Admin pages and logout authenticate by session only, so a personal API key never stands in for their CSRF token.
+        if request.path.startswith(("/admin/", "/logout")):
             return result
         # if super().process_view did not find a valid CSRF token, try looking for a personal API key
         if result is not None and PersonalAPIKeyAuthentication.find_key_with_source(request) is not None:

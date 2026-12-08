@@ -54,6 +54,8 @@ class SessionRiskMiddleware:
 
 
 EXPECTED_USER_HEADER = "X-PostHog-Expected-User"
+# A form post cannot set a header, so the logout form sends the same value as a field.
+EXPECTED_USER_FORM_FIELD = "expected_user"
 
 
 class ExpectedUserMiddleware:
@@ -67,8 +69,12 @@ class ExpectedUserMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponseBase:
-        expected_user_uuid = request.headers.get(EXPECTED_USER_HEADER)
+        logout_form_user_uuid = _expected_user_from_logout_form(request)
+        expected_user_uuid = request.headers.get(EXPECTED_USER_HEADER) or logout_form_user_uuid
         if expected_user_uuid and _session_belongs_to_another_account(request, expected_user_uuid):
+            if logout_form_user_uuid:
+                # The logout form navigates the tab, so it gets a page of the account the browser uses now.
+                return HttpResponseRedirect("/")
             return JsonResponse(
                 {
                     "type": "authentication_error",
@@ -79,6 +85,12 @@ class ExpectedUserMiddleware:
                 status=409,
             )
         return self.get_response(request)
+
+
+def _expected_user_from_logout_form(request: HttpRequest) -> str | None:
+    if request.method != "POST" or request.path.rstrip("/") != "/logout":
+        return None
+    return request.POST.get(EXPECTED_USER_FORM_FIELD) or None
 
 
 def _session_belongs_to_another_account(request: HttpRequest, expected_user_uuid: str) -> bool:

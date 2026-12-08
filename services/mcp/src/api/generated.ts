@@ -117609,6 +117609,11 @@ export namespace Schemas {
       if_updated_at?: string;
     }
 
+    export interface RemoveAccount {
+      /** The `id` of a signed-in account that is not the current one. */
+      account_id: string;
+    }
+
     export interface RemoveOptOutRequest {
       /**
          * The recipient identifier to opt back in (e.g. email address).
@@ -129106,6 +129111,8 @@ export namespace Schemas {
       last_name: string;
       /** Whether this is the account the browser uses now. */
       is_current: boolean;
+      /** Whether switching to this account needs a sign-in first, as after a logout on this browser. */
+      requires_sign_in: boolean;
     }
 
     export interface SignedInAccounts {
