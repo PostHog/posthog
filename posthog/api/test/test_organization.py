@@ -1718,6 +1718,22 @@ class TestOrganizationSerializer(APIBaseTest):
         assert spy.call_count == 1
         assert first == second == 1
 
+    def test_human_member_count_excludes_service_accounts_and_invalidates(self):
+        User.objects.create_and_join(self.organization, "automation@example.com", None, type=UserType.SERVICE_ACCOUNT)
+        inactive = User.objects.create_and_join(self.organization, "inactive@example.com", None)
+        inactive.is_active = False
+        inactive.save(update_fields=["is_active"])
+        cache.clear()
+        serializer = OrganizationSerializer(self.organization, context=self.context)
+
+        self.assertEqual(serializer.get_member_count(self.organization), 2)
+        self.assertEqual(serializer.get_human_member_count(self.organization), 1)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            User.objects.create_and_join(self.organization, "teammate@example.com", None)
+        self.assertEqual(serializer.get_human_member_count(self.organization), 2)
+        self.assertEqual(serializer.get_member_count(self.organization), 3)
+
     @parameterized.expand(
         [
             (

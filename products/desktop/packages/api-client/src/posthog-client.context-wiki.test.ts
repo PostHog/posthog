@@ -57,6 +57,22 @@ describe("context wiki client", () => {
     },
   );
 
+  it.each([undefined, false, true])(
+    "uses the optional service-account exclusion: %s",
+    async (excludeServiceAccounts) => {
+      const fetch = vi.fn(async (_url: string | URL) =>
+        Response.json({ results: [], next: null }),
+      );
+      const client = makeClient(fetch);
+
+      await client.listOrganizationMembers({ excludeServiceAccounts });
+
+      expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+        `https://app.posthog.test/api/organizations/org-1/members/?limit=200${excludeServiceAccounts ? "&exclude_service_accounts=true" : ""}`,
+      ]);
+    },
+  );
+
   it.each([
     { method: "list", response: {} },
     { method: "list", response: [{ id: "proposal-1", content: "New text" }] },

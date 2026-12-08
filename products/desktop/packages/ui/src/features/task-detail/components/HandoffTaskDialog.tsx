@@ -58,7 +58,9 @@ export function HandoffTaskDialog({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
 
-  const { members, isLoading: membersLoading } = useOrgMembers();
+  const { members, isLoading: membersLoading } = useOrgMembers({
+    excludeServiceAccounts: true,
+  });
   const { channels } = useChannels();
   // A personal-space task moves into the recipient's personal space on handoff,
   // so the warning has to cover losing access, not just control.

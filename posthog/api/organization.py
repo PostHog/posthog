@@ -55,6 +55,7 @@ from posthog.models.organization_external_project_link import OrganizationExtern
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.team.team import Team
 from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.user import UserType
 from posthog.permissions import (
     CREATE_ACTIONS,
     APIScopePermission,
@@ -116,7 +117,7 @@ tracer = trace.get_tracer(__name__)
 
 
 CacheField = Literal["teams", "projects"]
-OrgCacheField = Literal["member_count"]
+OrgCacheField = Literal["member_count", "human_member_count"]
 
 
 class OrganizationRoleScopedPrimaryKeyRelatedField(OrgScopedPrimaryKeyRelatedField):
@@ -138,16 +139,17 @@ def _cached_per_user_org(field: CacheField, user_id: int, organization_id: str, 
     return _cached_org_serializer_field(cache_key, fetcher)
 
 
-def _fetch_member_count(organization: Organization) -> int:
+def _fetch_member_count(organization: Organization, *, humans_only: bool = False) -> int:
     # The cache version is bumped on OrganizationMembership signals (see _INVALIDATION_SOURCES
     # below), so add/remove of members invalidates immediately. User.is_active flips and email
     # changes to/from INTERNAL_BOT_EMAIL_SUFFIX do NOT invalidate via signals — they rely on
     # ORG_SERIALIZER_CACHE_TTL_SECONDS (1h) as the staleness bound.
-    return (
-        OrganizationMembership.objects.exclude(user__email__endswith=INTERNAL_BOT_EMAIL_SUFFIX)
-        .filter(user__is_active=True, organization=organization)
-        .count()
+    memberships = OrganizationMembership.objects.exclude(user__email__endswith=INTERNAL_BOT_EMAIL_SUFFIX).filter(
+        user__is_active=True, organization=organization
     )
+    if humans_only:
+        memberships = memberships.filter(user__type=UserType.HUMAN)
+    return memberships.count()
 
 
 def _cached_per_org(field: OrgCacheField, organization_id: str, fetcher: Callable[[], Any]) -> Any:
@@ -267,6 +269,9 @@ class OrganizationSerializer(
     projects = serializers.SerializerMethodField()
     metadata = serializers.SerializerMethodField()
     member_count = serializers.SerializerMethodField()
+    human_member_count = serializers.SerializerMethodField(
+        help_text="Number of active human members, excluding service accounts and internal bots."
+    )
     logo_media_id = OrgScopedPrimaryKeyRelatedField(
         queryset=UploadedMedia.objects.all(), required=False, allow_null=True
     )
@@ -337,6 +342,7 @@ class OrganizationSerializer(
             "read_only_mcp_access",
             "member_notice",
             "member_count",
+            "human_member_count",
             "is_ai_data_processing_approved",
             "is_ai_data_processing_locked",
             "is_ai_training_opted_in",
@@ -370,6 +376,7 @@ class OrganizationSerializer(
             "metadata",
             "customer_id",
             "member_count",
+            "human_member_count",
             "is_active",
             "is_not_active_reason",
             "is_pending_deletion",
@@ -677,6 +684,12 @@ class OrganizationSerializer(
     @tracer.start_as_current_span("organization_serializer.member_count")
     def get_member_count(self, organization: Organization) -> int:
         return _cached_per_org("member_count", str(organization.id), lambda: _fetch_member_count(organization))
+
+    @extend_schema_field(serializers.IntegerField())
+    def get_human_member_count(self, organization: Organization) -> int:
+        return _cached_per_org(
+            "human_member_count", str(organization.id), lambda: _fetch_member_count(organization, humans_only=True)
+        )
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_ip_restrictions_warning(self, organization: Organization) -> str | None:

@@ -7,11 +7,16 @@ import { useMemo } from "react";
 // Membership churn is slow; one fetch per session window is plenty.
 const ORG_MEMBERS_STALE_MS = 5 * 60_000;
 
-const orgMembersQueryKey = (orgId: string | null) =>
-  ["org-members", orgId] as const;
+const orgMembersQueryKey = (
+  orgId: string | null,
+  excludeServiceAccounts: boolean,
+) => ["org-members", orgId, excludeServiceAccounts] as const;
 
 /** Members of the current organization, sorted by display name. */
-export function useOrgMembers(options?: { enabled?: boolean }): {
+export function useOrgMembers(options?: {
+  enabled?: boolean;
+  excludeServiceAccounts?: boolean;
+}): {
   members: UserBasic[];
   error: Error | null;
   isLoading: boolean;
@@ -20,9 +25,11 @@ export function useOrgMembers(options?: { enabled?: boolean }): {
   refetch: () => void;
 } {
   const currentOrgId = useAuthStateValue((state) => state.currentOrgId);
+  const excludeServiceAccounts = options?.excludeServiceAccounts ?? false;
   const query = useAuthenticatedQuery(
-    orgMembersQueryKey(currentOrgId),
-    (client) => client.listOrganizationMembersWithStatus(),
+    orgMembersQueryKey(currentOrgId, excludeServiceAccounts),
+    (client) =>
+      client.listOrganizationMembersWithStatus({ excludeServiceAccounts }),
     {
       enabled: options?.enabled ?? true,
       staleTime: ORG_MEMBERS_STALE_MS,

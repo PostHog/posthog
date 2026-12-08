@@ -4466,14 +4466,16 @@ export class PostHogAPIClient {
     return (await response.json()) as TaskThreadMessage;
   }
 
-  // Everyone in the current organization — the pool of taggable teammates for
-  // thread @-mentions. Membership churn is slow, so callers cache aggressively.
-  async listOrganizationMembers(): Promise<OrganizationMemberBasic[]> {
-    const result = await this.listOrganizationMembersWithStatus();
+  async listOrganizationMembers(options?: {
+    excludeServiceAccounts?: boolean;
+  }): Promise<OrganizationMemberBasic[]> {
+    const result = await this.listOrganizationMembersWithStatus(options);
     return result.members;
   }
 
-  async listOrganizationMembersWithStatus(): Promise<{
+  async listOrganizationMembersWithStatus(options?: {
+    excludeServiceAccounts?: boolean;
+  }): Promise<{
     members: OrganizationMemberBasic[];
     isComplete: boolean;
   }> {
@@ -4481,7 +4483,7 @@ export class PostHogAPIClient {
     const ORG_MEMBERS_PAGE_SIZE = 200;
     const all: OrganizationMemberBasic[] = [];
     let urlPath = await this.organizationPath(
-      `members/?limit=${ORG_MEMBERS_PAGE_SIZE}`,
+      `members/?limit=${ORG_MEMBERS_PAGE_SIZE}${options?.excludeServiceAccounts ? "&exclude_service_accounts=true" : ""}`,
     );
     for (let i = 0; i < ORG_MEMBERS_MAX_PAGES; i++) {
       const response = await this.api.fetcher.fetch({

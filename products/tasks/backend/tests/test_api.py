@@ -15694,6 +15694,20 @@ class TestTaskHandoffAPI(BaseTaskAPITest):
         task.refresh_from_db()
         self.assertEqual(task.created_by_id, self.user.id)
 
+    def test_handoff_rejects_service_account(self) -> None:
+        recipient = self.create_organization_user("automation")
+        recipient.type = "service_account"
+        recipient.save(update_fields=["type"])
+        task = self.create_task(created_by=self.user)
+        original_channel_id = task.channel_id
+
+        response = self.client.post(self._handoff_url(task), {"user": recipient.id}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        task.refresh_from_db()
+        self.assertEqual(task.created_by_id, self.user.id)
+        self.assertEqual(task.channel_id, original_channel_id)
+
     def test_handoff_rejects_user_outside_the_organization(self):
         outsider = User.objects.create_user(
             email=f"outsider-{uuid.uuid4()}@example.com", first_name="Out", password="password"

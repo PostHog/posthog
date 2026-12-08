@@ -106,7 +106,8 @@ The existing run cancellation endpoint also supports scheduled runs and closes t
 - `GET /tasks/?channel=<uuid>` lists tasks in a channel.
 
 `POST /tasks/{task_id}/handoff/ {user}` transfers ownership to another project member.
-Only the current owner can transfer a task. The recipient must have project access and must differ from the current owner.
+Only the current owner can transfer a task. The recipient must be a human user with project access and must differ from the current owner.
+Service accounts cannot receive a handoff, including requests from older desktop clients.
 All runs must have ended, and all sandbox sessions must be closed.
 
 | Current channel        | Channel after handoff                            |

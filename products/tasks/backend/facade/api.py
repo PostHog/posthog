@@ -9505,6 +9505,8 @@ def handoff_task(
         target = locked.team.all_users_with_access().filter(id=target_user_id).first()
         if target is None:
             raise TaskHandoffError("Tasks can only be handed off to someone with access to this project.")
+        if not target.is_human:
+            raise TaskHandoffError("Tasks can only be handed off to a person.")
         target_name = target.first_name.strip() or target.email
         if (
             TaskRun.objects.filter(task_id=locked.id, team_id=team_id)

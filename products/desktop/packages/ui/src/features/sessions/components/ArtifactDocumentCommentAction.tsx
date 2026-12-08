@@ -29,7 +29,7 @@ export function ArtifactDocumentCommentAction({
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
-  const { members } = useOrgMembers();
+  const { members } = useOrgMembers({ excludeServiceAccounts: true });
   const createComment = useCreateComment(target, taskId);
 
   return (

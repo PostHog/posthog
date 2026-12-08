@@ -73,7 +73,7 @@ export function useThreadConversation(
   const { deleteMessage } = useDeleteTaskThreadMessage(taskId);
   const { sendToAgent, isSending } = useSendTaskThreadMessageToAgent(taskId);
   const isSendingToAgent = isPostingToAgent || isSending;
-  const { members } = useOrgMembers();
+  const { members } = useOrgMembers({ excludeServiceAccounts: true });
 
   const {
     session,
