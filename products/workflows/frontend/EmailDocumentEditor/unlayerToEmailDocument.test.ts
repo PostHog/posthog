@@ -404,10 +404,17 @@ describe('unlayerToEmailDocument', () => {
         expect(renderEmailHtml(conversion.document!.doc)).not.toContain('unlayer')
     })
 
-    it.each(['ses:no-track', 'data-ph-no-track', 'clicktracking="off"'])(
-        'keeps a video whose link has %s as the old editor html, since the native block has no click tracking opt-out',
-        (optOut) => {
-            const row = `<div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left"><a href="https://youtu.be/aqz-KE-bpKQ" ${optOut} target="_blank"><img src="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg" alt="Video" width="480" /></a></td></tr></tbody></table></div></div>`
+    it.each([
+        ['ses:no-track', ''],
+        ['data-ph-no-track', ''],
+        ['clicktracking="off"', ''],
+        ['data-ph-no-track', 'a cell the design has no block for'],
+    ])(
+        'keeps a video whose link has %s as the old editor html, since the native block has no click tracking opt-out %s',
+        (optOut, extraCell) => {
+            const cell = `<td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left">`
+            const extra = extraCell ? `${cell}<p>Extra</p></td>` : ''
+            const row = `<div class="u-row-container"><div class="u-row"><table><tbody><tr>${cell}<a href="https://youtu.be/aqz-KE-bpKQ" ${optOut} target="_blank"><img src="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg" alt="Video" width="480" /></a></td>${extra}</tr></tbody></table></div></div>`
             const conversion = unlayerToEmailDocument(
                 design([
                     content('video', {

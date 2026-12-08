@@ -432,8 +432,8 @@ interface ConvertContext {
     exportedStyles: ExportedStyles
     /** This block's cell in the old editor's html, when it could be matched to the block. */
     exportedCell?: ExportedCell
-    /** The row's html from the old editor exists, so a block it can't rebuild can keep it. */
-    rowExported: boolean
+    /** The row's html from the old editor, when it exists, so a block it can't rebuild can keep it. */
+    exportedRow?: string
     /** The page doesn't reset paragraph margins, as some versions of the old editor's html don't. */
     paragraphMargins: boolean
 }
@@ -641,7 +641,7 @@ function convertContentBlocksWithoutPhone(
     content: Record<string, any>,
     contentWidth: number,
     rowSidePadding: number,
-    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, rowExported, paragraphMargins }: ConvertContext
+    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, exportedRow, paragraphMargins }: ConvertContext
 ): JSONContent[] {
     const values = content.values ?? {}
     if (
@@ -847,9 +847,10 @@ function convertContentBlocksWithoutPhone(
             ]
         }
         case 'menu':
-            return menuBlocks(values, unsupported, rowExported)
+            return menuBlocks(values, unsupported, !!exportedRow)
         case 'video':
-            if (exportedCell && hasUntrackedLink(exportedCell.html)) {
+            // When the export's cells can't be matched to the design, any opted-out link in the row could be this one's.
+            if (exportedCell ? hasUntrackedLink(exportedCell.html) : !!exportedRow && hasUntrackedLink(exportedRow)) {
                 unsupported.add('videos with a link opted out of click tracking')
                 return []
             }
@@ -1152,7 +1153,7 @@ export function unlayerToEmailDocument(
                     screens,
                     exportedStyles: styles,
                     exportedCell: exportedCells?.[contentIndex++],
-                    rowExported: !!rowHtml,
+                    exportedRow: rowHtml?.[rowIndex],
                     paragraphMargins,
                 })
             )
