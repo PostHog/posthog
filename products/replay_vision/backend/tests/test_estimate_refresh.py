@@ -197,11 +197,17 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "access_method, expected_budgets",
-    [(None, [5]), (AccessMethod.OAUTH, [5]), (AccessMethod.PERSONAL_API_KEY, [20])],
+    "access_method, query, expected_budgets",
+    [
+        (None, _EVENT_FILTERED_AND_QUERY, [5]),
+        (AccessMethod.OAUTH, _EVENT_FILTERED_AND_QUERY, [5]),
+        (AccessMethod.PERSONAL_API_KEY, _EVENT_FILTERED_AND_QUERY, [20]),
+        # An unsampled plan reads the whole window, so it keeps the short limit.
+        (AccessMethod.PERSONAL_API_KEY, RecordingsQuery(kind="RecordingsQuery"), [10]),
+    ],
 )
 def test_api_key_previews_run_one_query_with_a_longer_budget(
-    access_method: AccessMethod | None, expected_budgets: list[int]
+    access_method: AccessMethod | None, query: RecordingsQuery, expected_budgets: list[int]
 ) -> None:
     scanner = make_scanner()
     with (
@@ -211,9 +217,7 @@ def test_api_key_previews_run_one_query_with_a_longer_budget(
             side_effect=[MagicMock(results=[[5, None]])],
         ) as mock_execute,
     ):
-        estimate_scanner_session_volume(
-            team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=PREVIEW_ESTIMATE_BUDGET
-        )
+        estimate_scanner_session_volume(team=scanner.team, query=query, budget=PREVIEW_ESTIMATE_BUDGET)
     assert [call.kwargs["settings"].max_execution_time for call in mock_execute.call_args_list] == expected_budgets
 
 
