@@ -44,6 +44,7 @@ describe('weekly slow tests report', () => {
         assert.doesNotMatch(captured.query, /toFloat64/)
         assert.match(captured.query, /lower\(resource_attributes\['ci\.repository'\]\) = lower\(\{repository\}\)/)
         assert.match(captured.query, /ci\.branch'\] = {for_branch} OR resource_attributes\['ci\.branch'\] LIKE {merge_queue_glob}/)
+        assert.match(captured.query, /\(trace_id, timestamp\) NOT IN \(\s*SELECT trace_id, min\(timestamp\)/)
         assert.match(captured.query, /GROUP BY/)
         assert.equal(captured.values.repository, 'PostHog/posthog')
         assert.equal(captured.values.for_branch, 'master')

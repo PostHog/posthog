@@ -42,6 +42,8 @@ const MAX_EDITORS = 2
 // Passing tests only: failures belong to the flaky report. Master pushes and merge-queue
 // gate runs are the landed-code population; PR runs add noise from code that may never
 // land. One test can run in several matrix legs per build, so builds counts runs, not legs.
+// The first test of each job is left out: pytest charges session setup (test database,
+// imports) to it, so its duration measures the job, not the test.
 const SLOW_TESTS_QUERY = `
     SELECT
         if(attributes['test.runner'] = 'jest' OR service_name = 'ci-frontend', 'jest', 'pytest') AS runner,
@@ -58,6 +60,15 @@ const SLOW_TESTS_QUERY = `
         AND (resource_attributes['ci.branch'] = {for_branch} OR resource_attributes['ci.branch'] LIKE {merge_queue_glob})
         AND lower(resource_attributes['ci.repository']) = lower({repository})
         AND timestamp >= now() - INTERVAL 7 DAY
+        AND (trace_id, timestamp) NOT IN (
+            SELECT trace_id, min(timestamp)
+            FROM posthog.trace_spans
+            WHERE service_name IN {service_names}
+                AND name LIKE '%::%'
+                AND (resource_attributes['ci.branch'] = {for_branch} OR resource_attributes['ci.branch'] LIKE {merge_queue_glob})
+                AND timestamp >= now() - INTERVAL 7 DAY
+            GROUP BY trace_id
+        )
     GROUP BY runner, selector
     HAVING builds >= {min_builds}
     ORDER BY p50_seconds DESC
