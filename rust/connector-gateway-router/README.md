@@ -100,6 +100,20 @@ A call that fails any check gets `UNAUTHENTICATED` and never reaches a worker.
 The router has no team header: `team_id` comes from the token, and the worker checks it against the body.
 `tests/fixtures/python_token.json` holds a token that the Python code minted, and `tests/gate.rs` verifies it.
 
+### Transport
+
+The default deployment uses plaintext gRPC inside the cluster, from web-django to the router and from the router to the workers.
+TLS is optional: the TLS settings under [Startup](#startup) turn it on for the listener and for the workers.
+In-cluster TLS is deferred to an infra-wide review.
+In plaintext, these controls protect the calls:
+
+- Network policies: only web-django reaches the router, and only the router reaches the workers.
+- Each call carries a short-lived signed token for one team, action, request id and body. The router and the worker both check it.
+
+The transport changes nothing else.
+The router refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS` with TLS or without it, and the team caps and the retry rules stay on.
+Only `CONNECTOR_GATEWAY_INSECURE_DEV=1` turns off the token check, and it is `0` in every deployed environment.
+
 ## Team caps
 
 Each replica counts the calls each team has in flight.

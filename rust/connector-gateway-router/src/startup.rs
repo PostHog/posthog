@@ -42,7 +42,8 @@ const INSECURE_HINT: &str = "set CONNECTOR_GATEWAY_INSECURE_DEV=1 only for local
 
 /// The gate that checks every call: the token check and the per-team cap.
 /// Without token keys the router starts only in insecure development mode,
-/// with a gate that admits every call.
+/// with a gate that admits every call. The transport does not matter here:
+/// a plaintext router checks callers exactly like a TLS one.
 fn call_gate(config: &Config, insecure_dev: bool) -> Result<(Arc<dyn CallGate>, bool), String> {
     let keys = &config.connector_gateway_jwt_secrets;
     if !keys.is_empty() {
@@ -264,6 +265,42 @@ mod tests {
             assert!(security.worker_tls.is_none(), "{value}");
             assert!(!security.checks_callers, "{value}");
         }
+    }
+
+    #[test]
+    fn test_plaintext_does_not_turn_off_the_gate_or_the_caps() {
+        // No TLS setting at all: plaintext listener and plaintext upstream.
+        let plaintext = [
+            ("WORKER_DISCOVERY_MODE", "static"),
+            ("WORKER_URLS", "http://w:8815"),
+        ];
+        assert!(server_tls_paths_empty(&config(&plaintext)));
+        match call_gate(&config(&plaintext), false) {
+            Ok(_) => panic!("plaintext without token keys must not start"),
+            Err(e) => assert!(
+                e.contains("CONNECTOR_GATEWAY_JWT_SECRETS is required"),
+                "{e}"
+            ),
+        }
+
+        let with_keys = [
+            plaintext[0],
+            plaintext[1],
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", "key"),
+            ("TEAM_CONCURRENCY_CAP", "6"),
+            ("ROUTER_REPLICAS", "3"),
+        ];
+        let config = config(&with_keys);
+        assert!(config.validate().is_ok());
+        let (_, checks_callers) = call_gate(&config, false).unwrap();
+        assert!(checks_callers, "the token gate checks every plaintext call");
+        assert_eq!(config.team_limits().cap(7), 2, "the team cap applies");
+    }
+
+    fn server_tls_paths_empty(config: &Config) -> bool {
+        config.grpc_tls_cert_path.is_empty()
+            && config.grpc_tls_key_path.is_empty()
+            && config.worker_tls_ca_path.is_empty()
     }
 
     #[test]
