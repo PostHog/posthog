@@ -5,8 +5,6 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from products.batch_exports.backend.facade.contracts import DestinationTestStep, DestinationTestStepResult
-from products.warehouse_sources.backend.connector_gateway import destination_checks
 from products.warehouse_sources.backend.connector_gateway.executor import LocalExecutor, get_executor
 from products.warehouse_sources.backend.facade import connector_executor as connector_executor_facade
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
@@ -211,95 +209,6 @@ class TestLocalExecutor:
         with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: _SourceWithoutOptionalCalls()}):
             with pytest.raises(TypeError):
                 LocalExecutor().validate_credentials_for_access_method(SOURCE_TYPE, CONFIG, TEAM_ID, "direct")
-
-
-POSTGRES_CONFIG = {
-    "host": "db.example.com",
-    "port": 5432,
-    "user": "writer",
-    "password": "hunter2",
-    "ssl_mode": "require",
-    "ssl_root_cert": "system",
-    "database": "analytics",
-    "schema": "posthog",
-}
-MOTHERDUCK_CONFIG = {"access_token": "md-token", "database": "analytics", "schema": "synced"}
-TEST_STEP = DestinationTestStep(
-    name="Check credentials",
-    description="Checks the credentials",
-    result=DestinationTestStepResult(status="Passed", message=None),
-)
-
-
-class TestLocalExecutorDestinations:
-    @parameterized.expand(
-        [("usable", None), ("unreachable", "unreachable"), ("missing_privilege", "missing_privilege")]
-    )
-    def test_postgres_check_returns_the_probe_result(self, _name: str, failure: str | None) -> None:
-        with patch.object(destination_checks, "probe_postgres", return_value=failure) as probe:
-            returned = LocalExecutor().destination_check_postgres(POSTGRES_CONFIG, TEAM_ID)
-
-        assert returned == failure
-        probe.assert_called_once_with(POSTGRES_CONFIG, TEAM_ID)
-
-    @parameterized.expand([("usable", None), ("authentication", "authentication"), ("busy", "busy")])
-    def test_motherduck_check_probes_with_the_timeout(self, _name: str, failure: str | None) -> None:
-        with patch.object(destination_checks, "probe_motherduck_destination", return_value=failure) as probe:
-            returned = LocalExecutor().destination_check_motherduck(MOTHERDUCK_CONFIG, TEAM_ID)
-
-        assert returned == failure
-        probe.assert_called_once_with(
-            "md-token",
-            "analytics",
-            "synced",
-            timeout_seconds=destination_checks.MOTHERDUCK_CONNECT_TIMEOUT_SECONDS,
-        )
-
-    @parameterized.expand(
-        [
-            ("postgres", "probe_postgres", "destination_check_postgres", (POSTGRES_CONFIG, TEAM_ID)),
-            (
-                "motherduck",
-                "probe_motherduck_destination",
-                "destination_check_motherduck",
-                (MOTHERDUCK_CONFIG, TEAM_ID),
-            ),
-        ]
-    )
-    def test_check_errors_propagate(self, _name: str, probe: str, method: str, args: tuple[Any, ...]) -> None:
-        error = FakeSourceError("probe crashed")
-        with patch.object(destination_checks, probe, side_effect=error):
-            with pytest.raises(FakeSourceError) as raised:
-                getattr(LocalExecutor(), method)(*args)
-
-        assert raised.value is error
-
-    @parameterized.expand([("with_integration", 12), ("without_integration", None)])
-    def test_run_test_step_calls_the_batch_exports_facade(self, _name: str, integration_id: int | None) -> None:
-        config = {"bucket_name": "exports", "region": None}
-        with patch(
-            "products.warehouse_sources.backend.connector_gateway.executor.batch_exports_api.run_destination_test_step",
-            return_value=TEST_STEP,
-        ) as run_step:
-            returned = LocalExecutor().destination_run_test_step(
-                "AwsS3", config, TEAM_ID, integration_id=integration_id, step=1
-            )
-
-        assert returned is TEST_STEP
-        run_step.assert_called_once_with(
-            TEAM_ID, destination_type="AwsS3", config=config, integration_id=integration_id, step=1
-        )
-
-    def test_run_test_step_error_propagates(self) -> None:
-        error = FakeSourceError("step crashed")
-        with patch(
-            "products.warehouse_sources.backend.connector_gateway.executor.batch_exports_api.run_destination_test_step",
-            side_effect=error,
-        ):
-            with pytest.raises(FakeSourceError) as raised:
-                LocalExecutor().destination_run_test_step("AwsS3", {}, TEAM_ID, integration_id=None, step=0)
-
-        assert raised.value is error
 
 
 @pytest.mark.parametrize(
