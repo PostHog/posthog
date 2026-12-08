@@ -289,6 +289,16 @@ def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) 
         )
 
 
+def source_team_id(team_id: int, source_id: UUID) -> int | None:
+    """The team of a live source in the team's project. A project route also serves its child environments' sources."""
+    return (
+        ExternalDataSource.objects.filter(id=source_id, team__project_id=resolve_effective_team_id(team_id))
+        .exclude(deleted=True)
+        .values_list("team_id", flat=True)
+        .first()
+    )
+
+
 def resolved_table_names(team_id: int, source_id: UUID, names: Iterable[str]) -> set[str]:
     """The stored names of the source's tables that the given names refer to. A name that matches no table adds none."""
     requested = set(names)

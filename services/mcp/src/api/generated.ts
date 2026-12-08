@@ -72770,7 +72770,7 @@ export namespace Schemas {
     }
 
     export interface JoinCandidatesResponse {
-      /** How many join candidates the call stored. */
+      /** How many new join candidates the call stored. A join that is already stored does not count again. */
       saved: number;
     }
 
