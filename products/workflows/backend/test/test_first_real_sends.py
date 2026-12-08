@@ -65,14 +65,15 @@ class TestCaptureWorkflowFirstRealSends(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("with_entry_attempt", ENTRY_ATTEMPT_ID, False),
-            ("without_entry_attempt", None, False),
-            ("over_the_http_transport", ENTRY_ATTEMPT_ID, True),
+            ("with_entry_attempt", ENTRY_ATTEMPT_ID, False, "email"),
+            ("without_entry_attempt", None, False, "email"),
+            ("over_the_http_transport", ENTRY_ATTEMPT_ID, True, "email"),
+            ("sent_through_the_transactional_email_api", ENTRY_ATTEMPT_ID, False, "transactional_email"),
         ]
     )
     @patch(f"{SERVICE}.ph_scoped_capture")
     def test_first_run_records_the_first_billable_email_and_captures_it_once(
-        self, _name: str, entry_attempt_id: UUID | None, use_http: bool, scoped_capture: MagicMock
+        self, _name: str, entry_attempt_id: UUID | None, use_http: bool, email_kind: str, scoped_capture: MagicMock
     ) -> None:
         flow = self._flow(entry_attempt_id=entry_attempt_id)
         first_send = (NOW - timedelta(hours=20)).replace(microsecond=0)
@@ -80,7 +81,7 @@ class TestCaptureWorkflowFirstRealSends(ClickhouseTestMixin, BaseTest):
         self._metric(flow, NOW - timedelta(hours=22), metric_name="succeeded")
         self._metric(flow, NOW - timedelta(hours=22), metric_kind="sms")
         self._metric(flow, NOW - timedelta(hours=22), app_source="hog_function")
-        self._metric(flow, first_send)
+        self._metric(flow, first_send, metric_kind=email_kind)
         self._metric(flow, NOW - timedelta(hours=2))
 
         test_depth = len(connection.atomic_blocks)

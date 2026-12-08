@@ -51,7 +51,10 @@ from posthog.tasks.usage_report import (
     get_teams_with_api_queries_metrics,
     get_teams_with_apm_tracing_usage_in_period,
     get_teams_with_mcp_event_count_in_period,
+    get_teams_with_workflow_transactional_emails_sent_in_period,
     iter_billable_teams,
+    transactional_email_billing_start,
+    transactional_email_billing_started,
 )
 from posthog.usage_counters import UsageCounter, UsageCounterMode, UsageCounterPlan, UsageCounterService
 from posthog.utils import DayRange, get_current_day, get_previous_day
@@ -109,6 +112,7 @@ class QuotaResource(Enum):
     SIGNALS_SPEND_CREDITS = "signals_spend_credits"
     POSTHOG_CODE_CREDITS = "posthog_code_credits"
     WORKFLOW_EMAILS = "workflow_emails"
+    WORKFLOW_TRANSACTIONAL_EMAILS = "workflow_transactional_emails"
     WORKFLOW_PUSH = "workflow_push"
     WORKFLOW_DESTINATIONS = "workflow_destinations_dispatched"
     # Covers logs and traces together: they are one product with one free tier and one price.
@@ -146,6 +150,7 @@ OVERAGE_BUFFER = {
     QuotaResource.SIGNALS_SPEND_CREDITS: 0,
     QuotaResource.POSTHOG_CODE_CREDITS: 0,
     QuotaResource.WORKFLOW_EMAILS: 0,
+    QuotaResource.WORKFLOW_TRANSACTIONAL_EMAILS: 0,
     QuotaResource.WORKFLOW_PUSH: 0,
     QuotaResource.WORKFLOW_DESTINATIONS: 0,
     QuotaResource.LOGS_MB_INGESTED: 0,
@@ -184,6 +189,7 @@ class UsageCounters(TypedDict):
     sandbox_compute_cpu_millicore_seconds: int
     sandbox_compute_memory_mib_seconds: int
     workflow_emails: int
+    workflow_transactional_emails: int
     workflow_push: int
     workflow_destinations_dispatched: int
     logs_mb_ingested: int
@@ -611,6 +617,10 @@ def org_quota_limited_until(
     if resource in {QuotaResource.SIGNALS_CREDITS, QuotaResource.SIGNALS_SPEND_CREDITS}:
         if resource != self_driving_quota_resource(organization):
             limit = None
+    if resource == QuotaResource.WORKFLOW_TRANSACTIONAL_EMAILS and not transactional_email_billing_started(
+        timezone.now().date()
+    ):
+        limit = None
     quota_limited_until = summary.get("quota_limited_until", None)
     quota_limiting_suspended_until = summary.get("quota_limiting_suspended_until", None)
 
@@ -1510,6 +1520,9 @@ def _aggregate_quota_usage(
             cdp_trigger_events=all_data["teams_with_cdp_trigger_events_metrics"].get(team.id, 0),
             rows_exported=all_data["teams_with_rows_exported_in_period"].get(team.id, 0),
             workflow_emails=all_data["teams_with_workflow_emails_sent_in_period"].get(team.id, 0),
+            workflow_transactional_emails=all_data["teams_with_workflow_transactional_emails_sent_in_period"].get(
+                team.id, 0
+            ),
             workflow_push=all_data["teams_with_workflow_push_sent_in_period"].get(team.id, 0),
             workflow_destinations_dispatched=all_data["teams_with_workflow_destinations_in_period"].get(team.id, 0),
             logs_mb_ingested=all_data["teams_with_logs_mb_in_period"].get(team.id, 0),
@@ -1593,6 +1606,20 @@ class _QuotaUsageCounts:
     offline_by_org: dict[str, dict[int, int]]
 
 
+def _transactional_emails_from_billing_start(period: DayRange) -> dict[int, int]:
+    start = transactional_email_billing_start()
+    if start is None or start >= period.end:
+        return {}
+    return convert_team_usage_rows_to_dict(
+        _timed_query(
+            "workflow_transactional_emails",
+            get_teams_with_workflow_transactional_emails_sent_in_period,
+            max(period.start, start),
+            period.end,
+        )
+    )
+
+
 def _fetch_quota_usage_counts(service: UsageCounterService, period: DayRange) -> _QuotaUsageCounts:
     plan = UsageCounterPlan(
         period=period, caller="quota_limiting", modes=dict.fromkeys(QUOTA_USAGE_COUNTERS, UsageCounterMode.LEGACY)
@@ -1617,6 +1644,7 @@ def _fetch_quota_usage_counts(service: UsageCounterService, period: DayRange) ->
     apm_tracing_bytes = convert_team_usage_rows_to_dict(
         _timed_query("apm_tracing_usage", get_teams_with_apm_tracing_usage_in_period, period.start, period.end)["bytes"]
     )
+    transactional_emails = _transactional_emails_from_billing_start(period)
 
     # Clickhouse is good at counting things so we count across all teams rather than doing it one by one
     all_data: dict[str, dict[int, int]] = {
@@ -1658,6 +1686,7 @@ def _fetch_quota_usage_counts(service: UsageCounterService, period: DayRange) ->
             counter_report.counts["teams_with_sandbox_compute_memory_mib_seconds_in_period"]
         ),
         "teams_with_workflow_emails_sent_in_period": dict(counter_report.counts[UsageCounter.WORKFLOW_EMAILS]),
+        "teams_with_workflow_transactional_emails_sent_in_period": transactional_emails,
         "teams_with_workflow_push_sent_in_period": dict(counter_report.counts[UsageCounter.WORKFLOW_PUSH]),
         "teams_with_workflow_destinations_in_period": dict(counter_report.counts[UsageCounter.WORKFLOW_INVOCATIONS]),
         "teams_with_replay_vision_credits_used_in_period": dict(

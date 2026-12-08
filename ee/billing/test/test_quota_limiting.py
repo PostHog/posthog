@@ -2189,6 +2189,65 @@ class TestQuotaLimiting(BaseTest):
             assert result.quota_limited_orgs["mcp_events"] == ({org_id: 1612137599} if expect_limited else {})
             assert self.redis_client.zrange("@posthog/quota-limits/mcp_events", 0, -1) == limited_tokens
 
+    @parameterized.expand(
+        [
+            ("from_the_launch_date", datetime.date(2021, 1, 25), {"usage": 0, "limit": 2, "todays_usage": 0}, True),
+            ("before_the_launch_date", datetime.date(2021, 1, 26), {"usage": 5, "limit": 2, "todays_usage": 0}, False),
+            ("without_a_launch_date", None, {"usage": 5, "limit": 2, "todays_usage": 0}, False),
+            ("no_limit_from_billing", datetime.date(2021, 1, 25), None, False),
+            (
+                "null_limit_from_billing",
+                datetime.date(2021, 1, 25),
+                {"usage": 0, "limit": None, "todays_usage": 0},
+                False,
+            ),
+        ]
+    )
+    @patch("posthoganalytics.capture")
+    def test_transactional_emails_count_against_their_own_quota_from_the_launch_date(
+        self,
+        _name: str,
+        launch: datetime.date | None,
+        transactional_usage: dict[str, int | None] | None,
+        expect_transactional_limited: bool,
+        patch_capture,
+    ) -> None:
+        with (
+            self.settings(USE_TZ=False),
+            time_machine.travel("2021-01-25T00:00:00Z", tick=False),
+            patch("posthog.tasks.usage_report.TRANSACTIONAL_EMAIL_BILLING_START_DATE", launch),
+        ):
+            self.organization.usage = {
+                "period": ["2021-01-01T00:00:00Z", "2021-01-31T23:59:59Z"],
+                "workflow_emails": {"usage": 0, "limit": 2, "todays_usage": 0},
+            }
+            if transactional_usage is not None:
+                self.organization.usage["workflow_transactional_emails"] = transactional_usage
+            self.organization.save()
+            create_app_metric2(
+                team_id=self.team.id,
+                app_source="hog_flow",
+                metric_kind="transactional_email",
+                metric_name="billable_invocation",
+                count=3,
+                timestamp=now(),
+            )
+
+            result = update_all_orgs_billing_quotas()
+
+            org_id = str(self.organization.id)
+            billed_as_transactional = launch is not None and launch <= datetime.date(2021, 1, 25)
+            limited_tokens = [self.team.api_token.encode("UTF-8")]
+            assert result.quota_limited_orgs["workflow_transactional_emails"] == (
+                {org_id: 1612137599} if expect_transactional_limited else {}
+            )
+            assert self.redis_client.zrange("@posthog/quota-limits/workflow_transactional_emails", 0, -1) == (
+                limited_tokens if expect_transactional_limited else []
+            )
+            assert self.redis_client.zrange("@posthog/quota-limits/workflow_emails", 0, -1) == (
+                [] if billed_as_transactional else limited_tokens
+            )
+
     @patch("posthoganalytics.capture")
     def test_traces_alone_can_exceed_the_shared_quota(self, patch_capture) -> None:
         with self.settings(USE_TZ=False), time_machine.travel("2021-01-25T00:00:00Z", tick=False):
@@ -2806,6 +2865,7 @@ def _full_usage_counters(**overrides: int) -> UsageCounters:
         cdp_trigger_events=0,
         rows_exported=0,
         workflow_emails=0,
+        workflow_transactional_emails=0,
         workflow_push=0,
         workflow_destinations_dispatched=0,
         logs_mb_ingested=0,

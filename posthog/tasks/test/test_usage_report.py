@@ -86,6 +86,8 @@ from posthog.tasks.usage_report import (
     get_teams_with_posthog_code_credits_used_in_period,
     get_teams_with_query_metric,
     get_teams_with_sdk_logs_records_in_period,
+    get_teams_with_workflow_emails_sent_in_period,
+    get_teams_with_workflow_transactional_emails_sent_in_period,
     has_non_zero_usage,
     iter_billable_teams,
     iter_reports_with_usage_counter_metadata,
@@ -119,7 +121,6 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
 )
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
-from products.workflows.backend.facade.contracts import TRANSACTIONAL_EMAIL_ACTION_ID
 
 from ee.api.test.base import LicensedTestMixin
 from ee.clickhouse.materialized_columns.columns import materialize
@@ -2660,6 +2661,7 @@ class TestHasNonZeroUsage(SimpleTestCase):
             ("logs_retention_mb_days", "logs_retention_mb_days_in_period"),
             ("signals_credits", "signals_credits_used_in_period"),
             ("posthog_code_credits", "posthog_code_credits_used_in_period"),
+            ("workflow_transactional_emails", "workflow_transactional_emails_sent_in_period"),
         ]
     )
     def test_has_non_zero_usage(self, _name: str, non_zero_field: str | None) -> None:
@@ -3720,9 +3722,8 @@ class TestHogFunctionUsageReports(ClickhouseDestroyTablesMixin, TestCase, Clickh
         create_app_metric2(
             team_id=self.org_1_team_2.id,
             app_source="hog_flow",
-            instance_id=TRANSACTIONAL_EMAIL_ACTION_ID,
             metric_name="billable_invocation",
-            metric_kind="email",
+            metric_kind="transactional_email",
             count=9,
         )
         create_app_metric2(
@@ -3794,6 +3795,41 @@ class TestHogFunctionUsageReports(ClickhouseDestroyTablesMixin, TestCase, Clickh
         ):
             query = cast(UsageCounterQuery, QUERY_INDEX[counter].fn)
             assert dict(query(period.start, period.end)) == expected
+
+    @parameterized.expand(
+        [
+            ("without a launch date", None, 15),
+            ("in a late report for the day before the launch", 1, 15),
+            ("from the launch date", 0, 6),
+        ]
+    )
+    def test_transactional_emails_bill_as_marketing_emails_until_the_launch_date(
+        self, _name: str, launch_in_days: int | None, team_2_marketing_emails: int
+    ) -> None:
+        self._setup_teams()
+        period = get_previous_day(at=now() + relativedelta(days=1))
+        sent_at = period.start + timedelta(hours=1)
+        for team, metric_kind, count in (
+            (self.org_1_team_1, "email", 10),
+            (self.org_1_team_2, "email", 6),
+            (self.org_1_team_2, "transactional_email", 9),
+        ):
+            create_app_metric2(
+                team_id=team.id,
+                app_source="hog_flow",
+                metric_name="billable_invocation",
+                metric_kind=metric_kind,
+                count=count,
+                timestamp=sent_at,
+            )
+        launch = None if launch_in_days is None else period.start.date() + timedelta(days=launch_in_days)
+
+        with patch("posthog.tasks.usage_report.TRANSACTIONAL_EMAIL_BILLING_START_DATE", launch):
+            marketing = dict(get_teams_with_workflow_emails_sent_in_period(period.start, period.end))
+            transactional = dict(get_teams_with_workflow_transactional_emails_sent_in_period(period.start, period.end))
+
+        assert marketing == {self.org_1_team_1.id: 10, self.org_1_team_2.id: team_2_marketing_emails}
+        assert transactional == {self.org_1_team_2.id: 9}
 
     @parameterized.expand(
         [

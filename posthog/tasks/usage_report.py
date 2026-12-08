@@ -8,7 +8,7 @@ import logging
 import dataclasses
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Optional, TypedDict, Union
 
 from django.conf import settings
@@ -105,7 +105,6 @@ from products.warehouse_sources.backend.facade.billing import (
 )
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import ExternalDataSchemaStatus
-from products.workflows.backend.facade.contracts import TRANSACTIONAL_EMAIL_ACTION_ID
 
 logger = structlog.get_logger(__name__)
 logging.getLogger(__name__).setLevel(logging.INFO)
@@ -169,6 +168,11 @@ GATEWAY_SPONSORSHIP_QUERY_SETTINGS = {
     **CH_BILLING_SETTINGS,
     "max_memory_usage": 4 * 1024 * 1024 * 1024,
 }
+
+# The first UTC day whose emails sent through the transactional email API bill as transactional email, not as
+# marketing email. Billing applies the same date, so set it only together with the billing launch.
+TRANSACTIONAL_EMAIL_BILLING_START_DATE: date | None = None
+TRANSACTIONAL_EMAIL_METRIC_KIND = "transactional_email"
 
 QUERY_RETRIES = 3
 QUERY_RETRY_DELAY = 1
@@ -468,7 +472,8 @@ class UsageReportCounters:
 
     # Workflow metrics
     workflow_emails_sent_in_period: int
-    # Report-only: the part of workflow_emails_sent_in_period sent through the transactional email API.
+    # Emails sent through the transactional email API. They also count in workflow_emails_sent_in_period for hours
+    # before TRANSACTIONAL_EMAIL_BILLING_START_DATE.
     workflow_transactional_emails_sent_in_period: int
     workflow_push_sent_in_period: int
     workflow_sms_sent_in_period: int
@@ -2789,21 +2794,41 @@ def get_teams_with_active_hog_transformations_in_period() -> list:
     )
 
 
+def transactional_email_billing_start() -> datetime | None:
+    start = TRANSACTIONAL_EMAIL_BILLING_START_DATE
+    if start is None:
+        return None
+    return datetime(start.year, start.month, start.day, tzinfo=UTC)
+
+
+def transactional_email_billing_started(on: date) -> bool:
+    return TRANSACTIONAL_EMAIL_BILLING_START_DATE is not None and on >= TRANSACTIONAL_EMAIL_BILLING_START_DATE
+
+
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_workflow_emails_sent_in_period(
     begin: datetime,
     end: datetime,
 ) -> list[tuple[int, int]]:
+    # Split on the row's hour, not the report day, so a late report for a day before the launch still bills it as marketing.
+    transactional_billed_as_marketing_until = transactional_email_billing_start() or end
     with tags_context(product=Product.WORKFLOWS, feature=Feature.USAGE_REPORT):
         return sync_execute(
             """
             SELECT team_id, SUM(count) as count
             FROM app_metrics2
-            WHERE app_source='hog_flow' AND metric_name IN ('billable_invocation') AND metric_kind IN ('email') AND timestamp >= %(begin)s AND timestamp < %(end)s
+            WHERE app_source='hog_flow' AND metric_name IN ('billable_invocation')
+              AND (metric_kind = 'email' OR (metric_kind = %(transactional_kind)s AND timestamp < %(transactional_billed_as_marketing_until)s))
+              AND timestamp >= %(begin)s AND timestamp < %(end)s
             GROUP BY team_id
         """,
-            {"begin": begin, "end": end},
+            {
+                "begin": begin,
+                "end": end,
+                "transactional_kind": TRANSACTIONAL_EMAIL_METRIC_KIND,
+                "transactional_billed_as_marketing_until": transactional_billed_as_marketing_until,
+            },
             workload=Workload.OFFLINE,
             settings=CH_BILLING_SETTINGS,
             ch_user=ClickHouseUser.BILLING,
@@ -2816,16 +2841,15 @@ def get_teams_with_workflow_transactional_emails_sent_in_period(
     begin: datetime,
     end: datetime,
 ) -> TeamUsageRows:
-    # Every transactional workflow bills its email under the same step id, which outlives a deleted workflow.
     with tags_context(product=Product.WORKFLOWS, feature=Feature.USAGE_REPORT):
         return sync_execute(
             """
             SELECT team_id, SUM(count) as count
             FROM app_metrics2
-            WHERE app_source='hog_flow' AND instance_id = %(email_action_id)s AND metric_name IN ('billable_invocation') AND metric_kind IN ('email') AND timestamp >= %(begin)s AND timestamp < %(end)s
+            WHERE app_source='hog_flow' AND metric_name IN ('billable_invocation') AND metric_kind = %(transactional_kind)s AND timestamp >= %(begin)s AND timestamp < %(end)s
             GROUP BY team_id
         """,
-            {"begin": begin, "end": end, "email_action_id": TRANSACTIONAL_EMAIL_ACTION_ID},
+            {"begin": begin, "end": end, "transactional_kind": TRANSACTIONAL_EMAIL_METRIC_KIND},
             workload=Workload.OFFLINE,
             settings=CH_BILLING_SETTINGS,
             ch_user=ClickHouseUser.BILLING,
@@ -3333,6 +3357,7 @@ def has_non_zero_usage(report: UsageReportCounters) -> bool:
         or report.apm_tracing_bytes_in_period > 0
         or report.metrics_records_in_period > 0
         or report.workflow_emails_sent_in_period > 0
+        or report.workflow_transactional_emails_sent_in_period > 0
         or report.workflow_push_sent_in_period > 0
         or report.workflow_sms_sent_in_period > 0
         or report.workflow_billable_invocations_in_period > 0
