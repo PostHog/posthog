@@ -34,6 +34,7 @@ export function ExperimentView({ experiment }: ExperimentViewProps): ReactElemen
                     <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-lg font-semibold">{experiment.name}</span>
                         <Badge variant={status.variant}>{status.label}</Badge>
+                        {experiment.archived && <Badge>Archived</Badge>}
                         {experiment.type && <Badge>{experiment.type}</Badge>}
                     </div>
                     {experiment.description && (

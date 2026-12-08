@@ -49,7 +49,12 @@ export function ExperimentListView({ data, onExperimentClick }: ExperimentListVi
                         header: 'Status',
                         render: (row): ReactNode => {
                             const s = getStatus(row)
-                            return <Badge variant={s.variant}>{s.label}</Badge>
+                            return (
+                                <div className="flex gap-1 flex-wrap">
+                                    <Badge variant={s.variant}>{s.label}</Badge>
+                                    {row.archived && <Badge>Archived</Badge>}
+                                </div>
+                            )
                         },
                     },
                     {

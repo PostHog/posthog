@@ -7,6 +7,7 @@ export const runningExperiment: ExperimentData = {
     type: 'product',
     description: 'Test whether a simplified onboarding increases activation rates.',
     feature_flag_key: 'onboarding-v2-experiment',
+    status: 'running',
     start_date: '2025-11-01T10:00:00Z',
     created_at: '2025-10-28T09:00:00Z',
     feature_flag: {
@@ -32,6 +33,7 @@ export const completedExperiment: ExperimentData = {
     type: 'web',
     description: 'Which CTA copy drives more upgrades?',
     feature_flag_key: 'pricing-cta-test',
+    status: 'stopped',
     start_date: '2025-09-01T10:00:00Z',
     end_date: '2025-10-01T10:00:00Z',
     created_at: '2025-08-28T09:00:00Z',
@@ -59,6 +61,7 @@ export const draftExperiment: ExperimentData = {
     name: 'Dark mode default',
     description: 'Should new users default to dark mode?',
     feature_flag_key: 'dark-mode-default',
+    status: 'draft',
     created_at: '2025-12-01T09:00:00Z',
     feature_flag: {
         id: 103,
@@ -337,6 +340,7 @@ export const longContentExperiment: ExperimentData = {
     type: 'product',
     description: LONG_DESCRIPTION,
     feature_flag_key: 'checkout-redesign-progressive-disclosure-shipping-options-reordered-payment-mobile-web',
+    status: 'running',
     start_date: '2026-10-01T10:00:00Z',
     created_at: '2026-09-28T09:00:00Z',
     feature_flag: baseFlag(manyVariants),
@@ -349,6 +353,7 @@ export const noVariantsExperiment: ExperimentData = {
     name: 'Search ranking tweak',
     type: 'product',
     feature_flag_key: 'search-ranking-tweak',
+    status: 'running',
     start_date: '2026-10-05T10:00:00Z',
     created_at: '2026-10-01T09:00:00Z',
     feature_flag: { id: 901, key: 'search-ranking-tweak', filters: { groups: [], multivariate: null } },
@@ -358,6 +363,7 @@ export const controlOnlyExperiment: ExperimentData = {
     ...noVariantsExperiment,
     id: 13,
     name: 'Control only draft',
+    status: 'draft',
     start_date: null,
     feature_flag: baseFlag([{ key: 'control', rollout_percentage: 100 }]),
 }
@@ -380,6 +386,7 @@ export const stoppedEarlyExperiment: ExperimentData = {
     name: 'Annual plan nudge',
     type: 'web',
     feature_flag_key: 'annual-plan-nudge',
+    status: 'stopped',
     start_date: '2026-08-01T10:00:00Z',
     end_date: '2026-08-09T10:00:00Z',
     created_at: '2026-07-28T09:00:00Z',
@@ -421,11 +428,33 @@ export const archivedExperiment: ExperimentData = {
     archived: true,
 }
 
+export const pausedExperiment: ExperimentData = {
+    ...runningExperiment,
+    id: 21,
+    name: 'Paused one',
+    status: 'paused',
+}
+
+export const exposureFrozenExperiment: ExperimentData = {
+    ...runningExperiment,
+    id: 22,
+    name: 'Exposure frozen one',
+    status: 'exposure_frozen',
+}
+
+/** Tool outputs without `status` fall back to the dates, which say this one ended. */
+export const noStatusExperiment: ExperimentData = {
+    ...stoppedEarlyExperiment,
+    id: 23,
+    name: 'No status field',
+    status: undefined,
+}
+
 const listRowStatuses: Partial<ExperimentData>[] = [
-    { start_date: null },
-    { start_date: '2026-10-01T10:00:00Z' },
-    { start_date: '2026-08-01T10:00:00Z', end_date: '2026-09-01T10:00:00Z', conclusion: 'won' },
-    { start_date: '2026-07-01T10:00:00Z', end_date: '2026-07-20T10:00:00Z', archived: true },
+    { status: 'draft', start_date: null },
+    { status: 'running', start_date: '2026-10-01T10:00:00Z' },
+    { status: 'stopped', start_date: '2026-08-01T10:00:00Z', end_date: '2026-09-01T10:00:00Z', conclusion: 'won' },
+    { status: 'stopped', start_date: '2026-07-01T10:00:00Z', end_date: '2026-07-20T10:00:00Z', archived: true },
 ]
 
 const longListRows: ExperimentData[] = Array.from({ length: 30 }, (_, i) => ({
