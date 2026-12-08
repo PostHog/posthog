@@ -27,6 +27,7 @@ from posthog.models.user import User
 from posthog.user_permissions import UserPermissions
 
 from products.signals.backend.models import SignalScoutConfig
+from products.signals.backend.scout_harness.skill_loader import resolve_scout_acting_user_id
 from products.skills.backend.models.skills import LLMSkill
 
 logger = structlog.get_logger(__name__)
@@ -245,6 +246,30 @@ def assert_can_archive_scout_skill(
         authenticator=authenticator,
         action="archive_skill",
         verb="delete",
+    )
+
+
+def assert_can_publish_scout_skill(*, team: Team, skill_name: str, version: int, user: User) -> None:
+    """Refuse a new version of a locked scout's skill unless the caller holds its claim.
+
+    A scout runs as the author of its latest version, so publishing hands the scout, and with it
+    the lock, to the publisher. The claim is read from the versions before `version`, because the
+    guard runs after the new version is written.
+    """
+    scoped_team = canonical_team(team)
+    config = SignalScoutConfig.objects.for_team(scoped_team.id).filter(skill_name=skill_name).first()
+    if config is None or not config.lifecycle_locked:
+        return
+    level = UserPermissions(user=user, team=scoped_team).current_team.effective_membership_level
+    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+        return
+    if resolve_scout_acting_user_id(scoped_team, skill_name, config, version=version - 1) == user.pk:
+        return
+    record_lifecycle_refusal(
+        team=scoped_team, skill_name=skill_name, action="publish_skill", auth_kind="other", user_id=user.pk
+    )
+    raise ScoutLifecycleLocked(
+        "This scout is locked, so only the person its runs act as or a project admin can edit its instructions."
     )
 
 

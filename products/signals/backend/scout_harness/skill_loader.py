@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from django.db.models import Max, Min
 
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 
 from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
@@ -180,12 +181,59 @@ def resolve_skill_owner_user_uuids(team: Team, skill_name: str) -> list[str]:
     ]
 
 
-def latest_scout_version_author_id(team: Team, skill_name: str, *, version: int | None = None) -> int | None:
-    """Author of the latest live version with a known author, at or before `version`, member or not."""
-    versions = LLMSkill.objects.filter(team=team, name=skill_name, deleted=False, created_by__isnull=False)
+@frozen
+class ScoutVersionAuthor:
+    # None when the person who wrote the version deleted their account.
+    user_id: int | None
+
+
+def _is_system_version(skill: LLMSkill) -> bool:
+    """Whether an authorless version came from PostHog, not from a person whose account was deleted.
+
+    Deleting an account clears `created_by`, so a missing author alone does not prove a system
+    publish. A template refresh stamps the hash of the body it wrote, and a canonical sync stamps
+    the hash of the content it wrote, so a version whose content still matches its stamp is ours.
+    A seeded row from before hashes were stored stays a system version, as in `scout_skill_row_origin`.
+    """
+    from products.signals.backend.facade.api import source_scout_body_hash  # noqa: PLC0415
+    from products.signals.backend.facade.source_scouts import SOURCE_TEMPLATE_HASH_METADATA_KEY  # noqa: PLC0415
+    from products.signals.backend.scout_harness.lazy_seed import scout_skill_row_origin  # noqa: PLC0415
+
+    template_hash = (skill.metadata or {}).get(SOURCE_TEMPLATE_HASH_METADATA_KEY)
+    if template_hash is not None and template_hash == source_scout_body_hash(skill.body):
+        return True
+    return scout_skill_row_origin(skill) == "canonical"
+
+
+def latest_scout_version_author(
+    team: Team, skill_name: str, *, version: int | None = None
+) -> ScoutVersionAuthor | None:
+    """Who wrote the latest live version at or before `version`, member or not. None when no person did.
+
+    System versions are skipped for an earlier author. An authorless version with no system stamp
+    resolves to nobody rather than to that earlier author, who did not write it. Only the newest
+    version needs the check: a template refresh or canonical sync never publishes over text a person
+    changed.
+    """
+    versions = LLMSkill.objects.filter(team=team, name=skill_name, deleted=False)
     if version is not None:
         versions = versions.filter(version__lte=version)
-    return versions.order_by("-version", "-created_at").values_list("created_by_id", flat=True).first()
+    latest = versions.order_by("-version", "-created_at").first()
+    if latest is None:
+        return None
+    if latest.created_by_id is not None:
+        return ScoutVersionAuthor(user_id=latest.created_by_id)
+    author_id = (
+        versions.filter(created_by__isnull=False)
+        .order_by("-version", "-created_at")
+        .values_list("created_by_id", flat=True)
+        .first()
+    )
+    if author_id is None:
+        return None
+    if not _is_system_version(latest):
+        return ScoutVersionAuthor(user_id=None)
+    return ScoutVersionAuthor(user_id=author_id)
 
 
 def resolve_scout_acting_user_id(
@@ -199,8 +247,8 @@ def resolve_scout_acting_user_id(
     instructions runs them with their own access, never with the access of an earlier author.
     System-published versions (canonical seeds and syncs, source refreshes) carry no author, so
     they are skipped and the last human author stays responsible for the body. When that author is
-    no longer a member, the version history resolves no identity, because an earlier author did not
-    write the body that runs.
+    no longer a member, or deleted their account, the version history resolves no identity, because
+    an earlier author did not write the body that runs.
 
     For skills with no attributable version author, such as a pristine canonical scout whose
     seeded versions are all system-authored, the fallback is the config's `enabled_by` (who last
@@ -218,9 +266,11 @@ def resolve_scout_acting_user_id(
     falls back to the team-level default (`resolve_acting_user_id_for_team`), unless the author of
     the body left the project, in which case it skips the run.
     """
-    author_id = latest_scout_version_author_id(team, skill_name, version=version)
-    if author_id is not None:
-        return author_id if team.all_users_with_access().filter(id=author_id).exists() else None
+    author = latest_scout_version_author(team, skill_name, version=version)
+    if author is not None:
+        if author.user_id is None:
+            return None
+        return author.user_id if team.all_users_with_access().filter(id=author.user_id).exists() else None
     if config is None:
         return None
     candidate_ids = [user_id for user_id in (config.enabled_by_id, config.created_by_id) if user_id is not None]

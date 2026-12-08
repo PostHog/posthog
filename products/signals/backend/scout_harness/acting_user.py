@@ -11,7 +11,7 @@ from posthog.models.team.team import Team
 
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.skill_loader import (
-    latest_scout_version_author_id,
+    latest_scout_version_author,
     resolve_scout_acting_user_id,
 )
 
@@ -46,8 +46,8 @@ def resolve_scout_run_acting_user(
     user_id = resolve_scout_acting_user_id(team, skill_name, config, version=skill_version)
     if user_id is not None:
         return ScoutActingUser(user_id=user_id)
-    if latest_scout_version_author_id(team, skill_name, version=skill_version) is not None:
-        # The author of these instructions left the project. Another member never chose to run them.
+    if latest_scout_version_author(team, skill_name, version=skill_version) is not None:
+        # The author of these instructions left the project or deleted their account. Another member never chose to run them.
         return None
     fallback_id = resolve_acting_user_id_for_team(team.id)
     if fallback_id is None:

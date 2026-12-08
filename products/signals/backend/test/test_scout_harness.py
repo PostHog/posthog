@@ -48,6 +48,7 @@ from posthog.test.cascade_delete import delete_skipping_empty_tables
 from products.signals.backend.agent_runtime import AgentRuntime
 from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.daily_limit import DailyReportLimitGate
+from products.signals.backend.facade.api import source_scout_body_hash
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalReport,
@@ -384,7 +385,7 @@ class TestSkillLoader(BaseTest):
             team_id=self.team.id, skill_name="signals-scout-errors", **kwargs
         )
 
-    def _publish_version(self, version: int, created_by: User | None) -> None:
+    def _publish_version(self, version: int, created_by: User | None, *, metadata: dict | None = None) -> None:
         LLMSkill.objects.filter(team=self.team, name="signals-scout-errors").update(is_latest=False)
         LLMSkill.objects.create(
             team=self.team,
@@ -394,6 +395,7 @@ class TestSkillLoader(BaseTest):
             version=version,
             is_latest=True,
             created_by=created_by,
+            metadata=metadata or {},
         )
 
     def test_acting_user_is_author_of_the_executed_version(self) -> None:
@@ -410,23 +412,30 @@ class TestSkillLoader(BaseTest):
 
     @parameterized.expand(
         [
-            ("system_version_after_the_edit_keeps_the_editor", True),
-            ("editor_without_access_skips_the_run", False),
+            ("system_version_after_the_edit_keeps_the_editor", "template_refresh"),
+            ("editor_without_access_skips_the_run", "left_project"),
+            # Deleting an account clears the version's author, which must not hand the text to the creator.
+            ("deleted_editor_skips_the_run", "deleted_account"),
         ]
     )
-    def test_acting_user_after_a_teammate_edit(self, _name: str, editor_keeps_access: bool) -> None:
+    def test_acting_user_after_a_teammate_edit(self, _name: str, after_edit: str) -> None:
         ben = User.objects.create_and_join(self.organization, "ben@example.com", None, "Ben")
         v1 = self._create_skill("signals-scout-errors")
         v1.created_by = self.user
         v1.save()
-        self._publish_version(2, created_by=ben)
-        if editor_keeps_access:
-            self._publish_version(3, created_by=None)
+        if after_edit == "deleted_account":
+            self._publish_version(2, created_by=None)
         else:
+            self._publish_version(2, created_by=ben)
+        if after_edit == "template_refresh":
+            self._publish_version(
+                3, created_by=None, metadata={"source_template_hash": source_scout_body_hash("body v3")}
+            )
+        elif after_edit == "left_project":
             OrganizationMembership.objects.filter(user=ben).delete()
 
         acting_user = resolve_scout_run_acting_user(self.team, "signals-scout-errors", self._create_config())
-        assert acting_user == (ScoutActingUser(user_id=ben.id) if editor_keeps_access else None)
+        assert acting_user == (ScoutActingUser(user_id=ben.id) if after_edit == "template_refresh" else None)
 
     def test_acting_user_falls_back_to_config_enabler_for_authorless_skill(self) -> None:
         # A pristine canonical scout's versions are all system-authored, so without the config

@@ -2269,6 +2269,29 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [scout["skill_name"] for scout in response.json()["scouts"]] == expected
 
+    @parameterized.expand(
+        [
+            ("locked_by_another_member", True, "other", status.HTTP_400_BAD_REQUEST),
+            ("locked_by_the_caller", True, "me", status.HTTP_200_OK),
+            ("unlocked", False, "other", status.HTTP_200_OK),
+        ]
+    )
+    def test_publishing_a_locked_scouts_skill_needs_its_acting_user(
+        self, _name: str, locked: bool, author: str, expected: int
+    ) -> None:
+        self._config(lifecycle_locked=locked)
+        self._authored_by(self.user if author == "me" else self._other_member())
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/llm_skills/name/signals-scout-hygiene/",
+            {"body": "taken over", "base_version": 1},
+            format="json",
+        )
+
+        assert response.status_code == expected, response.json()
+        latest = LLMSkill.objects.get(team=self.team, name="signals-scout-hygiene", is_latest=True)
+        assert (latest.body == "taken over") is (expected == status.HTTP_200_OK)
+
     def test_an_unlocked_scout_keeps_the_plain_scope_bar(self) -> None:
         # The lock is opt-in: without it the fleet must behave exactly as before, or every project
         # that never asked for the guard loses its own pause button.

@@ -7,6 +7,8 @@ if TYPE_CHECKING:
     from posthog.models.team.team import Team
     from posthog.models.user import User
 
+    from products.skills.backend.models.skills import LLMSkill
+
 
 class SignalsConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
@@ -32,6 +34,7 @@ class SignalsConfig(AppConfig):
         self._register_signal_emission_gate()
         self._register_scout_skill_archive_guard()
         self._register_scout_skill_rename_hook()
+        self._register_scout_skill_publish_guard()
 
     def _register_task_spend_updates(self) -> None:
         from products.tasks.backend.facade.task_run_signals import connect_task_run_cost_updated
@@ -98,6 +101,23 @@ class SignalsConfig(AppConfig):
                 raise SkillRenameConflict(str(err)) from err
 
         register_skill_rename_hook(_hook)
+
+    def _register_scout_skill_publish_guard(self) -> None:
+        """Let the skills product refuse a new version of a locked scout's skill without importing this one."""
+        from products.skills.backend.api.archive_guards import SkillPublishRefused, register_skill_publish_guard
+
+        def _guard(team: "Team", skill: "LLMSkill", user: "User") -> None:
+            from products.signals.backend.scout_harness.lifecycle_lock import (  # noqa: PLC0415
+                ScoutLifecycleLocked,
+                assert_can_publish_scout_skill,
+            )
+
+            try:
+                assert_can_publish_scout_skill(team=team, skill_name=skill.name, version=skill.version, user=user)
+            except ScoutLifecycleLocked as err:
+                raise SkillPublishRefused(str(err)) from err
+
+        register_skill_publish_guard(_guard)
 
 
 def _record_task_spend_delta(
