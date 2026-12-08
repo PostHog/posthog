@@ -76,6 +76,8 @@ _SHARED_NOTEBOOK_MARKDOWN_COMPONENT_PROP_TYPES: dict[str, dict[str, type | tuple
     },
 }
 
+_SHARED_COMMENT_REPLY_KEYS = ("id", "text", "at")
+
 _MARKDOWN_COMPONENT_START_REGEX = re.compile(r"^<[A-Z][A-Za-z0-9]*(\s|>|/)")
 _MARKDOWN_COMPONENT_TAG_REGEX = re.compile(r"^<([A-Z][A-Za-z0-9]*)([\s\S]*?)(?:/>|>[\s\S]*</\1>)$")
 _MARKDOWN_COMPONENT_PROP_NAME_REGEX = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)")
@@ -200,9 +202,20 @@ def _filter_supported_markdown_component_for_sharing(tag_name: str, raw: str) ->
                     _validate_notebook_embed_src(value)
                 except ValidationError:
                     continue
+            if tag_name == "Comment" and prop_name == "replies":
+                value = _strip_reply_authors(value)
             filtered_props[prop_name] = value
 
     return _serialize_markdown_component(tag_name, filtered_props)
+
+
+def _strip_reply_authors(replies: list[Any]) -> list[Any]:
+    # Replies carry the member's display name and user id as `author` and `authorId`. Keep only
+    # the keys the shared page needs to render a reply.
+    return [
+        {key: reply[key] for key in _SHARED_COMMENT_REPLY_KEYS if key in reply} if isinstance(reply, dict) else reply
+        for reply in replies
+    ]
 
 
 def _is_markdown_component_prop_type(value: Any, expected_type: type | tuple[type, ...]) -> bool:

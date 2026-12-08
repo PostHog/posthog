@@ -619,6 +619,25 @@ class TestNotebookSharingConfiguration(APIBaseTest):
         self.assertNotIn("cachedResults", raw)
         self.assertIsNone(body["notebook"]["text_content"])
 
+    def test_shared_notebook_leaves_reply_authors_out_but_stored_content_keeps_them(self) -> None:
+        reply = {"id": "r1", "text": "Looks right", "author": "Ada", "authorId": 7, "at": "2026-01-01T00:00:00Z"}
+        markdown = "\n\n".join(["hello", f'<Comment ref="a1" replies={{{json.dumps([reply])}}} />'])
+        self.notebook.content = _markdown_doc(markdown)
+        self.notebook.save()
+        self.client.patch(self._sharing_url(), {"enabled": True}, format="json")
+        config = SharingConfiguration.objects.get(notebook=self.notebook, expires_at__isnull=True)
+
+        self.client.logout()
+        response = self.client.get(f"/shared/{config.access_token}.json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
+        shared_markdown = response.json()["notebook"]["content"]["content"][0]["attrs"]["markdown"]
+        self.assertIn("Looks right", shared_markdown)
+        self.assertNotIn("Ada", shared_markdown)
+        self.assertNotIn("authorId", shared_markdown)
+        self.notebook.refresh_from_db()
+        self.assertIn('"author": "Ada"', self.notebook.content["content"][0]["attrs"]["markdown"])
+
     def test_deleted_notebook_404s_on_shared_endpoint(self) -> None:
         self.client.patch(self._sharing_url(), {"enabled": True}, format="json")
         config = SharingConfiguration.objects.get(notebook=self.notebook, expires_at__isnull=True)
