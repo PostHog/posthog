@@ -1,11 +1,14 @@
 import re
+import sys
 import json
 import math
 import time
 import random
 import datetime
+import functools
+import itertools
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Optional
 
 import pytz
@@ -349,6 +352,8 @@ def trimRight(args: list[Any], team: Optional["Team"], stdout: Optional[list[str
 
 
 def _split_bounded_string(string: str, separator: str | None, max_parts: int) -> list[str]:
+    if separator == "":
+        raise ValueError("empty separator")
     if max_parts == 0:
         return []
     if separator is None:
@@ -358,8 +363,6 @@ def _split_bounded_string(string: str, separator: str | None, max_parts: int) ->
             if len(result) == max_parts:
                 break
         return result
-    if separator == "":
-        return string.split(separator, max_parts)[:max_parts]
     sep_len = len(separator)
     pos = 0
     result = []
@@ -965,7 +968,16 @@ def _utf8_byte_length(text: str) -> int:
     )
 
 
-_STACK_EXIT = object()
+_ITER_DONE = object()
+_LOG10_2_LO = 301029995663981195
+_LOG10_2_HI = 301029995663981196
+_LOG10_SCALE = 10**18
+_POW10_EXACT_FALLBACK_CAP = 4300
+
+
+@functools.lru_cache(maxsize=256)
+def _pow10(exp: int) -> int:
+    return 10**exp
 
 
 def _int_decimal_length(value: int) -> int:
@@ -973,10 +985,18 @@ def _int_decimal_length(value: int) -> int:
         return 1
     sign = 1 if value < 0 else 0
     abs_val = -value if value < 0 else value
-    try:
+    if abs_val < _LOG10_SCALE:
         return sign + len(str(abs_val))
-    except ValueError:
-        return sign + (abs_val.bit_length() * 30103) // 100000 + 1
+    bits = abs_val.bit_length()
+    lo = ((bits - 1) * _LOG10_2_LO) // _LOG10_SCALE + 1
+    hi = (bits * _LOG10_2_HI) // _LOG10_SCALE + 1
+    if lo == hi:
+        return sign + lo
+    max_digits = sys.get_int_max_str_digits()
+    exact_cap = max_digits if max_digits > 0 else _POW10_EXACT_FALLBACK_CAP
+    if hi - lo > 1 or lo > exact_cap:
+        return sign + hi
+    return sign + (hi if abs_val >= _pow10(lo) else lo)
 
 
 def _escaped_single_quote_length(text: str) -> int:
@@ -1021,11 +1041,14 @@ def _python_repr_str_length(text: str) -> int:
 
 def _estimate_hog_value_length(root: Any, marked: set[int]) -> int:
     total = 0
-    stack: list[Any] = [root]
+    stack: list[tuple[int | None, Iterator[Any]]] = [(None, iter((root,)))]
     while stack:
-        obj = stack.pop()
-        if obj is _STACK_EXIT:
-            marked.remove(stack.pop())
+        frame_id, iterator = stack[-1]
+        obj = next(iterator, _ITER_DONE)
+        if obj is _ITER_DONE:
+            stack.pop()
+            if frame_id is not None:
+                marked.remove(frame_id)
             continue
         if obj is None or obj is True:
             total += 4
@@ -1037,60 +1060,60 @@ def _estimate_hog_value_length(root: Any, marked: set[int]) -> int:
             total += _int_decimal_length(obj)
         elif isinstance(obj, float):
             total += len(str(obj))
-        elif isinstance(obj, dict) and is_hog_datetime(obj):
-            total += 16 + len(str(float(obj["dt"]))) + _escaped_single_quote_length(obj["zone"] or "UTC")
-        elif isinstance(obj, dict) and is_hog_date(obj):
-            total += 10 + sum(
-                _int_decimal_length(obj[k]) if isinstance(obj[k], int) else 4 for k in ("year", "month", "day")
-            )
-        elif isinstance(obj, dict) and is_hog_closure(obj):
-            stack.append(obj["callable"])
-        elif isinstance(obj, dict) and is_hog_callable(obj):
-            name = obj.get("name", "lambda")
-            total += 6 + _escaped_identifier_length(name)
-            stack.append(obj["argCount"])
-        elif isinstance(obj, dict) and is_hog_error(obj):
-            total += len(str(obj["type"])) + 2
-            if obj.get("payload") is not None:
-                total += 2
-                stack.append(obj["payload"])
-            stack.append(obj["message"])
         elif isinstance(obj, list | dict | tuple):
             obj_id = id(obj)
             if obj_id in marked:
                 total += 4
                 continue
-            count = len(obj)
-            if isinstance(obj, tuple):
+            if isinstance(obj, dict) and is_hog_datetime(obj):
+                total += 16 + len(str(float(obj["dt"]))) + _escaped_single_quote_length(obj["zone"] or "UTC")
+            elif isinstance(obj, dict) and is_hog_date(obj):
+                total += 10 + sum(
+                    _int_decimal_length(obj[k]) if isinstance(obj[k], int) else 4 for k in ("year", "month", "day")
+                )
+            elif isinstance(obj, dict) and is_hog_closure(obj):
+                marked.add(obj_id)
+                stack.append((obj_id, iter((obj["callable"],))))
+            elif isinstance(obj, dict) and is_hog_callable(obj):
+                name = obj.get("name", "lambda")
+                total += 6 + _escaped_identifier_length(name)
+                marked.add(obj_id)
+                stack.append((obj_id, iter((obj["argCount"],))))
+            elif isinstance(obj, dict) and is_hog_error(obj):
+                total += len(str(obj["type"])) + 2
+                children: tuple[Any, ...]
+                if obj.get("payload") is not None:
+                    total += 2
+                    children = (obj["message"], obj["payload"])
+                else:
+                    children = (obj["message"],)
+                marked.add(obj_id)
+                stack.append((obj_id, iter(children)))
+            elif isinstance(obj, tuple):
+                count = len(obj)
                 prefix = 7 if count < 2 else 2
                 if count == 0:
                     total += prefix
                     continue
                 total += prefix + 2 * (count - 1)
                 marked.add(obj_id)
-                stack.append(obj_id)
-                stack.append(_STACK_EXIT)
-                stack.extend(obj)
+                stack.append((obj_id, iter(obj)))
             elif isinstance(obj, list):
+                count = len(obj)
                 if count == 0:
                     total += 2
                     continue
                 total += 2 + 2 * (count - 1)
                 marked.add(obj_id)
-                stack.append(obj_id)
-                stack.append(_STACK_EXIT)
-                stack.extend(obj)
+                stack.append((obj_id, iter(obj)))
             else:
+                count = len(obj)
                 if count == 0:
                     total += 2
                     continue
                 total += 2 + 2 * count + 2 * (count - 1)
                 marked.add(obj_id)
-                stack.append(obj_id)
-                stack.append(_STACK_EXIT)
-                for k, v in obj.items():
-                    stack.append(v)
-                    stack.append(k)
+                stack.append((obj_id, itertools.chain.from_iterable(obj.items())))
         else:
             total += len(str(obj))
     return total
@@ -1098,11 +1121,14 @@ def _estimate_hog_value_length(root: Any, marked: set[int]) -> int:
 
 def _estimate_python_str_length(root: Any, marked: set[int], nested: bool = False) -> int:
     total = 0
-    stack: list[tuple[Any, bool]] = [(root, nested)]
+    stack: list[tuple[int | None, bool, Iterator[Any]]] = [(None, nested, iter((root,)))]
     while stack:
-        obj, is_nested = stack.pop()
-        if obj is _STACK_EXIT:
-            marked.remove(stack.pop()[0])
+        frame_id, is_nested, iterator = stack[-1]
+        obj = next(iterator, _ITER_DONE)
+        if obj is _ITER_DONE:
+            stack.pop()
+            if frame_id is not None:
+                marked.remove(frame_id)
             continue
         if obj is None or obj is True:
             total += 4
@@ -1124,17 +1150,12 @@ def _estimate_python_str_length(root: Any, marked: set[int], nested: bool = Fals
                 total += 2
                 continue
             marked.add(obj_id)
-            stack.append((obj_id, False))
-            stack.append((_STACK_EXIT, False))
             if isinstance(obj, dict):
                 total += 2 + 2 * count + 2 * (count - 1)
-                for k, v in obj.items():
-                    stack.append((v, True))
-                    stack.append((k, True))
+                stack.append((obj_id, True, itertools.chain.from_iterable(obj.items())))
             else:
                 total += 2 + 2 * (count - 1) + (1 if isinstance(obj, tuple) and count == 1 else 0)
-                for item in obj:
-                    stack.append((item, True))
+                stack.append((obj_id, True, iter(obj)))
         else:
             total += len(str(obj))
     return total
@@ -1164,12 +1185,20 @@ def _estimate_json_float_length(value: float) -> int:
 
 def _estimate_json_length(root: Any, indent: int | None, start_depth: int, marked: set[int]) -> int:
     total = 0
-    stack: list[tuple[Any, int]] = [(root, start_depth)]
+    stack: list[tuple[int | None, int, bool, Iterator[Any]]] = [(None, start_depth, False, iter((root,)))]
     while stack:
-        obj, depth = stack.pop()
-        if obj is _STACK_EXIT:
-            marked.remove(depth)
+        frame_id, depth, is_dict_iter, iterator = stack[-1]
+        entry = next(iterator, _ITER_DONE)
+        if entry is _ITER_DONE:
+            stack.pop()
+            if frame_id is not None:
+                marked.remove(frame_id)
             continue
+        if is_dict_iter:
+            key, obj = entry
+            total += _estimate_json_key_length(key) + 2
+        else:
+            obj = entry
         if obj is None or obj is True:
             total += 4
         elif obj is False:
@@ -1180,14 +1209,16 @@ def _estimate_json_length(root: Any, indent: int | None, start_depth: int, marke
             total += _int_decimal_length(obj)
         elif isinstance(obj, float):
             total += _estimate_json_float_length(obj)
-        elif isinstance(obj, dict) and is_hog_callable(obj):
-            total += _json_escaped_str_length(f"fn<{obj['name']}({obj['argCount']})>")
-        elif isinstance(obj, dict) and is_hog_closure(obj):
-            total += _json_escaped_str_length(f"fn<{obj['callable']['name']}({obj['callable']['argCount']})>")
         elif isinstance(obj, dict | list | tuple):
             obj_id = id(obj)
             if obj_id in marked:
                 total += 4
+                continue
+            if isinstance(obj, dict) and is_hog_callable(obj):
+                total += _json_escaped_str_length(f"fn<{obj['name']}({obj['argCount']})>")
+                continue
+            if isinstance(obj, dict) and is_hog_closure(obj):
+                total += _json_escaped_str_length(f"fn<{obj['callable']['name']}({obj['callable']['argCount']})>")
                 continue
             count = len(obj)
             if count == 0:
@@ -1200,15 +1231,10 @@ def _estimate_json_length(root: Any, indent: int | None, start_depth: int, marke
             else:
                 total += 2 + (count - 1) * 2
             marked.add(obj_id)
-            stack.append((_STACK_EXIT, obj_id))
-            next_depth = depth + 1
             if isinstance(obj, dict):
-                for k, v in obj.items():
-                    total += _estimate_json_key_length(k) + 2
-                    stack.append((v, next_depth))
+                stack.append((obj_id, depth + 1, True, iter(obj.items())))
             else:
-                for item in obj:
-                    stack.append((item, next_depth))
+                stack.append((obj_id, depth + 1, False, iter(obj)))
     return total
 
 

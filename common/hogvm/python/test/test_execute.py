@@ -2007,8 +2007,10 @@ class TestBytecodeExecute:
         assert execute_bytecode(
             create_bytecode(parse_expr("splitByString(null, bigWs, 2)")).bytecode,
             globals={"bigWs": "a b " + "x" * 500},
-            memory_limit=600,
+            memory_limit=528,
         ).result == ["a", "b"]
+        with pytest.raises(ValueError, match="empty separator"):
+            execute_bytecode(create_bytecode(parse_expr("splitByString('', 'abc', 0)")).bytecode)
         assert execute_bytecode(
             create_bytecode(parse_expr("jsonStringify([8, 8], 10)")).bytecode,
             memory_limit=36,
@@ -2017,8 +2019,16 @@ class TestBytecodeExecute:
         assert execute_bytecode(
             create_bytecode(parse_expr("arrayStringConcat(items)")).bytecode,
             globals={"items": [apos_nested]},
-            memory_limit=12000,
+            memory_limit=6000,
         ).result == str(apos_nested)
+        cyclic_error: dict[str, Any] = {"__hogError__": True, "type": "Error", "message": None}
+        cyclic_error["message"] = cyclic_error
+        with pytest.raises(RecursionError):
+            execute_bytecode(
+                create_bytecode(parse_expr("concat(err, '')")).bytecode,
+                globals={"err": cyclic_error},
+                memory_limit=10_000,
+            )
         deep_list: Any = 1
         for _ in range(420):
             deep_list = [deep_list]
