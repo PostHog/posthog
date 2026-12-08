@@ -1663,6 +1663,40 @@ class TestSavedQuery(APIBaseTest):
             (plan_clamp["previous_target_seconds"], plan_clamp["plan_floor_seconds"]), (900, 21600), plan_clamp
         )
 
+    @parameterized.expand(
+        [
+            ("a_run_overran", [":900-2026-12-08T00:00:00Z", ":900-2026-12-08T00:45:00Z"], 2),
+            (
+                "the_next_run_was_on_time",
+                [":900-2026-12-08T00:00:00Z", ":900-2026-12-08T00:45:00Z", ":900-2026-12-08T01:00:00Z"],
+                None,
+            ),
+            ("a_manual_run_came_between", [":900-2026-12-08T00:00:00Z", None, ":900-2026-12-08T00:45:00Z"], 2),
+            ("the_cadence_changed", [":900-2026-12-08T00:00:00Z", ":3600-2026-12-08T01:00:00Z"], None),
+            ("an_anchored_tier", [":86400:540-2026-12-06T09:00:00Z", ":86400:540-2026-12-08T09:00:00Z"], 1),
+        ]
+    )
+    def test_retrieve_reports_refreshes_the_schedule_skipped(
+        self, _name: str, scheduled_runs: list[str | None], expected_skipped: int | None
+    ):
+        saved_query = self._create_saved_query_for_frequency_tests()
+        dag_id = Node.objects.get(saved_query_id=saved_query["id"]).dag_id
+        for runs_ago, scheduled_run in enumerate(reversed(scheduled_runs)):
+            DataModelingJob.objects.create(
+                team=self.team,
+                saved_query_id=saved_query["id"],
+                engine=DataModelingJobEngine.CLICKHOUSE,
+                status=DataModelingJob.Status.COMPLETED,
+                parent_workflow_id=f"execute-dag-{dag_id}{scheduled_run}" if scheduled_run else None,
+                last_run_at=timezone.now() - timedelta(minutes=runs_ago),
+            )
+
+        response = self.client.get(f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query['id']}")
+
+        self.assertEqual(response.status_code, 200, response.json())
+        overrun = response.json()["schedule_overrun"]
+        self.assertEqual(overrun["skipped_refreshes"] if overrun else None, expected_skipped)
+
     def test_a_withheld_cadence_names_the_view_that_withholds_it(self):
         # A disabled option with no reason reads as a broken control. Every block carries the
         # node someone would have to change, by name, not just an id.

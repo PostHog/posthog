@@ -53,15 +53,17 @@ class SavedQueryPlanClampSerializer(serializers.Serializer):
 
 
 class SavedQueryScheduleOverrunSerializer(serializers.Serializer):
-    interval_seconds = serializers.IntegerField(help_text="The refresh interval, in seconds, of the run's schedule.")
-    duration_seconds = serializers.IntegerField(help_text="How long the run took, in seconds.")
-    at = serializers.DateTimeField(help_text="When the run started.")
+    interval_seconds = serializers.IntegerField(help_text="The refresh interval, in seconds, of the view's schedule.")
+    skipped_refreshes = serializers.IntegerField(
+        help_text="How many scheduled refreshes did not run between the view's last two scheduled runs."
+    )
+    at = serializers.DateTimeField(help_text="When the view's last scheduled run was due.")
 
 
 SCHEDULE_OVERRUN_HELP_TEXT = (
-    "Set when a scheduled run that refreshed this view took longer than its refresh interval, so the "
-    "schedule may have skipped the next refresh. Changing the interval clears it. Null when no such run happened "
-    "in the last day."
+    "Set when the schedule skipped refreshes between this view's last two scheduled runs in the last day, "
+    "which happens when a run is still going at the next refresh. Null once two scheduled runs in a row "
+    "are on time."
 )
 
 
@@ -203,14 +205,13 @@ class DataWarehouseSavedQuerySerializerMixin:
 
     @extend_schema_field(SavedQueryScheduleOverrunSerializer(allow_null=True, help_text=SCHEDULE_OVERRUN_HELP_TEXT))
     def get_schedule_overrun(self, view: DataWarehouseSavedQuery) -> dict[str, Any] | None:
-        state = rendered_node_states.rendered_node_states(self.root, view).get(str(view.pk))  # type: ignore[attr-defined]
-        overrun = state.schedule_overrun if state is not None else None
+        overrun = rendered_node_states.rendered_schedule_overruns(self.root, view).get(str(view.pk))  # type: ignore[attr-defined]
         if overrun is None:
             return None
         return SavedQueryScheduleOverrunSerializer(
             {
                 "interval_seconds": int(overrun.interval.total_seconds()),
-                "duration_seconds": int(overrun.duration.total_seconds()),
+                "skipped_refreshes": overrun.skipped_refreshes,
                 "at": overrun.at,
             }
         ).data

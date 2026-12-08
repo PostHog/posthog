@@ -144,10 +144,6 @@ def tier_label(dag_workflow_id: str | None) -> str:
     return match.group(1) if match else AD_HOC_TIER
 
 
-def overran_tier(tier: str, duration_seconds: float) -> bool:
-    return tier != AD_HOC_TIER and duration_seconds > int(tier)
-
-
 def job_run_trigger(parent_workflow_id: str | None, manually_triggered: bool) -> MaterializationRunTrigger | None:
     """Whether a job row came from a cadence tier's schedule or from a person, or None when neither."""
     if tier_label(parent_workflow_id) != AD_HOC_TIER:

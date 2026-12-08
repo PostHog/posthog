@@ -16,13 +16,11 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.facade.models import DataModelingJobEngine
-from products.data_modeling.backend.logic.cohort_scheduling import overran_tier
 from products.data_modeling.backend.temporal.activities import (
     UPSTREAM_NAMES_IN_SKIP_REASON,
     GetDAGStructureInputs,
     NotifyDAGMaterializationFailuresInputs,
     PreemptDAGRunInputs,
-    RecordScheduleOverrunInputs,
     RecordSkippedDataModelingJobsInputs,
     SkippedDataModelingNode,
     check_team_managed_warehouse_shadow_eligibility_activity,
@@ -30,7 +28,6 @@ from products.data_modeling.backend.temporal.activities import (
     get_dag_structure_activity,
     notify_dag_materialization_failures_activity,
     preempt_dag_run_activity,
-    record_schedule_overrun_activity,
     record_skipped_data_modeling_jobs_activity,
 )
 from products.data_modeling.backend.temporal.activities.utils import strip_hostname_from_error
@@ -72,8 +69,6 @@ KILL_SWITCH_MAX_CONCURRENT_CHILDREN = {"off": MAX_CONCURRENT_CHILDREN, "light": 
 KILL_SWITCH_RECHECK_INTERVAL = dt.timedelta(minutes=2)
 
 TRINO_SHADOW_DAG_RUN_PATCH = "data-modeling-trino-shadow-dag-run"
-SCHEDULE_OVERRUN_PATCH = "data-modeling-schedule-overrun-notice"
-SLOWEST_SHARE_OF_RUN_TO_NAME = 0.5
 # Under a day, so a run that uses its whole budget still ends before the next daily shadow starts.
 TRINO_SHADOW_RUN_TIMEOUT = dt.timedelta(hours=23)
 
@@ -85,17 +80,12 @@ def trino_shadow_workflow_id(workflow_id: str, dag_id: str) -> str:
     its own shadow id. Any other run shares one id per DAG. A fixed id lets Temporal refuse a
     second shadow while the previous one is still running.
     """
-    tier = tier_schedule(workflow_id, dag_id)
-    if tier:
-        return f"execute-dag-trino-{dag_id}:{tier}"
-    return f"execute-dag-trino-{dag_id}"
-
-
-def tier_schedule(workflow_id: str, dag_id: str) -> str:
     tier_prefix = f"execute-dag-{dag_id}:"
-    if not workflow_id.startswith(tier_prefix):
-        return ""
-    return workflow_id[len(tier_prefix) :].split("-", 1)[0]
+    if workflow_id.startswith(tier_prefix):
+        tier = workflow_id[len(tier_prefix) :].split("-", 1)[0]
+        if tier:
+            return f"execute-dag-trino-{dag_id}:{tier}"
+    return f"execute-dag-trino-{dag_id}"
 
 
 def trino_build_workflow_id(dag_id: str, node_id: str) -> str:
@@ -290,35 +280,6 @@ class ExecuteDAGResult:
     skipped_nodes: int
     duration_seconds: float
     node_results: list[NodeResult]
-
-
-def _seconds_since(started_at: dt.datetime) -> float:
-    return (temporalio.workflow.now() - started_at).total_seconds()
-
-
-def _schedule_overrun_inputs(
-    inputs: ExecuteDAGInputs,
-    tier: str,
-    duration_seconds: float,
-    start_time: dt.datetime,
-    node_results: list[NodeResult],
-) -> RecordScheduleOverrunInputs:
-    slow_enough_to_name = [
-        result
-        for result in node_results
-        if (result.duration_seconds or 0) > duration_seconds * SLOWEST_SHARE_OF_RUN_TO_NAME
-    ]
-    slowest = max(slow_enough_to_name, key=lambda result: result.duration_seconds or 0, default=None)
-    return RecordScheduleOverrunInputs(
-        team_id=inputs.team_id,
-        dag_id=inputs.dag_id,
-        interval_seconds=int(tier),
-        tier_schedule=tier_schedule(temporalio.workflow.info().workflow_id, inputs.dag_id),
-        duration_seconds=duration_seconds,
-        run_started_at=start_time.isoformat(),
-        node_ids=[result.node_id for result in node_results],
-        slowest_node_id=slowest.node_id if slowest is not None else None,
-    )
 
 
 def _get_edge_lookup(edges: list[tuple[str, str]]):
@@ -654,7 +615,6 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                         if trino_build_lock
                         else f"materialize-view-{inputs.dag_id}-{node_id}-{start_time.isoformat()}"
                     )
-                    child_started_at = temporalio.workflow.now()
                     try:
                         handle = await temporalio.workflow.start_child_workflow(
                             MaterializeViewWorkflow.run,
@@ -693,7 +653,6 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                             return NodeResult(
                                 node_id=node_id,
                                 success=False,
-                                duration_seconds=result.duration_seconds,
                                 error=f"Not published: {result.quality_blocking_failures} data quality checks failed",
                                 quality_failed=True,
                                 quality_audited=True,
@@ -719,7 +678,6 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                         return NodeResult(
                             node_id=node_id,
                             success=False,
-                            duration_seconds=_seconds_since(child_started_at),
                             error=strip_hostname_from_error(error_message),
                         )
                     except Exception as e:
@@ -732,7 +690,6 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                         return NodeResult(
                             node_id=node_id,
                             success=False,
-                            duration_seconds=_seconds_since(child_started_at),
                             error=strip_hostname_from_error(error_str),
                         )
 
@@ -828,8 +785,6 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                 retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
             )
 
-        await self._record_schedule_overrun(inputs, tier, duration_seconds, start_time, node_results)
-
         return ExecuteDAGResult(
             dag_id=inputs.dag_id,
             scheduled_nodes=len(node_results),
@@ -839,33 +794,6 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
             duration_seconds=duration_seconds,
             node_results=node_results,
         )
-
-    async def _record_schedule_overrun(
-        self,
-        inputs: ExecuteDAGInputs,
-        tier: str,
-        duration_seconds: float,
-        start_time: dt.datetime,
-        node_results: list[NodeResult],
-    ) -> None:
-        if inputs.shadow or not temporalio.workflow.patched(SCHEDULE_OVERRUN_PATCH):
-            return
-        if not overran_tier(tier, duration_seconds):
-            return
-        try:
-            await temporalio.workflow.execute_activity(
-                record_schedule_overrun_activity,
-                _schedule_overrun_inputs(inputs, tier, duration_seconds, start_time, node_results),
-                start_to_close_timeout=dt.timedelta(minutes=1),
-                schedule_to_close_timeout=dt.timedelta(minutes=3),
-                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
-            )
-        except temporalio.exceptions.ActivityError as e:
-            if _is_cancellation(e):
-                raise
-            temporalio.workflow.logger.warning(
-                "Could not record the schedule overrun", extra={"error": str(e), **inputs.properties_to_log}
-            )
 
     async def _maybe_start_trino_shadow(self, inputs: ExecuteDAGInputs) -> None:
         """Start a managed_warehouse_only run of the same nodes when the org shadows into Trino.

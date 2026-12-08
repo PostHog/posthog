@@ -17,7 +17,6 @@ from products.data_modeling.backend.temporal.activities import (
     prepare_queryable_table_activity,
     publish_queryable_table_activity,
     quality_block_materialization_activity,
-    record_schedule_overrun_activity,
     record_skipped_data_modeling_jobs_activity,
     stage_queryable_files_activity,
     succeed_materialization_activity,
@@ -57,5 +56,4 @@ ACTIVITIES: list[ActivityDefinition] = [
     succeed_materialization_activity,
     preempt_dag_run_activity,
     notify_dag_materialization_failures_activity,
-    record_schedule_overrun_activity,
 ]

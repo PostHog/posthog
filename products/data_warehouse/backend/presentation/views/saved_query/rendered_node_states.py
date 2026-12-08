@@ -1,9 +1,11 @@
 """DAG node state for the saved queries one serializer renders, read once per response."""
 
+import uuid
+
 from rest_framework import serializers
 
-from products.data_modeling.backend.facade.api import node_states_by_saved_query
-from products.data_modeling.backend.facade.contracts import SavedQueryNodeState
+from products.data_modeling.backend.facade.api import node_states_by_saved_query, schedule_overruns_by_saved_query
+from products.data_modeling.backend.facade.contracts import SavedQueryNodeState, ScheduleOverrun
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
 
@@ -21,14 +23,27 @@ def rendered_node_states(
     if cached is not None:
         return cached
 
-    instance = root.instance
-    if isinstance(instance, DataWarehouseSavedQuery):
-        views = [instance]
-    elif instance is None:
-        views = [view]
-    else:
-        views = list(instance)
-
-    states = node_states_by_saved_query(view.team_id, [rendered.pk for rendered in views])
+    states = node_states_by_saved_query(view.team_id, _rendered_view_ids(root, view))
     root._rendered_node_states_cache = states  # type: ignore[attr-defined]
     return states
+
+
+def rendered_schedule_overruns(
+    root: serializers.BaseSerializer, view: DataWarehouseSavedQuery
+) -> dict[str, ScheduleOverrun]:
+    cached = getattr(root, "_rendered_schedule_overruns_cache", None)
+    if cached is not None:
+        return cached
+
+    overruns = schedule_overruns_by_saved_query(view.team_id, _rendered_view_ids(root, view))
+    root._rendered_schedule_overruns_cache = overruns  # type: ignore[attr-defined]
+    return overruns
+
+
+def _rendered_view_ids(root: serializers.BaseSerializer, view: DataWarehouseSavedQuery) -> list[uuid.UUID]:
+    instance = root.instance
+    if isinstance(instance, DataWarehouseSavedQuery):
+        return [instance.pk]
+    if instance is None:
+        return [view.pk]
+    return [rendered.pk for rendered in instance]

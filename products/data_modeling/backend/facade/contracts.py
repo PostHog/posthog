@@ -201,7 +201,7 @@ class PlanFloorClamp:
 @dataclass(frozen=True)
 class ScheduleOverrun:
     interval: timedelta
-    duration: timedelta
+    skipped_refreshes: int
     at: datetime
 
 
@@ -212,7 +212,6 @@ class SavedQueryNodeState:
     declared_target: timedelta | None
     suspended: dict[str, SuspensionMarker]
     plan_clamp: PlanFloorClamp | None
-    schedule_overrun: ScheduleOverrun | None
 
 
 @dataclass(frozen=True)

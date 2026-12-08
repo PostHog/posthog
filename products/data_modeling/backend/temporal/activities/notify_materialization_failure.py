@@ -97,14 +97,14 @@ def _viewers_of(accesses: list[tuple[int, UserAccessControl]], saved_query: Data
     return viewers
 
 
-class SavedQueryViewers(RecipientsResolver):
-    """Narrow team recipients to the members allowed to open at least one of the given views.
+class _SavedQueryViewers(RecipientsResolver):
+    """Narrow team recipients to the members allowed to open one specific view.
 
     Both gates run: this one narrows, the shared one in `create_notification` narrows again.
     """
 
-    def __init__(self, *saved_queries: DataWarehouseSavedQuery) -> None:
-        self._saved_queries = saved_queries
+    def __init__(self, saved_query: DataWarehouseSavedQuery) -> None:
+        self._saved_query = saved_query
 
     def resolve(self, target_type: TargetType, target_id: str, team_id: int | None) -> list[int]:
         user_ids = super().resolve(target_type, target_id, team_id)
@@ -121,15 +121,7 @@ class SavedQueryViewers(RecipientsResolver):
         user_ids = [user_id for user_id in user_ids if user_id in with_project_access]
         if not user_ids:
             return []
-        unchecked = _access_of(team, user_ids)
-        viewers: list[int] = []
-        for saved_query in self._saved_queries:
-            allowed = set(_viewers_of(unchecked, saved_query))
-            viewers.extend(allowed)
-            unchecked = [(user_id, access) for user_id, access in unchecked if user_id not in allowed]
-            if not unchecked:
-                break
-        return viewers
+        return _viewers_of(_access_of(team, user_ids), self._saved_query)
 
 
 class _PrecomputedViewers(RecipientsResolver):
@@ -167,7 +159,7 @@ def maybe_notify_materialization_failure(
         _failure_notification(
             team_id=team_id,
             views=[_FailedView(job=job, saved_query=saved_query)],
-            resolver=SavedQueryViewers(saved_query),
+            resolver=_SavedQueryViewers(saved_query),
             source_id=str(job.id),
             recipient_id=runner_id,
             # A critical notification also raises a toast that does not close on its own, which is
@@ -205,7 +197,7 @@ def notify_node_suspended(
             # A retry of the suspending run sends again, so this dedupes it. Sharing the failure
             # notification's key also means one run never produces both.
             idempotency_key=_dedupe_key([_FailedView(job=job, saved_query=saved_query)]),
-            resolver=SavedQueryViewers(saved_query),
+            resolver=_SavedQueryViewers(saved_query),
         )
     )
 

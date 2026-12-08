@@ -40564,11 +40564,11 @@ export namespace Schemas {
     }
 
     export interface SavedQueryScheduleOverrun {
-      /** The refresh interval, in seconds, of the run's schedule. */
+      /** The refresh interval, in seconds, of the view's schedule. */
       interval_seconds: number;
-      /** How long the run took, in seconds. */
-      duration_seconds: number;
-      /** When the run started. */
+      /** How many scheduled refreshes did not run between the view's last two scheduled runs. */
+      skipped_refreshes: number;
+      /** When the view's last scheduled run was due. */
       at: string;
     }
 
@@ -40736,7 +40736,7 @@ export namespace Schemas {
       readonly sync_frequency_bounds: SyncFrequencyBounds;
       /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
       readonly plan_clamp: SavedQueryPlanClamp | null;
-      /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule may have skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
+      /** Set when the schedule skipped refreshes between this view's last two scheduled runs in the last day, which happens when a run is still going at the next refresh. Null once two scheduled runs in a row are on time. */
       readonly schedule_overrun: SavedQueryScheduleOverrun | null;
       readonly columns: readonly DataWarehouseSavedQueryColumnsItem[];
       readonly status: DataWarehouseSavedQueryStatusEnum | null;
@@ -97230,7 +97230,7 @@ export namespace Schemas {
       readonly sync_frequency_bounds?: SyncFrequencyBounds;
       /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
       readonly plan_clamp?: SavedQueryPlanClamp | null;
-      /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule may have skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
+      /** Set when the schedule skipped refreshes between this view's last two scheduled runs in the last day, which happens when a run is still going at the next refresh. Null once two scheduled runs in a row are on time. */
       readonly schedule_overrun?: SavedQueryScheduleOverrun | null;
       readonly columns?: readonly PatchedDataWarehouseSavedQueryColumnsItem[];
       readonly status?: DataWarehouseSavedQueryStatusEnum | null;
