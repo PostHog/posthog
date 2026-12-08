@@ -169,7 +169,6 @@ __all__ = [
     "folded_stat_column_names",
     "hosted_upload_s3_path",
     "invalidate_team_warehouse_projection_revision",
-    "record_history_table_pending_masks",
     "schema_projection_revision",
     "team_warehouse_projection_revision",
 ]
@@ -1230,6 +1229,7 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
             deleted=False,
             sync_type_config__has_any_keys=[
                 "mask_rebuild_pending",
+                "history_pending_masked_columns",
                 "last_mask_rebuild_at",
                 "materialization_invalidated_at",
             ],
@@ -1245,6 +1245,8 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
         if not isinstance(config, dict):
             continue
         pending = bool(config.get("mask_rebuild_pending"))
+        raw_history_pending = config.get("history_pending_masked_columns")
+        history_pending = pending or (isinstance(raw_history_pending, list) and len(raw_history_pending) > 0)
         rebuilt_at: datetime | None = None
         for key in ("last_mask_rebuild_at", "materialization_invalidated_at"):
             raw = config.get(key)
@@ -1255,21 +1257,22 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
                     continue
                 if rebuilt_at is None or parsed > rebuilt_at:
                     rebuilt_at = parsed
-        if not (pending or rebuilt_at is not None):
+        if not (pending or history_pending or rebuilt_at is not None):
             continue
-        table_ids: list[UUID] = []
-        if schema.table_id is not None:
-            table_ids.append(schema.table_id)
         history_table = registered_history_table(schema)
+        table_entries: list[tuple[UUID, bool]] = []
+        if schema.table_id is not None:
+            table_is_history = history_table is not None and history_table.id == schema.table_id
+            table_entries.append((schema.table_id, history_pending if table_is_history else pending))
         if history_table is not None and history_table.id != schema.table_id:
-            table_ids.append(history_table.id)
-        for table_id in table_ids:
+            table_entries.append((history_table.id, history_pending))
+        for table_id, table_pending in table_entries:
             pair = (schema.id, table_id)
             if pair not in seen_pairs:
                 seen_pairs.add(pair)
                 result.append(
                     contracts.TableMaskRebuildState(
-                        schema_id=schema.id, table_id=table_id, pending=pending, rebuilt_at=rebuilt_at
+                        schema_id=schema.id, table_id=table_id, pending=table_pending, rebuilt_at=rebuilt_at
                     )
                 )
     return result
@@ -1355,15 +1358,6 @@ def invalidate_team_warehouse_projection_revision(team_id: int) -> None:
     )
 
 
-def record_history_table_pending_masks(team_id: int, history_table_id: UUID, pending_columns: Sequence[str]) -> None:
-    """Persist pending masked column names on a retained history table until that table is reseeded or retired."""
-    from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import (
-        record_history_table_pending_masks as _record_history_table_pending_masks,
-    )
-
-    _record_history_table_pending_masks(team_id, history_table_id, pending_columns)
-
-
 def team_warehouse_projection_revision(team_id: int) -> str | None:
     """Digest of a team's active or soft-deleted column selections and masks for query cache partitioning."""
     import json
@@ -1394,6 +1388,7 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             | Q(
                 sync_type_config__has_any_keys=[
                     "mask_rebuild_pending",
+                    "history_pending_masked_columns",
                     "last_mask_rebuild_at",
                     "materialization_invalidated_at",
                 ]
@@ -1409,7 +1404,12 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
         has_masks = isinstance(masked_columns, list) and len(masked_columns) > 0
         has_rebuild_state = any(
             config.get(key) is not None
-            for key in ("mask_rebuild_pending", "last_mask_rebuild_at", "materialization_invalidated_at")
+            for key in (
+                "mask_rebuild_pending",
+                "history_pending_masked_columns",
+                "last_mask_rebuild_at",
+                "materialization_invalidated_at",
+            )
         )
         if enabled_columns is None and not has_masks and not has_rebuild_state:
             continue
@@ -1432,6 +1432,13 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
                     name.lower() for name in (config.get("pending_masked_columns") or []) if isinstance(name, str)
                 )
                 if isinstance(config.get("pending_masked_columns"), list)
+                else None,
+                "history_pending_masked": sorted(
+                    name.lower()
+                    for name in (config.get("history_pending_masked_columns") or [])
+                    if isinstance(name, str)
+                )
+                if isinstance(config.get("history_pending_masked_columns"), list)
                 else None,
                 "last_mask_rebuild_at": config.get("last_mask_rebuild_at"),
                 "materialization_invalidated_at": config.get("materialization_invalidated_at"),

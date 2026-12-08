@@ -1142,20 +1142,29 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             for t in candidates
             if t.external_data_source_id is not None and t.external_data_source is not None
         }
-        schemas_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
+        active_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
+        deleted_pending_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
         for schema in (
-            ExternalDataSchema.objects.filter(source_id__in=source_ids).exclude(deleted=True).select_related("source")
+            ExternalDataSchema.objects.filter(source_id__in=source_ids)
+            .filter(
+                Q(deleted=False)
+                | Q(deleted__isnull=True)
+                | Q(sync_type_config__has_key="history_pending_masked_columns")
+            )
+            .select_related("source")
         ):
             source = sources_by_id.get(schema.source_id) or schema.source
+            bucket = deleted_pending_by_source_and_name if schema.deleted else active_by_source_and_name
             for naming in (HISTORY_NAMING, LEGACY_HISTORY_NAMING):
                 companion_name = build_table_name(source, companion_resource_name(schema.name, naming))
-                schemas_by_source_and_name.setdefault((schema.source_id, companion_name), []).append(schema)
+                bucket.setdefault((schema.source_id, companion_name), []).append(schema)
 
         matched: dict[UUID, list[ExternalDataSchema]] = {}
         for table in candidates:
             if table.external_data_source_id is None:
                 continue
-            owners = schemas_by_source_and_name.get((table.external_data_source_id, table.name))
+            key = (table.external_data_source_id, table.name)
+            owners = active_by_source_and_name.get(key) or deleted_pending_by_source_and_name.get(key)
             if owners:
                 matched[table.id] = owners
         return matched
@@ -1179,9 +1188,6 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
         masked: set[str] = set()
         pending_masked: set[str] = set()
-        table_pending = (self.options or {}).get("pending_masked_columns")
-        if isinstance(table_pending, list):
-            pending_masked.update(fold_column_name(column) for column in table_pending if isinstance(column, str))
         for masked_list, sync_type_config in rows:
             row_masked = (
                 {fold_column_name(column) for column in masked_list if isinstance(column, str)}
@@ -1189,14 +1195,21 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 else set()
             )
             masked.update(row_masked)
-            if isinstance(sync_type_config, dict) and sync_type_config.get("mask_rebuild_pending") is True:
-                pending_list = sync_type_config.get("pending_masked_columns")
-                if isinstance(pending_list, list):
-                    pending_masked.update(
-                        fold_column_name(column) for column in pending_list if isinstance(column, str)
-                    )
-                else:
-                    pending_masked.update(row_masked)
+            if isinstance(sync_type_config, dict):
+                if sync_type_config.get("mask_rebuild_pending") is True:
+                    pending_list = sync_type_config.get("pending_masked_columns")
+                    if isinstance(pending_list, list):
+                        pending_masked.update(
+                            fold_column_name(column) for column in pending_list if isinstance(column, str)
+                        )
+                    else:
+                        pending_masked.update(row_masked)
+                if self.is_history_table:
+                    history_pending = sync_type_config.get("history_pending_masked_columns")
+                    if isinstance(history_pending, list):
+                        pending_masked.update(
+                            fold_column_name(column) for column in history_pending if isinstance(column, str)
+                        )
         return _TableMaskState(masked=masked, pending_masked=pending_masked)
 
     def _masked_column_names(self) -> set[str]:

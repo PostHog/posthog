@@ -977,6 +977,7 @@ def _bump_mask_rebuild_generation(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
+    record_history_pending: bool = False,
 ) -> None:
     current = config.get("mask_rebuild_generation")
     config["mask_rebuild_generation"] = (current if isinstance(current, int) else 0) + 1
@@ -989,7 +990,14 @@ def _bump_mask_rebuild_generation(
     new_folded = {fold_column_name(c) for c in new_list}
     pending_folded = {fold_column_name(c) for c in prior_pending if isinstance(c, str)} & new_folded
     pending_folded |= new_folded - previous_folded
-    config["pending_masked_columns"] = [c for c in new_list if fold_column_name(c) in pending_folded]
+    pending_columns = [c for c in new_list if fold_column_name(c) in pending_folded]
+    config["pending_masked_columns"] = pending_columns
+    if record_history_pending and pending_columns:
+        raw_history_pending = config.get("history_pending_masked_columns")
+        existing_history = (
+            [c for c in raw_history_pending if isinstance(c, str)] if isinstance(raw_history_pending, list) else []
+        )
+        config["history_pending_masked_columns"] = list(dict.fromkeys([*existing_history, *pending_columns]))
     config["mask_rebuild_pending"] = True
     config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
 
@@ -1011,11 +1019,15 @@ def _stage_disabled_cdc_mask_snapshot(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
+    record_history_pending: bool = False,
 ) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
     _bump_mask_rebuild_generation(
-        config, previous_masked_columns=previous_masked_columns, new_masked_columns=new_masked_columns
+        config,
+        previous_masked_columns=previous_masked_columns,
+        new_masked_columns=new_masked_columns,
+        record_history_pending=record_history_pending,
     )
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
@@ -1026,10 +1038,14 @@ def _stage_handed_over_mask_reset(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
+    record_history_pending: bool = False,
 ) -> None:
     stage_handed_over_reset(config)
     _bump_mask_rebuild_generation(
-        config, previous_masked_columns=previous_masked_columns, new_masked_columns=new_masked_columns
+        config,
+        previous_masked_columns=previous_masked_columns,
+        new_masked_columns=new_masked_columns,
+        record_history_pending=record_history_pending,
     )
 
 
@@ -2578,6 +2594,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     config,
                     previous_masked_columns=locked.masked_columns,
                     new_masked_columns=requested_masked_columns,
+                    record_history_pending=adds_a_mask and reseeds_history,
                 )
             else:
                 # Capture does not read a table that does not sync, so the new snapshot is staged in this
@@ -2586,6 +2603,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     config,
                     previous_masked_columns=locked.masked_columns,
                     new_masked_columns=requested_masked_columns,
+                    record_history_pending=adds_a_mask and reseeds_history,
                 )
                 instance.initial_sync_complete = False
                 validated_data["initial_sync_complete"] = False
@@ -2733,12 +2751,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if masked_columns_changed:
             # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
             history_table = registered_history_table(updated_instance) or history_table_to_drop
-            if adds_a_mask and reseeds_history and history_table is not None:
-                from products.warehouse_sources.backend.facade.api import record_history_table_pending_masks
-
-                pending_for_history = (updated_instance.sync_type_config or {}).get("pending_masked_columns")
-                if isinstance(pending_for_history, list) and pending_for_history:
-                    record_history_table_pending_masks(updated_instance.team_id, history_table.id, pending_for_history)
             for table_id in {updated_instance.table_id, history_table.id if history_table else None}:
                 clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
                 if table_id is not None:

@@ -668,17 +668,7 @@ def _invalidate_masked_materializations_for_schema(
             return
         data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, locked.table_id)
         if history_reseeded:
-            from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import (
-                registered_history_table,
-            )
-
-            history_table = registered_history_table(locked)
-            if history_table is not None and isinstance(history_table.options, dict):
-                if "pending_masked_columns" in history_table.options:
-                    options = dict(history_table.options)
-                    options.pop("pending_masked_columns", None)
-                    history_table.options = options
-                    history_table.save(update_fields=["options", "updated_at"])
+            config.pop("history_pending_masked_columns", None)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
@@ -784,15 +774,11 @@ def retire_table_for_empty_mask_rebuild(
             retire_table.queryable_folder = None
             retire_table.row_count = 0
             retire_table.size_in_s3_mib = None
-            update_fields = ["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"]
-            if isinstance(retire_table.options, dict) and "pending_masked_columns" in retire_table.options:
-                options = dict(retire_table.options)
-                options.pop("pending_masked_columns", None)
-                retire_table.options = options
-                update_fields.append("options")
-            retire_table.save(update_fields=update_fields)
+            retire_table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
             if updated_states is not None:
                 updated_states.pop(retire_folder_key, None)
+        if should_retire_history:
+            config.pop("history_pending_masked_columns", None)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at

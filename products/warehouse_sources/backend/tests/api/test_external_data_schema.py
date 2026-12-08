@@ -7604,8 +7604,10 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
                 data={"masked_columns": ["email"]},
             )
             assert mask_resp.status_code == 200, mask_resp.json()
+            schema.refresh_from_db()
             history_table.refresh_from_db()
-            assert history_table.options.get("pending_masked_columns") == ["email"]
+            assert schema.sync_type_config.get("history_pending_masked_columns") == ["email"]
+            assert "pending_masked_columns" not in (history_table.options or {})
 
             switch_resp = self.client.patch(
                 f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
@@ -7623,8 +7625,23 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         history_table.refresh_from_db()
         assert "mask_rebuild_pending" not in (schema.sync_type_config or {})
         assert "email" in consolidated.hogql_definition().fields
-        assert history_table.options.get("pending_masked_columns") == ["email"]
+        assert schema.sync_type_config.get("history_pending_masked_columns") == ["email"]
         assert "email" not in history_table.hogql_definition().fields
+
+        options_resp = self.client.patch(
+            f"/api/projects/{self.team.pk}/warehouse_tables/{history_table.id}/",
+            data={"options": {}},
+            format="json",
+        )
+        assert options_resp.status_code == 200, options_resp.json()
+        history_table.refresh_from_db()
+        assert "email" not in history_table.hogql_definition().fields
+
+        from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
+
+        states = {state.table_id: state.pending for state in warehouse_table_ids_with_mask_rebuild_state(self.team.pk)}
+        assert states.get(consolidated.id) is False
+        assert states.get(history_table.id) is True
 
     def test_revenuecat_events_webhook_only_rejects_masked_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.REVENUECAT)

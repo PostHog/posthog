@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
@@ -425,7 +425,8 @@ def drop_history_table(
         locked = ExternalDataSchema.objects.select_for_update().get(id=schema.id, team_id=schema.team_id)
         assert_history_table_droppable(locked, keeps_history=locked.keeps_history and not rebuilding)
         _delete_history_files(schema, folder_name, staging_folder_name)
-        config = locked.sync_type_config or {}
+        config = dict(locked.sync_type_config or {})
+        cleared_history_pending = config.pop("history_pending_masked_columns", None) is not None
         if not keep:
             config.pop(HISTORY_NAMING_OPTION, None)
         states = config.get(QUERY_FOLDER_STATE_KEY)
@@ -442,11 +443,12 @@ def drop_history_table(
         locked.save(update_fields=update_fields, skip_activity_log=True)
         if not keep:
             table.soft_delete()
-        elif isinstance(table.options, dict) and "pending_masked_columns" in table.options:
-            options = dict(table.options)
-            options.pop("pending_masked_columns", None)
-            table.options = options
-            table.save(update_fields=["options", "updated_at"])
+        if cleared_history_pending:
+            from functools import partial
+
+            from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+            transaction.on_commit(partial(invalidate_team_warehouse_projection_revision, locked.team_id))
         # As the table view logs a deleted table: the name only, because a reader may be denied the table.
         log_activity(
             organization_id=table.team.organization_id,
@@ -513,25 +515,3 @@ def _delete_history_files(schema: ExternalDataSchema, folder_name: str, staging_
     ]
     if targets:
         s3.rm(targets, recursive=True)
-
-
-def record_history_table_pending_masks(team_id: int, history_table_id: UUID, pending_columns: Sequence[str]) -> None:
-    """Persist pending masked column names on a retained history table until that table is reseeded or retired."""
-    columns = [column for column in pending_columns if isinstance(column, str)]
-    if not columns:
-        return
-    with transaction.atomic():
-        table = (
-            DataWarehouseTable.objects.select_for_update(of=("self",))
-            .filter(team_id=team_id, id=history_table_id)
-            .exclude(deleted=True)
-            .first()
-        )
-        if table is None:
-            return
-        options = dict(table.options or {})
-        existing = options.get("pending_masked_columns")
-        merged = list(dict.fromkeys([*(existing if isinstance(existing, list) else []), *columns]))
-        options["pending_masked_columns"] = merged
-        table.options = options
-        table.save(update_fields=["options", "updated_at"])

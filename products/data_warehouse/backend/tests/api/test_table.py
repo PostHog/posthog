@@ -374,6 +374,41 @@ class TestTable(APIBaseTest):
 
         assert response.status_code == 404
 
+    def test_refresh_schema_rejects_source_managed_table(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            team_id=self.team.pk,
+            source_id="source-id",
+            connection_id="connection-id",
+            destination_id="destination-id",
+            source_type="Stripe",
+            access_method=ExternalDataSource.AccessMethod.WAREHOUSE,
+        )
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            team_id=self.team.pk,
+            url_pattern="https://example.com/stripe_customer/*",
+            external_data_source_id=source.pk,
+            columns={"id": {"clickhouse": "String", "hogql": "StringDatabaseField", "valid": True}},
+        )
+
+        with patch.object(
+            DataWarehouseTable,
+            "get_columns",
+            return_value={
+                "id": {"clickhouse": "String", "hogql": "StringDatabaseField", "valid": True},
+                "email": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField", "valid": True},
+            },
+        ) as mock_get_columns:
+            response = self.client.post(f"/api/projects/{self.team.pk}/warehouse_tables/{table.id}/refresh_schema")
+
+        assert response.status_code == 400
+        mock_get_columns.assert_not_called()
+        table.refresh_from_db()
+        assert list((table.columns or {}).keys()) == ["id"]
+
     def test_list_tables_includes_warehouse_postgres_source_tables(self):
         source = ExternalDataSource.objects.create(
             team=self.team,
