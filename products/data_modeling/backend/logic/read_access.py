@@ -45,6 +45,7 @@ PROPERTY_DENIED = "You don't have access to a property this query reads."
 ROWS_DENIED = "You don't have access to some rows this query reads."
 CATALOG_DENIED = "Only organization admins can save or schedule a view that reads system.information_schema."
 JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data you don't have access to."
+EXPRESSION_DEPENDENT_DENIED = "A scheduled view that reads this expression would read data you don't have access to."
 FIELD_DENIED = "You don't have access to a field this query reads."
 
 
@@ -123,14 +124,70 @@ def assert_user_can_read_pending_expression(
 ) -> None:
     """Raise PermissionDenied unless `user` can read `probe_sql` and the worker, given the pending expression, compiles it the same."""
     team = Team.objects.get(pk=team_id)
+    _assert_environment_reads_pending_expression(probe_sql, team, user, database, table_name, field_name, expression)
+    for environment in Team.objects.filter(project_id=team.project_id).exclude(pk=team.pk):
+        _assert_other_environment_reads_pending_expression(
+            probe_sql, environment, user, table_name, field_name, expression
+        )
+
+
+def _assert_other_environment_reads_pending_expression(
+    probe_sql: str, environment: Team, user: User, table_name: str, field_name: str, expression: str
+) -> None:
+    database = Database.create_for(team=environment, user=user)
+    if not database.has_table(table_name):
+        return
+    fields = database.get_table(table_name).fields
+    if field_name in fields and not isinstance(fields[field_name], ExpressionField):
+        raise exceptions.ValidationError(
+            {
+                "field_name": [
+                    f'Field "{field_name}" already exists on table "{table_name}" in another environment of this project.'
+                ]
+            }
+        )
+    fields[field_name] = _pending_expression_field(field_name, expression)
+    _assert_environment_reads_pending_expression(
+        probe_sql, environment, user, database, table_name, field_name, expression
+    )
+
+
+def _assert_environment_reads_pending_expression(
+    probe_sql: str,
+    team: Team,
+    user: User,
+    database: Database,
+    table_name: str,
+    field_name: str,
+    expression: str,
+) -> None:
     user_query = _assert_reads_nothing_hidden_from(
-        user, probe_sql, team, database, _properties_denied_only_to(user, team_id)
+        user, probe_sql, team, database, _properties_denied_only_to(user, team.pk)
     )
     worker_database = _worker_database(team)
-    worker_database.get_table(table_name).fields[field_name] = ExpressionField(
-        name=field_name, expr=parse_expr(expression), isolate_scope=True
-    )
+    worker_database.get_table(table_name).fields[field_name] = _pending_expression_field(field_name, expression)
     _assert_worker_compiles_the_same(probe_sql, team, worker_database, user_query)
+
+
+def _pending_expression_field(field_name: str, expression: str) -> ExpressionField:
+    return ExpressionField(name=field_name, expr=parse_expr(expression), isolate_scope=True)
+
+
+@contextmanager
+def checked_expression_write(team_id: int, user: User) -> Iterator[None]:
+    """Keep the expression write made inside the block only if `user` can read what the scheduled views it changes read, in every environment of the project."""
+    project_id = Team.objects.values_list("project_id", flat=True).get(pk=team_id)
+    with transaction.atomic():
+        previous_worker_databases = [
+            (environment, _worker_database(environment))
+            for environment in Team.objects.filter(project_id=project_id)
+            if _materialized_views(environment.pk)
+        ]
+        yield
+        for environment, previous_worker_database in previous_worker_databases:
+            _assert_changed_views_read_nothing_hidden(
+                environment, user, previous_worker_database, None, EXPRESSION_DEPENDENT_DENIED
+            )
 
 
 def _assert_worker_compiles_the_same(
@@ -156,7 +213,9 @@ def checked_join_write(
         assert_user_can_read_query_properties(
             _join_probe_sql(source_table_name, field_name, joining_table_key), team_id, user, database=user_database
         )
-        _assert_changed_views_read_nothing_hidden(team, user, previous_worker_database, user_database)
+        _assert_changed_views_read_nothing_hidden(
+            team, user, previous_worker_database, user_database, JOIN_DEPENDENT_DENIED
+        )
 
 
 def _saved_expression_names(team_id: int, table_name: str) -> set[str]:
@@ -182,7 +241,11 @@ def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: 
 
 
 def _assert_changed_views_read_nothing_hidden(
-    team: Team, user: User, previous_worker_database: Database, user_database: Database
+    team: Team,
+    user: User,
+    previous_worker_database: Database,
+    user_database: Database | None,
+    denied_message: str,
 ) -> None:
     worker_database = _worker_database(team)
     for saved_query in _materialized_views(team.pk):
@@ -190,10 +253,11 @@ def _assert_changed_views_read_nothing_hidden(
         compiled_now = _worker_compiled_query(sql, team, worker_database)
         if compiled_now is None or compiled_now == _worker_compiled_query(sql, team, previous_worker_database):
             continue
+        user_database = user_database or Database.create_for(team=team, user=user)
         try:
             assert_user_can_read_saved_query(saved_query, user, database=user_database, worker_database=worker_database)
         except (exceptions.PermissionDenied, exceptions.ValidationError):
-            raise exceptions.PermissionDenied(JOIN_DEPENDENT_DENIED)
+            raise exceptions.PermissionDenied(denied_message)
 
 
 def _worker_database(team: Team) -> Database:

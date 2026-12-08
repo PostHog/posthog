@@ -20,6 +20,7 @@ from posthog.hogql.printer import prepare_and_print_ast
 
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
+from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.facade.testing import create_property_access_control
@@ -735,6 +736,74 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
     @parameterized.expand(
         [
+            ("view_reads_the_denied_property", "properties.secret_field", False, status.HTTP_403_FORBIDDEN),
+            ("view_reads_another_property", "properties.other_field", False, status.HTTP_200_OK),
+            ("view_lives_in_a_child_environment", "properties.secret_field", True, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_expression_edits_check_the_scheduled_views_that_read_them(
+        self, _name, view_column, view_in_child_environment, expected_status
+    ):
+        view_team = self.team
+        if view_in_child_environment:
+            view_team = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self._deny_event_property_to_editor("secret_field", team=view_team)
+        gate = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team,
+            table_name="events",
+            field_name="export_gate",
+            expression="event = 'exported'",
+            created_by=self.user,
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=view_team,
+            name="gated_values",
+            query={"kind": "HogQLQuery", "query": f"select {view_column} as value from events where export_gate"},
+            is_materialized=True,
+            created_by=self.user,
+        )
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/warehouse_expressions/{gate.id}/",
+            {"expression": "true"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        gate.refresh_from_db()
+        self.assertEqual(gate.expression == "true", expected_status == status.HTTP_200_OK)
+
+    @parameterized.expand(
+        [
+            ("reads_a_property_denied_in_the_parent", "x_leak", "properties.secret_field", status.HTTP_403_FORBIDDEN),
+            ("named_after_a_join_in_the_parent", "lookup", "event", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_expressions_saved_through_a_child_environment_are_checked_in_the_parent(
+        self, _name, field_name, expression, expected_status
+    ):
+        self._deny_event_property_to_editor("secret_field")
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            created_by=self.user,
+            source_table_name="events",
+            source_table_key="person_id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="lookup",
+        )
+        child = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+
+        response = self.client.post(
+            f"/api/environments/{child.pk}/warehouse_expressions/",
+            {"table_name": "events", "field_name": field_name, "expression": expression},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.assertFalse(DataWarehouseExpression.objects.unscoped().filter(field_name=field_name).exists())
+
+    @parameterized.expand(
+        [
             ("create_on_the_denied_property", None, {"source_table_key": SECRET_KEY}, status.HTTP_403_FORBIDDEN),
             ("create_on_another_property", None, {}, status.HTTP_201_CREATED),
             ("edit_onto_the_denied_property", {}, {"source_table_key": SECRET_KEY}, status.HTTP_403_FORBIDDEN),
@@ -987,15 +1056,16 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertNotEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def _deny_event_property_to_editor(self, name: str) -> None:
+    def _deny_event_property_to_editor(self, name: str, team: Team | None = None) -> None:
+        team = team or self.team
         self.organization.available_product_features = [
             *self.organization.available_product_features,
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
         ]
         self.organization.save()
-        definition = create_property_definition(team_id=self.team.pk, name=name)
+        definition = create_property_definition(team_id=team.pk, name=name)
         create_property_access_control(
-            team_id=self.team.pk,
+            team_id=team.pk,
             property_definition_id=definition.id,
             access_level="none",
             organization_member_id=OrganizationMembership.objects.get(user=self.editor_user).id,

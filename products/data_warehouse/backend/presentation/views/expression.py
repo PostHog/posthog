@@ -1,4 +1,5 @@
 import hashlib
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.core.validators import RegexValidator
@@ -266,6 +267,14 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
         instance = cast(Optional[DataWarehouseExpression], self.instance)
         return not validated_data.get("deleted", instance.deleted if instance else False)
 
+    def _scheduled_views_checked(
+        self, instance: Optional[DataWarehouseExpression], validated_data: dict[str, Any]
+    ) -> AbstractContextManager[None]:
+        connection_id = validated_data.get("connection_id", instance.connection_id if instance else None)
+        if connection_id is not None or not self._becomes_active(validated_data):
+            return nullcontext()
+        return modeling_api.checked_expression_write(self.context["team_id"], self.context["request"].user)
+
     def _enforce_expression_cap(self, team_id: int, instance: Optional[DataWarehouseExpression]) -> None:
         active = DataWarehouseExpression.objects.for_team(team_id).exclude(deleted=True)
         if instance is not None:
@@ -295,7 +304,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
         try:
             # atomic() takes a savepoint so the caught IntegrityError can't poison an
             # enclosing transaction.
-            with transaction.atomic():
+            with transaction.atomic(), self._scheduled_views_checked(None, validated_data):
                 self._lock_and_enforce_expression_cap(validated_data["team_id"], None, validated_data)
                 return DataWarehouseExpression.objects.create(**validated_data)
         except IntegrityError:
@@ -305,7 +314,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
 
     def update(self, instance: DataWarehouseExpression, validated_data: dict[str, Any]) -> DataWarehouseExpression:
         try:
-            with transaction.atomic():
+            with transaction.atomic(), self._scheduled_views_checked(instance, validated_data):
                 self._lock_and_enforce_expression_cap(instance.team_id, instance, validated_data)
                 return super().update(instance, validated_data)
         except IntegrityError:
