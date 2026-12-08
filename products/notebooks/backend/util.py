@@ -202,7 +202,7 @@ def _filter_supported_markdown_component_for_sharing(tag_name: str, raw: str) ->
                     _validate_notebook_embed_src(value)
                 except ValidationError:
                     continue
-            if tag_name == "Comment" and prop_name == "replies":
+            if tag_name == "Comment" and prop_name == "replies" and isinstance(value, list):
                 value = _strip_reply_authors(value)
             filtered_props[prop_name] = value
 
