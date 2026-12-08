@@ -3,6 +3,7 @@ from uuid import uuid4
 from parameterized import parameterized
 from rest_framework import status
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.models.experiment import Experiment, ExperimentSavedMetric, ExperimentToSavedMetric
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -68,6 +69,28 @@ class TestExperimentMigrateEndpoint(APILicensedTest):
         self.shared_metric.refresh_from_db()
         assert self.shared_metric.metadata is not None
         assert self.shared_metric.metadata["migrated_to"] == link.saved_metric_id
+
+    def test_copies_keep_the_object_access_rules_of_their_sources(self) -> None:
+        AccessControl.objects.create(
+            team=self.team, resource="experiment", resource_id=str(self.experiment.id), access_level="none"
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="experiment_saved_metric",
+            resource_id=str(self.shared_metric.id),
+            access_level="none",
+        )
+
+        response = self._migrate()
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+        migrated_id = response.json()["id"]
+        migrated_metric_id = ExperimentToSavedMetric.objects.get(experiment_id=migrated_id).saved_metric_id
+        copied_rules = set(
+            AccessControl.objects.filter(team=self.team).values_list("resource", "resource_id", "access_level")
+        )
+        assert ("experiment", str(migrated_id), "none") in copied_rules
+        assert ("experiment_saved_metric", str(migrated_metric_id), "none") in copied_rules
 
     def test_migrated_metrics_get_uuids_and_fingerprints(self) -> None:
         migrated = Experiment.objects.get(pk=self._migrate().json()["id"])

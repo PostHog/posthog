@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from posthog.dataclasses import frozen
 from posthog.models.utils import convert_legacy_metric, convert_legacy_metrics
 
+from products.access_control.backend.facade.api import InvalidObjectAccessControlError, copy_object_access_rules
 from products.experiments.backend.experiment_saved_metric_service import ExperimentSavedMetricService
 from products.experiments.backend.facade.contracts import LegacyMigrationError
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings, stamp_calculation_keys
@@ -65,6 +66,8 @@ def migrate_saved_metric(saved_metric_id: int, team_id: int) -> ExperimentSavedM
             metadata={"migrated_from": original.id},
         )
 
+        _copy_access_rules(team_id, "experiment_saved_metric", original.id, new_metric.id)
+
         original.metadata = {**(original.metadata or {}), "migrated_to": new_metric.id}
         original.save(update_fields=["metadata"])
 
@@ -118,6 +121,7 @@ def migrate_experiment(
             convert_legacy_metrics(original.metrics_secondary), "secondary", calculation_settings
         )
         new_experiment.save()
+        _copy_access_rules(team_id, "experiment", original.id, new_experiment.id)
 
         for link, target in saved_metric_targets:
             # The through row carries metadata, so the link is created by hand rather than
@@ -136,6 +140,16 @@ def migrate_experiment(
             already_migrated=False,
             migrated_saved_metric_ids=migrated_saved_metric_ids,
         )
+
+
+def _copy_access_rules(team_id: int, resource: str, from_id: int, to_id: int) -> None:
+    """Give the copy the object access rules of its source, so a member the source hides from can't read the copy."""
+    try:
+        copy_object_access_rules(
+            team_id=team_id, resource=resource, from_resource_id=str(from_id), to_resource_id=str(to_id)
+        )
+    except InvalidObjectAccessControlError as e:
+        raise LegacyMigrationError(f"The access rules of {resource} {from_id} can't be copied: {e}") from e
 
 
 def _get_effective_saved_metrics(
