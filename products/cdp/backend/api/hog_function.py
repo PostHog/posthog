@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any, Optional, cast
@@ -428,7 +428,18 @@ def _input_value(inputs: dict, key: str) -> Any:
 
 
 def _is_templated(inputs: dict, key: str) -> bool:
-    return "{" in json.dumps(_input_value(inputs, key))
+    def strings(value: Any) -> Iterator[str]:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for name, item in value.items():
+                yield str(name)
+                yield from strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from strings(item)
+
+    return any("{" in text for text in strings(_input_value(inputs, key)))
 
 
 def _reads_other_inputs(inputs: dict, key: str) -> bool:
@@ -494,8 +505,10 @@ def _refuse_saved_secrets_to_sample_address(
     if not carried:
         return
     url_keys = _alert_address_input_keys(configuration.get("hog") or "", instance, inputs)
-    address_keys = inputs.keys() if url_keys is None else url_keys | {k for k in inputs if _sets_host_header(inputs, k)}
-    if any(_is_templated(inputs, key) for key in address_keys):
+    # Code the tracer can't follow may read its URL straight from the sample event.
+    if url_keys is None or any(
+        _is_templated(inputs, key) for key in url_keys | {key for key in inputs if _sets_host_header(inputs, key)}
+    ):
         raise exceptions.ValidationError(
             {
                 "inputs": f"Enter {', '.join(carried)} again or clear it. A real test can't send a saved secret "
@@ -1809,7 +1822,8 @@ class HogFunctionViewSet(
             )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
-            supplied = request.data.get("configuration")
+            # A draft test runs the staged draft, so a configuration sent alongside it enters nothing.
+            supplied = None if data.get("use_draft") else request.data.get("configuration")
             _refuse_saved_secrets_to_sample_address(
                 configuration, hog_function, supplied.get("inputs") if isinstance(supplied, dict) else None
             )

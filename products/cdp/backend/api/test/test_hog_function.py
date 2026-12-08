@@ -875,20 +875,40 @@ fetch(request.url, {'headers': inputs.secret_headers})
 
     @parameterized.expand(
         [
-            ("a real test", False, None, False),
-            ("a mocked test", True, None, True),
+            ("a real test", False, None, False, None, False),
+            ("a mocked test", True, None, True, None, False),
             # Refusing only a value that matches the saved one would confirm a guess
-            ("a real test with the headers sent in full", False, {"Authorization": "stored"}, True),
+            ("a real test with the headers sent in full", False, {"Authorization": "stored"}, True, None, False),
+            # The worker runs the draft, not the configuration sent with it
+            ("a real draft test with the headers sent in full", False, {"Authorization": "stored"}, False, None, True),
+            (
+                "a real test of code taking its URL from the event",
+                False,
+                None,
+                False,
+                "fetch(event.properties.host, {'headers': inputs.secret_headers})",
+                False,
+            ),
         ]
     )
     def test_generic_api_keeps_sample_data_from_choosing_where_an_alert_webhooks_saved_headers_go(
-        self, _name, mock_async_functions, secret_headers, accepted
+        self, _name, mock_async_functions, secret_headers, accepted, hog, use_draft
     ):
         webhook = self._create_alert_destination_from(
             template_webhook,
-            inputs={"url": {"value": "https://{event.properties.host}/alerts"}},
+            inputs={
+                "url": {
+                    "value": "https://hooks.example.com/alerts" if hog else "https://{event.properties.host}/alerts"
+                }
+            },
             encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+            hog=hog,
         )
+        if use_draft:
+            HogFunction.objects.filter(id=webhook.id).update(
+                draft={"inputs": {"url": {"value": "https://{event.properties.host}/alerts"}}},
+                draft_encrypted_inputs={"secret_headers": {"value": {"Authorization": "staged"}}},
+            )
 
         with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
             mock_invocation.return_value.status_code = 200
@@ -903,6 +923,8 @@ fetch(request.url, {'headers': inputs.secret_headers})
                     key: stored[key] for key in ("name", "hog", "inputs_schema", "inputs", "filters")
                 }
                 data["configuration"]["inputs"]["secret_headers"] = {"value": secret_headers}
+            if use_draft:
+                data["use_draft"] = True
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/", data=data
             )
