@@ -359,6 +359,12 @@ def _prepare_files(
             break
 
         filename = attachment_display_name(file)
+        if file.is_external:
+            skipped_messages.append(
+                f"{filename} was skipped because it links to a file stored outside Slack. "
+                "Upload the file to Slack to attach it."
+            )
+            continue
         content_type = _normalize_content_type(file.mimetype) or "application/octet-stream"
         max_file_bytes = tasks_facade.get_user_attachment_max_size_bytes(filename, content_type)
         if file.size is not None and file.size > max_file_bytes:

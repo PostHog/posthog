@@ -7,7 +7,12 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.slack_app.backend.services.slack_messages import SlackFileRef, SlackThreadMessage, encode_slack_file_refs
+from products.slack_app.backend.services.slack_messages import (
+    SlackFileRef,
+    SlackThreadMessage,
+    encode_slack_file_refs,
+    parse_slack_file_refs,
+)
 from products.slack_app.backend.temporal.attachments import (
     _LARGE_BATCH_SKIP_MESSAGE,
     _SLOW_BATCH_SKIP_MESSAGE,
@@ -149,6 +154,43 @@ class TestSlackAttachments(SimpleTestCase):
         download.assert_not_called()
         assert prepared.artifacts == []
         assert prepared.skipped_messages == ["debug.log was skipped because its download URL was not a Slack file URL."]
+
+    @parameterized.expand(
+        [
+            ("external_mode", {"mode": "external"}, False),
+            ("is_external_flag", {"is_external": True}, False),
+            ("external_file_earlier_in_thread", {"mode": "external", "is_external": True}, True),
+        ]
+    )
+    def test_skips_remote_file_without_any_request(
+        self, _case: str, external_fields: dict[str, Any], from_thread: bool
+    ) -> None:
+        [file] = parse_slack_file_refs(
+            [
+                {
+                    "id": "F_REMOTE",
+                    "name": "notes.txt",
+                    "mimetype": "text/plain",
+                    "url_private": "https://slack.com/api/conversations.history?channel=C1",
+                    "url_private_download": "https://files.slack.com/files-pri/T123-F_REMOTE/notes.txt",
+                    **external_fields,
+                }
+            ]
+        )
+        with patch("products.slack_app.backend.temporal.attachments.slack_file_request") as request:
+            if from_thread:
+                prepared = prepare_slack_thread_file_artifacts(
+                    [_message_with("1.000", file)], "xoxb-token", can_read_files=True
+                )
+            else:
+                prepared = prepare_slack_file_artifacts([file], "xoxb-token", can_read_files=True)
+
+        request.assert_not_called()
+        assert prepared.artifacts == []
+        assert prepared.skipped_messages == [
+            "notes.txt was skipped because it links to a file stored outside Slack. "
+            "Upload the file to Slack to attach it."
+        ]
 
     def test_collects_thread_files_without_refetching_the_triggering_message(self) -> None:
         triggering_file = _slack_file(id="F_TRIGGER", name="pasted.png")

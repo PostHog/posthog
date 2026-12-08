@@ -267,6 +267,9 @@ class SlackFileRef:
     size: int | None = None
     url_private: str = ""
     url_private_download: str = ""
+    # A remote file added with `files.remote.add`. Its URLs are whatever the adding app set,
+    # not Slack's file hosts, so the bot token must not be sent to them.
+    is_external: bool = False
 
 
 @frozen
@@ -334,6 +337,7 @@ def parse_slack_file_refs(files: Any) -> list[SlackFileRef]:
             size=_parse_int(file.get("size")),
             url_private=str(file.get("url_private") or ""),
             url_private_download=str(file.get("url_private_download") or ""),
+            is_external=file.get("is_external") is True or file.get("mode") == "external",
         )
         for file in files
         if isinstance(file, dict)
@@ -354,7 +358,7 @@ def encode_slack_file_refs(refs: list[SlackFileRef]) -> str:
 # Bump when SlackThreadMessage or SlackFileRef change shape: cached values are pickled, so old
 # entries would otherwise unpickle missing a field, and a worker on either build can read an
 # entry the other one wrote during a rolling deploy.
-_THREAD_REPLIES_CACHE_VERSION = 1
+_THREAD_REPLIES_CACHE_VERSION = 2
 
 
 def _thread_replies_cache_key(integration_id: int, channel: str, thread_ts: str) -> str:
