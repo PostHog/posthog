@@ -289,6 +289,18 @@ def _should_emit_risk(session_key: str, tier: RiskTier, signals: set[RiskSignal]
     return allowed
 
 
+def action_for(tier: RiskTier, flags: RiskFlags, *, is_staff: bool) -> RiskAction:
+    # A staff session can read every customer's data, so any anomaly ends it. It does not wait for the
+    # cross-axis corroboration that tier_for requires, because a caller can replay the recorded user agent.
+    if flags.session_end and (tier == RiskTier.HIGH or (is_staff and tier != RiskTier.NONE)):
+        return RiskAction.SESSION_ENDED
+    if tier >= RiskTier.MEDIUM and flags.step_up:
+        # Step-up is a side effect gated elsewhere; the middleware does not short-circuit on it. This
+        # also catches a HIGH detection when session_end is off but step_up is on (graceful degradation).
+        return RiskAction.STEP_UP
+    return RiskAction.NONE
+
+
 def _record_enforcement(action: RiskAction, tier: RiskTier, signals: set[RiskSignal], *, is_staff: bool) -> None:
     client = posthoganalytics.default_client
     if client is None:
@@ -345,15 +357,7 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
         advance_baseline(session_key, baseline, ctx, now=now)
         return RiskTier.NONE
 
-    action = RiskAction.NONE
-    # A staff session can read every customer's data, so any anomaly ends it. It does not wait for the
-    # cross-axis corroboration that tier_for requires, because a caller can replay the recorded user agent.
-    if flags.session_end and (tier == RiskTier.HIGH or user.is_staff):
-        action = RiskAction.SESSION_ENDED
-    elif tier >= RiskTier.MEDIUM and flags.step_up:
-        # Step-up is a side effect gated elsewhere; the middleware does not short-circuit on it. This
-        # also catches a HIGH detection when session_end is off but step_up is on (graceful degradation).
-        action = RiskAction.STEP_UP
+    action = action_for(tier, flags, is_staff=user.is_staff)
     effective = RiskTier.HIGH if action == RiskAction.SESSION_ENDED else RiskTier.NONE
 
     # `effective` is computed above and returned regardless, so session-end is never suppressed.
