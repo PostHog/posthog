@@ -7,7 +7,7 @@ import { ExternalIssueSelect } from '../ExternalIssueSelect/ExternalIssueSelect'
 import { ISSUE_TRACKER_LABELS, type IssueTrackerIntegration } from './issueTrackers'
 import { singleFlight } from './singleFlight'
 
-/** Opens a search for an existing issue to link. The dialog stays open when onSubmit throws. */
+/** Opens a search for an existing issue, or GitHub pull request, to link. The dialog stays open when onSubmit throws. */
 export function openLinkIssueDialog({
     integration,
     onSubmit,
@@ -15,19 +15,20 @@ export function openLinkIssueDialog({
     integration: IssueTrackerIntegration
     onSubmit: (issue: ExternalIssueSearchResultApi) => Promise<void>
 }): void {
+    const linkable = integration.kind === 'github' ? 'issue or pull request' : 'issue'
     LemonDialog.openForm({
-        title: `Link ${ISSUE_TRACKER_LABELS[integration.kind]} issue`,
+        title: `Link ${ISSUE_TRACKER_LABELS[integration.kind]} ${linkable}`,
         width: '36rem',
         shouldAwaitSubmit: true,
-        primaryButtonProps: { children: 'Link issue' },
+        primaryButtonProps: { children: `Link ${linkable}` },
         initialValues: { issue: null as ExternalIssueSearchResultApi | null },
         content: (
-            <LemonField name="issue" label="Issue">
+            <LemonField name="issue" label={integration.kind === 'github' ? 'Issue or pull request' : 'Issue'}>
                 <ExternalIssueSelect integrationId={integration.id} kind={integration.kind} />
             </LemonField>
         ),
         errors: {
-            issue: (issue) => (!issue ? 'Choose an issue' : undefined),
+            issue: (issue) => (!issue ? `Choose an ${linkable}` : undefined),
         },
         onSubmit: singleFlight(async ({ issue }) => {
             if (issue) {

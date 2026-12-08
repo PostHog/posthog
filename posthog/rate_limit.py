@@ -2560,7 +2560,7 @@ class TicketNoteSustainedThrottle(UserRateThrottle):
 
 class TicketIssueTrackerBurstThrottle(UserRateThrottle):
     """
-    Searching and creating tracker issues spend the integration's quota with the provider, which other
+    Searching, creating and reading tracker issues spend the integration's quota with the provider, which other
     PostHog features share. The default throttles skip session users, so this bucket counts every caller.
     """
 

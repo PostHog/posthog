@@ -1166,7 +1166,15 @@ class TestGitHubIntegrationModel(BaseTest):
         assert result["success"] is False
         mock_patch.assert_not_called()
 
-    def test_search_issues_drops_results_from_other_repositories(self):
+    @parameterized.expand(
+        [
+            ("issues_only", False, ["1"], " type:issue"),
+            ("with_pull_requests", True, ["1", "3"], ""),
+        ]
+    )
+    def test_search_issues_drops_results_from_other_repositories(
+        self, _name: str, include_pull_requests: bool, expected_ids: list[str], type_qualifier: str
+    ):
         # Search-syntax operators in the query (e.g. "foo OR bar") can escape the repo:
         # qualifier, so results must be filtered by the repository they actually belong to.
         integration = self.create_integration(
@@ -1198,13 +1206,21 @@ class TestGitHubIntegrationModel(BaseTest):
             ]
         }
         with patch.object(github, "api_request", return_value=mock_response) as mock_request:
-            results = github.search_issues("posthog", 'crash" repo:microsoft/vscode "')
-        assert [result["id"] for result in results] == ["1"]
+            results = github.search_issues(
+                "posthog", 'crash" repo:microsoft/vscode "', include_pull_requests=include_pull_requests
+            )
+        assert [result["id"] for result in results] == expected_ids
         assert results[0]["external_context"] == {"repository": "posthog", "number": 1}
+        if include_pull_requests:
+            assert results[1]["external_context"] == {
+                "repository": "posthog",
+                "number": 3,
+                "resource_type": "pull_request",
+            }
         # The user's text is quoted so its qualifiers and operators match literally instead of
         # rewriting the query and filling the result page with foreign matches.
         sent_query = mock_request.call_args.kwargs["params"]["q"]
-        assert sent_query == 'repo:PostHog/posthog "crash  repo:microsoft/vscode" in:title type:issue'
+        assert sent_query == f'repo:PostHog/posthog "crash  repo:microsoft/vscode" in:title{type_qualifier}'
 
     def test_search_issues_retrieves_an_issue_by_number(self):
         integration = self.create_integration(

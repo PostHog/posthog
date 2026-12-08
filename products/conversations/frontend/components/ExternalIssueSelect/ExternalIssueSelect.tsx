@@ -16,7 +16,9 @@ export interface ExternalIssueSelectProps {
 }
 
 function displayId(result: ExternalIssueSearchResultApi, kind: IssueTrackerKind): string {
-    return (kind === 'github' || kind === 'gitlab') && !result.id.startsWith('#') ? `#${result.id}` : result.id
+    const id = (kind === 'github' || kind === 'gitlab') && !result.id.startsWith('#') ? `#${result.id}` : result.id
+    // A GitHub search mixes issues and pull requests, and their numbers look the same.
+    return result.external_context.resource_type === 'pull_request' ? `Pull request ${id}` : id
 }
 
 function resultKey(result: ExternalIssueSearchResultApi): string {

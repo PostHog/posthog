@@ -7,7 +7,7 @@ from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.models.integration import Assignee, Integration, JiraIntegration, ReconnectRequired
-from posthog.models.integration.jira import trim_url
+from posthog.models.integration.jira import JiraIssueStatus, trim_url
 
 
 class TestJiraIntegrationModel:
@@ -277,3 +277,25 @@ class TestJiraIntegrationModel:
 
         assert JiraIntegration(integration).list_assignees("ENG", " ad ") == [Assignee(id="a1", name="Ada")]
         assert mock_get.call_args.kwargs["params"] == {"project": "ENG", "maxResults": "100", "query": "ad"}
+
+    @parameterized.expand(
+        [
+            (
+                "found",
+                200,
+                {"fields": {"status": {"name": "In review", "statusCategory": {"key": "indeterminate"}}}},
+                JiraIssueStatus(name="In review", category_key="indeterminate"),
+            ),
+            ("deleted_or_hidden", 404, {"errorMessages": ["Issue does not exist or you do not have permission"]}, None),
+        ]
+    )
+    @patch("posthog.models.integration.jira.requests.get")
+    def test_issue_status(self, _name, status_code, body, expected, mock_get):
+        mock_get.return_value.status_code = status_code
+        mock_get.return_value.json.return_value = body
+
+        status = JiraIntegration(self.integration()).issue_status("ENG-7")
+
+        assert status == expected
+        assert mock_get.call_args.args[0] == "https://api.atlassian.com/ex/jira/cloud-id/rest/api/3/issue/ENG-7"
+        assert mock_get.call_args.kwargs["params"] == {"fields": "status"}

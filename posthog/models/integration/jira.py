@@ -9,6 +9,7 @@ import requests
 import structlog
 from rest_framework.exceptions import ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations.contracts import IntegrationRecord
 
@@ -115,6 +116,14 @@ def description_to_adf(description: str) -> dict[str, Any]:
     add_paragraph()
 
     return {"type": "doc", "version": 1, "content": content}
+
+
+@frozen
+class JiraIssueStatus:
+    # The name the Jira site gave the status, such as "In review".
+    name: str
+    # Jira's category of the status: "new", "indeterminate" or "done".
+    category_key: str
 
 
 class JiraIntegration:
@@ -326,6 +335,37 @@ class JiraIntegration:
         response = requests.post(url, headers=headers, json={"transition": {"id": transition_id}}, timeout=10)
         if response.status_code != 204:
             raise ValidationError(f"Failed to close Jira issue {issue_key} (status {response.status_code})")
+
+    def issue_status(self, issue_key: str) -> JiraIssueStatus | None:
+        """The workflow status of an issue. None when Jira has no such issue, or the token cannot read it.
+
+        Raises ValidationError when the request fails.
+        """
+        cloud_id = self.cloud_id()
+        if not cloud_id:
+            raise ValidationError("Jira integration missing cloud_id - the integration may not be properly configured")
+
+        self._ensure_token_valid()
+
+        response = requests.get(
+            f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/api/3/issue/{issue_key}",
+            headers={
+                "Authorization": f"Bearer {self.integration.sensitive_config['access_token']}",
+                "Accept": "application/json",
+            },
+            params={"fields": "status"},
+            timeout=10,
+        )
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise ValidationError(f"Failed to read Jira issue {issue_key} (status {response.status_code})")
+        status = common.dot_get(response.json(), "fields.status")
+        name = status.get("name") if isinstance(status, dict) else None
+        category_key = common.dot_get(status, "statusCategory.key") if isinstance(status, dict) else None
+        if not isinstance(name, str) or not isinstance(category_key, str):
+            return None
+        return JiraIssueStatus(name=name, category_key=category_key)
 
     def search_issues(self, query: str, *, limit: int = 25) -> list[dict[str, Any]]:
         """Search existing Jira issues for the link-existing flow.

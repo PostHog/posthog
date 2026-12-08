@@ -3,7 +3,7 @@
 import re
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any, Literal
 from urllib.parse import quote, urlencode, urlparse
@@ -66,6 +66,22 @@ class GitLabProject:
 @frozen
 class GitLabMergeRequest:
     iid: int
+    web_url: str
+    state: Literal["opened", "closed", "locked", "merged"]
+    draft: bool
+
+
+@frozen
+class GitLabIssueState:
+    state: Literal["opened", "closed"]
+    # The merge requests related to the issue. Zero means there is none to read.
+    merge_requests_count: int
+
+
+@frozen
+class GitLabClosingMergeRequest:
+    iid: int
+    title: str
     web_url: str
     state: Literal["opened", "closed", "locked", "merged"]
     draft: bool
@@ -443,6 +459,74 @@ class GitLabIntegration:
             return []
 
         return self._issue_results(issues)
+
+    def issue_states(self, issue_iids: Sequence[int]) -> dict[int, GitLabIssueState]:
+        """The state of each issue in the connected project, keyed by iid, read in one request.
+
+        An issue that GitLab does not return is absent from the result. Raises GitLabIntegrationError.
+        """
+        # One page holds at most 100 issues, which is GitLab's largest page size.
+        wanted = sorted(set(issue_iids))[:100]
+        if not wanted:
+            return {}
+        hostname = self.integration.config.get("hostname")
+        project_id = self.integration.config.get("project_id")
+        response = self._request(
+            "GET",
+            hostname,
+            f"projects/{project_id}/issues",
+            self._access_token(),
+            endpoint="/api/v4/projects/{id}/issues",
+            params={"iids[]": wanted, "per_page": 100},
+        )
+        if response.status_code != 200:
+            raise GitLabIntegrationError(f"GitLabIntegration: failed to read issue states: {response.text[:300]}")
+        issues = self._json(response)
+        states: dict[int, GitLabIssueState] = {}
+        for issue in issues if isinstance(issues, list) else []:
+            iid, state = issue.get("iid"), issue.get("state")
+            if isinstance(iid, int) and state in ("opened", "closed"):
+                count = issue.get("merge_requests_count")
+                states[iid] = GitLabIssueState(state=state, merge_requests_count=count if isinstance(count, int) else 0)
+        return states
+
+    def issue_closing_merge_requests(self, issue_iid: int) -> list[GitLabClosingMergeRequest]:
+        """The merge requests that close the issue when they merge. Raises GitLabIntegrationError."""
+        hostname = self.integration.config.get("hostname")
+        project_id = self.integration.config.get("project_id")
+        response = self._request(
+            "GET",
+            hostname,
+            f"projects/{project_id}/issues/{issue_iid}/closed_by",
+            self._access_token(),
+            endpoint="/api/v4/projects/{id}/issues/{iid}/closed_by",
+        )
+        if response.status_code == 404:
+            return []
+        if response.status_code != 200:
+            raise GitLabIntegrationError(
+                f"GitLabIntegration: failed to read the merge requests of an issue: {response.text[:300]}"
+            )
+        merge_requests = self._json(response)
+        results: list[GitLabClosingMergeRequest] = []
+        for merge_request in merge_requests if isinstance(merge_requests, list) else []:
+            iid, web_url, state = merge_request.get("iid"), merge_request.get("web_url"), merge_request.get("state")
+            if (
+                not isinstance(iid, int)
+                or not isinstance(web_url, str)
+                or state not in ("opened", "closed", "locked", "merged")
+            ):
+                continue
+            results.append(
+                GitLabClosingMergeRequest(
+                    iid=iid,
+                    title=str(merge_request.get("title") or f"!{iid}"),
+                    web_url=web_url,
+                    state=state,
+                    draft=bool(merge_request.get("draft")),
+                )
+            )
+        return results
 
     def list_projects(self, search: str = "", *, deadline: float | None = None) -> list[GitLabProject]:
         """Projects the token can push to, most recently active first."""

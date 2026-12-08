@@ -24,10 +24,17 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.conversations.backend.models import Ticket, TicketExternalReference
+from products.conversations.backend.models.constants import (
+    ExternalIssueStatusCategory,
+    ExternalPullRequestState,
+    ExternalResourceType,
+)
+from products.conversations.backend.services.external_issue_status import external_issue_statuses
 from products.conversations.backend.services.external_issues import (
     ExternalIssueError,
     create_external_issue,
     get_issue_tracker_integration,
+    issue_tracker_integrations_by_reference,
     link_external_issue,
     list_ticket_external_references,
     search_external_issues,
@@ -43,8 +50,9 @@ if TYPE_CHECKING:
 _REQUIRED_SCOPES = {
     "external_issue_search": ["ticket:read", "integration:read"],
     "create_external_reference": ["ticket:write", "integration:read"],
+    "external_reference_statuses": ["ticket:read", "integration:read"],
 }
-_THROTTLED_ACTIONS = {"external_issue_search", "create_external_reference"}
+_THROTTLED_ACTIONS = {"external_issue_search", "create_external_reference", "external_reference_statuses"}
 
 _TICKET_ID_PARAM = OpenApiParameter(
     name="id",
@@ -82,11 +90,49 @@ class TicketExternalReferenceSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class LinkedPullRequestSerializer(serializers.Serializer):
+    external_id = serializers.CharField(
+        help_text="The identifier of the pull request or merge request in the tracker, such as 'repo#124' or '!124'."
+    )
+    title = serializers.CharField(help_text="The title of the pull request or merge request.")
+    url = serializers.URLField(help_text="Link to the pull request or merge request in the tracker.")
+    state = serializers.ChoiceField(
+        choices=ExternalPullRequestState.choices,
+        help_text="Where the pull request or merge request is: open, draft, merged, or closed without a merge.",
+    )
+
+
+class TicketExternalReferenceStatusSerializer(serializers.Serializer):
+    reference_id = serializers.UUIDField(help_text="UUID of the link between the ticket and the issue.")
+    category = serializers.ChoiceField(
+        choices=ExternalIssueStatusCategory.choices,
+        help_text="Where the issue is in its workflow, in terms that are the same for every tracker: "
+        "open (not started), in_progress, done, or canceled (closed without being done).",
+    )
+    label = serializers.CharField(  # type: ignore[assignment]
+        help_text="The tracker's own name for the status, such as 'Open', 'In review' or 'Closed as not planned'. "
+        "For a linked GitHub pull request: 'Draft', 'Open', 'Review required', 'Changes requested', 'Approved', "
+        "'Merged' or 'Closed'."
+    )
+    pull_requests = LinkedPullRequestSerializer(
+        many=True,
+        help_text="GitHub and GitLab only: the pull requests or merge requests linked to close the issue. "
+        "Empty for the other trackers and for a linked pull request.",
+    )
+
+
 class ExternalIssueIdentifiersSerializer(serializers.Serializer):
     repository = serializers.CharField(
         required=False, max_length=100, help_text="GitHub only: the repository name, without the owner."
     )
-    number = serializers.IntegerField(required=False, min_value=1, help_text="GitHub only: the issue number.")
+    number = serializers.IntegerField(
+        required=False, min_value=1, help_text="GitHub only: the number of the issue or pull request."
+    )
+    resource_type = serializers.ChoiceField(
+        required=False,
+        choices=ExternalResourceType.choices,
+        help_text="GitHub only: 'pull_request' when the number is a pull request. Leave it out for an issue.",
+    )
     issue_id = serializers.IntegerField(
         required=False, min_value=1, help_text="GitLab only: the issue's number in the project (iid)."
     )
@@ -132,7 +178,7 @@ class TicketExternalReferenceCreateRequestSerializer(serializers.Serializer):
     )
     existing_issue = ExternalIssueIdentifiersSerializer(
         required=False,
-        help_text="Link an issue that already exists, identified by these fields. "
+        help_text="Link an issue or a GitHub pull request that already exists, identified by these fields. "
         "Send either new_issue or existing_issue, not both.",
     )
     title = serializers.CharField(
@@ -198,6 +244,11 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
 
     def _usable_integration(self, request: Request, integration_id: int) -> IntegrationRecord:
         integration = get_issue_tracker_integration(self.team.id, integration_id)
+        if not self._can_use_integration(request, integration):
+            raise PermissionDenied("You do not have access to this integration.")
+        return integration
+
+    def _can_use_integration(self, request: Request, integration: IntegrationRecord) -> bool:
         # The ticket permission says nothing about the integration, and a member can be denied one.
         # Built from the record, not the model, so it works with either integrations storage backend.
         resource = Resource(
@@ -206,13 +257,11 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             project_id=integration.team_id,
             created_by_id=integration.created_by_id,
         )
-        if not is_service_auth(request) and not authorization.check(
+        return is_service_auth(request) or authorization.check(
             resource=resource,
             action=Action.VIEW,
             subject=request_subject(request),
-        ):
-            raise PermissionDenied("You do not have access to this integration.")
-        return integration
+        )
 
     def _report_external_reference_action(
         self, request: Request, event: str, ticket: Ticket, reference: TicketExternalReference
@@ -221,7 +270,11 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             report_user_action(
                 request.user,
                 event,
-                {"provider": reference.provider, "channel_source": ticket.channel_source},
+                {
+                    "provider": reference.provider,
+                    "channel_source": ticket.channel_source,
+                    "resource_type": reference.external_context.get("resource_type") or ExternalResourceType.ISSUE,
+                },
                 team=self.team,
                 request=request,
             )
@@ -241,6 +294,43 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
 
     @extend_schema(
         parameters=[_TICKET_ID_PARAM],
+        responses={
+            200: TicketExternalReferenceStatusSerializer(many=True),
+            403: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
+        },
+    )
+    @action(detail=True, methods=["get"], url_path="external_references/statuses", pagination_class=None)
+    def external_reference_statuses(self, request: Request, **kwargs: str) -> Response:
+        """Read the current status of the issues and pull requests linked to a ticket from their trackers.
+
+        A linked issue is left out when its integration is disconnected or not available to the caller,
+        when the tracker no longer has the issue, or when the tracker does not answer. Statuses can be
+        up to a minute old.
+        """
+        ticket = self.get_object()
+        references = list(list_ticket_external_references(ticket))
+        integrations = {
+            reference: integration
+            for reference, integration in issue_tracker_integrations_by_reference(self.team.id, references).items()
+            if self._can_use_integration(request, integration)
+        }
+        statuses = external_issue_statuses(references, integrations)
+        rows: list[dict[str, Any]] = []
+        for reference in references:
+            status = statuses.get(str(reference.id))
+            if status is not None:
+                rows.append(
+                    {
+                        "reference_id": reference.id,
+                        "category": status.category,
+                        "label": status.label,
+                        "pull_requests": status.pull_requests,
+                    }
+                )
+        return Response(TicketExternalReferenceStatusSerializer(rows, many=True).data)
+
+    @extend_schema(
+        parameters=[_TICKET_ID_PARAM],
         request=TicketExternalReferenceCreateRequestSerializer,
         responses={
             200: OpenApiResponse(
@@ -253,7 +343,9 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
     )
     @external_references.mapping.post
     def create_external_reference(self, request: Request, **kwargs: str) -> Response:
-        """Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+        """Create a new issue in a tracker and link it to the ticket, or link one that already exists.
+
+        An existing GitHub pull request can be linked the same way as an issue.
 
         A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
         """
@@ -321,7 +413,10 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
     )
     @action(detail=False, methods=["get"], url_path="external_issue_search", pagination_class=None)
     def external_issue_search(self, request: Request, **kwargs: str) -> Response:
-        """Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket."""
+        """Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket.
+
+        A GitHub search also returns pull requests.
+        """
         query = ExternalIssueSearchQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         params = query.validated_data

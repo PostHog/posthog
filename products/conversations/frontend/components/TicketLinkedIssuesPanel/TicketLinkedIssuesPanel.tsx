@@ -2,7 +2,7 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
 
 import { IconPlus, IconX } from '@posthog/icons'
-import { LemonButton, Link, Spinner } from '@posthog/lemon-ui'
+import { LemonButton, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { IconLink } from 'lib/lemon-ui/icons'
@@ -15,8 +15,10 @@ import type { TicketExternalReferenceApi } from '../../generated/api.schemas'
 import type { Ticket } from '../../types'
 import { IssueTrackerActionButton } from '../IssueTrackerActionButton/IssueTrackerActionButton'
 import { IssueTrackerIcon } from '../IssueTrackerIcon/IssueTrackerIcon'
+import { LinkedPullRequestList } from '../LinkedPullRequestList/LinkedPullRequestList'
 import { TicketSidebarPanel } from '../TicketSidebarWidgets/TicketSidebarPanel'
 import { ISSUE_TRACKER_KINDS, ISSUE_TRACKER_LABELS, type IssueTrackerIntegration } from './issueTrackers'
+import { ISSUE_STATUS_TAG_TYPES } from './linkedIssueStatus'
 import { openCreateIssueDialog } from './openCreateIssueDialog'
 import { openLinkIssueDialog } from './openLinkIssueDialog'
 import { ticketLinkedIssuesLogic } from './ticketLinkedIssuesLogic'
@@ -27,7 +29,7 @@ export interface TicketLinkedIssuesPanelProps {
 
 export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps): JSX.Element {
     const logic = useMountedLogic(ticketLinkedIssuesLogic({ ticketId: ticket.id }))
-    const { references, referencesLoading, saving } = useValues(logic)
+    const { references, referencesLoading, saving, statusByReferenceId } = useValues(logic)
     const { loadReferences, unlinkIssue } = useActions(logic)
     const { getIntegrationsByKind, integrationsLoading } = useValues(integrationsLogic)
 
@@ -92,37 +94,57 @@ export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps
                 ) : references.length === 0 ? (
                     <div className="text-muted-alt text-xs">No issues are linked to this ticket.</div>
                 ) : (
-                    <ul className="flex flex-col gap-1">
-                        {references.map((reference: TicketExternalReferenceApi) => (
-                            <li key={reference.id} className="flex items-center gap-2 min-w-0">
-                                <IssueTrackerIcon kind={reference.provider} />
-                                <Link
-                                    to={reference.url}
-                                    target="_blank"
-                                    className="flex-1 min-w-0 truncate text-xs"
-                                    title={reference.title || reference.external_id}
-                                    data-attr="ticket-linked-issue"
-                                    onClick={() => {
-                                        // pinned: analytics event name and properties
-                                        posthog.capture('support ticket linked issue clicked', {
-                                            provider: reference.provider,
-                                        })
-                                    }}
-                                >
-                                    {reference.title || ISSUE_TRACKER_LABELS[reference.provider]}
-                                </Link>
-                                <span className="text-muted-alt text-xs shrink-0">{reference.external_id}</span>
-                                <LemonButton
-                                    size="xsmall"
-                                    icon={<IconX />}
-                                    tooltip="Unlink issue. It stays open in the tracker."
-                                    aria-label={`Unlink ${reference.external_id}`}
-                                    data-attr="ticket-unlink-issue"
-                                    disabledReason={editDisabledReason}
-                                    onClick={() => unlinkIssue(reference.id)}
-                                />
-                            </li>
-                        ))}
+                    <ul className="flex flex-col gap-2">
+                        {references.map((reference: TicketExternalReferenceApi) => {
+                            const status = statusByReferenceId[reference.id]
+                            return (
+                                <li key={reference.id} className="flex flex-col gap-1 min-w-0">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <IssueTrackerIcon kind={reference.provider} />
+                                        <Link
+                                            to={reference.url}
+                                            target="_blank"
+                                            className="flex-1 min-w-0 truncate text-xs"
+                                            title={reference.title || reference.external_id}
+                                            data-attr="ticket-linked-issue"
+                                            onClick={() => {
+                                                // pinned: analytics event name and properties
+                                                posthog.capture('support ticket linked issue clicked', {
+                                                    provider: reference.provider,
+                                                })
+                                            }}
+                                        >
+                                            {reference.title || ISSUE_TRACKER_LABELS[reference.provider]}
+                                        </Link>
+                                        <LemonButton
+                                            size="xsmall"
+                                            icon={<IconX />}
+                                            tooltip="Unlink issue. It stays open in the tracker."
+                                            aria-label={`Unlink ${reference.external_id}`}
+                                            data-attr="ticket-unlink-issue"
+                                            disabledReason={editDisabledReason}
+                                            onClick={() => unlinkIssue(reference.id)}
+                                        />
+                                    </div>
+                                    <div className="flex flex-col gap-1 pl-6">
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                                            <span className="text-muted-alt">{reference.external_id}</span>
+                                            {status ? (
+                                                <LemonTag size="small" type={ISSUE_STATUS_TAG_TYPES[status.category]}>
+                                                    {status.label}
+                                                </LemonTag>
+                                            ) : null}
+                                        </div>
+                                        {status?.pull_requests.length ? (
+                                            <LinkedPullRequestList
+                                                provider={reference.provider}
+                                                pullRequests={status.pull_requests}
+                                            />
+                                        ) : null}
+                                    </div>
+                                </li>
+                            )
+                        })}
                     </ul>
                 )}
                 {integrationsLoading ? null : integrations.length === 0 ? (
