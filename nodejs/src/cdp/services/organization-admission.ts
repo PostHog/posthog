@@ -129,7 +129,7 @@ export class OrganizationAdmission {
         invocation: CyclotronJobInvocationHogFunction,
         stage: AdmissionStage = 'hog_function_dispatch'
     ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
-        if (!this.cancels(invocation.teamId, stage)) {
+        if (invocation.hogFunction.type === 'warehouse_source_webhook' || !this.cancels(invocation.teamId, stage)) {
             return
         }
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation, {}, { finished: true })

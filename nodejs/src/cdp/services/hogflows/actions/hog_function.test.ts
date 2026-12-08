@@ -1210,6 +1210,7 @@ describe('HogFunctionHandler', () => {
                 functionResult.deliveredToRecipient = delivered
                 functionResult.canceled = canceled
                 if (delivered) {
+                    functionResult.messageAssets.push({ kind: 'push' } as any)
                     functionResult.metrics.push({
                         team_id: team.id,
                         app_source_id: invocation.functionId,
@@ -1232,6 +1233,7 @@ describe('HogFunctionHandler', () => {
 
         expect(!!invocationResult.canceled).toBe(canceled)
         expect(invocationResult.metrics.some((metric) => metric.metric_name === 'push_sent')).toBe(delivered)
+        expect(invocationResult.messageAssets.length > 0).toBe(delivered)
         expect(invocationResult.metrics.some((metric) => metric.metric_name === 'billable_invocation')).toBe(shouldBill)
         if (shouldBill) {
             const recordId = `flow:${invocation.id}:${invocation.state.actionStepCount}:push`

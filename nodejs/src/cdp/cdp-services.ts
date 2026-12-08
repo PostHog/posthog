@@ -306,6 +306,7 @@ export interface CdpCoreServicesDeps {
      */
     frequencyCapValkey: RedisV2 | null
     sandboxEmail?: SandboxEmailRuntime | null
+    organizationAdmission?: OrganizationAdmission
 }
 
 /**
@@ -625,11 +626,13 @@ export function createCdpCoreServices(
             )
           : 'unconfigured'
     const attachmentStore = buildAttachmentStore(config)
-    const organizationAdmission = createOrganizationAdmission(
-        config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
-        deps.postgres,
-        parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
-    )
+    const organizationAdmission =
+        deps.organizationAdmission ??
+        createOrganizationAdmission(
+            config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
+            deps.postgres,
+            parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
+        )
     const emailService = new EmailService(
         {
             sesAccessKeyId: config.SES_ACCESS_KEY_ID,

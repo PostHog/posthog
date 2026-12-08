@@ -85,12 +85,14 @@ export class BatchExportHogFunctionService {
         }
 
         const globals = this.buildRequestGlobals(clickhouse_event as RawClickHouseEvent, hogFunction, team)
-        await this.groupsManager.addGroupsToGlobals(globals)
-
-        let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
         const unbuilt = createInvocation({ ...globals, inputs: {} }, hogFunction)
         unbuilt.id = invocationId.toString()
         const canceled = this.hogExecutorAsync.organizationAdmission?.canceledRun(unbuilt)
+        if (!canceled) {
+            await this.groupsManager.addGroupsToGlobals(globals)
+        }
+
+        let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
         try {
             if (canceled) {
                 result = canceled

@@ -265,7 +265,11 @@ export class CdpApi {
         })
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.cdpSourceWebhooksConsumer = new CdpSourceWebhooksConsumer(config, deps, jobQueues)
+        this.cdpSourceWebhooksConsumer = new CdpSourceWebhooksConsumer(
+            config,
+            { ...deps, organizationAdmission: this.organizationAdmission },
+            jobQueues
+        )
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -716,6 +720,7 @@ export class CdpApi {
                     logs.push(log)
                 })
 
+                let canceled = false
                 for (const invocation of invocations) {
                     invocation.id = invocationID
 
@@ -743,9 +748,10 @@ export class CdpApi {
                     if (response.error) {
                         errors.push(response.error)
                     }
+                    canceled ||= !!response.canceled
                 }
 
-                const wasSkipped = invocations.length === 0
+                const wasSkipped = invocations.length === 0 || canceled
 
                 res.json({
                     result: result,
@@ -1086,9 +1092,10 @@ export class CdpApi {
                 this.hogFlowExecutor.executeCurrentAction(invocation, { hogExecutorOptions: options })
             )
 
+            const skipped = result.skipped || result.canceled
             res.json({
-                nextActionId: result.skipped ? null : result.invocation.state.currentAction?.id,
-                status: result.error ? 'error' : result.skipped ? 'skipped' : 'success',
+                nextActionId: skipped ? null : result.invocation.state.currentAction?.id,
+                status: result.error ? 'error' : skipped ? 'skipped' : 'success',
                 errors: result.error ? [result.error] : [],
                 logs: [...result.logs, ...logs],
                 variables: result.invocation.state.variables ?? {},

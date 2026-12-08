@@ -201,13 +201,14 @@ describe('PushNotificationService', () => {
                 mockValkey,
                 personsManager as any,
                 workflowsActivationReporter,
-                undefined,
+                new MessageAssetsService({ produce: jest.fn() } as any),
                 admission as unknown as OrganizationAdmission
             )
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_test-project:a': encryptedFields.encrypt('device-token-a'),
                 '$device_push_subscription_test-project:b': encryptedFields.encrypt('device-token-b'),
             })
+            invocation.state.actionId = 'action_push_1'
             mockTrackedFetch.mockResolvedValue({
                 fetchError: null,
                 fetchResponse: { status: 200, text: () => Promise.resolve('{}'), dump: () => Promise.resolve() },
@@ -219,6 +220,7 @@ describe('PushNotificationService', () => {
             expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
             expect([result.finished, result.canceled, result.deliveredToRecipient]).toEqual([true, true, true])
             expect(result.metrics).toEqual([expect.objectContaining({ metric_name: 'push_sent', count: 1 })])
+            expect(result.messageAssets).toEqual([expect.objectContaining({ kind: 'push', status: 'sent' })])
             expect(result.logs.map((log) => log.message)).toContain('Run canceled: the organization is deactivated')
         })
 

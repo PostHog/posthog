@@ -12,6 +12,9 @@ import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { CdpApi } from '~/cdp/cdp-api'
 import { CdpConsumerBaseDeps } from '~/cdp/consumers/cdp-base.consumer'
 import { DEACTIVATED_RUN_CANCELED } from '~/cdp/services/organization-admission'
+import { template as incomingWebhookTemplate } from '~/cdp/templates/_sources/webhook/incoming_webhook.template'
+import { compileHog } from '~/cdp/templates/compiler'
+import { compileInputs } from '~/cdp/templates/test/test-helpers'
 import { HogFunctionInvocationGlobals } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
@@ -316,14 +319,19 @@ describe('CdpApi in enforce mode', () => {
         app.use('/', api.router())
         server = app.listen(0, () => {})
         team = (await createTestTeamFixture(hub.postgres)).team
+        await deactivate(team.organization_id)
+        await api.start()
+    })
+
+    const deactivate = async (organizationId: string): Promise<void> => {
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             'UPDATE posthog_organization SET is_active = false WHERE id = $1',
-            [team.organization_id],
+            [organizationId],
             'deactivateOrganization'
         )
-        await api.start()
-    })
+        await api['organizationAdmission'].refreshSnapshot()
+    }
 
     afterAll(async () => {
         await api.stop()
@@ -390,5 +398,43 @@ describe('CdpApi in enforce mode', () => {
         expect([res.body.status, res.body.nextActionId]).toEqual(['skipped', null])
         expect(res.body.logs.map((log: any) => log.message)).toEqual([DEACTIVATED_RUN_CANCELED])
         expect(sensitiveValues).not.toHaveBeenCalled()
+    })
+
+    it('skips the test run of a destination whose organization is deactivated during the run', async () => {
+        const { organizationId, team: activeTeam } = await createTestTeamFixture(hub.postgres)
+        const hogFunction = await insertHogFunction(hub.postgres, activeTeam.id, {
+            ...HOG_EXAMPLES.simple_fetch,
+            ...HOG_INPUTS_EXAMPLES.simple_fetch,
+            ...HOG_FILTERS_EXAMPLES.no_filters,
+        })
+        const respond = mockFetch.getMockImplementation()!
+        mockFetch.mockImplementationOnce(async (...args) => {
+            await deactivate(organizationId)
+            return respond(...args)
+        })
+
+        const res = await supertest(app)
+            .post(`/api/projects/${activeTeam.id}/hog_functions/${hogFunction.id}/invocations`)
+            .send({ globals, mock_async_functions: false })
+
+        expect([res.status, res.body.status]).toEqual([200, 'skipped'])
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('cancels a source webhook as soon as the API learns its organization is deactivated', async () => {
+        const { organizationId, team: activeTeam } = await createTestTeamFixture(hub.postgres)
+        const hogFunction = await insertHogFunction(hub.postgres, activeTeam.id, {
+            type: 'source_webhook',
+            hog: incomingWebhookTemplate.code,
+            bytecode: await compileHog(incomingWebhookTemplate.code),
+            inputs: await compileInputs(incomingWebhookTemplate, {}),
+        })
+        await deactivate(organizationId)
+
+        const res = await supertest(app)
+            .post(`/public/webhooks/${hogFunction.id}`)
+            .send({ event: 'my-event', distinct_id: 'test-distinct-id' })
+
+        expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
     })
 })

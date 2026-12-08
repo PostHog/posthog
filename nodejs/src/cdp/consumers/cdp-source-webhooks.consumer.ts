@@ -58,6 +58,13 @@ const getFirstHeaderValue = (value: string | string[] | undefined): string | und
     return Array.isArray(value) ? value[0] : value
 }
 
+const answerSkipped = (
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
+): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> => {
+    result.execResult = { httpResponse: { status: 200, body: { status: 'skipped' } } }
+    return result
+}
+
 export type HogFunctionWebhookResult = {
     status: number
     body: Record<string, any> | string
@@ -336,6 +343,9 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             const functionResult = await this.hogFlowFunctionsService.execute(invocation)
             functionResult.logs.forEach((log) => addLog(log.level, log.message))
             functionResult.logs = []
+            if (functionResult.canceled) {
+                return { result: answerSkipped(functionResult), queuedInvocationId: null }
+            }
 
             // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
             if (!functionResult.finished) {
@@ -532,6 +542,10 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             } else {
                 // Run the initial step - this allows functions not using fetches to respond immediately
                 result = await this.hogExecutorAsync.execute(invocation)
+                if (result.canceled) {
+                    await this.invocationResultsService.queueInvocationResults([answerSkipped(result)])
+                    return result
+                }
 
                 // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
                 if (!result.finished) {
@@ -727,10 +741,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         stage: AdmissionStage
     ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
         const canceled = this.organizationAdmission.canceledRun(createInvocation({} as any, hogFunction), stage)
-        if (canceled) {
-            canceled.execResult = { httpResponse: { status: 200, body: { status: 'skipped' } } }
-        }
-        return canceled
+        return canceled && answerSkipped(canceled)
     }
 
     private scheduleAfterRun(result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>): void {

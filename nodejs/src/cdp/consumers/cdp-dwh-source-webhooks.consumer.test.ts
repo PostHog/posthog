@@ -14,11 +14,13 @@ import { HogFunctionType } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_WAREHOUSE_SOURCE_WEBHOOKS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
+import { OrganizationAdmission } from '../services/organization-admission'
 import { compileInputs } from '../templates/test/test-helpers'
 
 const STRIPE_TEMPLATE_ID = 'template-warehouse-source-stripe'
@@ -327,6 +329,26 @@ describe('DWH source webhooks', () => {
                     data: { object: { id: 'inv_1', object: 'invoice' } },
                 }),
             })
+        })
+
+        it('still produces the webhook of a deactivated organization to the warehouse in enforce mode', async () => {
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            api['cdpSourceWebhooksConsumer']['organizationAdmission'] = admission
+            api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].organizationAdmission = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+            const webhookReq = createStripeWebhookRequest(signingSecret)
+
+            const res = await doDwhPostRequest({ headers: webhookReq.headers, body: webhookReq.body })
+            await waitForBackgroundTasks()
+
+            expect([res.status, res.body]).toEqual([201, { status: 'queued' }])
+            expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([`${team.id}:${invoiceSchemaId}`])
         })
 
         it('should return 400 for invalid Stripe signature', async () => {

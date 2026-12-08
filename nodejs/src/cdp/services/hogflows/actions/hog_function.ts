@@ -304,6 +304,7 @@ export class HogFunctionHandler implements ActionHandler {
             result.canceled = true
             if (functionResult.deliveredToRecipient) {
                 result.metrics = [...result.metrics, ...functionResult.metrics]
+                result.messageAssets = [...result.messageAssets, ...functionResult.messageAssets]
                 this.recordBillableInvocation(invocation, result, functionResult, hogExecutorOptions)
             }
             return {}

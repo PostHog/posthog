@@ -308,6 +308,33 @@ describe('BatchExportHogFunctionService', () => {
             expect(buildInputs).not.toHaveBeenCalled()
             expect(mockFetch).not.toHaveBeenCalled()
         })
+
+        it('cancels the run of a deactivated organization before looking up its groups', async () => {
+            enforcingApi['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [hogFunction.id])
+            await updateOrganizationAvailableFeatures(hub.postgres, team.organization_id, [
+                { key: 'data_pipelines', name: 'Data Pipelines' },
+                { key: 'group_analytics', name: 'Group Analytics' },
+            ])
+            hub.teamManager['lazyLoader'].clear()
+            const unavailable = jest.fn().mockRejectedValue(new Error('groups unavailable'))
+            enforcingApi['batchExportHogFunctionService']['groupsManager'] = new GroupsManagerService(hub.teamManager, {
+                fetchGroupsByKeys: unavailable,
+                fetchGroupTypesByTeamIds: unavailable,
+                fetchGroupTypesByProjectIds: unavailable,
+            })
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await enforcingApi['organizationAdmission'].refreshSnapshot()
+            clickhouseEvent.properties = JSON.stringify({ $groups: { company: 'acme-inc' } })
+
+            const res = await supertest(enforcingApp).post(invocationUrl()).send({ clickhouse_event: clickhouseEvent })
+
+            expect([res.status, res.body.status]).toEqual([200, 'skipped'])
+        })
     })
 
     describe('execution errors', () => {
