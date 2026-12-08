@@ -159,12 +159,19 @@ class TestGetEndpointPermissions:
         assert result == {"Documents": None, "Folders": None}
 
     @mock.patch.object(omni_module, "get_key_scope", return_value="user")
-    def test_pat_scope_blocks_scim_endpoints(self, _mock_scope):
-        result = get_endpoint_permissions("acme.omniapp.co", "test-key", ["Documents", "Users", "UserGroups"])
+    def test_pat_scope_blocks_org_key_endpoints(self, _mock_scope):
+        result = get_endpoint_permissions(
+            "acme.omniapp.co",
+            "test-key",
+            ["Documents", "DocumentDrafts", "Users", "UserGroups", "EmbedUsers", "DocumentFavorites"],
+        )
 
         assert result["Documents"] is None
+        assert result["DocumentDrafts"] is None
         assert result["Users"] is not None
         assert result["UserGroups"] is not None
+        assert result["EmbedUsers"] is not None
+        assert result["DocumentFavorites"] is not None
 
 
 class TestOmniSourceEndToEnd:
@@ -226,14 +233,22 @@ class TestOmniSourceEndToEnd:
         assert result.rows == rows
         assert result.saved_states == []
 
-    def test_ai_conversations_paginates_by_cursor(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint, path, page_size",
+        [
+            ("AiConversations", "/api/v1/ai/conversations", "100"),
+            # The email-only users endpoint rejects a page size above 20.
+            ("EmailOnlyUsers", "/api/v1/users/email-only", "20"),
+        ],
+    )
+    def test_cursor_endpoints_paginate_by_cursor(self, endpoint: str, path: str, page_size: str) -> None:
         result = self._driver().run(
-            "AiConversations",
+            endpoint,
             [
                 ScriptedResponse(
                     json={
-                        "pageInfo": {"hasNextPage": True, "nextCursor": "conv-cursor"},
-                        "records": [{"id": "a1", "userId": "u1"}],
+                        "pageInfo": {"hasNextPage": True, "nextCursor": "next-cursor"},
+                        "records": [{"id": "a1"}],
                     }
                 ),
                 ScriptedResponse(
@@ -243,14 +258,18 @@ class TestOmniSourceEndToEnd:
         )
 
         assert result.raised is None
-        assert result.paths == ["/api/v1/ai/conversations", "/api/v1/ai/conversations"]
+        assert result.paths == [path, path]
         assert [row["id"] for row in result.rows] == ["a1", "a2"]
-        assert result.params("cursor") == [None, "conv-cursor"]
-        assert result.saved_states == [OmniResumeConfig(cursor="conv-cursor")]
+        assert result.params("pageSize") == [page_size, page_size]
+        assert result.params("cursor") == [None, "next-cursor"]
+        assert result.saved_states == [OmniResumeConfig(cursor="next-cursor")]
 
-    def test_users_scim_pagination_checkpoints_start_index(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint, path", [("Users", "/api/scim/v2/users"), ("EmbedUsers", "/api/scim/v2/embed/users")]
+    )
+    def test_scim_pagination_checkpoints_start_index(self, endpoint: str, path: str) -> None:
         result = self._driver().run(
-            "Users",
+            endpoint,
             [
                 ScriptedResponse(
                     json={"Resources": [{"id": "u1"}], "itemsPerPage": 1, "totalResults": 2, "startIndex": 1}
@@ -262,6 +281,7 @@ class TestOmniSourceEndToEnd:
         )
 
         assert result.raised is None
+        assert result.paths == [path, path]
         assert result.rows == [{"id": "u1"}, {"id": "u2"}]
         assert result.params("startIndex") == ["1", "2"]
         assert result.saved_states == [OmniResumeConfig(start_index=2)]
@@ -437,6 +457,48 @@ class TestOmniSourceEndToEnd:
                 },
                 [("f1", "u1"), ("f1", "g1"), ("f1", "org1")],
             ),
+            (
+                "DocumentFavorites",
+                "/api/v1/documents",
+                {
+                    "pageInfo": {"hasNextPage": False, "nextCursor": None},
+                    "records": [{"identifier": "d1"}, {"identifier": "d2"}],
+                },
+                {
+                    "/api/v1/documents/d1/favorites": ScriptedResponse(
+                        json={
+                            "pageInfo": {"hasNextPage": False, "nextCursor": None},
+                            "records": [
+                                {"userId": "u1", "favoritedAt": "2026-04-01T10:00:00.000Z"},
+                                {"userId": "u2", "favoritedAt": "2026-04-02T10:00:00.000Z"},
+                            ],
+                        }
+                    ),
+                    # The key lacks Manager permission on this document; it's skipped, not fatal.
+                    "/api/v1/documents/d2/favorites": ScriptedResponse(status=403, json={"status": 403}),
+                },
+                [("d1", "u1"), ("d1", "u2")],
+            ),
+            (
+                "DocumentDrafts",
+                "/api/v1/documents",
+                {
+                    "pageInfo": {"hasNextPage": False, "nextCursor": None},
+                    "records": [{"identifier": "d1"}, {"identifier": "d2"}],
+                },
+                {
+                    # A bare array; each draft carries its own `identifier`, which the parent's must not replace.
+                    "/api/v1/documents/d1/drafts": ScriptedResponse(
+                        json=[
+                            {"identifier": "dr1", "publishedIdentifier": "d1", "branch": None},
+                            {"identifier": "dr2", "publishedIdentifier": "d1", "branch": {"id": "b1"}},
+                        ]
+                    ),
+                    # An unpublished document 404s; it's skipped, not fatal.
+                    "/api/v1/documents/d2/drafts": ScriptedResponse(status=404, json={"status": 404}),
+                },
+                [("d1", "dr1"), ("d1", "dr2")],
+            ),
         ],
     )
     def test_fanout_tables_key_rows_by_parent(
@@ -471,6 +533,8 @@ class TestOmniSourceEndToEnd:
             "UserAttributes": "records",
             "AiConversations": "records",
             "Labels": "labels",
+            "EmbedUsers": "Resources",
+            "EmailOnlyUsers": "records",
         }[endpoint]
         body = {"pageInfo": {"hasNextPage": False, "nextCursor": None}, selector: []}
         result = self._driver().run(endpoint, [ScriptedResponse(json=body)])
