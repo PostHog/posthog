@@ -1,11 +1,15 @@
 import { getSchema } from '@tiptap/core'
 import type { NodeType } from '@tiptap/pm/model'
+import { readFileSync } from 'fs'
+import { join } from 'path'
 
 import { nodeHtmlEnvironment } from '@posthog/email-document/nodeHtmlEnvironment'
 import {
     EMAIL_DOCUMENT_CHILDREN,
     EMAIL_DOCUMENT_MARK_TYPES,
     EMAIL_DOCUMENT_NODE_TYPES,
+    emailDocumentProblems,
+    renderEmailDocument,
 } from '@posthog/email-document/renderEmailDocument'
 
 import { buildEmailExtensions } from './emailExtensions'
@@ -90,5 +94,17 @@ describe('rendering an email document on the server', () => {
         ],
     ])('splits a whole html document with %s as a browser does', (_, html, expected) => {
         expect(nodeHtmlEnvironment.splitHtmlDocument(html)).toEqual(expected)
+    })
+
+    it('renders the example in the designing-email-templates skill', () => {
+        const reference = readFileSync(
+            join(__dirname, '../../skills/designing-email-templates/references/email-document-json.md'),
+            'utf8'
+        )
+        const examples = [...reference.matchAll(/```json\n([\s\S]*?)\n```/g)].map((match) => JSON.parse(match[1]))
+        const doc = examples.find((example) => example.type === 'doc')
+
+        expect(emailDocumentProblems(doc)).toEqual([])
+        expect(renderEmailDocument(doc).html).toContain('Get started')
     })
 })

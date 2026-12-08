@@ -2,6 +2,7 @@ import type { ToolHooks } from '@/tools/tool-hooks'
 import { withPostHogUrl } from '@/tools/tool-utils'
 import type { Context } from '@/tools/types'
 import { hogFlowPath } from '@/tools/workflows/hogFlowLink'
+import { asWorkflowData } from '@/tools/workflows/workflowDataHooks'
 
 // The warning rule stays in this file because the CLI catalog versions a hook by hashing its own source, so a change
 // to the rule gives the hook a new version.
@@ -32,7 +33,7 @@ function keepNoteOnlyWithWarning(result: Record<string, unknown>, flow: unknown)
     return rest
 }
 
-async function afterResponse(context: Context, _params: unknown, result: unknown): Promise<unknown> {
+async function noteAndLink(context: Context, _params: unknown, result: unknown): Promise<unknown> {
     if (!isRecord(result)) {
         return result
     }
@@ -46,6 +47,10 @@ async function afterResponse(context: Context, _params: unknown, result: unknown
     const origin = typeof result.origin_product === 'string' ? result.origin_product : null
     const linked = await withPostHogUrl(context, result, hogFlowPath({ id, origin_product: origin }))
     return keepNoteOnlyWithWarning(linked as Record<string, unknown>, result)
+}
+
+async function afterResponse(context: Context, params: unknown, result: unknown): Promise<unknown> {
+    return asWorkflowData(await noteAndLink(context, params, result))
 }
 
 export default { afterResponse } satisfies ToolHooks<unknown>

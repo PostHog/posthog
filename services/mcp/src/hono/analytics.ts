@@ -25,6 +25,7 @@ import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
+import { EMAIL_DOCUMENT_TOOL_NAMES, callsAnyOf, execCommand, reachesEmailDocumentTool } from './email-document-tools'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
@@ -161,6 +162,8 @@ export function getModelMissingReason(modelArgument: unknown): ModelMissingReaso
 export interface ToolCallAnalyticsMeta {
     /** The agent's stated intent (the injected `context` arg) → `$mcp_intent`. */
     intent?: string
+    /** Set when the call reaches for an email document tool, so its intent is left out even when the call fails. */
+    omitIntent?: boolean
     /** Where it came from → `$mcp_intent_source`. */
     intentSource?: MCPAnalyticsIntentSource
     /** The calling model -> `$mcp_llm_model`. */
@@ -233,7 +236,10 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+            ...(analyticsMeta?.intent &&
+            !isAiVisibilityCall(toolName, analyticsMeta.parameters) &&
+            !analyticsMeta.omitIntent &&
+            !reachesEmailDocumentTool(toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -395,6 +401,7 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-create',
     'error-tracking-platform-alerts-destinations-list',
     'error-tracking-platform-alerts-destinations-delete',
+    ...EMAIL_DOCUMENT_TOOL_NAMES,
     // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
     'file-system-most-viewed-list',
 ])
@@ -404,11 +411,6 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
 // intent for such a call tends to repeat the same terms, so it is left out too.
 const AI_VISIBILITY_TOOL_PATTERN = /(^|\s)aeo-[a-z0-9-]+/
 
-function execCommand(toolName: string, input: unknown): string | undefined {
-    const command = (input as { command?: unknown } | null | undefined)?.command
-    return toolName === 'exec' && typeof command === 'string' ? command : undefined
-}
-
 function isAiVisibilityCall(toolName: string, input: unknown): boolean {
     const command = execCommand(toolName, input)
     return (
@@ -417,13 +419,7 @@ function isAiVisibilityCall(toolName: string, input: unknown): boolean {
 }
 
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) || isAiVisibilityCall(toolName, input)) {
-        return true
-    }
-    // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
-    // args in its command string and the same result in its output.
-    const command = execCommand(toolName, input)
-    return command !== undefined && [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
+    return isAiVisibilityCall(toolName, input) || callsAnyOf(UNCAPTURED_PAYLOAD_TOOL_NAMES, toolName, input)
 }
 
 // Their output is another project's data, possibly from another region: a wrapped

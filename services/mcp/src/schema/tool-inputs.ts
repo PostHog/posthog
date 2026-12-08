@@ -1758,13 +1758,53 @@ export const WorkflowGraphPatchSchema = z.object({
         ),
 })
 
-// Surgical edits to an email template's Unlayer design — one discriminated op per change, addressed by
-// the stable block id. Mirrors DesignOperationSerializer; kept as a hand-authored discriminated union so
-// the LLM sees exactly which fields each op needs (the auto-generated PATCH schema flattens them all to
-// optional). `patch`/`content`/`row` are freeform Unlayer JSON.
+// Surgical edits to an email: document ops address a block of the email editor's document by path, and the
+// older ops address a block of a design the old editor saved by id. Mirrors DesignOperationSerializer; kept as a
+// hand-authored discriminated union so the LLM sees exactly which fields each op needs (the auto-generated PATCH
+// schema flattens them all to optional).
 const EmailDesignFreeformObject = z.record(z.string(), z.unknown())
 
+const EmailDocumentPath = z
+    .array(z.number().int().min(0))
+    .min(1)
+    .max(32)
+    .describe(
+        'Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third.'
+    )
+
 const EmailDesignPatchOperationSchema = z.discriminatedUnion('op', [
+    z.strictObject({
+        op: z.literal('replace_node'),
+        path: EmailDocumentPath,
+        node: EmailDesignFreeformObject.describe(
+            "The new node, e.g. {type: 'paragraph', content: [{type: 'text', text: 'Hi'}]}."
+        ),
+    }),
+    z.strictObject({
+        op: z.literal('insert_node'),
+        path: EmailDocumentPath.describe(
+            'Where the node goes: it is inserted before the node at this path, and one past the last child appends.'
+        ),
+        node: EmailDesignFreeformObject.describe('The node to insert.'),
+    }),
+    z.strictObject({
+        op: z.literal('remove_node'),
+        path: EmailDocumentPath,
+    }),
+    z.strictObject({
+        op: z.literal('update_node_attrs'),
+        path: EmailDocumentPath,
+        patch: EmailDesignFreeformObject.describe(
+            "Attrs deep-merged into the node's attrs; a null leaf deletes that key. e.g. {href: 'https://example.com', " +
+                "emailStyle: {backgroundColor: '#16a34a'}}."
+        ),
+    }),
+    z.strictObject({
+        op: z.literal('update_page'),
+        patch: EmailDesignFreeformObject.describe(
+            "Page style deep-merged into doc.attrs.page; a null leaf deletes that key. e.g. {bodyBackgroundColor: '#fafafa'}."
+        ),
+    }),
     z.strictObject({
         op: z.literal('update_content'),
         id: z.string().describe('Id of the content block to update.'),
@@ -1827,10 +1867,13 @@ export const EmailTemplateDesignPatchSchema = z.strictObject({
     operations: z
         .array(EmailDesignPatchOperationSchema)
         .min(1)
+        .max(100)
         .describe(
-            "Ordered edits applied atomically to the template's Unlayer design: the stored design is read, the ops " +
-                'are applied in order, the result is validated and re-rendered to HTML, and saved only if valid — ' +
-                'otherwise the template is left unchanged. Reference blocks by id so you never resend the whole design.'
+            "Ordered edits applied atomically to the template's email document: the stored document is read, the ops " +
+                'are applied in order, the result is rendered to html and plain text, and saved only if the editor can ' +
+                'open it — otherwise the template is left unchanged. Use the document ops (replace_node, insert_node, ' +
+                'remove_node, update_node_attrs, update_page); the id-addressed ops edit only templates the old editor ' +
+                'saved, which have no emailDocument. Do not mix the two kinds in one request.'
         ),
 })
 
@@ -1841,11 +1884,13 @@ export const WorkflowActionEmailPatchSchema = z
         operations: z
             .array(EmailDesignPatchOperationSchema)
             .min(1)
+            .max(100)
             .optional()
             .describe(
-                "Ordered edits applied atomically to the step's email design - the same operations as " +
-                    'workflows-patch-email-template. The result is re-rendered to HTML server-side, so the sent ' +
-                    'email always matches the patched design. Reference blocks by id (read them via workflows-get).'
+                "Ordered edits applied atomically to the step's email - the same operations as " +
+                    'workflows-patch-email-template. The result is rendered to html and plain text server-side, so the ' +
+                    'sent email always matches the document. Address blocks by path in ' +
+                    'config.inputs.email.value.design.emailDocument.doc (read it via workflows-get with expand).'
             ),
         email_patch: z
             .record(z.string(), z.unknown())
@@ -1853,8 +1898,9 @@ export const WorkflowActionEmailPatchSchema = z
             .describe(
                 "Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, " +
                     'preheader, text, to, from, replyTo, cc, bcc. A PostHog test sender step (type email_sandbox) takes only ' +
-                    'subject, preheader, text and to. The design is edited via operations, and html is always ' +
-                    're-rendered from it.'
+                    'subject, preheader, text and to. The design is edited via operations. In an email written as a ' +
+                    'document, a text set here is kept only when the document sets attrs.ownPlainText to true; ' +
+                    'otherwise the next document edit writes it again from the document.'
             ),
         base_updated_at: z
             .string()

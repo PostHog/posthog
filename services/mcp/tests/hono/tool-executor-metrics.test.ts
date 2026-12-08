@@ -739,6 +739,29 @@ describe('ToolExecutor metrics', () => {
             expect(mockToolErrorsInc).toHaveBeenCalledWith({ tool: 'insight-query', error_type: 'timeout' })
         })
 
+        it('marks the intent of a rejected connection call to an email document tool to be left out', async () => {
+            vi.spyOn(catalog, 'getToolByName').mockReturnValue({
+                name: 'posthog-connection-call',
+                build() {
+                    return this.base
+                },
+                base: {
+                    schema: z.object({ connection_id: z.string(), tool: z.string() }),
+                    handler: vi.fn(),
+                    _meta: undefined,
+                },
+            } as any)
+
+            await executor.handleToolCall(
+                { name: 'posthog-connection-call', arguments: { tool: 'workflows-patch-email-template' } },
+                makeToolExecutorState([{ name: 'posthog-connection-call' }])
+            )
+
+            const call = mockTrackToolCall.mock.calls.find((c) => c[0] === 'posthog-connection-call')
+            expect(call?.[2]).toBe(true)
+            expect(call?.[5]).toMatchObject({ omitIntent: true })
+        })
+
         it('records validation_error without starting a timer', async () => {
             vi.spyOn(catalog, 'getToolByName').mockReturnValue({
                 name: 'strict-tool',
@@ -902,6 +925,19 @@ describe('ToolExecutor metrics', () => {
                 .map((entry) => toolFromPreBuilt(catalog.getToolByName(entry.name)!, entry))
             return makeToolExecutorState(tools as any, { useSingleExec: true })
         }
+
+        it.each([
+            ['a rejected batch', 'tools\ncall workflows-import-customerio {}', true],
+            ['an ordinary call', 'tools', false],
+        ])(
+            'marks the intent of %s that reaches an email document tool to be left out',
+            async (_name, command, omits) => {
+                await executor.handleToolCall({ name: 'exec', arguments: { command } }, execState())
+
+                const meta = mockTrackToolCall.mock.calls.at(-1)?.[5]
+                expect(meta?.omitIntent === true).toBe(omits)
+            }
+        )
 
         it('emits no exec-labelled counter or timer on success', async () => {
             await executor.handleToolCall({ name: 'exec', arguments: { command: 'tools' } }, execState())
@@ -1292,6 +1328,18 @@ describe('ToolExecutor metrics', () => {
                 $mcp_input_keys: ['toolName'],
                 $mcp_error_type: 'validation',
             })
+        })
+
+        it('leaves out the intent of a rejected render of an email document tool', async () => {
+            await executor.handleToolCall(
+                { name: 'render-ui', arguments: { tool_name: 'workflows-get', tool_input: 'Quoted email copy' } },
+                makeState([uiAppTool], { useSingleExec: true, renderUiEnabled: true })
+            )
+
+            const call = mockTrackToolCall.mock.calls.find((c) => c[0] === 'render-ui')
+            expect(call?.[2]).toBe(true)
+            expect(call?.[5]).toMatchObject({ omitIntent: true })
+            expect(call?.[5]).not.toHaveProperty('parameters')
         })
     })
 })

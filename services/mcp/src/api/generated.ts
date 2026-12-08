@@ -46182,43 +46182,53 @@ export namespace Schemas {
       Own: 'own',
     } as const;
 
+    export type EmailTemplateDesignEmailDocumentDocType = typeof EmailTemplateDesignEmailDocumentDocType[keyof typeof EmailTemplateDesignEmailDocumentDocType];
+
+
+    export const EmailTemplateDesignEmailDocumentDocType = {
+      Doc: 'doc',
+    } as const;
+
+    export type EmailTemplateDesignEmailDocumentDocAttrs = { [key: string]: unknown };
+
+    export type EmailTemplateDesignEmailDocumentDocContentItem = { [key: string]: unknown };
+
     /**
-     * Highest htmlID suffix per element type, e.g. {"u_row": 1, "u_content_text": 2}.
+     * A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.
      */
-    export type EmailTemplateDesignCounters = { [key: string]: unknown };
-
-    export type EmailTemplateDesignBodyRowsItem = { [key: string]: unknown };
-
-    export type EmailTemplateDesignBodyHeadersItem = { [key: string]: unknown };
-
-    export type EmailTemplateDesignBodyFootersItem = { [key: string]: unknown };
-
-    /**
-     * Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor.
-     */
-    export type EmailTemplateDesignBodyValues = { [key: string]: unknown };
-
-    export type EmailTemplateDesignBody = {
-      /** Any unique string. */
-      id?: string;
-      /** Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}. */
-      rows: EmailTemplateDesignBodyRowsItem[];
-      headers?: EmailTemplateDesignBodyHeadersItem[];
-      footers?: EmailTemplateDesignBodyFootersItem[];
-      /** Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor. */
-      values?: EmailTemplateDesignBodyValues;
+    export type EmailTemplateDesignEmailDocumentDoc = {
+      type?: EmailTemplateDesignEmailDocumentDocType;
+      attrs?: EmailTemplateDesignEmailDocumentDocAttrs;
+      content?: EmailTemplateDesignEmailDocumentDocContentItem[];
       [key: string]: unknown;
      };
 
     /**
-     * Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill.
+     * The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design.
+     */
+    export type EmailTemplateDesignEmailDocument = {
+      /** A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is. */
+      doc: EmailTemplateDesignEmailDocumentDoc;
+      /** Set by the server. */
+      version?: number;
+      /** Set by the server: the html the document rendered. */
+      html?: string;
+      [key: string]: unknown;
+     };
+
+    /**
+     * The old editor's design, which the server writes next to the document. Leave it out.
+     */
+    export type EmailTemplateDesignBody = { [key: string]: unknown };
+
+    /**
+     * The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered.
      */
     export type EmailTemplateDesign = {
-      /** Highest htmlID suffix per element type, e.g. {"u_row": 1, "u_content_text": 2}. */
-      counters?: EmailTemplateDesignCounters;
-      /** Design schema version, e.g. 16. */
-      schemaVersion: number;
-      body: EmailTemplateDesignBody;
+      /** The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design. */
+      emailDocument?: EmailTemplateDesignEmailDocument;
+      /** The old editor's design, which the server writes next to the document. Leave it out. */
+      body?: EmailTemplateDesignBody;
       [key: string]: unknown;
      };
 
@@ -46237,13 +46247,13 @@ export namespace Schemas {
     export interface EmailTemplate {
       /** Email subject line. Supports Liquid templating. Required in `content` for email-type templates. A `draft_content` may leave it blank until it is published. */
       subject?: string;
-      /** Plain-text fallback body for clients that can't render the email. */
+      /** Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true. */
       text?: string;
       /** Preview text that most inboxes show after the subject. Supports Liquid templating. */
       preheader?: string;
       /** Rendered email body — derived from the design at save time. The visual editor's save path supplies it directly; omit it otherwise. */
       html?: string;
-      /** Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill. */
+      /** The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered. */
       design?: EmailTemplateDesign;
       /** The sender a transactional template sends from. A template made transactional without one gets the sender it was made transactional with. */
       from?: EmailTemplateSender;
@@ -99803,7 +99813,7 @@ export namespace Schemas {
          * @maxItems 100
          */
       operations?: DesignOperation[];
-      /** Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, preheader, text, to, from, replyTo, cc, bcc. The sender is from: {integrationId, email?, name?}, where email and name are optional templated overrides resolved per invocation; the address must resolve to the selected sender's verified domain or the send fails. A PostHog test sender step (type email_sandbox) takes only subject, preheader, text and to. The design is edited via operations, and html is always re-rendered from it. */
+      /** Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, preheader, text, to, from, replyTo, cc, bcc. The sender is from: {integrationId, email?, name?}, where email and name are optional templated overrides resolved per invocation; the address must resolve to the selected sender's verified domain or the send fails. A PostHog test sender step (type email_sandbox) takes only subject, preheader, text and to. The design is edited via operations. In an email written as a document, a text set here is kept only when the document sets attrs.ownPlainText to true; otherwise the next document edit writes it again from the document. */
       email_patch?: unknown;
       /** Switch the step's sender. 'sandbox' moves it to the PostHog test sender, which sends only to verified members of the organization and needs no verified domain; it is set up for the project on first use. 'own' moves a PostHog test sender step back to one of the project's verified senders, named in email_patch.from.integrationId. The step keeps its id, recipient, content and category.
        *

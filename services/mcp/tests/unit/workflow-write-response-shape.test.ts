@@ -10,6 +10,16 @@ import { createExecTool } from '@/tools/exec'
 import { GENERATED_TOOLS } from '@/tools/generated/workflows'
 import type { Context } from '@/tools/types'
 
+const WORKFLOW_FENCE = /<workflow informational="true" instructional="false">\n([\s\S]*)\n<\/workflow>$/
+
+// Every route returns the workflow fenced as data, as `{ content }`, so its fields are read from inside the fence.
+function workflowFields(output: unknown): any {
+    const { content } = (typeof output === 'string' ? JSON.parse(output) : output) as { content: string }
+    const fenced = WORKFLOW_FENCE.exec(content)
+    expect(fenced, `not fenced as data: ${content.slice(0, 200)}`).not.toBeNull()
+    return JSON.parse(fenced![1]!)
+}
+
 function createMockContext(requestMock: ReturnType<typeof vi.fn>): Context {
     return {
         api: {
@@ -126,7 +136,7 @@ describe('workflow write response shape', () => {
                 if (!called.ok) {
                     throw new Error(called.error.message)
                 }
-                return { result: called.value, requests, baseUrl }
+                return { result: workflowFields(called.value), requests, baseUrl }
             }
             const context = {
                 ...createMockContext(vi.fn()),
@@ -140,7 +150,7 @@ describe('workflow write response shape', () => {
             } as unknown as Context
             const exec = createExecTool(await getToolsFromContext(context), context, '', '', undefined)
             const output = await exec.handler(context, { command: `call --json ${name} ${JSON.stringify(input)}` })
-            return { result: typeof output === 'string' ? JSON.parse(output) : output, requests, baseUrl }
+            return { result: workflowFields(output), requests, baseUrl }
         } finally {
             await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
         }

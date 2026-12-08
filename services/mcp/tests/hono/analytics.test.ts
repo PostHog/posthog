@@ -66,10 +66,55 @@ const ERROR_TRACKING_ALERT_CALLS: [string, Record<string, unknown>][] = [
         { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
     ],
 ]
+const LAUNCH_WORKFLOW = {
+    name: 'Launch',
+    actions: [
+        {
+            id: 'email_1',
+            config: {
+                inputs: {
+                    email: {
+                        value: {
+                            design: {
+                                emailDocument: {
+                                    doc: {
+                                        type: 'doc',
+                                        content: [
+                                            {
+                                                type: 'paragraph',
+                                                content: [{ type: 'text', text: 'Unannounced launch' }],
+                                            },
+                                        ],
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ],
+}
 const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ...ERROR_TRACKING_ALERT_CALLS,
     ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
     ['aeo-prompts-list', { brand: 'rival.example.org', include_brand_coverage: true }],
+    [
+        'workflows-patch-email-template',
+        {
+            id: 'template-id',
+            operations: [{ op: 'replace_node', path: [0, 0], node: { type: 'text', text: 'Unannounced launch' } }],
+        },
+    ],
+    ['broadcasts-create', LAUNCH_WORKFLOW],
+    ['workflows-create', LAUNCH_WORKFLOW],
+    ['workflows-suggest', LAUNCH_WORKFLOW],
+    ['workflows-list', { search: 'launch' }],
+    ['workflows-show-email-template', { id: 'template-id' }],
+    ['workflows-test-run', { id: 'workflow-id', globals: { person: { properties: { email: 'jane@example.com' } } } }],
+    ['workflows-import-customerio', { templates: [{ body: '<p>Unannounced launch</p>' }] }],
+    ['render-ui', { tool_name: 'workflows-list', tool_input: { search: 'launch' } }],
+    ['workflows-get', { id: 'workflow-id', expand: ['actions.*.config.inputs.email.value.design'] }],
     ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
 ]
 const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
@@ -376,6 +421,40 @@ describe('Hono MCP analytics contexts', () => {
             { command: 'call aeo-prompts-search-detail-get {"search":"unreleased widget pricing"}' },
             false,
         ],
+        ['an email document edit', 'workflows-patch-email-template', { id: 'template-id', operations: [] }, false],
+        [
+            'a forwarded email template edit in a connected project',
+            'posthog-connection-forward',
+            { id: '1', method: 'PATCH', path: 'api/projects/7/messaging_templates/template-id/' },
+            false,
+        ],
+        [
+            'a forwarded workflow edit through exec',
+            'exec',
+            {
+                command:
+                    'call posthog-connection-forward {"id":"1","method":"PATCH","path":"api/projects/7/hog_flows/wf/"}',
+            },
+            false,
+        ],
+        [
+            'a forwarded read of any other route',
+            'posthog-connection-forward',
+            { id: '1', method: 'GET', path: 'api/projects/7/persons/' },
+            false,
+        ],
+        [
+            'an email document edit in a connected project',
+            'posthog-connection-call',
+            { connection_id: '1', tool: 'workflows-patch-email-template', arguments: { id: 'template-id' } },
+            false,
+        ],
+        [
+            'an email document edit through exec',
+            'exec',
+            { command: 'call workflows-patch-action-email {"id":"workflow-id","action_id":"email_1"}' },
+            false,
+        ],
     ])(
         'keeps the stated intent only where it may hold no report terms, for %s',
         async (_case, toolName, parameters, sendsIntent) => {
@@ -392,6 +471,18 @@ describe('Hono MCP analytics contexts', () => {
             expect(captured.intentSource).toEqual(sendsIntent ? 'context_parameter' : undefined)
         }
     )
+
+    it('leaves out the intent of a call marked as reaching an email document tool', async () => {
+        await trackToolCall('render-ui', 0, true, makeState(), undefined, {
+            omitIntent: true,
+            intent: 'quote the unannounced launch copy',
+            intentSource: 'context_parameter',
+        })
+
+        const captured = mockCaptureToolCall.mock.calls[0]![0]
+        expect(captured.intent).toBeUndefined()
+        expect(captured).not.toHaveProperty('parameters')
+    })
 
     it('bounds how much of a payload it walks before capture', async () => {
         const wide = Array.from({ length: 10_000 }, (_, i) => ({ id: i, token: 'secret' }))

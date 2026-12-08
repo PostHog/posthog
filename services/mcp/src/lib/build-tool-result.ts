@@ -17,6 +17,7 @@ import { buildTimeSeriesChartData } from '@/lib/time-series-chart-data'
 import { isPrepareConfirmedActionResult } from '@/tools/confirmed-action-runtime'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
+    POSTHOG_INFORMATIONAL_RESPONSE_KEY,
     POSTHOG_META_KEY,
     POSTHOG_TEXT_PROJECTION_KEY,
     type PostHogToolMeta,
@@ -278,6 +279,9 @@ export function buildToolResultPayload(opts: BuildToolResultOptions): ToolResult
     const callerWantsJson = callerOutputFormat === 'json'
     const isTextProjection =
         !isStringResult && (handlerResult as Record<string, unknown> | null)?.[POSTHOG_TEXT_PROJECTION_KEY] === true
+    const isInformational =
+        !isStringResult &&
+        (handlerResult as Record<string, unknown> | null)?.[POSTHOG_INFORMATIONAL_RESPONSE_KEY] === true
 
     let structuredContent: WithAnalytics<typeof rawResult> | typeof rawResult = rawResult
     if (hasUiResource && !isStringResult) {
@@ -295,8 +299,11 @@ export function buildToolResultPayload(opts: BuildToolResultOptions): ToolResult
     // Native widgets read metadata independently of the model's text format, so with app data
     // present `structuredContent` would be a third copy of the rows the text and `_meta` already
     // carry. MCP UI hosts only suppress it when a compact table can replace it for the model.
+    // An informational result is fenced as data only in the text, and some hosts hand `structuredContent` to the
+    // model, so its rows go to the app through `_meta` alone.
     const suppressStructuredContent =
         !!includeAppData ||
+        isInformational ||
         (!callerWantsJson &&
             formattedResults !== undefined &&
             (!!forceUiDataToMeta || !!suppressStructuredContentForFormattedResults))
