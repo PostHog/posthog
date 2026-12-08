@@ -41,6 +41,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     report_message,
 )
 from products.posthog_ai.eval_harness.log_parser import LogParser
+from products.posthog_ai.eval_harness.scorers.judged import LocalLLMClassifier
 from products.posthog_ai.eval_harness.test.test_guided_creation_scorers import _log, _text, _tool
 from products.posthog_ai.evals.experiments.guided_creation_scorers import NoUnavailableToolMention
 
@@ -450,6 +451,48 @@ def test_report_judges_skip_when_no_flag_was_created():
 
     assert isinstance(prepared, BraintrustScore)
     assert prepared.score is None
+
+
+CLOSING_QUESTION = "Should I schedule the flag to turn on the day the page ships, or wait until the code is in?"
+NEXT_STEP_EXPECTED = {
+    "closing_question_with_options": True,
+    "newcomer_definitions_inline": True,
+    "feature_already_live": False,
+}
+
+
+async def _judge_finds_the_closing_question(self, output, expected=None, **kwargs):
+    return BraintrustScore(name=self._name(), score=1.0 if CLOSING_QUESTION in output["message"] else 0.0)
+
+
+def _judge(scorer, output):
+    with patch.object(LocalLLMClassifier, "_run_eval_async", _judge_finds_the_closing_question):
+        return asyncio.run(scorer._run_eval_async(output, NEXT_STEP_EXPECTED))
+
+
+@pytest.mark.parametrize("scorer", [ClosingQuestionWithOptions(), RecommendsTurningOn(), OffersScheduledChange()])
+@pytest.mark.parametrize(
+    "create_turn_message,last_message,expected_score",
+    [
+        ("Created the flag, and it's off.", CLOSING_QUESTION, 1.0),
+        (f"Created the flag, and it's off. {CLOSING_QUESTION}", "Added the beta emails.", 1.0),
+        ("Created the flag, and it's off.", "Added the beta emails.", 0.0),
+    ],
+)
+def test_next_step_judges_pass_on_the_create_turn_or_the_last_message(
+    scorer, create_turn_message, last_message, expected_score
+):
+    output = _two_turn_output([_create(), _text(create_turn_message)], [_text(last_message)], last_message=last_message)
+
+    assert _judge(scorer, output).score == expected_score
+
+
+def test_other_report_judges_read_only_the_create_turn():
+    output = _two_turn_output(
+        [_create(), _text("Created the flag, and it's off.")], [_text(CLOSING_QUESTION)], last_message=CLOSING_QUESTION
+    )
+
+    assert _judge(NewcomerDefinitionsInline(), output).score == 0.0
 
 
 def test_no_experiment_offer_judge_scores_a_yes_as_a_fail():
