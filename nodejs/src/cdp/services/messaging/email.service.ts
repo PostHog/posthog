@@ -36,6 +36,7 @@ import {
 import {
     DeliveryFence,
     DeliveryHeldError,
+    DeliveryInput,
     FencedAttempt,
     deliveryProgressOf,
     withDeliveryProgress,
@@ -981,7 +982,7 @@ export class EmailService {
             )
             messageId = await this.deliver(result, provider, sendParams, from, trackingEnabled, isTest, {
                 queueWait,
-                storedDelivery: invocation.queueMetadata?.delivery,
+                delivery: { stored: invocation.queueMetadata?.delivery, email: params },
             })
             assetRow = this.logAcceptedSend(invocation, sendParams, from, isTest, addLog)
             success = true
@@ -1161,7 +1162,7 @@ export class EmailService {
         from: EmailSender,
         trackingEnabled: boolean,
         isTest: boolean,
-        { queueWait, storedDelivery }: { queueWait: EmailQueueWait | undefined; storedDelivery: unknown }
+        { queueWait, delivery }: { queueWait: EmailQueueWait | undefined; delivery: DeliveryInput }
     ): Promise<string | undefined> {
         const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
         const deadline = sendParams.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
@@ -1172,9 +1173,17 @@ export class EmailService {
             await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
             return undefined
         }
-        return this.sendEmailWithSES(result, sendParams, from, trackingEnabled, isTest, queueWait, files, deadline, {
-            storedDelivery,
-        })
+        return this.sendEmailWithSES(
+            result,
+            sendParams,
+            from,
+            trackingEnabled,
+            isTest,
+            queueWait,
+            files,
+            deadline,
+            delivery
+        )
     }
 
     private logAcceptedSend(
@@ -1907,11 +1916,11 @@ export class EmailService {
         params: CyclotronInvocationQueueParametersEmailType,
         from: { email: string; name: string },
         trackingEnabled: boolean,
-        isTest = false,
-        queueWait?: EmailQueueWait,
-        files: LoadedAttachment[] = [],
-        deadline?: AbortSignal,
-        { storedDelivery }: { storedDelivery?: unknown } = {}
+        isTest: boolean,
+        queueWait: EmailQueueWait | undefined,
+        files: LoadedAttachment[],
+        deadline: AbortSignal | undefined,
+        delivery: DeliveryInput
     ): Promise<string | undefined> {
         const sesTransport = this.sesTransport
         if (!sesTransport) {
@@ -1993,7 +2002,7 @@ export class EmailService {
         let mode = sesClientMode(sendFor(null))
         const fenced = await this.deliveryFence.send(
             result.invocation,
-            storedDelivery,
+            delivery,
             { isTest, withFiles: files.length > 0 },
             async (attempt) => {
                 const send = sendFor(attempt)

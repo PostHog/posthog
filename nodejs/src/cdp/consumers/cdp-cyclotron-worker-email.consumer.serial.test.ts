@@ -499,9 +499,13 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                 const { rows } = await db.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [id])
                 expect(rows[0].status).toBe('available')
             })
+            await db.query(
+                `UPDATE cyclotron_email_deliveries SET deadline_at = NOW() - interval '1 second' WHERE job_id = $1`,
+                [id]
+            )
             await startWorker(null, sesTransportFor(ses), hub.postgres, enforce)
 
-            expect(await ended(id, 30_000)).toBe('completed')
+            expect(await ended(id)).toBe('completed')
         } finally {
             workerDies(new Error('the worker died after SES accepted the email'))
             await janitor.stop()

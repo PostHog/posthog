@@ -3,6 +3,7 @@ import { Counter } from 'prom-client'
 import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
+import { CyclotronInvocationQueueParametersEmailType } from '../../schema/cyclotron'
 import { CyclotronJobInvocationHogFunction } from '../../types'
 import { DeliveryAttempt, DeliveryCarry, DeliveryResult, MessageDelivery } from './message-delivery'
 import { deliveryKeyOf } from './message-id'
@@ -13,6 +14,9 @@ type DeliveryFenceMode = 'off' | 'shadow' | 'enforce'
 type DeliveryFenceTeams = { shadowTeams?: string; enforceTeams?: string }
 
 export type FencedAttempt = { deliveryKey: string; attemptToken: string; deadline: AbortSignal | null }
+
+// The progress an earlier try of the job stored, and the email as the job carries it, which retries re-attach unchanged.
+export type DeliveryInput = { stored: unknown; email: CyclotronInvocationQueueParametersEmailType }
 
 type FencedProviderCall = (attempt: FencedAttempt | null) => Promise<SesSendOutcome>
 
@@ -147,7 +151,7 @@ export class DeliveryFence {
 
     async send(
         invocation: CyclotronJobInvocationHogFunction,
-        storedProgress: unknown,
+        { stored, email }: DeliveryInput,
         { isTest, withFiles }: { isTest: boolean; withFiles: boolean },
         call: FencedProviderCall
     ): Promise<FencedSend> {
@@ -160,14 +164,14 @@ export class DeliveryFence {
             return { kind: 'outcome', outcome: await call(null) }
         }
         const attempt: DeliveryAttempt = {
-            messageId: deliveryKeyOf(invocation),
+            messageId: deliveryKeyOf(invocation, email),
             teamId: invocation.teamId,
             job: jobOf(invocation),
             rerun: (invocation.state.rerunAttempts ?? 0) > 0,
         }
         return mode === 'shadow'
             ? this.shadow(this.delivery, invocation, attempt, call)
-            : this.enforce(this.delivery, invocation, attempt, storedProgress, call)
+            : this.enforce(this.delivery, invocation, attempt, stored, call)
     }
 
     private async shadow(

@@ -2000,7 +2000,7 @@ describe('EmailService', () => {
                 (
                     await cyclotron.query(
                         'SELECT state, attempt_token, provider_message_id FROM cyclotron_email_deliveries WHERE message_id = $1',
-                        [deliveryKeyOf(sent)]
+                        [deliveryKeyOf(sent, sent.queueParameters as CyclotronInvocationQueueParametersEmailType)]
                     )
                 ).rows[0]
 
@@ -2013,7 +2013,16 @@ describe('EmailService', () => {
                     `INSERT INTO cyclotron_email_deliveries
                      (message_id, team_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at, provider_message_id)
                      VALUES ($1, $2, $3, $4, 1, NOW(), ${deadline}, NOW() + interval '1 day', $5)`,
-                    [deliveryKeyOf(invocation), team.id, randomUUID(), state, providerMessageId]
+                    [
+                        deliveryKeyOf(
+                            invocation,
+                            invocation.queueParameters as CyclotronInvocationQueueParametersEmailType
+                        ),
+                        team.id,
+                        randomUUID(),
+                        state,
+                        providerMessageId,
+                    ]
                 )
 
             const fenceCount = (mode: string, result: string): Promise<number> =>
@@ -2039,7 +2048,10 @@ describe('EmailService', () => {
                 })
                 expect(ses.sent[0].tags).toMatchObject({
                     ph_msg: invocation.id,
-                    ph_dlv: deliveryKeyOf(invocation),
+                    ph_dlv: deliveryKeyOf(
+                        invocation,
+                        invocation.queueParameters as CyclotronInvocationQueueParametersEmailType
+                    ),
                     ph_tok: row!.attempt_token,
                 })
             })
@@ -2066,6 +2078,18 @@ describe('EmailService', () => {
                     'the second email that one Hog program sends',
                     (sent) => {
                         sent.state.vmState = { ...sent.state.vmState, asyncSteps: 2 } as VMState
+                    },
+                    null,
+                    2,
+                ],
+                [
+                    'another email that a rerun reaches at the same async step',
+                    (sent) => {
+                        sent.state.rerunAttempts = 1
+                        sent.queueParameters = {
+                            ...(sent.queueParameters as CyclotronInvocationQueueParametersEmailType),
+                            subject: 'Another email',
+                        }
                     },
                     null,
                     2,
