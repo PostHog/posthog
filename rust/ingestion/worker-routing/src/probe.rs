@@ -13,18 +13,20 @@ pub trait HealthProbe: Send + Sync + 'static {
 }
 
 /// `GET {worker}/_ready`, ready on any 2xx response. Redirects are not
-/// followed. The worker id must be a base HTTP URL such as
-/// `http://10.0.0.1:9001`.
+/// followed, and no proxy is used. The worker id must be a base HTTP URL
+/// such as `http://10.0.0.1:9001`.
 pub struct HttpReadyProbe {
     client: reqwest::Client,
 }
 
 impl HttpReadyProbe {
     pub fn new(timeout: Duration) -> Self {
-        // Only the worker itself may answer: a redirect to another host must
-        // not count as the worker being ready.
+        // Only the worker itself may answer. A redirect to another host, or a
+        // proxy from the environment (`HTTP_PROXY`), must not count as the
+        // worker being ready.
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .timeout(timeout)
             .build()
             .expect("failed to create probe HTTP client");
