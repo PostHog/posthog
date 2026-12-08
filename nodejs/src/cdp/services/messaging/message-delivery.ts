@@ -243,7 +243,6 @@ const SETTLED_STATE = {
     unknown: 'unknown',
 } satisfies Record<SesSendOutcome['kind'], DeliveryState>
 
-// A refusal of a retry leaves open whether the earlier request sent the email, so the row must not read as unsent.
 const settledStateOf = (outcome: SesSendOutcome): DeliveryState =>
     outcome.kind === 'refused' && outcome.afterASendThatMayHaveReachedSes ? 'unknown' : SETTLED_STATE[outcome.kind]
 

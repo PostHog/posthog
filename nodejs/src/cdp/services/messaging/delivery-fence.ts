@@ -15,7 +15,6 @@ type DeliveryFenceTeams = { shadowTeams?: string; enforceTeams?: string }
 
 export type FencedAttempt = { deliveryKey: string; attemptToken: string; deadline: AbortSignal | null }
 
-// The progress an earlier try of the job stored, and the email as the job carries it, which retries re-attach unchanged.
 export type DeliveryInput = { stored: unknown; email: CyclotronInvocationQueueParametersEmailType }
 
 type FencedProviderCall = (attempt: FencedAttempt | null) => Promise<SesSendOutcome>

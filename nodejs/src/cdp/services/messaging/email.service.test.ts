@@ -2034,25 +2034,25 @@ describe('EmailService', () => {
                 const first = await sender.executeSendEmail(invocation)
                 const retry = await sender.executeSendEmail(invocation)
 
-                const row = await rowOf(invocation)
+                const { ph_msg, ph_dlv, ph_tok } = ses.sent[0].tags
+                const rows = (
+                    await cyclotron.query(
+                        'SELECT state, attempt_token FROM cyclotron_email_deliveries WHERE message_id = $1',
+                        [ph_dlv]
+                    )
+                ).rows
                 expect({
                     first: [first.finished, first.error],
                     retry: [retry.finished, retry.error, retry.metrics.map((metric) => metric.metric_name)],
                     sent: ses.sent.length,
-                    row: row?.state,
+                    ph_msg,
+                    rows,
                 }).toEqual({
                     first: [true, undefined],
                     retry: [true, undefined, ['email_sent']],
                     sent: 1,
-                    row: 'sent',
-                })
-                expect(ses.sent[0].tags).toMatchObject({
                     ph_msg: invocation.id,
-                    ph_dlv: deliveryKeyOf(
-                        invocation,
-                        invocation.queueParameters as CyclotronInvocationQueueParametersEmailType
-                    ),
-                    ph_tok: row!.attempt_token,
+                    rows: [{ state: 'sent', attempt_token: ph_tok }],
                 })
             })
 
@@ -2093,6 +2093,28 @@ describe('EmailService', () => {
                     },
                     null,
                     2,
+                ],
+                [
+                    'another email that a rerun reaches at the same async step with only a new reply-to address',
+                    (sent) => {
+                        sent.state.rerunAttempts = 1
+                        sent.queueParameters = {
+                            ...(sent.queueParameters as CyclotronInvocationQueueParametersEmailType),
+                            replyTo: 'support@example.com',
+                        }
+                    },
+                    null,
+                    2,
+                ],
+                [
+                    'no email again when a rerun reaches the same email with only spaces around its subject',
+                    (sent) => {
+                        sent.state.rerunAttempts = 1
+                        const email = sent.queueParameters as CyclotronInvocationQueueParametersEmailType
+                        sent.queueParameters = { ...email, subject: `${email.subject} ` }
+                    },
+                    null,
+                    1,
                 ],
             ])('sends %s', async (_, nextSend, firstFault, accepted) => {
                 invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT

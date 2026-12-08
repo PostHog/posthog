@@ -17,8 +17,8 @@ export const messageIdOf = (invocation: CyclotronJobInvocationHogFunction): stri
         : keyedRunId(invocation.teamId, MESSAGE_ID_SCOPE, workflowStep)
 }
 
-// A rerun runs the Hog program again and can reach the same async step with another email, so the email is part of
-// the key. Take it as the job carries it: retries re-attach those parameters unchanged, unlike the rendered send.
+const trimmedStrings = (_: string, value: unknown): unknown => (typeof value === 'string' ? value.trim() : value)
+
 export const deliveryKeyOf = (
     invocation: CyclotronJobInvocationHogFunction,
     email: CyclotronInvocationQueueParametersEmailType
@@ -31,15 +31,6 @@ export const deliveryKeyOf = (
     return keyedRunId(
         invocation.teamId,
         DELIVERY_KEY_SCOPE,
-        JSON.stringify([
-            step,
-            vmState?.asyncSteps ?? 0,
-            email.to.email,
-            email.cc,
-            email.bcc,
-            email.subject,
-            email.text,
-            email.html,
-        ])
+        JSON.stringify([step, vmState?.asyncSteps ?? 0, email], trimmedStrings)
     )
 }
