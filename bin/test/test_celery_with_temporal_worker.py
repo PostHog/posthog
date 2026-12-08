@@ -63,6 +63,7 @@ sys.exit(
         resend_sigterm_to="temporal",
         resend_seconds=0.2,
         first_restart_delay=0.05,
+        after_exit={"temporal": lambda: open(os.path.join(out_dir, "temporal-swept"), "a").close()},
     )
 )
 """
@@ -154,6 +155,8 @@ class TestCeleryWithTemporalWorker(unittest.TestCase):
             os.write(go, b"\n" * len(restarted))
 
             self.assertEqual({self.next_ready(ready) for _ in restarted}, restarted)
+            # The replacement starts only after the exited Temporal worker's leftovers are swept.
+            self.assertTrue((Path(out_dir) / "temporal-swept").exists())
             for name in {"temporal", "celery"} - restarted:
                 self.assertEqual(self.sigterms(out_dir, name), 0)
 

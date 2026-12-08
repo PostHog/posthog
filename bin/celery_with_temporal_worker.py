@@ -216,6 +216,29 @@ def stop_leftovers(pid: int) -> None:
         pass
 
 
+def kill_processes_of_unprivileged_user() -> None:
+    """Kill every process that runs as the unprivileged user, whatever its group or session.
+
+    A Temporal worker can start a process in a new session, which its process group signal misses
+    and which a separate container's exit used to clear. Only the Temporal worker runs as this user
+    here, so a helper running as the same user reaches exactly those processes with kill(-1), which
+    on Linux skips the caller and process 1.
+    """
+    if os.getuid() != 0:
+        return
+    user = pwd.getpwnam(UNPRIVILEGED_USER)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgroups([])
+            os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)
+            os.setresuid(user.pw_uid, user.pw_uid, user.pw_uid)
+            os.kill(-1, signal.SIGKILL)
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+
+
 def supervise(
     workers: dict[str, Callable[[], int | None]],
     resend_sigterm_to: str,
@@ -223,6 +246,7 @@ def supervise(
     first_restart_delay: float = FIRST_RESTART_DELAY_SECONDS,
     max_restart_delay: float = MAX_RESTART_DELAY_SECONDS,
     healthy_run_seconds: float = HEALTHY_RUN_SECONDS,
+    after_exit: dict[str, Callable[[], None]] | None = None,
 ) -> int:
     running: dict[int, tuple[str, float]] = {}
     restart_at = dict.fromkeys(workers, 0.0)
@@ -269,6 +293,8 @@ def supervise(
             continue
         name, started = running.pop(pid)
         stop_leftovers(pid)
+        if after_exit and name in after_exit:
+            after_exit[name]()
         code = os.waitstatus_to_exitcode(status)
         if code < 0:
             code = 128 - code
@@ -297,6 +323,7 @@ def main() -> int:
             },
             resend_sigterm_to="temporal",
             resend_seconds=TEMPORAL_SIGTERM_RESEND_SECONDS,
+            after_exit={"temporal": kill_processes_of_unprivileged_user},
         )
 
 
