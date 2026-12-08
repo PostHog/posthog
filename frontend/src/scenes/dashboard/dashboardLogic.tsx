@@ -186,6 +186,7 @@ import {
 } from 'products/dashboards/frontend/widgetFetchUtils'
 import { createDashboardWidgetTileRefreshScheduler } from 'products/dashboards/frontend/widgetTileRefreshScheduler'
 import type { ZoomRange } from 'products/dashboards/frontend/zoomPreview'
+import { insightsCancelCreate } from 'products/product_analytics/frontend/generated/api'
 import { dataRetentionBannerLogic } from 'products/product_analytics/frontend/insights/dataRetention/dataRetentionBannerLogic'
 import { rangeReachesBefore } from 'products/product_analytics/frontend/insights/dataRetention/rangeReachesBefore'
 
@@ -478,10 +479,10 @@ async function refreshInsightTile(
     } catch (e: any) {
         if (shouldCancelQuery(e)) {
             console.warn(`Insight refresh cancelled for ${insight.short_id} due to abort signal:`, e)
-            if (requested) {
-                api.insights
-                    .cancelQuery(queryId, currentTeamId ?? undefined)
-                    .catch((error) => console.warn('Failed cancelling query', error))
+            if (requested && currentTeamId !== null) {
+                insightsCancelCreate(String(currentTeamId), { client_query_id: queryId } as never).catch((error) =>
+                    console.warn('Failed cancelling query', error)
+                )
             }
             const deferred = signal.aborted && !refreshSignal.aborted
             actions.abortQuery({ queryId, queryStartTime, shortId: insight.short_id, deferred })

@@ -95,14 +95,14 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
     "running,expected_kills",
     [
         (
-            [("first.example.com", "42_a_x1"), ("second.example.com", "42_b_x2"), ("first.example.com", "42_c_x3")],
+            [["first.example.com", "42_a_x1"], ["second.example.com", "42_b_x2"], ["first.example.com", "42_c_x3"]],
             [
                 ("first.example.com", "KILL QUERY", {"query_ids": ("42_a_x1", "42_c_x3")}),
                 ("second.example.com", "KILL QUERY", {"query_ids": ("42_b_x2",)}),
             ],
         ),
         (
-            [("first.example.com", "42_a_x1")],
+            [["first.example.com", "42_a_x1"]],
             [
                 ("first.example.com", "KILL QUERY", {"query_ids": ("42_a_x1",)}),
                 ("legacy.example.com", "KILL QUERY ON CLUSTER 'legacy'", {"query_id_prefixes": ["42_b_", "42_c_"]}),
@@ -112,7 +112,7 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
 )
 def test_cancellation_kills_all_matched_queries_with_one_lookup(
     monkeypatch: pytest.MonkeyPatch,
-    running: list[tuple[str, str]],
+    running: list[list[str]],
     expected_kills: list[tuple[str, str, dict[str, object]]],
 ) -> None:
     monkeypatch.setattr(settings, "CLICKHOUSE_HOST", "legacy.example.com")
@@ -127,7 +127,7 @@ def test_cancellation_kills_all_matched_queries_with_one_lookup(
     def connect(*, host: str, **_kwargs: object) -> "Iterator[str]":
         yield host
 
-    def execute(query: str, params: dict[str, object], *, sync_client: str) -> list[tuple[str, str]]:
+    def execute(query: str, params: dict[str, object], *, sync_client: str) -> list[list[str]]:
         if query.lstrip().startswith("SELECT"):
             lookups.append(params["query_id_prefixes"])
             return running
