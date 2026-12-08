@@ -19,8 +19,8 @@ export function SlackAppChannelSettings(): JSX.Element {
         <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-secondary m-0 max-w-160">
-                    A channel's project and repository win over each person's own. Its question mode can only make
-                    things stricter. Each organization keeps its own channel settings.
+                    Channel settings replace the settings of each person. Only project admins can change how PostHog
+                    answers questions in a channel. Each organization has its own channel settings.
                 </p>
                 <LemonButton
                     type="primary"

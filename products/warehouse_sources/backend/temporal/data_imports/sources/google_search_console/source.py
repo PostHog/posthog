@@ -135,8 +135,8 @@ class GoogleSearchConsoleSource(
         # `_query_search_analytics` already retries Search Analytics quota exhaustion in-line with
         # backoff; if it stays exhausted once those retries run out, the property's quota refills
         # over time and the resumable source picks up from the last saved date and row, so let
-        # Temporal retry the activity without paging it as a bug. The three quota raise sites carry a
-        # stable `(retryable)` marker, which does not collide with the 401/403 non-retryable keys.
+        # Temporal retry the activity without paging it as a bug. The quota, 5xx and network raise sites
+        # carry a stable `(retryable)` marker, which does not collide with the 401/403 non-retryable keys.
         return {"(retryable)"}
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
@@ -151,6 +151,12 @@ class GoogleSearchConsoleSource(
             "Search Analytics daily quota for": quota_message,
             "Search Analytics quota for": quota_message,
             "Search Console quota exhausted while listing": quota_message,
+            # `GoogleSearchConsoleNetworkError`: Google kept timing out or dropping the connection.
+            "Google Search Console network error": (
+                "Google Search Console kept timing out or dropping the connection, so this sync run did not "
+                "finish. This is usually a short problem on Google's side. The sync will run again on its "
+                "next schedule."
+            ),
         }
 
     def get_oauth_accounts(

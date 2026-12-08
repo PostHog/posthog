@@ -1,5 +1,6 @@
 import re
 import errno
+import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -51,6 +52,11 @@ _THROTTLING_ERRORS = [
 ]
 
 _UTIL_MODULE = "products.warehouse_sources.backend.temporal.data_imports.util"
+
+# Captured before any test patches asyncio.sleep, so a test can force a real cooperative yield
+# between concurrent copies without waiting out a real exponential backoff if its own assertion
+# fails and the code under test retries.
+_REAL_ASYNCIO_SLEEP = asyncio.sleep
 
 
 def test_non_retryable_exception_is_non_reportable_error():
@@ -272,9 +278,20 @@ class TestPrepareS3FilesForQuerying:
             # fail the whole sync on the first attempt instead of retrying, unlike the identical
             # ambiguity _purge_s3_prefix already retries.
             ("credential_resolution_race", PermissionError("Forbidden")),
+            # aiobotocore raises this directly from its own exhausted retries when the destination
+            # endpoint refuses the connection. It does not subclass OSError, so the copy loop must
+            # catch it by type to retry the (idempotent) copy batch instead of failing the sync.
+            (
+                "endpoint_connection_refused",
+                botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333/job/my_table"),
+            ),
+            # A response body that breaks off mid-read raises this HTTPClientError subclass, also
+            # not an OSError. is_transient_object_store_error already treats every HTTPClientError
+            # as transient, so the copy loop must catch the type to reach that check.
+            ("response_streaming_error", botocore.exceptions.ResponseStreamingError(error=OSError("mid-read"))),
         ]
     )
-    async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: OSError):
+    async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: BaseException):
         # Regression for these surfacing straight through the activity instead of retrying the
         # (idempotent) copy batch.
         cp_file = AsyncMock(side_effect=[transient_error, None])
@@ -288,6 +305,97 @@ class TestPrepareS3FilesForQuerying:
                 folder_path="job",
                 table_name="my_table",
                 file_uris=["s3://bucket/job/my_table/part-0.parquet"],
+                delete_existing=False,
+            )
+
+        assert cp_file.await_count == 2
+
+    async def test_does_not_recopy_a_file_that_already_succeeded(self):
+        # A retry must copy only the files the failed attempt left uncopied, not the whole batch
+        # again, or a transient failure on one file re-copies every file the batch already finished.
+        calls: list[str] = []
+
+        async def _cp_file(source: str, destination: str) -> None:
+            calls.append(source)
+            if source.endswith("part-1.parquet") and calls.count(source) == 1:
+                raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+
+        s3 = _fake_s3(_cp_file=AsyncMock(side_effect=_cp_file))
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
+                delete_existing=False,
+            )
+
+        assert calls.count("s3://bucket/job/my_table/part-0.parquet") == 1
+        assert calls.count("s3://bucket/job/my_table/part-1.parquet") == 2
+
+    async def test_does_not_start_a_copy_once_another_copy_in_the_attempt_has_failed(self):
+        # A copy that has not yet started skips its own network call once another copy in the same
+        # attempt already failed, so a connection outage does not pay for every file's own
+        # botocore-level retry budget before the batch backs off.
+        calls: list[str] = []
+
+        async def _cp_file(source: str, destination: str) -> None:
+            calls.append(source)
+            raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+
+        s3 = _fake_s3(_cp_file=AsyncMock(side_effect=_cp_file))
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(S3OperationError),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
+                delete_existing=False,
+            )
+
+        assert "s3://bucket/job/my_table/part-1.parquet" not in calls
+        assert calls.count("s3://bucket/job/my_table/part-0.parquet") == util_module._COPY_FILES_MAX_ATTEMPTS
+
+    async def test_a_permission_denial_fails_immediately_despite_a_concurrent_transient_failure(self):
+        # A batch can mix error kinds across its files. A permission denial must still fail the
+        # sync on the first attempt, the same as it would alone, even when another file in that
+        # same attempt failed with a merely transient error.
+        async def _cp_file(source: str, destination: str) -> None:
+            # A real yield, so both copies start before either one fails: this needs both
+            # exceptions collected in the same attempt, not one short-circuited by the other.
+            await _REAL_ASYNCIO_SLEEP(0)
+            if source.endswith("part-0.parquet"):
+                raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+            raise PermissionError("Access Denied: s3://example-bucket/job/my_table/part-1.parquet")
+
+        cp_file = AsyncMock(side_effect=_cp_file)
+        s3 = _fake_s3(_cp_file=cp_file)
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(S3OperationError),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
                 delete_existing=False,
             )
 

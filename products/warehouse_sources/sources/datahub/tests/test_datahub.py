@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.datahub._config import DatahubSourceConf
 from products.warehouse_sources.sources.datahub.datahub import (
     PAGE_SIZE,
     ROW_TOO_LARGE_ERROR,
+    DatahubEntityTypeNotSupportedError,
     DatahubHostNotAllowedError,
     DatahubResponseTooLargeError,
     DatahubResumeConfig,
@@ -229,6 +230,23 @@ class TestDatahub:
         assert result.saved_states == [DatahubResumeConfig(scroll_id="cursor-1")]
         assert result.committed_states == []
         assert result.final_state is None
+
+    @parameterized.expand(
+        [
+            # An instance older than the entity type answers 400 on the first page.
+            ("entity_endpoint", "services", DatahubEntityTypeNotSupportedError),
+            ("timeseries_endpoint", "dataset_profiles", requests.HTTPError),
+        ]
+    )
+    def test_first_page_400_maps_to_unsupported_entity_type_only_for_entities(
+        self, _name: str, endpoint: str, expected_error: type[Exception]
+    ) -> None:
+        result = self._driver().run(endpoint, [ScriptedResponse(status=400)])
+        assert isinstance(result.raised, expected_error)
+        assert result.rows == []
+        non_retryable_keys = DatahubSource().get_non_retryable_errors()
+        matches_non_retryable = any(key in str(result.raised) for key in non_retryable_keys)
+        assert matches_non_retryable is (expected_error is DatahubEntityTypeNotSupportedError)
 
     def test_get_rows_blocks_unsafe_hosts(self, monkeypatch: Any) -> None:
         monkeypatch.setattr(datahub, "_is_host_safe", lambda host, team_id: (False, "blocked"))
@@ -456,6 +474,11 @@ class TestDatahub:
             ("throttled", 429, None),
             ("invalid_token", 401, "Invalid DataHub access token"),
             ("denied_with_message", 403, "no view privilege"),
+            (
+                "entity_type_newer_than_instance",
+                400,
+                "Your DataHub version does not have this entity type. Upgrade DataHub to sync this table.",
+            ),
         ]
     )
     def test_check_endpoint_permissions_status_mapping(

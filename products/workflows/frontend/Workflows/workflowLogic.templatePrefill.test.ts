@@ -157,7 +157,7 @@ describe('workflowLogic pages opened from a link or a template', () => {
         {
             case: 'a copy of a template',
             props: { templateId: template.id },
-            id: undefined,
+            id: 'new',
             name: template.name,
             version: 1,
         },

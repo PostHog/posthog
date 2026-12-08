@@ -14,6 +14,8 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
+
 
 @dataclass(frozen=True)
 class CanvasSearchRecord:
@@ -25,6 +27,23 @@ class CanvasSearchRecord:
     channel_id: UUID
     kind: str
     template_id: str
+
+
+@dataclass(frozen=True)
+class CanvasSearchHit:
+    """One canvas that matched a global search. `rank` is None when the search had no query."""
+
+    id: UUID
+    name: str | None
+    rank: float | None
+
+
+@dataclass(frozen=True)
+class CanvasSearchResults:
+    """A page of global search hits, best first, and the total. `total_count` is 0 when it was not counted."""
+
+    hits: list[CanvasSearchHit]
+    total_count: int
 
 
 @dataclass(frozen=True)
@@ -134,6 +153,7 @@ class CanvasViewer:
 class CanvasUser:
     """The user fields canvas responses show for a creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

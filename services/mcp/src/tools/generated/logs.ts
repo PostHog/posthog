@@ -68,6 +68,9 @@ const logsAlertsCreate = (): ToolBase<ReturnType<typeof LogsAlertsCreateSchema>,
         if (params.annotations !== undefined) {
             body['annotations'] = params.annotations
         }
+        if (params.send_resolved !== undefined) {
+            body['send_resolved'] = params.send_resolved
+        }
         const result = await context.api.request<Schemas.LogsAlertConfiguration>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/alerts/`,
@@ -91,6 +94,7 @@ const logsAlertsCreate = (): ToolBase<ReturnType<typeof LogsAlertsCreateSchema>,
             'grouping',
             'labels',
             'annotations',
+            'send_resolved',
             'platform_owned',
             'next_check_at',
             'last_notified_at',
@@ -309,6 +313,7 @@ const logsAlertsList = (): ToolBase<
                     'grouping',
                     'labels',
                     'annotations',
+                    'send_resolved',
                     'platform_owned',
                     'created_at',
                     'updated_at',
@@ -376,6 +381,9 @@ const logsAlertsPartialUpdate = (): ToolBase<
         if (params.annotations !== undefined) {
             body['annotations'] = params.annotations
         }
+        if (params.send_resolved !== undefined) {
+            body['send_resolved'] = params.send_resolved
+        }
         const result = await context.api.request<Schemas.LogsAlertConfiguration>({
             method: 'PATCH',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/alerts/${encodeURIComponent(String(params.id))}/`,
@@ -399,6 +407,7 @@ const logsAlertsPartialUpdate = (): ToolBase<
             'grouping',
             'labels',
             'annotations',
+            'send_resolved',
             'platform_owned',
             'next_check_at',
             'last_notified_at',
@@ -447,6 +456,7 @@ const logsAlertsRetrieve = (): ToolBase<
             'grouping',
             'labels',
             'annotations',
+            'send_resolved',
             'platform_owned',
             'next_check_at',
             'last_notified_at',

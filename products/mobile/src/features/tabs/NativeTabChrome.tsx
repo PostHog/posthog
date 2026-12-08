@@ -26,16 +26,16 @@ export function NativeTabChrome({ slot, onMore }: { slot: TabHeaderSlot | null; 
     const options = useMemo(
         () => ({
             headerShown: true,
+            // An opaque toolbar covers the tab's logomark and title when UIKit puts the buttons across the top.
             headerTransparent: true,
             headerTitle: '',
             headerBackVisible: false,
             headerShadowVisible: false,
-            headerStyle: { backgroundColor: colors.background },
             headerTintColor: colors.ink,
             gestureEnabled: !dismiss,
             scrollEdgeEffects: { top: 'hidden' as const },
         }),
-        [colors.background, colors.ink, dismiss]
+        [colors.ink, dismiss]
     )
     const editing = !!slot?.editing
     const hasFilter = !!slot?.filter

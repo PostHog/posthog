@@ -12,8 +12,8 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal, InvalidOperation
 
 from django.conf import settings
 from django.db import transaction
@@ -36,10 +36,17 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.ph_client import feature_enabled_or_false
+from posthog.proxy_tunnel_errors import never_reached_destination
 from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_policy_cache import update_team_llm_gateway_policy_cache
 
 from .facade.contracts import (
+    ChangeLogEntry,
+    ChangeLogPage,
+    ChangeLogQuery,
+    ChangeLogTool,
+    ChangeLogUnavailable,
     DevTeamUsage,
     DevToken,
     DevTokenActivity,
@@ -48,6 +55,13 @@ from .facade.contracts import (
     DevTokenUsage,
     DevUserUsage,
     MintedDevToken,
+    OrganizationAccess,
+    OrganizationProductSpend,
+    OrganizationWallet,
+    OrganizationWalletUnavailable,
+    ProductPricingRule,
+    ProductUsage,
+    ProductUsageUnavailable,
     TeamAccessChange,
     TeamCreditAdded,
     TeamCreditRefused,
@@ -289,7 +303,7 @@ def _log(actor: User | None, owner: User, row: DevGatewayToken, activity: str, c
 
 
 def _never_sent(error: requests.RequestException) -> bool:
-    if isinstance(error, requests.ConnectTimeout):
+    if isinstance(error, requests.ConnectTimeout) or never_reached_destination(error):
         return True
     if not isinstance(error, (requests.Timeout, requests.ConnectionError)):
         return True
@@ -917,3 +931,244 @@ def team_wallet(team_id: int) -> TeamWallet:
             for entry in wallet.recent
         ],
     )
+
+
+# One flag for every AI gateway control plane view in the admin console, so a staff member gets them together.
+CONTROL_PLANE_FLAG = "ai-gateway-control-plane"
+
+
+def control_plane_enabled(user: User) -> bool:
+    return feature_enabled_or_false(
+        CONTROL_PLANE_FLAG,
+        str(user.distinct_id),
+        person_properties={"email": user.email},
+        send_feature_flag_events=False,
+    )
+
+
+def organization_access(org_id: str) -> OrganizationAccess:
+    teams = Team.objects.filter(organization_id=org_id)
+    return OrganizationAccess(
+        teams=teams.count(),
+        enrolled=teams.filter(llm_gateway_enabled_at__isnull=False, llm_gateway_revoked_at__isnull=True).count(),
+    )
+
+
+def _gateway_usd(value: object, field: str) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}") from exc
+    # Decimal parses "NaN" and "Infinity", which cannot be summed, sorted or shown as an amount.
+    if not amount.is_finite():
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}")
+    return amount
+
+
+def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWallet:
+    try:
+        spend = gateway_internal_client.get_org_spend(org_id, start, end)
+        return OrganizationWallet(
+            balance_usd=_gateway_usd(spend.balance_usd, "balance_usd"),
+            charged_usd=_gateway_usd(spend.spend_usd, "spend_usd"),
+            free_usd=_gateway_usd(spend.free_usd, "free_usd"),
+            products=[
+                OrganizationProductSpend(
+                    product=product.product,
+                    charged_usd=_gateway_usd(product.spend_usd, "spend_usd"),
+                    free_usd=_gateway_usd(product.free_usd, "free_usd"),
+                )
+                for product in spend.products
+            ],
+            truncated=spend.truncated,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
+
+
+@frozen
+class _ChangeLogTool:
+    key: str
+    label: str
+    # The gateway filters by one prefix of the action name, so a tool is the actions that share one.
+    action_prefix: str
+    # Gateway action name to what the change log calls it.
+    changes: dict[str, str]
+
+
+# Every action the gateway records for a manual write. An action that is missing here shows under its gateway
+# name and is found only without a tool filter.
+_CHANGE_LOG_TOOLS = (
+    _ChangeLogTool(
+        key="routing",
+        label="Routing",
+        action_prefix="routing_policy.",
+        changes={"routing_policy.set": "Routing policy set", "routing_policy.clear": "Routing policy cleared"},
+    ),
+    _ChangeLogTool(
+        key="host-overrides",
+        label="Host overrides",
+        action_prefix="host_override.",
+        changes={"host_override.set": "Host override set", "host_override.clear": "Host override cleared"},
+    ),
+    _ChangeLogTool(
+        key="provider-rates",
+        label="Provider rates and models",
+        action_prefix="catalog.",
+        changes={
+            "catalog.model.add": "Model added",
+            "catalog.model.set_price": "Model price set",
+            "catalog.model.disable": "Model disabled",
+            "catalog.model.enable": "Model enabled",
+            "catalog.model.remove": "Model removed",
+            "catalog.refresh": "Price feed refreshed",
+        },
+    ),
+    _ChangeLogTool(
+        key="products",
+        label="Products",
+        action_prefix="product_pricing_policy.",
+        changes={
+            "product_pricing_policy.set": "Pricing rule set",
+            "product_pricing_policy.clear": "Pricing rule cleared",
+        },
+    ),
+    _ChangeLogTool(
+        key="rate-limits",
+        label="Rate limits",
+        action_prefix="team.rate_limit",
+        changes={
+            "team.rate_limit.set": "Rate limit set",
+            "team.rate_limit.clear": "Rate limit cleared",
+            "team.rate_limit.reset": "Rate limit reset",
+            "team.rate_limit_embeddings.set": "Embeddings rate limit set",
+            "team.rate_limit_embeddings.clear": "Embeddings rate limit cleared",
+        },
+    ),
+    _ChangeLogTool(
+        key="caps",
+        label="Caps",
+        action_prefix="team.cap.",
+        changes={"team.cap.set": "Cap set", "team.cap.delete": "Cap deleted"},
+    ),
+    _ChangeLogTool(
+        key="budgets",
+        label="Budgets",
+        action_prefix="team.budget.",
+        changes={"team.budget.set": "Budget set", "team.budget.delete": "Budget deleted"},
+    ),
+    _ChangeLogTool(
+        key="scoped-tokens",
+        label="Scoped tokens",
+        action_prefix="team.scoped_tokens.",
+        changes={"team.scoped_tokens.revoke": "Scoped tokens revoked"},
+    ),
+    _ChangeLogTool(
+        key="wallet-credits",
+        label="Wallet credits",
+        action_prefix="account.credits.",
+        changes={"account.credits.topup": "Credit added", "account.credits.reversal": "Credit reversed"},
+    ),
+    _ChangeLogTool(
+        key="balance-transfers",
+        label="Balance transfers",
+        action_prefix="team.balance.",
+        changes={"team.balance.transfer_to_org": "Team balance moved to its organization"},
+    ),
+)
+_CHANGE_LABELS = {action: label for tool in _CHANGE_LOG_TOOLS for action, label in tool.changes.items()}
+
+
+def change_log_tools() -> list[ChangeLogTool]:
+    return [ChangeLogTool(key=tool.key, label=tool.label) for tool in _CHANGE_LOG_TOOLS]
+
+
+def _utc_midnight(day: date | None) -> datetime | None:
+    return None if day is None else datetime.combine(day, time.min, tzinfo=UTC)
+
+
+def change_log(query: ChangeLogQuery) -> ChangeLogPage:
+    action_prefix = ""
+    if query.tool is not None:
+        prefixes = {tool.key: tool.action_prefix for tool in _CHANGE_LOG_TOOLS}
+        if query.tool not in prefixes:
+            raise ValueError(f"tool must be one of {', '.join(prefixes)}, got {query.tool!r}")
+        action_prefix = prefixes[query.tool]
+    try:
+        page = gateway_internal_client.list_admin_actions(
+            action_prefix=action_prefix,
+            actor=query.actor,
+            target=query.target,
+            start=_utc_midnight(query.start),
+            end=_utc_midnight(query.end),
+            limit=query.limit,
+            cursor=query.cursor,
+        )
+        return ChangeLogPage(
+            entries=[
+                ChangeLogEntry(
+                    at=_gateway_time(row.when, "when"),
+                    actor=row.actor,
+                    change=_CHANGE_LABELS.get(row.action, row.action),
+                    target=row.target,
+                    status=row.status,
+                    reason=row.reason,
+                )
+                for row in page.rows
+            ],
+            next_cursor=page.next_cursor,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise ChangeLogUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise ChangeLogUnavailable(f"The change log is unavailable: {exc}") from exc
+
+
+def _gateway_time(value: str, field: str) -> datetime:
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not RFC3339, got {value!r}") from exc
+    if at.tzinfo is None:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not RFC3339, got {value!r}")
+    try:
+        return at.astimezone(UTC)
+    except OverflowError as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is out of range, got {value!r}") from exc
+
+
+def product_usage(start: date, end: date) -> list[ProductUsage]:
+    params = {
+        "group_by": "product",
+        "from": f"{start.isoformat()}T00:00:00Z",
+        "to": f"{end.isoformat()}T00:00:00Z",
+    }
+    try:
+        rules = {
+            policy.product: ProductPricingRule(kind=policy.kind, rate_bps=policy.rate_bps)
+            for policy in gateway_internal_client.get_pricing_policies()
+        }
+        # A product with a rule and no usage still gets a row.
+        totals: dict[str | None, tuple[Decimal, Decimal]] = {product: (Decimal(0), Decimal(0)) for product in rules}
+        for row in gateway_internal_client.get_usage_report_rows(params):
+            keys = row.get("keys")
+            # The gateway sends a null product for usage with no product, so a missing key is a malformed row.
+            product = keys.get("product", "") if isinstance(keys, dict) else ""
+            if product is not None and (not isinstance(product, str) or not product):
+                raise gateway_internal_client.AIGatewayInternalError("usage report row had no product key")
+            price, cost = totals.get(product, (Decimal(0), Decimal(0)))
+            totals[product] = (
+                price + _gateway_usd(row.get("charged_usd"), "charged_usd"),
+                cost + _gateway_usd(row.get("list_usd"), "list_usd"),
+            )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise ProductUsageUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise ProductUsageUnavailable(f"The products report is unavailable: {exc}") from exc
+    products = [
+        ProductUsage(product=product, pricing_rule=rules.get(product or ""), price_usd=price, cost_usd=cost)
+        for product, (price, cost) in totals.items()
+    ]
+    return sorted(products, key=lambda usage: (-usage.price_usd, usage.product is None, usage.product or ""))

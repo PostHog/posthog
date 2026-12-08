@@ -4,6 +4,7 @@ from uuid import UUID
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError
 
 from posthog.exceptions_capture import capture_exception
 from posthog.sync import database_sync_to_async
@@ -12,12 +13,14 @@ from posthog.temporal.common.utils import close_db_connections
 
 from ..logic.intake import drain_legacy_held_requests, relaunch_run_without_base
 from ..logic.pull_requests import PublishedPullRequest, open_pull_request_for_run, settle_publication
+from .docs_queue_workflow import enqueue_reruns_of_refused_stack, signal_run_ended
 from .pull_request_workflow import PullRequestInputs, start_pull_request_workflow
 
 PUBLISH_ATTEMPTS = 3
 PUBLISH_RETRY_INTERVAL = timedelta(minutes=1)
 PUBLISH_DEADLINE = timedelta(minutes=25)
 HELD_REQUESTS_REMOVED_PATCH = "knowledge-writer-held-requests-removed"
+MAX_FAILURE_CHARACTERS = 500
 
 
 @dataclass(frozen=True)
@@ -63,14 +66,19 @@ class SettleInputs:
     task_run_id: str
     team_id: int
     has_failed: bool
+    failure: str | None = None
 
 
 @activity.defn
 @close_db_connections
 async def settle_publication_activity(inputs: SettleInputs) -> None:
     await database_sync_to_async(settle_publication, thread_sensitive=False)(
-        UUID(inputs.task_run_id), team_id=inputs.team_id, has_failed=inputs.has_failed
+        UUID(inputs.task_run_id), team_id=inputs.team_id, has_failed=inputs.has_failed, failure=inputs.failure
     )
+    await database_sync_to_async(enqueue_reruns_of_refused_stack, thread_sensitive=False)(
+        UUID(inputs.task_run_id), team_id=inputs.team_id
+    )
+    await signal_run_ended(UUID(inputs.task_run_id), team_id=inputs.team_id)
 
 
 # Legacy activity replays executions started before held requests were removed; delete once none remain open.
@@ -101,6 +109,7 @@ class PublishWorkflow:
     @workflow.run
     async def run(self, inputs: PublishInputs) -> None:
         has_failed = True
+        failure: str | None = None
         try:
             await workflow.execute_activity(
                 publish_docs_pull_request_activity,
@@ -111,11 +120,16 @@ class PublishWorkflow:
                 retry_policy=RetryPolicy(initial_interval=PUBLISH_RETRY_INTERVAL, maximum_attempts=PUBLISH_ATTEMPTS),
             )
             has_failed = False
+        except ActivityError as error:
+            failure = str(error.cause or error)[:MAX_FAILURE_CHARACTERS]
+            raise
         finally:
             try:
                 await workflow.execute_activity(
                     settle_publication_activity,
-                    SettleInputs(task_run_id=inputs.task_run_id, team_id=inputs.team_id, has_failed=has_failed),
+                    SettleInputs(
+                        task_run_id=inputs.task_run_id, team_id=inputs.team_id, has_failed=has_failed, failure=failure
+                    ),
                     start_to_close_timeout=timedelta(minutes=1),
                     retry_policy=RetryPolicy(
                         initial_interval=PUBLISH_RETRY_INTERVAL, maximum_attempts=PUBLISH_ATTEMPTS

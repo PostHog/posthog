@@ -23,6 +23,8 @@ from products.cohorts.backend.models.backfill import (
 )
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 
+_BYTECODE = ["_H", 1, 32, "matched", 32, "event", 1, 1, 11]
+
 
 @override_settings(
     REALTIME_COHORT_TEAM_ALLOWLIST="all",
@@ -46,7 +48,8 @@ class TestManageCohortBackfillRuns(BaseTest):
                             "key": "$pageview",
                             "event_type": "events",
                             "value": "performed_event_multiple",
-                            "conditionHash": f"hash-{name}",
+                            "conditionHash": f"hash-{name}"[:16].ljust(16, "0"),
+                            "bytecode": _BYTECODE,
                             "time_value": 7,
                             "time_interval": "day",
                             "operator": "gte",

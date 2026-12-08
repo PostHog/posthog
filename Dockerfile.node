@@ -71,6 +71,7 @@ COPY ./nodejs/src/ ./nodejs/src/
 COPY ./nodejs/tests/ ./nodejs/tests/
 COPY ./nodejs/assets/ ./nodejs/assets/
 COPY ./nodejs/bin/ ./nodejs/bin/
+COPY ./common/log-scrubbing/credentials.txt ./common/log-scrubbing/
 COPY ./common/replay-shared/src/ ./common/replay-shared/src/
 COPY ./common/replay-shared/tsconfig.json ./common/replay-shared/
 COPY ./common/replay-headless/src/ ./common/replay-headless/src/
@@ -105,6 +106,20 @@ RUN --mount=type=bind,source=posthog,target=/schema-src/posthog \
     --repo-root /schema-src \
     --output nodejs/schema-requirements.json \
     --source-commit "${COMMIT_HASH:-unknown}"
+
+
+#
+# GeoIP stage: fetch the GeoLite2-City database
+#
+FROM debian:bookworm-slim AS fetch-geoip-db
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends "brotli" && \
+    rm -rf /var/lib/apt/lists/*
+# BuildKit keys the cache of a remote ADD on the downloaded content, so every build picks up a new
+# database from the CDN, and an unchanged database keeps this stage cached.
+ADD https://mmdbcdn.posthog.net/ /tmp/GeoLite2-City.mmdb.br
+RUN brotli --decompress --output=/tmp/GeoLite2-City.mmdb /tmp/GeoLite2-City.mmdb.br && \
+    chmod 644 /tmp/GeoLite2-City.mmdb
 
 
 #
@@ -149,6 +164,8 @@ RUN groupadd -g 10001 posthog && \
     chown -R posthog:posthog /code
 USER posthog
 
+COPY --from=fetch-geoip-db --chown=posthog:posthog /tmp/GeoLite2-City.mmdb /code/share/GeoLite2-City.mmdb
+
 # Add the commit hash
 ARG COMMIT_HASH
 RUN echo ${COMMIT_HASH:-unknown} > /code/commit.txt
@@ -171,6 +188,7 @@ COPY --from=nodejs-build --chown=posthog:posthog /code/common/hogvm/typescript/d
 COPY --from=nodejs-build --chown=posthog:posthog /code/common/hogvm/typescript/node_modules /code/common/hogvm/typescript/node_modules
 COPY --from=nodejs-build --chown=posthog:posthog /code/common/hogvm/typescript/package.json /code/common/hogvm/typescript/package.json
 COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/dist /code/nodejs/dist
+COPY --from=nodejs-build --chown=posthog:posthog /code/common/log-scrubbing /code/common/log-scrubbing
 COPY --from=nodejs-build --chown=posthog:posthog /code/node_modules /code/node_modules
 COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/node_modules /code/nodejs/node_modules
 COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/package.json /code/nodejs/package.json

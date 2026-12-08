@@ -9,9 +9,13 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
+from temporalio import activity
+from temporalio.client import WorkflowFailureError
 from temporalio.common import MetricMeter
+from temporalio.exceptions import ApplicationError
 from temporalio.runtime import BUFFERED_METRIC_KIND_HISTOGRAM, MetricBuffer, Runtime, TelemetryConfig
-from temporalio.testing import ActivityEnvironment
+from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from products.warehouse_sources.backend.models.external_data_schema import CDC_SNAPSHOT_LANE_KEY
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -31,6 +35,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane import BUFFER_LANE
 from products.warehouse_sources.backend.temporal.data_imports.cdc.tests.conformance_kit import MemoryObjectStore
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag, ChangeEvent
+from products.warehouse_sources.backend.temporal.data_imports.cdc.workflows import CDCSlotCleanupWorkflow
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.common import strip_s3_protocol
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.config import PostgresCDCConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.position import PgLSN
@@ -155,6 +160,8 @@ def _extract_patches(source, schemas, events, store=None, lag_bytes=0):
     # Below CDC_MAX_CHANGES_PER_READ so the bounded read loop treats this as a single drained pass.
     reader.last_rows_consumed = len(events)
     reader.get_decoder_key_columns.return_value = []
+    # A real reader returns a serialized position or None (unreadable), never a mock.
+    reader.current_position.return_value = None
 
     adapter = MagicMock()
     adapter.create_reader.return_value = reader
@@ -384,7 +391,8 @@ class TestSweeperMetricsSmoke:
         assert "cdc_sweeper_sources_checked_total" in values
         assert "cdc_sweeper_duration_seconds" in values
         assert (values["cdc_sweeper_sources_total"], values["cdc_sweeper_sources_processed"]) == (1, 1)
-        assert values["cdc_sweeper_completed_at_seconds"] >= values["cdc_sweeper_started_at_seconds"] > 0
+        assert values["cdc_sweeper_started_at_seconds"] > 0
+        assert "cdc_sweeper_completed_at_seconds" not in values
 
     def test_auto_drop_emits_metric(self, metric_env, team):
         env, buffer = metric_env
@@ -393,3 +401,40 @@ class TestSweeperMetricsSmoke:
             env.run(cleanup_orphan_slots_activity)
 
         assert "cdc_auto_drop_total" in _emitted_names(buffer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sweep_fails", [False, True])
+async def test_sweep_workflow_records_completion_after_the_activity_returns(_runtime_buffer, sweep_fails):
+    runtime, buffer = _runtime_buffer
+
+    @activity.defn(name="cleanup_orphan_slots_activity")
+    async def sweep() -> None:
+        if sweep_fails:
+            raise ApplicationError("sweep failed", non_retryable=True)
+
+    buffer.retrieve_updates()
+    async with await WorkflowEnvironment.start_time_skipping(runtime=runtime) as env:
+        async with Worker(
+            env.client,
+            task_queue="cdc-sweep-metrics",
+            workflows=[CDCSlotCleanupWorkflow],
+            activities=[sweep],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            run = env.client.execute_workflow(
+                CDCSlotCleanupWorkflow.run, id=f"cdc-sweep-{uuid.uuid4()}", task_queue="cdc-sweep-metrics"
+            )
+            if sweep_fails:
+                with pytest.raises(WorkflowFailureError):
+                    await run
+            else:
+                await run
+
+    completed = [u for u in buffer.retrieve_updates() if u.metric.name == "cdc_sweeper_completed_at_seconds"]
+    if sweep_fails:
+        assert completed == []
+    else:
+        assert len(completed) == 1
+        assert completed[0].attributes["workflow_type"] == "cdc-slot-cleanup"
+        assert completed[0].value > 0

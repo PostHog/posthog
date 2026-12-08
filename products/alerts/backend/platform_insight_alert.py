@@ -19,6 +19,7 @@ from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts_platform.backend.facade.api import (
     delete_owned_configuration,
     get_configuration,
+    held_configuration,
     list_configurations,
     native_configuration_ids_by_source_config,
     native_configuration_matches,
@@ -104,10 +105,11 @@ def insight_activity_source(team_id: int, source_config: Mapping[str, Any]) -> A
 
 
 def subscribers_with_insight_access(*, team_id: int, configuration_id: UUID, user_ids: Collection[int]) -> list[int]:
-    """The users who can still view the insight an insight alert watches. Nobody, once it is gone."""
+    """The users who can still view the insight an insight alert watches, named by its platform id or its
+    public id. Nobody, once it is gone."""
     configuration = get_configuration(
         team_id=team_id, source_kinds=[SourceKind.INSIGHT.value], configuration_id=configuration_id
-    )
+    ) or rowless_insight_alert_view(team_id, configuration_id)
     insight = insight_of(team_id, configuration.source_config) if configuration is not None else None
     if insight is None:
         return []
@@ -119,10 +121,11 @@ def subscribers_with_insight_access(*, team_id: int, configuration_id: UUID, use
 
 def evaluation_alert(check: PlatformAlertCheckInput) -> AlertConfiguration | None:
     """The alert a check evaluates: a copy's insight row, or, for an alert insight keeps no row for,
-    one built from the platform alert. None when either is gone."""
+    one built from the platform alert. A copy whose row is gone is built under its row's id, as
+    `checked_alert` builds it. None when its insight is gone."""
     if check.legacy_configuration_id is None:
         return alert_from_platform(check, team_id=check.team_id, enabled=True)
-    return legacy_alert(team_id=check.team_id, alert_id=check.legacy_configuration_id)
+    return legacy_alert(team_id=check.team_id, alert_id=check.legacy_configuration_id) or checked_alert(check)
 
 
 def checked_alert(check: PlatformAlertCheckInput) -> AlertConfiguration | None:
@@ -137,22 +140,29 @@ def checked_alert(check: PlatformAlertCheckInput) -> AlertConfiguration | None:
     alert = alert_from_platform(check, team_id=check.team_id, enabled=True)
     if alert is None:
         return None
-    if check.legacy_configuration_id is not None:
-        alert.id = check.legacy_configuration_id
     alert.owner = PlatformAlertOwner.PLATFORM if check.owned_by_platform else PlatformAlertOwner.SOURCE
     alert.owner_changed_at = check.owner_changed_at
     return alert
 
 
 def investigated_alert(team_id: int, alert_id: UUID) -> AlertConfiguration | None:
-    """The alert an investigation names: its insight row, or, for an alert insight keeps no row for,
-    one built from the platform alert, whose id it carries. None when both are gone."""
+    """The alert an investigation names, by its public id or its platform alert's id: its insight row,
+    or one built from the platform alert under its public id when insight keeps no row for it. None
+    when both are gone."""
     if (alert := legacy_alert(team_id=team_id, alert_id=alert_id)) is not None:
         return alert
     configuration = get_configuration(
         team_id=team_id, source_kinds=[SourceKind.INSIGHT.value], configuration_id=alert_id
     )
-    if configuration is None or configuration.legacy_configuration_id is not None:
+    if configuration is not None and configuration.legacy_configuration_id is not None:
+        # A copy named by its own id, as an investigation keeps it: its row while it has one.
+        if (alert := legacy_alert(team_id=team_id, alert_id=configuration.legacy_configuration_id)) is not None:
+            return alert
+        if configuration.owner != PlatformAlertOwner.PLATFORM:
+            return None
+    if configuration is None:
+        configuration = rowless_insight_alert_view(team_id, alert_id)
+    if configuration is None:
         return None
     return alert_from_platform(configuration, team_id=team_id, enabled=configuration.enabled)
 
@@ -175,24 +185,21 @@ def charted_alert(team_id: int, alert_id: UUID) -> tuple[AlertConfiguration, UUI
     alert = alert_from_platform(copy, team_id=team_id, enabled=copy.enabled)
     if alert is None:
         return None
-    alert.id = alert_id
     return alert, copy.id
 
 
-def native_insight_alert_view(
+def rowless_insight_alert_view(
     team_id: int, alert_id: UUID, *, lock: bool = False
 ) -> PlatformAlertConfigurationView | None:
-    """The team's insight alert with no insight row under `alert_id`, as the platform keeps it, or None.
-    With `lock`, its row stays locked until the caller's transaction ends."""
-    configuration = get_configuration(
-        team_id=team_id, source_kinds=[SourceKind.INSIGHT.value], configuration_id=alert_id, lock=lock
-    )
-    return configuration if configuration is not None and configuration.legacy_configuration_id is None else None
+    """The team's insight alert the platform keeps under the public id `alert_id`, for a caller that
+    found no insight row under it: one created with no insight row, or a copy the platform owns whose
+    row is gone. None otherwise. With `lock`, its row stays locked until the caller's transaction ends."""
+    return held_configuration(team_id=team_id, source_kinds=[SourceKind.INSIGHT.value], public_id=alert_id, lock=lock)
 
 
 def enable_native_insight_alert(*, team_id: int, alert_id: UUID) -> PlatformAlertConfigurationView | None:
-    """Turns on an insight alert with no insight row, through the platform's admission, once the
-    insight API has run its own checks. None when it is gone.
+    """Turns on an insight alert with no insight row, named by its platform id, through the platform's
+    admission, once the insight API has run its own checks. None when it is gone.
 
     Raises `InvalidPlatformAlertEdit` when the admission refuses it.
     """
@@ -206,9 +213,12 @@ def enable_native_insight_alert(*, team_id: int, alert_id: UUID) -> PlatformAler
 
 
 def delete_native_insight_alert(*, team_id: int, alert_id: UUID) -> None:
-    """Deletes an insight alert with no insight row: sends the resolves of its open firings while its
-    destinations still exist, then removes them and the alert. Call it outside any transaction."""
-    delete_owned_configuration(team_id=team_id, configuration_id=alert_id)
+    """Deletes an insight alert with no insight row, named by its public id: sends the resolves of its
+    open firings while its destinations still exist, then removes them and the alert. Call it outside
+    any transaction."""
+    view = rowless_insight_alert_view(team_id, alert_id)
+    if view is not None:
+        delete_owned_configuration(team_id=team_id, configuration_id=view.id)
 
 
 def native_insight_alert_matches(
@@ -232,8 +242,12 @@ def native_insight_alert_matches(
     )
 
 
-def native_insight_alert_views(team_id: int, alert_ids: Collection[UUID]) -> tuple[PlatformAlertConfigurationView, ...]:
-    """The named insight alerts with no insight row, as the platform keeps them, in no particular order."""
+def native_insight_alert_views(
+    team_id: int, alert_ids: Collection[UUID], *, owned_copies: bool = False
+) -> tuple[PlatformAlertConfigurationView, ...]:
+    """The insight alerts with no insight row under these platform ids, as the platform keeps them, in no
+    particular order. With `owned_copies`, also the copies the platform owns under them, whatever their
+    rows."""
     if not alert_ids:
         return ()
     page = list_configurations(
@@ -242,17 +256,27 @@ def native_insight_alert_views(team_id: int, alert_ids: Collection[UUID]) -> tup
         limit=len(alert_ids),
         offset=0,
         configuration_ids=alert_ids,
+        held_only=True,
     )
     return tuple(
-        configuration for configuration in page.configurations if configuration.legacy_configuration_id is None
+        configuration
+        for configuration in page.configurations
+        if owned_copies or configuration.legacy_configuration_id is None
     )
 
 
-def native_insight_alert_ids_by_insight(team_id: int, insight_ids: Collection[int]) -> dict[int, list[UUID]]:
-    """The ids of the team's insight alerts with no insight row on these insights, oldest first. An
-    insight with none is left out."""
+def native_insight_alert_ids_by_insight(
+    team_id: int, insight_ids: Collection[int], *, row_ids: Collection[UUID] | None = None
+) -> dict[int, list[UUID]]:
+    """The platform ids of the team's insight alerts with no insight row on these insights, oldest first.
+    With `row_ids`, the insight rows the caller holds, also the copies the platform owns of any other row,
+    which a copy whose row was deleted is. An insight with none is left out."""
     return native_configuration_ids_by_source_config(
-        team_id=team_id, source_kind=SourceKind.INSIGHT, source_config_key="insight_id", values=insight_ids
+        team_id=team_id,
+        source_kind=SourceKind.INSIGHT,
+        source_config_key="insight_id",
+        values=insight_ids,
+        owned_copies_except=row_ids,
     )
 
 
@@ -317,7 +341,7 @@ def _presented(alert: AlertConfiguration, configuration: PlatformAlertConfigurat
     # An unsaved threshold has no `created_at`, which the API's readers expect, and a fresh id on
     # every read. The alert's id keeps the threshold's id the same from one read to the next.
     alert.threshold.created_at = configuration.created_at
-    alert.threshold.id = configuration.id
+    alert.threshold.id = configuration.destination_alert_id
     # What the viewset annotates on a row. The platform's last check replaces it when there is one.
     alert.last_value = None  # type: ignore[attr-defined]
     # An alert with no insight row has no subscriptions. Cached as the viewset prefetches them for
@@ -330,12 +354,6 @@ def _presented(alert: AlertConfiguration, configuration: PlatformAlertConfigurat
 
 def _no_insight_row(*args: object, **kwargs: object) -> None:
     raise TypeError("This insight alert has no insight row. Write it through the platform.")
-
-
-def is_built_from_platform(alert: AlertConfiguration, configuration_id: UUID) -> bool:
-    """Whether the alert has no insight row. A built alert carries its platform alert's id, and a
-    copy's row never does."""
-    return alert.id == configuration_id
 
 
 def alert_from_platform(
@@ -362,7 +380,7 @@ def _built_alert(
 ) -> AlertConfiguration:
     threshold_config = _threshold_of(configuration)
     return AlertConfiguration(
-        id=configuration.id,
+        id=configuration.destination_alert_id,
         team=insight.team,
         insight=insight,
         enabled=enabled,

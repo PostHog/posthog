@@ -24,7 +24,7 @@ jobs:
 
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: .github/scripts/update-ai-costs-stale-alert.js
@@ -45,7 +45,7 @@ jobs:
             - name: Post to Slack
               if: steps.check.outputs.text != ''
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}

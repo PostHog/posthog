@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/metrics/api'
+import { normalizeParamAliases } from '@/tools/cast-helpers'
 import { withPostHogUrl, pickResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
@@ -34,7 +35,10 @@ const characterizeMetricAnomaly = (): ToolBase<
 
 const MetricAttributeValuesListSchema = () => {
     const MetricsAttributeValuesRetrieveQueryParams = orvalSchemas.MetricsAttributeValuesRetrieveQueryParams()
-    return MetricsAttributeValuesRetrieveQueryParams
+    return z.preprocess(
+        normalizeParamAliases({ key: ['attribute', 'attribute_key'] }),
+        MetricsAttributeValuesRetrieveQueryParams
+    )
 }
 
 const metricAttributeValuesList = (): ToolBase<

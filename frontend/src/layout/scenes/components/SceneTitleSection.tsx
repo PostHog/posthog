@@ -48,6 +48,7 @@ export type SceneMainTitleProps = {
      * undefined to show the default name
      */
     name?: string | null
+    nameCopyable?: boolean
     /**
      * Optional node rendered inline immediately after the name (e.g. a status tag)
      */

@@ -65,29 +65,6 @@ export function shouldUseGrpcForTeams(
     return shouldUseGrpc(percentage)
 }
 
-/**
- * Like shouldUseGrpcForTeams but accepts an array of objects with a teamId field,
- * avoiding the intermediate .map() allocation.
- */
-export function shouldUseGrpcForTeamItems<T extends { teamId: number }>(
-    rolloutTeamIds: ReadonlySet<number>,
-    items: T[],
-    percentage: number
-): boolean {
-    if (rolloutTeamIds.size > 0) {
-        if (items.length === 0) {
-            return false
-        }
-        for (const item of items) {
-            if (!rolloutTeamIds.has(item.teamId)) {
-                return false
-            }
-        }
-        return true
-    }
-    return shouldUseGrpc(percentage)
-}
-
 /** Parse a comma-separated string of team IDs into a Set. */
 export function parseRolloutTeamIds(raw: string): Set<number> {
     if (!raw.trim()) {

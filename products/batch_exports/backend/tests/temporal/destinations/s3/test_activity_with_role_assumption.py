@@ -11,14 +11,10 @@ from temporalio.testing._activity import ActivityEnvironment
 
 from posthog.models import Organization, Team
 from posthog.models.integration import Integration
+from posthog.storage.customer_s3 import PolicyStatement, get_credentials_using_user_aws_role
 
 from products.batch_exports.backend.service import BatchExportEventsModel
-from products.batch_exports.backend.temporal.destinations.s3_batch_export import (
-    PolicyStatement,
-    S3InsertInputs,
-    get_credentials_using_user_aws_role,
-    s3_default_fields,
-)
+from products.batch_exports.backend.temporal.destinations.s3_batch_export import S3InsertInputs, s3_default_fields
 from products.batch_exports.backend.tests.temporal.destinations.s3.utils import (
     assert_clickhouse_records_in_s3,
     has_valid_credentials,

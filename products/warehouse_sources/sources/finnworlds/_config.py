@@ -10,3 +10,5 @@ class FinnworldsSourceConfig(config.Config):
     tickers: str | None = None
     countries: str | None = None
     currencies: str | None = None
+    etf_tickers: str | None = None
+    mutual_fund_tickers: str | None = None

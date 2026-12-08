@@ -21,8 +21,8 @@ from posthog.schema import RecordingsQuery
 
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
+from products.replay_vision.backend.capacity import backfill_dispatch_budget, count_in_flight, count_in_flight_rows
 from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
@@ -42,10 +42,6 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
 from products.replay_vision.backend.queries.variant_sampling import variant_sampling_plan_for_scope
 from products.replay_vision.backend.quota import compute_scanner_budget, quota_state
 from products.replay_vision.backend.scope.load import scope_for
-from products.replay_vision.backend.temporal.activities.count_in_flight_applies import (
-    count_in_flight,
-    count_in_flight_rows,
-)
 from products.replay_vision.backend.temporal.backfill_types import (
     AdvanceBackfillCursorInputs,
     AdvanceBackfillCursorOutput,
@@ -61,7 +57,6 @@ from products.replay_vision.backend.temporal.constants import (
     BACKFILL_SCHEDULE_TYPE,
     FIND_BACKFILL_CANDIDATES_TIMEOUT,
     REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
-    backfill_dispatch_budget,
 )
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import record_backfill_tick_outcome
@@ -73,6 +68,7 @@ from products.replay_vision.backend.temporal.schedule import (
 )
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_types import CandidateSessionPayload
+from products.session_replay.backend.facade.api import read_stuck_session_ids
 
 logger = structlog.get_logger(__name__)
 
@@ -130,7 +126,7 @@ def prepare_backfill_tick_activity(inputs: BackfillTickInputs) -> PrepareBackfil
         return PrepareBackfillTickOutput(action=BackfillTickAction.SKIP)
 
     in_flight = count_in_flight(inputs.team_id, backfill.scanner_id, backfill_id=backfill.id)
-    budget = backfill_dispatch_budget(in_flight["scanner"], in_flight["team"], in_flight["backfill"])
+    budget = backfill_dispatch_budget(in_flight)
     # Never dispatch more children than the quota can pay for: a child declined at create still advances
     # the cursor past its session. Concurrent spenders can still shrink headroom between this check and
     # creation; that residual loss is bounded by one batch and accepted.
@@ -163,7 +159,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
 
     rows = count_in_flight_rows(inputs.team_id, backfill.scanner_id, backfill.id)
     capacity = count_in_flight(inputs.team_id, backfill.scanner_id, backfill.id, rows=rows)
-    if backfill_dispatch_budget(capacity["scanner"], capacity["team"], capacity["backfill"]) <= 0:
+    if backfill_dispatch_budget(capacity) <= 0:
         # Headroom vanished since the prepare gate; skip the enumeration rather than run the tick's
         # most expensive query only to have every candidate refused by the claim below. Checked
         # against the same caps the claim enforces, sub-cap included, so it can actually fire.
@@ -290,10 +286,10 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
         team_id=inputs.team_id,
         scanner_id=backfill.scanner_id,
         workflow_ids=[build_apply_scanner_workflow_id(backfill.scanner_id, c.session_id) for c in dispatchable],
-        team_in_flight_rows=rows["team"],
-        scanner_in_flight_rows=rows["scanner"],
+        team_in_flight_rows=rows.team,
+        scanner_in_flight_rows=rows.scanner,
         backfill_id=backfill.id,
-        backfill_in_flight_rows=rows["backfill"],
+        backfill_in_flight_rows=rows.backfill,
         scheduled=True,
     )
 

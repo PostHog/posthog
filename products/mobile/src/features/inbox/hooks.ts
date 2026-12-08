@@ -16,6 +16,7 @@ import {
     fetchInboxPage,
     INBOX_PAGE_SIZE,
     type InboxPageApi,
+    type InboxPageParam,
     type ProjectScope,
     postReadStates,
     READ_STATE_BATCH,
@@ -59,7 +60,7 @@ export interface InboxQueryState extends QueryState<InboxItem[]> {
 }
 
 type CapturedInboxPage = InboxPageApi & { capturedAt?: number }
-type InboxPages = InfiniteData<CapturedInboxPage, number>
+type InboxPages = InfiniteData<CapturedInboxPage, InboxPageParam>
 
 const noop = (): void => undefined
 const noMorePages = { hasMore: false, isLoadingMore: false, loadMoreFailed: false, loadMore: noop, retryLoadMore: noop }
@@ -124,8 +125,17 @@ function mergeReadStates(results: UseQueryResult<Record<string, boolean>>[]): Lo
     }
 }
 
-function nextOffset(lastPage: InboxPageApi, _pages: InboxPageApi[], lastOffset: number): number | undefined {
-    return lastPage.next ? lastOffset + INBOX_PAGE_SIZE : undefined
+const FIRST_INBOX_PAGE: InboxPageParam = { offset: 0 }
+
+function nextPageParam(
+    lastPage: InboxPageApi,
+    pages: InboxPageApi[],
+    lastPageParam: InboxPageParam
+): InboxPageParam | undefined {
+    if (!lastPage.next) {
+        return undefined
+    }
+    return { offset: lastPageParam.offset + INBOX_PAGE_SIZE, rankingId: pages[0]?.ranking_id ?? undefined }
 }
 
 // Refetching every loaded page ranks the whole list once per page, so a refresh starts again from the first page.
@@ -161,8 +171,8 @@ function useLiveInboxItems(
             const page = await fetchInboxPage(scope, pageParam, signal)
             return { ...page, capturedAt: Date.now() }
         },
-        initialPageParam: 0,
-        getNextPageParam: nextOffset,
+        initialPageParam: FIRST_INBOX_PAGE,
+        getNextPageParam: nextPageParam,
         enabled: active,
     })
     useEffect(() => {
@@ -216,7 +226,7 @@ function useLiveInboxItems(
     const savedItems = useMemo(
         () =>
             firstPage
-                ? inboxFromReports(firstPage.results).map((item) => ({
+                ? inboxFromReports(firstPage.results).map(({ description: _description, ...item }) => ({
                       ...item,
                       read: readStates[item.reportId] !== false,
                   }))

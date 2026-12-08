@@ -63,13 +63,16 @@ Each product skill states its audience under `metadata` in its frontmatter, and 
 - `audience: scout`, for the instructions that a scheduled scout run follows.
 - `audience: internal`, for any other PostHog job or for staff.
 
-`learn` serves `customer` and `scout` skills.
+`learn` serves `customer` skills.
+It serves no `scout` skill, because a scout run reads its skill through `skill-get`.
 Add `feature_flag: <flag>` under `metadata` when the product's MCP tools need a feature flag, so that only callers with the flag get the skill.
 Add `consumers: slack` when only a PostHog-run agent can use the skill. The names are `slack` and `posthog_ai`, separated by commas.
 
-The MCP server reads the served skills from `services/mcp/src/generated/served-skills.json`.
+The MCP server reads the served product skills from `services/mcp/src/generated/served-skills.json`.
 When a header changes who gets a skill, run `hogli lint:skills -- --fix` and commit that file.
-CODEOWNERS requires a review from `team-context-and-mcp` for it.
+
+The `hog` CLI reads `audience` from each skill's header in the bundle it downloads, and serves `customer` product skills.
+It can't evaluate feature flags, so it leaves out skills that set `feature_flag` or `consumers`.
 
 `hogli init:skill` scaffolds published product skills.
 For internal guidance, extend an existing `.agents/skills/` entry where possible.
@@ -207,6 +210,27 @@ A skill that a PostHog runtime reads through `skill-get`, not a user's agent, se
 These are the signals scouts (`signals-scout-*`) and the PostHog Review perspective, blind-spot, validation and resolution skills.
 The published bundle still ships them, and Claude Code then leaves their descriptions out of the skill listing, which every installed skill shares.
 `hogli lint:skills` fails when a skill with one of those name prefixes leaves the flag out.
+
+### Aliases
+
+A client that asks for a skill by name keeps asking for that name after the skill is renamed.
+List the old name under `metadata.aliases`, with commas between names, so it still reads the skill:
+
+```yaml
+---
+name: analyzing-funnel-drop-off
+metadata:
+  audience: customer
+  aliases: funnel-drop-off
+---
+```
+
+Keep aliases for renames. A new name for a different job is a new skill.
+The MCP `learn` command and `hog skills` resolve an alias to the skill on read and install, and name the skill by its own name in what they return.
+They never list an alias or match one in a search.
+`hogli lint:skills` and `hogli build:skills` fail when an alias is another skill's name, another skill's alias, or a name PostHog/context-mill owns.
+Consumers resolve a context-mill skill's own name before any alias, so an alias that is also the name of a context-mill skill never reaches your skill.
+Context-mill skills declare aliases in their `config.yaml`, as its README describes.
 
 ### Progressive disclosure
 
@@ -453,7 +477,8 @@ One downstream repository pulls that release, together with context-mill's, in a
 PostHog Desktop and the Tasks sandbox pull `agent-skills-latest` themselves (see the table below).
 You don't need to handle distribution yourself:
 a merged skill reaches the MCP server and the mirror without any further step.
-The list is part of the MCP server, so a new entry takes effect when the server deploys.
+The product skill list is part of the MCP server, so a new entry takes effect when the server deploys.
+`hog` reads each skill's audience from the bundle it downloads, so a new skill reaches it without a `hog` upgrade.
 
 ### Context-mill skills override this repo's
 
@@ -463,6 +488,8 @@ from posthog.com docs and publishes them as `skills-mcp-resources.zip`:
 `instrument-integration`, `instrument-product-analytics`, `instrument-feature-flags`,
 `instrument-error-tracking`, `instrument-llm-analytics`, `instrument-logs`, `instrument-metrics`, and `instrument-tracing`.
 These are the skills behind PostHog Desktop's setup buttons and the wizard.
+Each one says who it is for with `audience: customer` in its header, set in its `config.yaml` in `PostHog/context-mill`.
+`hog` serves only context-mill skills whose header says `customer`, so one without it is missing from `hog skills`.
 
 Every consumer below unzips `dist/skills.zip` first and then unzips context-mill on top,
 so **context-mill wins on any skill they both define**.

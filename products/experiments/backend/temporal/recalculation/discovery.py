@@ -11,7 +11,7 @@ from posthog.sync import database_sync_to_async_pool
 from products.experiments.backend.metric_resolution import get_metrics_for_calculation
 from products.experiments.backend.models.experiment import ExperimentMetricsRecalculation
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
-from products.experiments.backend.recalculation.kill_switch import recalculation_enabled
+from products.experiments.backend.recalculation.kill_switch import recalculation_enabled, team_recalculation_paused
 from products.experiments.backend.temporal.models import ExperimentMetricToRecalculate
 from products.experiments.backend.temporal.recalculation.routing import _activity_task_queue, _calc_route, _CalcRoute
 
@@ -28,6 +28,10 @@ def _discover_experiment_metrics_sync(recalculation_id: str) -> list[ExperimentM
         raise run_state._recalculation_paused_error(recalculation_id)
 
     state = run_state._get_recalc_state(recalculation_id)
+    if team_recalculation_paused(state.team_id):
+        run_state._fail_pending_run(recalculation_id)
+        raise run_state._recalculation_paused_error(recalculation_id)
+
     with team_scope(state.team_id, canonical=True):
         recalculation = ExperimentMetricsRecalculation.objects.select_related("experiment").get(id=recalculation_id)
         experiment = recalculation.experiment

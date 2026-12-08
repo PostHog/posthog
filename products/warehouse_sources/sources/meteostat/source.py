@@ -5,6 +5,7 @@ from products.warehouse_sources.sources.meteostat.meteostat import (
     INVALID_LOCATIONS_ERROR,
     NO_LOCATIONS_ERROR,
     NO_STATIONS_ERROR,
+    RETRYABLE_ERROR,
     MeteostatResumeConfig,
     _parse_station_ids,
     meteostat_source,
@@ -65,6 +66,11 @@ class MeteostatSource(ResumableSource[MeteostatSourceConfig, MeteostatResumeConf
             NO_LOCATIONS_ERROR: "Add at least one location in the source settings to sync this table.",
             INVALID_LOCATIONS_ERROR: "Fix the locations in the source settings to sync this table.",
         }
+
+    def get_retryable_errors(self) -> set[str]:
+        # `_fetch_data` retries a RapidAPI 429, a 408 and a 5xx and waits as long as `Retry-After` asks.
+        # An error that still escapes is transient, and Temporal retries the activity from the saved window.
+        return {RETRYABLE_ERROR}
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.meteostat.canonical_descriptions import CANONICAL_DESCRIPTIONS

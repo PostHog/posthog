@@ -25,7 +25,6 @@ from django.conf import settings
 import structlog
 
 from posthog.github.requesters import GITHUB_WRITE_PERMISSIONS, users_linked_to_github_account
-from posthog.models.instance_setting import get_instance_setting
 from posthog.models.user import User
 
 from ...logic.admission import claim, release, rolled_out_team_ids, within_rate_limit
@@ -49,7 +48,7 @@ def _is_posthog_app(app_slug: str) -> bool:
 
     Without the PostHog App's slug, no app can be told apart from it, so every app counts as PostHog's.
     """
-    posthog_app_slug = get_instance_setting("GITHUB_APP_SLUG")
+    posthog_app_slug = settings.GITHUB_APP_SLUG
     if not posthog_app_slug:
         return True
     own_slugs = {posthog_app_slug.lower()}

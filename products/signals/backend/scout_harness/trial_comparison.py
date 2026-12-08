@@ -15,7 +15,11 @@ from posthog.storage import object_storage
 from posthog.temporal.common.client import sync_connect
 
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
-from products.signals.backend.scout_harness.run_gates import check_fleet_gates, check_spend_gates
+from products.signals.backend.scout_harness.run_gates import (
+    check_fleet_gates,
+    check_scout_spend_limit,
+    check_spend_gates,
+)
 from products.signals.backend.scout_harness.trial_comparison_types import (
     TrialComparisonEvaluation,
     TrialComparisonHistory,
@@ -185,6 +189,7 @@ class ScoutTrialComparisons:
         for rejection in (
             check_fleet_gates(self.config.team_id, requested_runs=len(requested_ids)),
             check_spend_gates(self.config.team, capture_analytics=False),
+            check_scout_spend_limit(self.config),
         ):
             if rejection is not None:
                 raise TrialEvaluationError(rejection.detail)

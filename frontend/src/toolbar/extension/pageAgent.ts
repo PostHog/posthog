@@ -115,6 +115,7 @@ function postCapturedEvent(event: unknown, forwardSnapshotPayloads: boolean): vo
     } catch {
         // postMessage can't clone a function or a DOM node, which some event properties can hold.
         try {
+            // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
             reply({ kind: 'event-captured', event: JSON.parse(JSON.stringify(forwarded)) })
         } catch {
             // An event that JSON can't hold either never reaches the debugger.

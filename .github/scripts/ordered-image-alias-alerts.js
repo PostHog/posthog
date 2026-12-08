@@ -37,6 +37,38 @@ const LANES = {
             consequence: aliasConsequence('the credentials service image in the affected registry', 'deploys using that registry'),
         },
     ],
+    'LLM Analytics Container Image CD': [
+        {
+            job: ALIAS_JOB,
+            image: 'LLM analytics',
+            consequence:
+                'Ordered image alias publication did not complete cleanly for the LLM analytics image. Workers promoted by ordered tag may remain on their previous image. Check the linked run for the failure.',
+        },
+    ],
+    'MCP Container Image CD': [
+        {
+            job: ALIAS_JOB,
+            image: 'MCP',
+            consequence:
+                'Ordered image alias publication did not complete cleanly for the MCP image. Services promoted by ordered tag may remain on their previous image. Check the linked run for the failure.',
+        },
+    ],
+    'Agent Proxy Container Image CD': [
+        {
+            job: ALIAS_JOB,
+            image: 'Agent proxy',
+            consequence:
+                'Ordered image alias publication did not complete cleanly for the agent proxy image. Services promoted by ordered tag may remain on their previous image. Check the linked run for the failure.',
+        },
+    ],
+    'AEO Container Image CD': [
+        {
+            job: ALIAS_JOB,
+            image: 'AEO',
+            consequence:
+                'Ordered image alias publication did not complete cleanly for the AEO image. Workers promoted by ordered tag may remain on their previous image. Check the linked run for the failure.',
+        },
+    ],
 }
 
 function laneConclusion(jobs, jobName) {

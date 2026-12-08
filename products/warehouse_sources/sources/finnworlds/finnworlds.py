@@ -1,5 +1,6 @@
 import re
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -34,6 +35,9 @@ MAX_COUNTRIES = 200
 
 # Exchange rates fan out over base currencies the same way.
 MAX_CURRENCIES = 200
+
+# The vendor's own historical bond example starts here, so every listed bond has coverage from this date.
+HISTORICAL_BOND_YIELDS_START = "2000-01-01"
 
 
 class FinnworldsRetryableError(Exception):
@@ -74,6 +78,14 @@ def parse_tickers(raw: str | None) -> list[str]:
 
 def parse_currencies(raw: str | None) -> list[str]:
     return _parse_symbols(raw, MAX_CURRENCIES, "currencies")
+
+
+def parse_etf_tickers(raw: str | None) -> list[str]:
+    return _parse_symbols(raw, MAX_TICKERS, "ETF tickers")
+
+
+def parse_mutual_fund_tickers(raw: str | None) -> list[str]:
+    return _parse_symbols(raw, MAX_TICKERS, "mutual fund tickers")
 
 
 def parse_countries(raw: str | None) -> list[str]:
@@ -229,6 +241,56 @@ def _insider_filing_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+# Filing attributes that a holding also carries; the fund's values get a prefix so they don't overwrite them.
+_FUND_ATTRIBUTE_CLASHES = frozenset({"ticker", "isin"})
+
+
+def _fund_holding_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand fund filings into one row per holding, carrying the fund and filing fields on each row.
+
+    The index runs across the whole response, because a holding has no identifier of its own and a
+    response can hold more than one filing.
+    """
+    basics = result.get("basics")
+    basics = basics if isinstance(basics, dict) else {}
+    fund = {key if key.startswith("fund_") else f"fund_{key}": value for key, value in basics.items()}
+
+    filings = result.get("output")
+    rows: list[dict[str, Any]] = []
+    index = 0
+    for filing in filings if isinstance(filings, list) else []:
+        if not isinstance(filing, dict):
+            continue
+        attributes = filing.get("attributes")
+        attributes = attributes if isinstance(attributes, dict) else {}
+        filing_fields = {
+            f"fund_{key}" if key in _FUND_ATTRIBUTE_CLASHES else key: value for key, value in attributes.items()
+        }
+        holdings = filing.get("holdings")
+        for holding in holdings if isinstance(holdings, list) else []:
+            security = holding.get("investment_security", holding) if isinstance(holding, dict) else None
+            if not isinstance(security, dict):
+                continue
+            index += 1
+            rows.append({**fund, **filing_fields, **security, "holding_index": index})
+    return rows
+
+
+def _bond_history_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    output = result.get("output")
+    if not isinstance(output, dict):
+        return []
+    basics = result.get("basics")
+    frequency = basics.get("frequency") if isinstance(basics, dict) else None
+    series = {key: value for key, value in output.items() if key != "prices"}
+    prices = output.get("prices")
+    return [
+        {**series, "frequency": frequency, **price}
+        for price in (prices if isinstance(prices, list) else [])
+        if isinstance(price, dict)
+    ]
+
+
 def _extract_rows(payload: dict[str, Any], config: FinnworldsEndpointConfig) -> list[dict[str, Any]]:
     result = payload.get("result", {})
     result = result if isinstance(result, dict) else {}
@@ -247,12 +309,20 @@ def _extract_rows(payload: dict[str, Any], config: FinnworldsEndpointConfig) -> 
         rows = result.get(config.data_key, []) if config.data_key else []
     elif config.response_mode == ResponseMode.INSIDER_FILING:
         rows = _insider_filing_rows(payload)
+    elif config.response_mode == ResponseMode.FUND_HOLDINGS:
+        rows = _fund_holding_rows(result)
+    elif config.response_mode == ResponseMode.BOND_HISTORY:
+        rows = _bond_history_rows(result)
     else:  # TOP_LEVEL
         rows = payload.get(config.data_key, []) if config.data_key else []
 
     if not isinstance(rows, list):
         return []
     return [row for row in rows if isinstance(row, dict)]
+
+
+def _fanout_param(config: FinnworldsEndpointConfig) -> str:
+    return config.fanout_param or config.fanout.value
 
 
 def _normalize_row(
@@ -265,10 +335,81 @@ def _normalize_row(
             # Injected identifier/period below take precedence, so merge the nested object first.
             row = {**nested, **row}
     if config.fanout != FanoutDimension.NONE and identifier is not None:
-        row[config.fanout.value] = identifier
+        row[_fanout_param(config)] = identifier
     if config.include_period:
         row["period"] = period or "annual"
     return row
+
+
+def _fetch_or_skip(
+    session: requests.Session,
+    config: FinnworldsEndpointConfig,
+    url: str,
+    description: str,
+    logger: FilteringBoundLogger,
+) -> dict[str, Any] | None:
+    """Fetch a payload, returning None when the body reports a non-auth error for this request."""
+    payload = _fetch(session, url, logger)
+
+    error_message = _payload_error(payload)
+    if error_message is not None:
+        _raise_if_auth_error(error_message)
+        # A non-auth error usually means "no data for this identifier" or a tier-gated endpoint; skip
+        # the identifier rather than failing the whole sync.
+        logger.warning(f"Finnworlds {config.name}: skipping {description} due to API error: {error_message}")
+        return None
+    return payload
+
+
+def _bond_country_key(country: str) -> str:
+    """Match the bond listing's "united states" against a configured "United_States" or "United States"."""
+    return "_".join(country.split()).lower()
+
+
+def _get_historical_bond_rows(
+    session: requests.Session,
+    config: FinnworldsEndpointConfig,
+    api_key: str,
+    countries: list[str],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    if not countries:
+        logger.warning(f"Finnworlds {config.name}: no country configured, so nothing to sync")
+        return
+
+    listing_config = FINNWORLDS_ENDPOINTS["bond_yields"]
+    listing = _fetch_or_skip(
+        session, listing_config, _build_url(listing_config.path, {"key": api_key}), "bond listing", logger
+    )
+    if listing is None:
+        return
+
+    wanted = {_bond_country_key(country) for country in countries}
+    bonds: list[tuple[str, str]] = []
+    for bond in _extract_rows(listing, listing_config):
+        country, bond_type = bond.get("country"), bond.get("type")
+        if not isinstance(country, str) or not isinstance(bond_type, str):
+            continue
+        key = (_bond_country_key(country), bond_type.lower())
+        if key[0] in wanted and key not in bonds:
+            bonds.append(key)
+
+    date_to = datetime.now(UTC).date().isoformat()
+    for country, bond_type in bonds:
+        params = {
+            "key": api_key,
+            "country": country,
+            "type": bond_type,
+            "frequency": "day",
+            "date_from": HISTORICAL_BOND_YIELDS_START,
+            "date_to": date_to,
+        }
+        payload = _fetch_or_skip(
+            session, config, _build_url(config.path, params), f"country={country} type={bond_type}", logger
+        )
+        rows = _extract_rows(payload, config) if payload is not None else []
+        if rows:
+            yield rows
 
 
 def _fetch_endpoint_rows(
@@ -280,19 +421,11 @@ def _fetch_endpoint_rows(
 ) -> list[dict[str, Any]]:
     params: dict[str, str] = {"key": api_key}
     if identifier is not None:
-        params[config.fanout.value] = identifier.lower() if config.lowercase_fanout_param else identifier
-    url = _build_url(config.path, params)
-
-    payload = _fetch(session, url, logger)
-
-    error_message = _payload_error(payload)
-    if error_message is not None:
-        _raise_if_auth_error(error_message)
-        # A non-auth error usually means "no data for this identifier" or a tier-gated endpoint; skip
-        # the identifier rather than failing the whole sync.
-        logger.warning(
-            f"Finnworlds {config.name}: skipping {config.fanout.value}={identifier} due to API error: {error_message}",
-        )
+        params[_fanout_param(config)] = identifier.lower() if config.lowercase_fanout_param else identifier
+    payload = _fetch_or_skip(
+        session, config, _build_url(config.path, params), f"{config.fanout.value}={identifier}", logger
+    )
+    if payload is None:
         return []
 
     period = None
@@ -319,11 +452,18 @@ def get_rows(
     countries: list[str],
     currencies: list[str],
     logger: FilteringBoundLogger,
+    *,
+    etf_tickers: list[str] | None = None,
+    mutual_fund_tickers: list[str] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = FINNWORLDS_ENDPOINTS[endpoint]
     # One session reused across every request so urllib3 keeps the connection alive. The API key
     # rides in the query string, so redact it from logged URLs and captured samples.
     session = make_tracked_session(redact_values=(api_key,))
+
+    if config.response_mode == ResponseMode.BOND_HISTORY:
+        yield from _get_historical_bond_rows(session, config, api_key, countries, logger)
+        return
 
     if config.fanout == FanoutDimension.NONE:
         rows = _fetch_endpoint_rows(session, config, api_key, None, logger)
@@ -335,6 +475,8 @@ def get_rows(
         FanoutDimension.TICKER: tickers,
         FanoutDimension.COUNTRY: countries,
         FanoutDimension.CURRENCY: currencies,
+        FanoutDimension.ETF: etf_tickers or [],
+        FanoutDimension.MUTUAL_FUND: mutual_fund_tickers or [],
     }[config.fanout]
     if not identifiers:
         logger.warning(f"Finnworlds {config.name}: no {config.fanout.value} configured, so nothing to sync")
@@ -383,6 +525,9 @@ def finnworlds_source(
     countries: list[str],
     currencies: list[str],
     logger: FilteringBoundLogger,
+    *,
+    etf_tickers: list[str] | None = None,
+    mutual_fund_tickers: list[str] | None = None,
 ) -> SourceResponse:
     config = FINNWORLDS_ENDPOINTS[endpoint]
 
@@ -395,6 +540,8 @@ def finnworlds_source(
             countries=countries,
             currencies=currencies,
             logger=logger,
+            etf_tickers=etf_tickers,
+            mutual_fund_tickers=mutual_fund_tickers,
         ),
         primary_keys=config.primary_keys,
         partition_count=1,

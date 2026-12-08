@@ -1,25 +1,40 @@
+from datetime import UTC, datetime
+
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from psycopg import sql
 
 from posthog.schema import DateRange, WebVitalsMetric, WebVitalsPathBreakdownQuery, WebVitalsPercentile
 
 from posthog.models.utils import uuid7
+from posthog.persons_db import persons_db_connection
+from posthog.test.persons import create_group_type_mapping
 
+from products.product_analytics.backend.facade.models import Insight
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 from products.web_analytics.backend.hogql_queries.web_vitals_path_breakdown import WebVitalsPathBreakdownQueryRunner
 from products.web_analytics.evals.eval_mcp_web_questions import CASES, READY_PROMPT_SEEDERS
 from products.web_analytics.evals.ready_prompts import READY_PROMPTS
 from products.web_analytics.evals.seeders import (
+    PLANTED_USER,
+    PLANTED_USER_EMAIL,
     WEB_VITALS_TRAP_PATH,
     seed_ai_agent_traffic,
     seed_audience,
+    seed_daily_signups_in_another_timezone,
     seed_daily_visitors,
+    seed_first_upload_this_week,
     seed_goal_conversions_by_channel,
+    seed_group_types,
     seed_highest_bounce_landing_page,
+    seed_insights_named_signup,
+    seed_plan_change_first_and_last,
+    seed_purchases_and_revenue,
     seed_ready_compare_periods,
     seed_ready_top_pages,
     seed_ready_worst_bounce_landing_pages,
@@ -33,6 +48,10 @@ from products.web_analytics.evals.seeders import (
     seed_traffic_change_drivers,
     seed_traffic_sources,
     seed_unique_visitors,
+    seed_upgraders_by_country,
+    seed_uploaders_who_never_shared,
+    seed_user_last_active,
+    seed_user_recent_events,
     seed_web_vitals,
     seed_week_over_week,
     seed_weekly_digest,
@@ -260,6 +279,164 @@ class TestWebAnalyticsEvalSeeders(ClickhouseTestMixin, APIBaseTest):
             "Pageviews over the last 7 days by traffic type: Regular 120 (59.7%), AI Agent 66 (32.8%), Bot 15 (7.5%). "
             "AI agents with the most pageviews: GPTBot (41), Claude (25)."
         )
+
+
+class TestSqlQuestionEvalSeeders(ClickhouseTestMixin, APIBaseTest):
+    def tearDown(self) -> None:
+        # The user lookup seeders commit the planted user to the persons database, outside the test transaction.
+        with persons_db_connection(writer=True, autocommit=True) as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM posthog_persondistinctid WHERE team_id = %s", (self.team.pk,))
+            cursor.execute(
+                sql.SQL("DELETE FROM {} WHERE team_id = %s").format(sql.Identifier(settings.PERSON_TABLE_NAME)),
+                (self.team.pk,),
+            )
+        super().tearDown()
+
+    def _context(self) -> CustomPromptSandboxContext:
+        return CustomPromptSandboxContext(team_id=self.team.pk, user_id=self.user.pk)
+
+    def _seed_product_usage(self) -> None:
+        events_by_user: dict[str, tuple[str, list[tuple[str, str, dict]]]] = {
+            "ada": (
+                "US",
+                [
+                    ("uploaded_file", "2025-01-27T10:00:00Z", {}),
+                    ("shared_file_link", "2025-01-27T11:00:00Z", {}),
+                    ("upgraded_plan", "2025-01-20T09:00:00Z", {}),
+                    # 01:00 on the 28th in Tokyo, the 27th in UTC.
+                    ("signed_up", "2025-01-27T16:00:00Z", {}),
+                    ("paid_bill", "2025-01-10T09:00:00Z", {"amount_usd": 10}),
+                ],
+            ),
+            "ben": (
+                "US",
+                [
+                    # An upload in the last 7 days that is not this user's first of the period.
+                    ("uploaded_file", "2025-01-10T10:00:00Z", {}),
+                    ("uploaded_file", "2025-01-28T10:00:00Z", {}),
+                    ("upgraded_plan", "2025-01-25T09:00:00Z", {}),
+                    ("signed_up", "2025-01-27T10:00:00Z", {}),
+                    ("paid_bill", "2025-01-20T09:00:00Z", {"amount_usd": 20.5}),
+                    ("paid_bill", "2025-02-10T09:00:00Z", {"amount_usd": 99}),
+                ],
+            ),
+            "cem": (
+                "DE",
+                [
+                    ("uploaded_file", "2025-01-26T10:00:00Z", {}),
+                    ("upgraded_plan", "2025-01-15T09:00:00Z", {}),
+                    ("downgraded_plan", "2025-01-28T08:00:00Z", {}),
+                    # 00:30 on the 25th in Tokyo.
+                    ("signed_up", "2025-01-24T15:30:00Z", {}),
+                    ("paid_bill", "2024-12-01T09:00:00Z", {"amount_usd": 5}),
+                ],
+            ),
+            "dee": (
+                "DE",
+                [
+                    ("uploaded_file", "2024-12-20T10:00:00Z", {}),
+                    ("shared_file_link", "2025-01-05T10:00:00Z", {}),
+                    # Tokyo's 21st and 29th, both outside the last 7 complete Tokyo days.
+                    ("signed_up", "2025-01-21T14:00:00Z", {}),
+                    ("signed_up", "2025-01-28T16:00:00Z", {}),
+                ],
+            ),
+            "eli": (
+                "US",
+                [
+                    ("upgraded_plan", "2025-01-22T09:00:00Z", {}),
+                    ("upgraded_plan", "2025-01-23T09:00:00Z", {}),
+                ],
+            ),
+        }
+        for distinct_id, (country, events) in events_by_user.items():
+            _create_person(
+                team_id=self.team.pk, distinct_ids=[distinct_id], properties={"$geoip_country_code": country}
+            )
+            for event, timestamp, properties in events:
+                _create_event(
+                    team=self.team, event=event, distinct_id=distinct_id, timestamp=timestamp, properties=properties
+                )
+        flush_persons_and_events()
+
+        for index, group_type in enumerate(("account", "workspace")):
+            create_group_type_mapping(
+                team=self.team, project_id=self.team.project_id, group_type=group_type, group_type_index=index
+            )
+        for name, saved, deleted in (
+            ("Weekly signups", True, False),
+            ("Homepage view to signup conversion", True, False),
+            ("Retired signup funnel", True, True),
+            ("Signup scratch", False, False),
+            ("Daily visitors", True, False),
+        ):
+            Insight.objects.create(team=self.team, name=name, saved=saved, deleted=deleted)
+
+    @parameterized.expand(
+        [
+            (
+                seed_user_last_active,
+                "mara.lindqvist@example.com was last active at 2025-01-28 11:00 UTC (shared_file_link) and uploaded 3 files in the last 30 days.",
+            ),
+            (
+                seed_user_recent_events,
+                "The 3 most recent events of mara.lindqvist@example.com, newest first: shared_file_link (2025-01-28 11:00 UTC), downloaded_file (2025-01-28 10:00 UTC), logged_in (2025-01-28 09:00 UTC).",
+            ),
+            (
+                seed_uploaders_who_never_shared,
+                "2 of the 3 users who uploaded a file in the last 30 days did not share a file link in that period. Test accounts are included.",
+            ),
+            (
+                seed_upgraders_by_country,
+                "The countries with the most users who upgraded their plan in the last 30 days, at most 5, most first: US (3), DE (1).",
+            ),
+            (seed_group_types, "The project has 2 group type(s): account (index 0), workspace (index 1)."),
+            (
+                seed_insights_named_signup,
+                "2 saved insight(s) have 'signup' in the name: Homepage view to signup conversion, Weekly signups.",
+            ),
+            (
+                seed_first_upload_this_week,
+                "2 of the 3 users who uploaded a file in the last 30 days made their first upload of that period in the last 7 days.",
+            ),
+            (
+                seed_daily_signups_in_another_timezone,
+                "Sign-ups per calendar day in Asia/Tokyo, the last 7 complete days: 2025-01-22: 0, 2025-01-23: 0, 2025-01-24: 0, 2025-01-25: 1, 2025-01-26: 0, 2025-01-27: 1, 2025-01-28: 1.",
+            ),
+            (
+                seed_plan_change_first_and_last,
+                "Plan changes in the last 30 days: downgraded_plan happened 1 times, first on 2025-01-28 and last on 2025-01-28 (UTC); upgraded_plan happened 5 times, first on 2025-01-15 and last on 2025-01-25 (UTC). An event not listed did not happen.",
+            ),
+            (
+                seed_purchases_and_revenue,
+                "2 bills were paid in the last 30 days, for $30.50 in total. The project records a purchase as the 'paid_bill' event with its amount in 'amount_usd'. Bills dated in the future are left out.",
+            ),
+        ]
+    )
+    def test_sql_question_seeders_answer_from_the_seeded_team(self, seeder, expected_answer: str) -> None:
+        self._seed_product_usage()
+
+        with time_machine.travel(NOW, tick=False):
+            result = seeder(self._context())
+
+        assert result["oracle"]["answer"] == expected_answer
+        assert result["oracle"]["tolerance"]
+
+    def test_planted_user_is_in_the_person_store_with_its_latest_event_as_last_seen(self) -> None:
+        with time_machine.travel(NOW, tick=False):
+            seed_user_last_active(self._context())
+
+        with persons_db_connection(writer=False) as conn, conn.cursor() as cursor:
+            cursor.execute(
+                sql.SQL(
+                    "SELECT person.properties ->> 'email', person.last_seen_at FROM posthog_persondistinctid AS ids "
+                    "JOIN {} AS person ON person.id = ids.person_id WHERE ids.team_id = %s AND ids.distinct_id = %s"
+                ).format(sql.Identifier(settings.PERSON_TABLE_NAME)),
+                (self.team.pk, PLANTED_USER),
+            )
+            rows = cursor.fetchall()
+
+        assert rows == [(PLANTED_USER_EMAIL, datetime(2025, 1, 28, 11, 0, tzinfo=UTC))]
 
 
 class TestReadyPromptEvalCases(SimpleTestCase):

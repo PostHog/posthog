@@ -1017,7 +1017,7 @@ class TestSharePointFileSync:
 
         assert "temporary-file-secret" not in str(logs)
         assert "temporary-query-secret" not in str(logs)
-        assert any(log.get("url") == "REDACTED" for log in logs)
+        assert any(log.get("url") == "[REDACTED]" for log in logs)
         assert any(log.get("url") == _g("/sites/site-a") for log in logs)
 
 

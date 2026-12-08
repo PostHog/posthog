@@ -34,6 +34,10 @@ TOKEN_CHECK_FAILED_ERROR = (
     "Microsoft Clarity rejected the connection check. Confirm the token is still listed in Clarity "
     "under Settings -> Data Export, then reconnect."
 )
+TOKEN_UNSUPPORTED_CHARACTER_ERROR = (
+    "Your Microsoft Clarity API token contains a line break or another character that can't be sent. "
+    "Paste only the token, then reconnect."
+)
 CLARITY_UNREACHABLE_ERROR = (
     "Couldn't reach Microsoft Clarity to check your token. This is usually temporary, so try again in a few minutes."
 )
@@ -59,6 +63,12 @@ def _fetch(token: str, num_of_days: str, dimensions: list[str], retry: Retry | N
 
 
 def validate_credentials(token: str) -> tuple[bool, str | None]:
+    # The token rides in the Authorization header. A line break there makes requests raise
+    # InvalidHeader, which would otherwise read as Clarity being unreachable, and http.client
+    # can't encode a non-ASCII character at all.
+    if not token.isascii() or "\r" in token or "\n" in token:
+        return False, TOKEN_UNSUPPORTED_CHARACTER_ERROR
+
     try:
         # The probe runs inline on an API worker, so it takes a single attempt. Default retries
         # honor the Retry-After of a quota 429 and outlast the gateway timeout.

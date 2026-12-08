@@ -46,6 +46,7 @@ export type ParityHogFunction = {
     bytecode: unknown
     inputs: Record<string, unknown> | null
     encrypted_inputs: Record<string, unknown> | null
+    filters?: Record<string, unknown> | null
 }
 
 export type ParityScenario = {

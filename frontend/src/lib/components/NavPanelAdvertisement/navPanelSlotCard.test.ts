@@ -8,10 +8,10 @@ import { pickNavPanelSlotCard } from './navPanelSlotCard'
 const BROADCAST: BroadcastPayload = {
     broadcast: 'managed-warehouse-beta',
     text: 'Query everything in one place.',
-    emoji: '🏠',
-    emojiLabel: 'house emoji',
     title: 'Managed warehouse beta',
 }
+
+const GATED_BROADCAST: BroadcastPayload = { ...BROADCAST, requiredFlag: 'phai-sandbox-mode' }
 
 const CAMPAIGN = { id: 'campaign-1', product_key: 'session_replay' } as ProductPushCampaignApi
 
@@ -29,8 +29,31 @@ describe('pickNavPanelSlotCard', () => {
         ['nothing before the user loads', true, undefined, null, true, null, null],
     ])('picks %s', (_, isCloudOrDev, broadcastPayload, activeCampaign, campaignResolved, user, expected) => {
         expect(
-            pickNavPanelSlotCard({ isCloudOrDev, broadcastPayload, activeCampaign, campaignResolved, user })?.type ??
-                null
+            pickNavPanelSlotCard({
+                isCloudOrDev,
+                broadcastPayload,
+                featureFlags: {},
+                activeCampaign,
+                campaignResolved,
+                user,
+            })?.type ?? null
+        ).toBe(expected)
+    })
+
+    it.each([
+        ['the broadcast when the user has the required flag', { 'phai-sandbox-mode': true }, 'broadcast'],
+        ['the campaign when the user lacks the required flag', { 'phai-sandbox-mode': false }, 'product_push'],
+        ['the campaign before the required flag loads', {}, 'product_push'],
+    ])('picks %s', (_, featureFlags, expected) => {
+        expect(
+            pickNavPanelSlotCard({
+                isCloudOrDev: true,
+                broadcastPayload: GATED_BROADCAST,
+                featureFlags,
+                activeCampaign: CAMPAIGN,
+                campaignResolved: true,
+                user: MOCK_DEFAULT_USER,
+            })?.type
         ).toBe(expected)
     })
 })

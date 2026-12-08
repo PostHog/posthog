@@ -28,6 +28,7 @@ weights totalling 100, byte limits) come from its literal registry.
 import re
 import sys
 import json
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import field
 from decimal import Decimal
@@ -100,6 +101,18 @@ _STRING_VALUE_OPERATORS = frozenset({"regex", "not_regex", "icontains", "not_ico
 _NUMERIC_COMPARISON_OPERATORS = frozenset({"gt", "gte", "lt", "lte"})
 _LIST_VALUE_OPERATORS = frozenset({"icontains_multi", "not_icontains_multi"})
 _NON_PERSON_OPERATORS = frozenset({"in", "not_in", "flag_evaluates_to"})
+# Config version 2 is stricter than the v1 tier for these. The flags service compares their value or list item as JSON
+# text, so a number would match by how it is spelled (`7` matches "7", `7.0` does not); a v2 document stores that text
+# as a string. `exact` and `is_not` also take booleans, and every list is flat.
+_EXACT_OPERATORS = frozenset({"exact", "is_not"})
+# The `_multi` operators are left out: a scalar there is "Must be an array.", and `_list_item_errors` names a number
+# inside the list.
+_TEXT_COMPARISON_OPERATORS = _EXACT_OPERATORS | _STRING_VALUE_OPERATORS
+_TEXT_NUMBER_DETAIL = 'This operator compares text, so send a number as a string, such as "7".'
+# The contract schema's syntax for a gt, gte, lt or lte string. Python's `$` also matches before a final newline, so it
+# is checked with `fullmatch`; `float` alone would also read spaces, underscores, Unicode digits, "inf" and "nan".
+_NUMERIC_STRING = re.compile(r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$")
+_NUMERIC_DETAIL = 'Must be a number, or a string that holds a finite decimal number such as "7.5".'
 
 _ROOT_FIELDS = frozenset({"version", "return_type", "default_value", "rules", "aggregation_group_type_index"})
 # v1-only top-level keys a v2 document must never carry.
@@ -227,7 +240,7 @@ class ValidatedRule:
 class ValidatedConfig:
     """An admitted person-assigned config; the family is fixed, so only the evaluated fields vary."""
 
-    default_value: str | None  # canonical JSON text; None is a null default
+    default_value: str | None  # canonical JSON text; None is the null default of a non-boolean flag
     rules: tuple[ValidatedRule, ...]  # stored order, which is evaluation order
 
 
@@ -263,14 +276,14 @@ def validate_config(document: object, *, limits: ValidationLimits) -> ValidatedC
         value_check = _VALUE_CHECKS[document["return_type"]]
     if "default_value" not in document:
         errors.append(_required("filters.default_value"))
-    elif value_check is not None and document["default_value"] is not None:
+    elif value_check is not None:
         accepts, detail = value_check
-        if not accepts(document["default_value"]):
-            errors.append(
-                ConfigError(
-                    code="invalid", detail=f"{detail.removesuffix('.')}, or null.", attr="filters.default_value"
-                )
-            )
+        default = document["default_value"]
+        # A boolean flag's default is true or false; the other return types may delegate to the caller with null.
+        nullable = document["return_type"] != "boolean"
+        if not (accepts(default) or (nullable and default is None)):
+            detail = f"{detail.removesuffix('.')}, or null." if nullable else detail
+            errors.append(ConfigError(code="invalid", detail=detail, attr="filters.default_value"))
     if _field(document, "aggregation_group_type_index", "filters", errors, (_is_int, "Must be an integer."), False):
         errors.append(
             ConfigError(
@@ -526,9 +539,12 @@ def _validate_property(prop: object, path: str, errors: list[ConfigError]) -> Pr
             )
         )
     else:
-        value_error = _property_value_error(operator, prop.get("value"))
+        value = prop.get("value")
+        value_error = _property_value_error(operator, value)
         if value_error is not None:
             errors.append(ConfigError(code="invalid", detail=value_error, attr=f"{path}.value"))
+        else:
+            errors.extend(_list_item_errors(operator, value, f"{path}.value"))
 
     no_group_index = (lambda v: v is None, "Only group properties have a group type index.")
     _field(prop, "group_type_index", path, errors, no_group_index, False)
@@ -556,12 +572,18 @@ def _validate_property(prop: object, path: str, errors: list[ConfigError]) -> Pr
 def _property_value_error(operator: str, value: Any) -> str | None:
     if _encoded_size(value, allow_nan=False) is None:
         return "Must be a finite number."
-    if operator in _DATE_OPERATORS and determine_parsed_date_for_property_matching(value) is None:
+    if operator in _TEXT_COMPARISON_OPERATORS and _is_number(value):
+        return _TEXT_NUMBER_DETAIL
+    if operator in _EXACT_OPERATORS and not (isinstance(value, str | bool) or (isinstance(value, list) and value)):
+        return "Must be a string, a boolean or a non-empty array of them."
+    if operator in _DATE_OPERATORS and not (
+        isinstance(value, str) and determine_parsed_date_for_property_matching(value) is not None
+    ):
         return "Must be a date."
     if operator in _STRING_VALUE_OPERATORS and not isinstance(value, str):
         return "Must be a string."
-    if operator in _NUMERIC_COMPARISON_OPERATORS and not (isinstance(value, str) or _is_number(value)):
-        return "Must be a number or a string."
+    if operator in _NUMERIC_COMPARISON_OPERATORS and not (_is_number(value) or _is_numeric_string(value)):
+        return _NUMERIC_DETAIL
     if operator in _LIST_VALUE_OPERATORS and not isinstance(value, list):
         return "Must be an array."
     if operator in SEMVER_OPERATORS and not (
@@ -569,6 +591,18 @@ def _property_value_error(operator: str, value: Any) -> str | None:
     ):
         return "Must be a semver string."
     return None
+
+
+def _list_item_errors(operator: str, value: Any, path: str) -> list[ConfigError]:
+    if operator not in _EXACT_OPERATORS | _LIST_VALUE_OPERATORS or not isinstance(value, list):
+        return []
+    exact = operator in _EXACT_OPERATORS
+    detail = "Must be a string or a boolean." if exact else "Must be a string."
+    return [
+        ConfigError(code="invalid", detail=_TEXT_NUMBER_DETAIL if _is_number(item) else detail, attr=f"{path}[{index}]")
+        for index, item in enumerate(value)
+        if not (isinstance(item, str) or (exact and isinstance(item, bool)))
+    ]
 
 
 def _is_semver(value: str) -> bool:
@@ -692,6 +726,10 @@ def _is_number(value: object) -> TypeGuard[int | float]:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return False
     return -sys.float_info.max <= value <= sys.float_info.max
+
+
+def _is_numeric_string(value: object) -> bool:
+    return isinstance(value, str) and _NUMERIC_STRING.fullmatch(value) is not None and math.isfinite(float(value))
 
 
 def _has_finite_numbers(value: object) -> bool:

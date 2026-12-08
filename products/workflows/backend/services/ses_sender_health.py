@@ -1,17 +1,14 @@
 from collections.abc import Iterable, Iterator, Mapping
-from functools import cache
 
 from django.db import transaction
 from django.utils import timezone
 from django.utils.text import Truncator
 
 import structlog
-import posthoganalytics
 
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import CrossTeamFilter, IntegrationManager, IntegrationPatch, IntegrationRecord, UpdatedRows
 from posthog.models.integration.email import SES_SENDING_FAILED, SES_SENDING_STATUS_KEY
-from posthog.models.team import Team
 from posthog.tasks.email import send_email_sender_domain_sending_stopped
 
 from products.notifications.backend.facade.api import (
@@ -24,8 +21,6 @@ from products.notifications.backend.facade.api import (
 
 logger = structlog.get_logger(__name__)
 
-SES_SENDER_HEALTH_FLAG = "workflows-ses-sender-health"
-
 _PAGE_SIZE = 500
 
 _NOTICE_PENDING_KEY = "ses_sending_notice_pending"
@@ -36,41 +31,15 @@ _NOTICE_SENT = IntegrationPatch(config_remove=(_NOTICE_PENDING_KEY,))
 
 
 def record_ses_sending_status(failed_domains: Iterable[str]) -> None:
-    """Mark the verified senders of the domains SES stopped sending from, and unmark every other marked sender.
-
-    Only projects in the rollout get marks, so switching the flag off clears them on the next check.
-    A check that cannot evaluate the flag for a project keeps that project's marks as they are.
-    """
+    """Mark the verified senders of the domains SES stopped sending from, and unmark every other marked sender."""
     failed = tuple(sorted({domain.lower() for domain in failed_domains}))
-    rolled_out = cache(_rolled_out)
     for sender in _one_sender_per_project_domain(where_in={"domain": failed}):
-        in_rollout = rolled_out(sender.team_id)
-        if in_rollout is not True:
-            logger.info(
-                "ses_sender_health_held_back",
-                team_id=sender.team_id,
-                domain=sender.config["domain"],
-                rolled_out=in_rollout,
-            )
-            continue
         stopped_at = _mark_stop_awaiting_notice(sender)
         if stopped_at and _queue_sending_stopped_email(sender.team_id, sender.config["domain"], stopped_at):
             _settle_notice_with_notification(sender, stopped_at)
     for sender in _one_sender_per_project_domain(where={SES_SENDING_STATUS_KEY: SES_SENDING_FAILED}):
-        if sender.config["domain"] not in failed or rolled_out(sender.team_id) is False:
+        if sender.config["domain"] not in failed:
             _patch_domain(sender, _UNMARK)
-
-
-def _rolled_out(team_id: int) -> bool | None:
-    team = Team.objects.only("uuid", "organization_id").get(id=team_id)
-    organization_id = str(team.organization_id)
-    return posthoganalytics.feature_enabled(
-        SES_SENDER_HEALTH_FLAG,
-        str(team.uuid),
-        groups={"organization": organization_id, "project": str(team_id)},
-        group_properties={"organization": {"id": organization_id}, "project": {"id": str(team_id)}},
-        send_feature_flag_events=False,
-    )
 
 
 def _mark_stop_awaiting_notice(sender: IntegrationRecord) -> str | None:

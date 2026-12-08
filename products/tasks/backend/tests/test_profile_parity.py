@@ -196,7 +196,13 @@ class TestTaskProfilesMatchMaster(SimpleTestCase):
 
     @parameterized.expand(PROFILES)
     def test_create_pr_matches_master(self, _key: str, profile: TaskProfile) -> None:
-        self.assertEqual(profile.create_pr, profile.origin_product not in PRODUCT_PRIVATE_ORIGIN_PRODUCTS)
+        attaches_github = any(
+            Task._github_resolution_allowed(profile.origin_product, has_repository=has_repository)
+            for has_repository in (True, False)
+        )
+        self.assertEqual(
+            profile.create_pr, attaches_github and profile.origin_product not in PRODUCT_PRIVATE_ORIGIN_PRODUCTS
+        )
 
     @parameterized.expand(PROFILES)
     def test_default_runtime_matches_master(self, _key: str, profile: TaskProfile) -> None:

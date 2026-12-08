@@ -54,8 +54,10 @@ _FACADE_OBJECT_GRANT_TABLES: dict[str, str] = {
     "customer_analytics_account": "account",
     "posthog_action": "action",
     "customer_analytics_customertask": "customer_task",
+    "dashboards_v2_board": "dashboard",
     "posthog_experiment": "experiment",
     "posthog_experimentsavedmetric": "experiment_saved_metric",
+    "posthog_sessionrecordingplaylist": "session_recording_playlist",
 }
 
 # Team-level definition tables gated under an object-restrictable scope for resource-level access

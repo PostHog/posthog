@@ -193,7 +193,7 @@ function WebAnalyticsBody({
             onTitleLayout={scrollTitle.onTitleLayout}
             title="Web analytics"
             accessories={liveChip}
-            refresh={refresh}
+            statusText={refresh.status.text}
             range={rangeControl}
             rangeDetail={rangeDetail}
         />

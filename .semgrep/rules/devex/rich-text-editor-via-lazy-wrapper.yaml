@@ -35,7 +35,6 @@ rules:
               - /frontend/src/lib/utils/parseMarkdownToTipTap.ts
               - /frontend/src/scenes/max/utils/markdownToTiptap.ts
               - /frontend/src/scenes/notebooks
-              - /frontend/src/scenes/product-tours/editor
               - /products/conversations/frontend/components/Editor
               - /products/conversations/frontend/components/Macros/MacroSuggestionExtension.tsx
               - /products/dashboards/frontend/components/ImageTile/imageTileMarkdown.ts

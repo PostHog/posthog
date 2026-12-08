@@ -359,8 +359,9 @@ export function mapHttpStatusToStreamError(status: number | undefined): StreamEr
  * prepend context blocks when attachments are present — `<posthog_trusted_context>` and/or
  * `<posthog_untrusted_context>` from the frontend builder (`utils/posthogContextBlock.ts`), or the
  * legacy `<posthog_context>` wrapper from the deprecated backend `context_wrapper.py` path and old
- * persisted history. A task started from Slack carries the thread as `<slack_thread_context>`, and
- * each Slack follow-up as `<slack_thread_context_update>` (products/slack_app). Stripping every
+ * persisted history. A task started from Slack carries the thread as `<slack_thread_context>`, its
+ * channel's instructions as `<slack_channel_instructions>`, and each Slack follow-up as
+ * `<slack_thread_context_update>` (products/slack_app). Stripping every
  * leading block keeps a replayed prompt identical to the one the live send path echoed via
  * `pushHumanMessage`.
  */
@@ -370,6 +371,7 @@ const CONTEXT_BLOCK_TAGS = [
     'posthog_context',
     'slack_thread_context',
     'slack_thread_context_update',
+    'slack_channel_instructions',
 ]
 
 export interface SplitUserMessageContent {
@@ -1069,6 +1071,7 @@ export function parsePermissionRequestFrame(
         title: toolCall.title as string | undefined,
         description: toolCall.description as string | undefined,
         ...(questions.length > 0 ? { questions } : {}),
+        ...(metaRecord.persistsApproval === true ? { persistsApproval: true } : {}),
         rawToolCall: {
             toolCallId,
             rawServerName,
@@ -5496,11 +5499,12 @@ export const runStreamLogic = kea<runStreamLogicType>([
                     return
                 }
                 // Replayed history is a read-only restore — never auto-approve (the run may be terminal).
-                // Full-auto covers the task's selected project. Questions, plan approvals, and calls into
-                // connected projects still surface because the task did not authorize them.
+                // Full-auto covers the task's selected project for this run. Questions, plan approvals,
+                // calls into connected projects, and approvals saved beyond the run still surface.
                 const fullAuto =
                     isFullAutoMode(values.currentMode) &&
                     !record.questions?.length &&
+                    !record.persistsApproval &&
                     !isPlanPermissionRequest(record) &&
                     !isConnectedProjectTool(record)
                 const decision = fullAuto ? 'auto_allow' : defaultPermissionDecision(record)
@@ -5604,6 +5608,11 @@ export const runStreamLogic = kea<runStreamLogicType>([
                         optionId,
                         customInput,
                         answers: answers ? { ...answers } : undefined,
+                        ...(!automatic &&
+                        record.persistsApproval &&
+                        record.options.find((option) => option.optionId === optionId)?.kind.startsWith('allow')
+                            ? { confirmPersistentApproval: true }
+                            : {}),
                     },
                 }
                 try {

@@ -497,12 +497,13 @@ async def get_backfill_info(inputs: GetBackfillInfoInputs) -> GetBackfillInfoOut
 
     logger.info("Getting backfill info")
 
-    tags = query_tagging.get_query_tags()
-    tags.team_id = inputs.team_id
-    tags.batch_export_id = uuid.UUID(inputs.batch_export_id)
-    tags.product = Product.BATCH_EXPORT
-    tags.query_type = "backfill_estimate"
-    log_comment = tags.to_json()
+    query_tagging.tag_queries(
+        team_id=inputs.team_id,
+        batch_export_id=uuid.UUID(inputs.batch_export_id),
+        product=Product.BATCH_EXPORT,
+        query_type="backfill_estimate",
+    )
+    log_comment = query_tagging.get_query_tags().to_json()
 
     batch_export = await BatchExport.objects.select_related("destination").aget(id=inputs.batch_export_id)
 

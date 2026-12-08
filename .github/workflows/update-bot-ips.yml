@@ -18,14 +18,14 @@ jobs:
             - name: Get app token
               id: app-token
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SCHEDULED_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SCHEDULED_ACTIONS_PRIVATE_KEY }}
 
             - name: Checkout repository
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   sparse-checkout: |
@@ -84,7 +84,7 @@ jobs:
             - name: Commit via GitHub API (signed)
               if: steps.check-changes.outputs.changes == 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: planetscale/ghcommit-action@v0.2.20
+              uses: planetscale/ghcommit-action@v0.2.22
               with:
                   commit_message: 'Update bot IPs from GoodBots repository'
                   repo: ${{ github.repository }}

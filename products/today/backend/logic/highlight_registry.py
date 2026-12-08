@@ -4,7 +4,7 @@ from functools import cache
 from posthog.dataclasses import frozen
 from posthog.products import load_product_modules
 
-from ..facade.contracts import HighlightSource
+from products.highlights.backend.facade.contracts import HighlightSource
 
 SOURCES_MODULE = "facade.today_highlights"
 SOURCES_ATTRIBUTE = "HIGHLIGHT_SOURCES"

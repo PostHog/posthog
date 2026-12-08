@@ -249,4 +249,50 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "role": "Role of the user in the team (e.g. admin or user).",
         },
     },
+    "alert_policies": {
+        "description": "A global alert policy that changes, suppresses, or delays alerts that match its conditions, in the order Opsgenie applies them.",
+        "docs_url": "https://docs.opsgenie.com/docs/alert-and-notification-policy-api#list-alert-policies",
+        "columns": {
+            "id": "Unique identifier of the alert policy.",
+            "name": "Name of the alert policy.",
+            "type": "Type of the policy; always alert for this table.",
+            "order": "Position of the policy in the order Opsgenie evaluates alert policies.",
+            "enabled": "Whether the policy is enabled.",
+        },
+    },
+    "incident_logs": {
+        "description": "State changes and actions recorded on an incident, such as its creation, status changes, and responder views.",
+        "docs_url": "https://docs.opsgenie.com/docs/incident-api#list-incident-logs",
+        "columns": {
+            "incident_id": "Id of the incident the log entry belongs to.",
+            "offset": "Cursor of the log entry, unique within the incident and ordered by time.",
+            "log": "Text of the log entry.",
+            "type": "Type of the log entry, e.g. system or incidentRecipient.",
+            "owner": "User or system that caused the log entry.",
+            "created_at": "Time the log entry was recorded.",
+        },
+    },
+    "incident_notes": {
+        "description": "Notes that responders or integrations added to an incident, in the order they were written.",
+        "docs_url": "https://docs.opsgenie.com/docs/incident-api#list-incident-notes",
+        "columns": {
+            "incident_id": "Id of the incident the note belongs to.",
+            "offset": "Cursor of the note, unique within the incident and ordered by time.",
+            "note": "Text of the note.",
+            "owner": "User or system that added the note.",
+            "created_at": "Time the note was added.",
+        },
+    },
+    "user_contacts": {
+        "description": "A contact method of a user, such as an email address, phone number for SMS or voice, or mobile app.",
+        "docs_url": "https://docs.opsgenie.com/docs/contact-api#list-contacts",
+        "columns": {
+            "user_id": "Id of the user the contact belongs to.",
+            "id": "Unique identifier of the contact.",
+            "method": "Contact method: email, sms, voice, or mobile.",
+            "to": "Address of the contact, such as an email address or phone number.",
+            "status": "Whether the contact is enabled and, if not, the reason it was disabled.",
+            "apply_order": "Position of the contact in the order Opsgenie uses the user's contacts.",
+        },
+    },
 }

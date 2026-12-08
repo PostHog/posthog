@@ -12,6 +12,7 @@ description: Use when building or changing UI in PostHog Desktop, MCP apps, or w
 - Identify surface: web app | PostHog Desktop (Electron) | MCP app → apply matching section in §7
 - Use Quill (`@posthog/quill`). Never add a parallel component or token layer; the only exceptions are listed in §2.
 - Deeper component reference: `packages/quill/packages/primitives/AGENTS.md`; charts: `packages/quill/packages/charts/AGENTS.md`. This file wins where they disagree.
+- To find which file holds a standard, or to critique, audit or polish a surface, use the `/designing-ui` skill ([index](../../.agents/skills/designing-ui/SKILL.md)).
 
 ## 1. Priority order
 
@@ -92,6 +93,7 @@ Compose from the listed parts only. Part names are shown without their prefix (e
 - Textarea
 - Toast: `toast()`, `anchoredToast()`, ToastProvider, ToastCard (no `<Toast>` component)
 - Toggle; ToggleGroup (Item)
+- Toolbar (Button, Group, Separator)
 - Tooltip (Trigger, Content), TooltipProvider
 - Providers/hooks: ThemeProvider, useTheme, DirectionProvider, useDirection
 - Utility: `cn`
@@ -111,6 +113,7 @@ Compose from the listed parts only. Part names are shown without their prefix (e
 
 ### Components (`@posthog/quill`)
 
+- Composer (Input, Header, Content, Toolbar, ToolbarEnd, Footer, FooterStart, FooterEnd)
 - Credenza (Trigger, Content, Header, Title, Description, Body, Footer, Close)
 - DataTable (`selectable` for the checkbox variant)
 - DatePicker, DateTimePicker (quickRanges, CUSTOM_RANGE)
@@ -192,7 +195,11 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
 - Switch vs Checkbox vs Toggle:
   - setting that applies immediately → Switch
   - value submitted with a form, or multi-select → Checkbox
-  - pressed state on a tool/formatting button → Toggle (groups → ToggleGroup)
+  - pressed state on a tool/formatting button → Toggle (groups → ToggleGroup); in a row of tools, `ToolbarButton pressed` inside a `Toolbar`
+- Composer fill depends on the surface it sits on, so the field always reads as a field:
+  - on a `card` surface (a ticket thread, a panel): keep `ComposerInput`'s default tinted fill, which reads darker than the card
+  - on the app background (the PostHog AI chat): give the frame `bg-card`, which reads lighter than the page
+  - a primary button inside `ComposerInput` takes the tighter `--radius-xs` corner so it follows the frame's outline; `ComposerInput` sets it, so do not round the send button by hand
 - Picking a value:
   - RadioGroup: 2–5 options that should all be visible at once
   - Select: fixed options, no text input, up to ~15 items
@@ -329,7 +336,8 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
 
 ## 6. Don't
 
-- <TODO: PostHog-specific anti-patterns>
+- The catalog of generated-looking UI (gradients, glows, nested cards, icon-tile grids, decorative motion) is "The AI-slop component" in [`anti-patterns.md`](../../.agents/skills/writing-ui-components/references/anti-patterns.md#the-ai-slop-component). It applies to Quill too. Read it before you style anything a component does not style for you.
+- A Quill-specific "don't" sits next to the rule it belongs to in §2 to §5, so it is read in context. Don't copy one here.
 
 ## 7. Surface specifics
 

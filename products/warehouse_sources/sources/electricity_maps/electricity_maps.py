@@ -9,9 +9,9 @@ from requests.exceptions import RequestException
 
 from products.warehouse_sources.sources.electricity_maps.settings import (
     BASE_URL,
-    CARBON_INTENSITY_FORECAST,
-    CARBON_INTENSITY_FORECAST_PATH,
     DEFAULT_HISTORY_DAYS,
+    ENVELOPE_ZONE_ENDPOINTS,
+    FORECAST_ENDPOINTS,
     NODE_ENDPOINTS,
     RANGE_ENDPOINT_PATHS,
     REQUEST_TIMEOUT_SECONDS,
@@ -104,10 +104,12 @@ class ElectricityMapsRangePaginator(BasePaginator):
         until: datetime,
         window: timedelta,
         zone_param: str = "zone",
+        fill_zone: bool = False,
     ) -> None:
         super().__init__()
         self._zones = zones
         self._zone_param = zone_param
+        self._fill_zone = fill_zone
         self._until = until
         self._window = window
         self._window_start = self._clamp_start(initial_start)
@@ -132,6 +134,13 @@ class ElectricityMapsRangePaginator(BasePaginator):
         self._set_params(request)
 
     def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        if self._fill_zone and data:
+            # The page is yielded after this call, and the zone is part of the primary key.
+            zone = self._zones[self._zone_index]
+            for row in data:
+                if isinstance(row, dict) and not row.get("zone"):
+                    row["zone"] = zone
+
         self._zone_index += 1
         if self._zone_index < len(self._zones):
             return
@@ -194,31 +203,35 @@ def _get_json(session: Session, path: str, params: Optional[dict[str, str]] = No
     return response.json()
 
 
-def _iter_carbon_intensity_forecast(
+def _iter_forecast(
     api_token: str,
     zones: list[str],
+    path: str,
+    list_key: str,
     resumable_source_manager: ResumableSourceManager[ElectricityMapsResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
     session = _make_session(api_token)
     for zone in zones:
-        body = _get_json(session, CARBON_INTENSITY_FORECAST_PATH, {"zone": zone})
-        forecast = body.get("forecast")
+        body = _get_json(session, path, {"zone": zone})
+        forecast = body.get(list_key)
         # A full refresh replaces the table, so a malformed response must fail the sync rather than
         # silently drop this zone's rows.
         if not isinstance(forecast, list):
             raise ValueError(f"Electricity Maps returned a forecast response without a forecast list for zone {zone}")
-        # Forecast points carry only the target hour and value; the zone and the forecast's issue
-        # time live on the envelope.
-        updated_at = _coerce_datetime(body.get("updatedAt"))
-        rows = [
-            {
+        # Carbon intensity forecast points carry only the target hour and value; the zone and the
+        # forecast's issue time live on the envelope.
+        envelope_updated_at = _coerce_datetime(body.get("updatedAt"))
+        rows = []
+        for point in forecast:
+            row = {
                 **point,
                 "datetime": _coerce_datetime(point.get("datetime")),
-                "zone": body.get("zone") or zone,
-                "updatedAt": updated_at,
+                "zone": point.get("zone") or body.get("zone") or zone,
+                "updatedAt": _coerce_datetime(point["updatedAt"]) if point.get("updatedAt") else envelope_updated_at,
             }
-            for point in forecast
-        ]
+            if "createdAt" in point:
+                row["createdAt"] = _coerce_datetime(point["createdAt"])
+            rows.append(row)
         if rows:
             yield rows
         else:
@@ -245,7 +258,7 @@ def electricity_maps_source(
     history_days: Optional[int] = None,
     pricing_nodes: Optional[list[str]] = None,
 ) -> SourceResponse:
-    if endpoint not in RANGE_ENDPOINT_PATHS and endpoint not in (CARBON_INTENSITY_FORECAST, ZONES):
+    if endpoint not in RANGE_ENDPOINT_PATHS and endpoint not in FORECAST_ENDPOINTS and endpoint != ZONES:
         raise ValueError(f"Unknown Electricity Maps endpoint: {endpoint}")
 
     if endpoint == ZONES:
@@ -256,10 +269,11 @@ def electricity_maps_source(
     if not entities:
         raise ValueError(f"No Electricity Maps {'pricing nodes' if is_node_endpoint else 'zones'} configured")
 
-    if endpoint == CARBON_INTENSITY_FORECAST:
+    if endpoint in FORECAST_ENDPOINTS:
+        path, list_key = FORECAST_ENDPOINTS[endpoint]
         return SourceResponse(
             name=endpoint,
-            items=lambda: _iter_carbon_intensity_forecast(api_token, zones, resumable_source_manager),
+            items=lambda: _iter_forecast(api_token, zones, path, list_key, resumable_source_manager),
             primary_keys=["zone", "datetime"],
             partition_keys=["datetime"],
             partition_mode="datetime",
@@ -279,6 +293,7 @@ def electricity_maps_source(
         until=now,
         window=timedelta(days=WINDOW_DAYS),
         zone_param="node" if is_node_endpoint else "zone",
+        fill_zone=endpoint in ENVELOPE_ZONE_ENDPOINTS,
     )
 
     config: RESTAPIConfig = {

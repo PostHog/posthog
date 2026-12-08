@@ -26,6 +26,7 @@ from products.alerts.backend.evaluation.comparator import evaluate_threshold
 from products.alerts.backend.evaluation.contract import (
     CREATOR_LEFT_DISABLE_REASON,
     CREATOR_LOST_ACCESS_DISABLE_REASON,
+    UNSUPPORTED_INSIGHT_TYPE_MESSAGE,
     AlertExtractionError,
     AlertOwnerAccessError,
     ComparableSeries,
@@ -44,6 +45,7 @@ from products.alerts.backend.evaluation.detector import TrendsDetectorExtractor,
 from products.alerts.backend.evaluation.funnels import FunnelsExtractor
 from products.alerts.backend.evaluation.hogql import HogQLDetectorExtractor, HogQLExtractor
 from products.alerts.backend.evaluation.metrics import MetricsExtractor
+from products.alerts.backend.evaluation.series_values_shadow import record_unsupported_insight_kind
 from products.alerts.backend.evaluation.trends import TrendsExtractor
 from products.alerts.backend.judge.contract import LLMDetectorUnavailableError
 from products.alerts.backend.llm_detector_limits import is_llm_detector_config
@@ -172,11 +174,15 @@ def run_extractor(
         with query_slot(), owner_sql_errors(query):
             # Resolve inside the slot so a slot wait cannot push the window past a bucket boundary.
             cache_age_seconds = _resolve_cache_age_seconds(alert, query, execution_mode)
-            return extractor.extract(alert, insight, query, execution_mode, cache_age_seconds)
+            result = extractor.extract(alert, insight, query, execution_mode, cache_age_seconds)
     except DRFValidationError as err:
         if getattr(err, "served_from_query_failure_cache", False):
             raise
         raise AlertExtractionError(rule_violation_message(err)) from err
+    kind = get_from_dict_or_attr(query, "kind")
+    if kind != NodeKind.TRENDS_QUERY:
+        record_unsupported_insight_kind(alert, str(kind))
+    return result
 
 
 def check_detector_alert(
@@ -198,7 +204,7 @@ def check_detector_alert(
     kind = get_from_dict_or_attr(query, "kind")
     detector_extractor = DETECTOR_EXTRACTORS.get(kind)
     if detector_extractor is None:
-        raise NotImplementedError(f"AlertCheckError: Detector alerts for {kind} are not supported yet")
+        raise AlertExtractionError(UNSUPPORTED_INSIGHT_TYPE_MESSAGE)
     result = run_extractor(
         detector_extractor, alert, insight, query, _resolve_execution_mode(alert, kind, query), query_slot
     )
@@ -277,7 +283,7 @@ def _extract_for_threshold(
     """Run a threshold alert's query. None when the alert has no bounds, so there is nothing to breach."""
     extractor = EXTRACTORS.get(kind)
     if extractor is None:
-        raise NotImplementedError(f"AlertCheckError: Alerts for {kind} are not supported yet")
+        raise AlertExtractionError(UNSUPPORTED_INSIGHT_TYPE_MESSAGE)
 
     # Short-circuit before the (potentially expensive) query: no bounds means nothing to breach.
     threshold = InsightThreshold.model_validate(alert.threshold.configuration) if alert.threshold else None

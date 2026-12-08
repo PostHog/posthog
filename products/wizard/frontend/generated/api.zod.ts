@@ -10,6 +10,290 @@
 import * as zod from 'zod'
 
 /**
+ * @summary Record the tools and apps a wizard scan found in a codebase
+ */
+export const wizardDiscoveryCreateBodySessionIdMax = 255
+
+export const wizardDiscoveryCreateBodyProgramMax = 50
+
+export const wizardDiscoveryCreateBodyWizardVersionMax = 32
+
+export const wizardDiscoveryCreateBodyWorkspaceFingerprintMax = 64
+
+export const wizardDiscoveryCreateBodyWorkspaceFingerprintRegExp = new RegExp('^[0-9a-f]{64}$')
+export const wizardDiscoveryCreateBodyToolsItemKindMax = 64
+
+export const wizardDiscoveryCreateBodyToolsItemSignalsItemSourceMax = 32
+
+export const wizardDiscoveryCreateBodyToolsItemSignalsItemNameMax = 255
+
+export const wizardDiscoveryCreateBodyToolsItemSignalsItemFileMax = 512
+
+export const wizardDiscoveryCreateBodyToolsItemSignalsMax = 50
+
+export const wizardDiscoveryCreateBodyToolsItemAppMax = 512
+
+export const wizardDiscoveryCreateBodyToolsMax = 300
+
+export const wizardDiscoveryCreateBodyCompleteDefault = true
+export const wizardDiscoveryCreateBodyDiscoveryOneWorkspaceToolMax = 64
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppCountMin = 0
+export const wizardDiscoveryCreateBodyDiscoveryOneAppCountMax = 100000
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemPathMax = 512
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMin = 0
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMax = 1
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesMaxOne = 8
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledItemMax = 64
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledMax = 64
+
+export const wizardDiscoveryCreateBodyDiscoveryOneAppsMax = 25
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdMax = 50
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdRegExp = new RegExp(
+    '^[a-z0-9]+(?:-[a-z0-9]+)\*$'
+)
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemPathMax = 512
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkMax = 64
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkNameMax = 128
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonMax = 50
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonRegExp = new RegExp(
+    '^[a-z0-9]+(?:-[a-z0-9]+)\*$'
+)
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsMax = 25
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultAppMax = 512
+
+export const wizardDiscoveryCreateBodyDiscoveryOneSelectionOneSelectedAppMax = 512
+
+export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
+    session_id: zod.string().max(wizardDiscoveryCreateBodySessionIdMax).describe('The wizard run that made the scan.'),
+    program: zod
+        .string()
+        .max(wizardDiscoveryCreateBodyProgramMax)
+        .describe('The wizard program that scanned, such as `posthog-integration` or `warehouse-source`.'),
+    wizard_version: zod
+        .string()
+        .max(wizardDiscoveryCreateBodyWizardVersionMax)
+        .describe('Version of the wizard that made the scan.'),
+    workspace_fingerprint: zod
+        .string()
+        .max(wizardDiscoveryCreateBodyWorkspaceFingerprintMax)
+        .regex(wizardDiscoveryCreateBodyWorkspaceFingerprintRegExp)
+        .describe('sha256 hex digest that identifies the scanned repository without naming it.'),
+    scanned_at: zod.iso.datetime({ offset: true }).describe('When the wizard scanned the codebase.'),
+    tools: zod
+        .array(
+            zod.object({
+                kind: zod
+                    .string()
+                    .max(wizardDiscoveryCreateBodyToolsItemKindMax)
+                    .describe("The tool's kind in the wizard tool catalog, such as `Stripe` or `Amplitude`."),
+                signals: zod
+                    .array(
+                        zod.object({
+                            source: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyToolsItemSignalsItemSourceMax)
+                                .describe(
+                                    'Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.'
+                                ),
+                            name: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyToolsItemSignalsItemNameMax)
+                                .describe(
+                                    'The package name, `.env` key name or script host that matched. Never a `.env` value.'
+                                ),
+                            file: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyToolsItemSignalsItemFileMax)
+                                .nullish()
+                                .describe('Path of the file the signal came from, relative to the scanned directory.'),
+                        })
+                    )
+                    .max(wizardDiscoveryCreateBodyToolsItemSignalsMax)
+                    .describe('The signals that matched this tool.'),
+                app: zod
+                    .string()
+                    .max(wizardDiscoveryCreateBodyToolsItemAppMax)
+                    .nullish()
+                    .describe('Path of the app that uses the tool, from the workspace root. `.` is that root.'),
+            })
+        )
+        .max(wizardDiscoveryCreateBodyToolsMax)
+        .describe('Every tool the scan found. An empty list is a scan that found nothing.'),
+    complete: zod
+        .boolean()
+        .default(wizardDiscoveryCreateBodyCompleteDefault)
+        .describe('False when the scan could not read the whole workspace. Tools it did not find are then kept.'),
+    discovery: zod
+        .union([
+            zod.object({
+                repo_type: zod
+                    .enum(['monorepo', 'single'])
+                    .describe('\* `monorepo` - monorepo\n\* `single` - single')
+                    .describe(
+                        'Whether the repository holds several apps or one.\n\n\* `monorepo` - monorepo\n\* `single` - single'
+                    ),
+                workspace_tool: zod
+                    .string()
+                    .max(wizardDiscoveryCreateBodyDiscoveryOneWorkspaceToolMax)
+                    .nullish()
+                    .describe('The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.'),
+                complete: zod
+                    .boolean()
+                    .describe(
+                        'False when the setup agent could not look at the whole repository, so apps can be missing.'
+                    ),
+                app_count: zod
+                    .number()
+                    .min(wizardDiscoveryCreateBodyDiscoveryOneAppCountMin)
+                    .max(wizardDiscoveryCreateBodyDiscoveryOneAppCountMax)
+                    .describe('How many apps the setup agent found. This can be more than the number of apps listed.'),
+                apps: zod
+                    .array(
+                        zod.object({
+                            path: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemPathMax)
+                                .describe(
+                                    'Path of the app from the repository root, such as `apps\/web`. `.` is that root.'
+                                ),
+                            traits: zod
+                                .record(zod.string(), zod.unknown())
+                                .describe(
+                                    'The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.'
+                                ),
+                            sources: zod
+                                .record(
+                                    zod.string(),
+                                    zod
+                                        .array(
+                                            zod.object({
+                                                source: zod
+                                                    .enum(['static', 'decisions', 'agentic', 'person'])
+                                                    .describe(
+                                                        '\* `static` - static\n\* `decisions` - decisions\n\* `agentic` - agentic\n\* `person` - person'
+                                                    )
+                                                    .describe(
+                                                        'The trait source: static rules, the Decisions model, an agent, or a person.\n\n\* `static` - static\n\* `decisions` - decisions\n\* `agentic` - agentic\n\* `person` - person'
+                                                    ),
+                                                value: zod.unknown().describe('The value this source gave the trait.'),
+                                                confidence: zod
+                                                    .number()
+                                                    .min(
+                                                        wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMin
+                                                    )
+                                                    .max(
+                                                        wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesItemConfidenceMax
+                                                    )
+                                                    .nullish()
+                                                    .describe(
+                                                        'How sure a model source is of its answer, from 0 to 1. Null for the other sources.'
+                                                    ),
+                                            })
+                                        )
+                                        .max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemSourcesMaxOne)
+                                )
+                                .describe('The value each trait source gave, keyed by trait name.'),
+                            unsettled: zod
+                                .array(zod.string().max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledItemMax))
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneAppsItemUnsettledMax)
+                                .describe('Names of the traits whose sources disagree.'),
+                        })
+                    )
+                    .max(wizardDiscoveryCreateBodyDiscoveryOneAppsMax)
+                    .describe('The apps the setup agent found, with their traits.'),
+                selection: zod
+                    .union([
+                        zod.object({
+                            program_id: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdMax)
+                                .regex(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProgramIdRegExp)
+                                .describe('The program whose app selection this is, such as `posthog-integration`.'),
+                            apps: zod
+                                .array(
+                                    zod.object({
+                                        path: zod
+                                            .string()
+                                            .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemPathMax)
+                                            .describe(
+                                                'Path of the app from the repository root, such as `apps\/web`. `.` is that root.'
+                                            ),
+                                        framework: zod
+                                            .string()
+                                            .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkMax)
+                                            .nullish()
+                                            .describe(
+                                                'The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.'
+                                            ),
+                                        framework_name: zod
+                                            .string()
+                                            .max(
+                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemFrameworkNameMax
+                                            )
+                                            .nullish()
+                                            .describe('Display name of the framework, such as `Next.js`.'),
+                                        eligible: zod.boolean().describe('Whether the program can run in this app.'),
+                                        exclusion_reason: zod
+                                            .string()
+                                            .max(
+                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonMax
+                                            )
+                                            .regex(
+                                                wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsItemExclusionReasonRegExp
+                                            )
+                                            .nullish()
+                                            .describe(
+                                                'Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.'
+                                            ),
+                                        is_main_app: zod
+                                            .boolean()
+                                            .describe("Whether a source named this app the repository's main app."),
+                                    })
+                                )
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneAppsMax)
+                                .describe('The options: each app as this program sees it, eligible or not.'),
+                            default_app: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultAppMax)
+                                .describe('Path of the app the run takes when nobody picks another.'),
+                            selected_app: zod
+                                .string()
+                                .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneSelectedAppMax)
+                                .describe('Path of the app the run works in.'),
+                            picked_by: zod
+                                .enum(['person', 'caller', 'default'])
+                                .describe('\* `person` - person\n\* `caller` - caller\n\* `default` - default')
+                                .describe(
+                                    'Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.\n\n\* `person` - person\n\* `caller` - caller\n\* `default` - default'
+                                ),
+                        }),
+                        zod.null(),
+                    ])
+                    .optional()
+                    .describe(
+                        'The selection: the options, the default and the app picked. Null for a program that picks no app.'
+                    ),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe('The apps the scan found, their traits, and the app the run works in.'),
+})
+
+/**
  * Start the setup agent in the cloud on a GitHub repository of this project. It adds PostHog to the code and opens a pull request. Each user can have one setup run active per project at a time.
  * @summary Start a setup run
  */
@@ -108,6 +392,18 @@ export const WizardRunsPartialUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Pick the app a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsAppSelectionCreateBodyAppPathMax = 512
+
+export const WizardRunsAppSelectionCreateBody = /* @__PURE__ */ zod.object({
+    app_path: zod
+        .string()
+        .max(wizardRunsAppSelectionCreateBodyAppPathMax)
+        .describe("Path of the app to work in, as one of the selection's options gives it."),
+})
+
+/**
  * API endpoints for managing Wizard run tasks. Access is scoped to the Wizard only.
  *
  * The Wizard should be the only client that can update the tasks of a run.
@@ -133,89 +429,6 @@ export const WizardRunsTasksUpdateBody = /* @__PURE__ */ zod.object({
             })
         )
         .describe("Complete task snapshot. An empty list clears the run's tasks."),
-})
-
-/**
- * @summary Record the tools a wizard scan found in a codebase
- */
-export const wizardScansCreateBodySessionIdMax = 255
-
-export const wizardScansCreateBodyProgramMax = 50
-
-export const wizardScansCreateBodyWizardVersionMax = 32
-
-export const wizardScansCreateBodyWorkspaceFingerprintMax = 64
-
-export const wizardScansCreateBodyWorkspaceFingerprintRegExp = new RegExp('^[0-9a-f]{64}$')
-export const wizardScansCreateBodyToolsItemKindMax = 64
-
-export const wizardScansCreateBodyToolsItemSignalsItemSourceMax = 32
-
-export const wizardScansCreateBodyToolsItemSignalsItemNameMax = 255
-
-export const wizardScansCreateBodyToolsItemSignalsItemFileMax = 512
-
-export const wizardScansCreateBodyToolsItemSignalsMax = 50
-
-export const wizardScansCreateBodyToolsMax = 300
-
-export const wizardScansCreateBodyCompleteDefault = true
-
-export const WizardScansCreateBody = /* @__PURE__ */ zod.object({
-    session_id: zod.string().max(wizardScansCreateBodySessionIdMax).describe('The wizard run that made the scan.'),
-    program: zod
-        .string()
-        .max(wizardScansCreateBodyProgramMax)
-        .describe('The wizard program that scanned, such as `posthog-integration` or `warehouse-source`.'),
-    wizard_version: zod
-        .string()
-        .max(wizardScansCreateBodyWizardVersionMax)
-        .describe('Version of the wizard that made the scan.'),
-    workspace_fingerprint: zod
-        .string()
-        .max(wizardScansCreateBodyWorkspaceFingerprintMax)
-        .regex(wizardScansCreateBodyWorkspaceFingerprintRegExp)
-        .describe('sha256 hex digest that identifies the scanned repository without naming it.'),
-    scanned_at: zod.iso.datetime({ offset: true }).describe('When the wizard scanned the codebase.'),
-    tools: zod
-        .array(
-            zod.object({
-                kind: zod
-                    .string()
-                    .max(wizardScansCreateBodyToolsItemKindMax)
-                    .describe("The tool's kind in the wizard tool catalog, such as `Stripe` or `Amplitude`."),
-                signals: zod
-                    .array(
-                        zod.object({
-                            source: zod
-                                .string()
-                                .max(wizardScansCreateBodyToolsItemSignalsItemSourceMax)
-                                .describe(
-                                    'Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.'
-                                ),
-                            name: zod
-                                .string()
-                                .max(wizardScansCreateBodyToolsItemSignalsItemNameMax)
-                                .describe(
-                                    'The package name, `.env` key name or script host that matched. Never a `.env` value.'
-                                ),
-                            file: zod
-                                .string()
-                                .max(wizardScansCreateBodyToolsItemSignalsItemFileMax)
-                                .nullish()
-                                .describe('Path of the file the signal came from, relative to the scanned directory.'),
-                        })
-                    )
-                    .max(wizardScansCreateBodyToolsItemSignalsMax)
-                    .describe('The signals that matched this tool.'),
-            })
-        )
-        .max(wizardScansCreateBodyToolsMax)
-        .describe('Every tool the scan found. An empty list is a scan that found nothing.'),
-    complete: zod
-        .boolean()
-        .default(wizardScansCreateBodyCompleteDefault)
-        .describe('False when the scan could not read the whole workspace. Tools it did not find are then kept.'),
 })
 
 /**

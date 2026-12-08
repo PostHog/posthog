@@ -1783,6 +1783,9 @@ describe('TaxonomicFilter', () => {
             await waitFor(() => {
                 expect(screen.getByTestId('prop-filter-actions-0').closest('.hidden')).toBeNull()
             })
+            await waitFor(() => {
+                expect(screen.queryByTestId('taxonomic-category-dropdown-item-events')).not.toBeInTheDocument()
+            })
         })
 
         it('does not switch categories when Tab moves focus from the search input', async () => {

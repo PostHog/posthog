@@ -7,7 +7,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 
-const { pruneDeadDurations, getSegmentDuration, calculateShards, resolveProductSizing, buildMatrix, productSplitShards, narrowedJsonTargetsShards, DJANGO_FALLBACK_SHARDS, PRODUCT_JOB_OVERHEAD_SECONDS, TARGET_WALL_SECONDS } = require('./turbo-discover.js')
+const { pruneDeadDurations, getSegmentDuration, calculateShards, resolveProductSizing, buildMatrix, checkMatrix, PRODUCT_PYTEST_ARGV, productSplitShards, narrowedJsonTargetsShards, DJANGO_FALLBACK_SHARDS, PRODUCT_JOB_OVERHEAD_SECONDS, TARGET_WALL_SECONDS } = require('./turbo-discover.js')
 
 // A path that exists in every checkout, so the existence check is deterministic.
 const LIVE_FILE = '.github/scripts/turbo-discover.js'
@@ -83,6 +83,20 @@ test('calculateShards floors the work budget at half the overhead', () => {
 
 const O = PRODUCT_JOB_OVERHEAD_SECONDS
 
+function dirsOf(...products) {
+    return new Map(products.map((product) => [product, `products/${product.replace(/-/g, '_')}`]))
+}
+
+// The fixture products have no folder on disk, so the package.json check passes them.
+const anyFolder = () => true
+
+function shape(matrix) {
+    return matrix.map((entry) => [
+        entry.group,
+        entry.legs.map((leg) => [leg.product, leg.shard && `${leg.shard.group}/${leg.shard.splits}`]),
+    ])
+}
+
 test('resolveProductSizing trusts scaled sums and skips the file-count guess', () => {
     const union = { 'products/big_one/backend/test_a.py::test_a': 900 }
 
@@ -98,32 +112,121 @@ test('buildMatrix splits a product to the shared wall target', () => {
         union[`products/big_one/backend/test_${i}.py::test_${i}`] = 50
     }
 
-    const matrix = buildMatrix(['big-one'], union, true)
+    const matrix = buildMatrix(['big-one'], union, true, dirsOf('big-one'))
 
     // 2000s of work, with the imbalance margin, over a (target - overhead) budget.
     assert.equal(matrix.length, productSplitShards({ work: 2000, heavyCount: 0, lightWork: 2000, maxLight: 50, testCount: 40 }))
     assert.match(matrix[0].group, /^big-one \(1\/\d+\)$/)
+    assert.equal(matrix[0].legs[0].label, `big-one [shard 1/${matrix.length}]`)
 })
 
 test('buildMatrix leaves a small product packed', () => {
     const union = { 'products/small_one/backend/test_c.py::test_c': 100 }
 
-    const matrix = buildMatrix(['small-one'], union, true)
+    const matrix = buildMatrix(['small-one'], union, true, dirsOf('small-one'))
 
-    assert.equal(matrix.length, 1)
-    assert.equal(matrix[0].group, 'small-one')
-    assert.deepEqual(matrix[0].legs, [{ filters: '--filter=@posthog/products-small-one', pytest_args: '' }])
+    assert.deepEqual(matrix, [
+        {
+            group: 'small-one',
+            legs: [{ product: 'small-one', label: 'small-one', cwd: 'products/small_one', argv: [...PRODUCT_PYTEST_ARGV], shard: null }],
+        },
+    ])
 })
 
-test('a single-invocation entry keeps the pre-legs keys for unrebased branches', () => {
-    // A workflow edit lands on an open PR before this script does, so an old
-    // workflow reading matrix.filters must still find something to run.
+test('a packed job runs one leg per product, so a failing product does not stop the next', () => {
+    const union = {
+        'products/small_one/backend/test_c.py::test_c': 100,
+        'products/small_two/backend/test_d.py::test_d': 50,
+    }
+
+    const matrix = buildMatrix(['small-one', 'small-two'], union, true, dirsOf('small-one', 'small-two'))
+
+    assert.deepEqual(shape(matrix), [['small-one, small-two', [['small-one', null], ['small-two', null]]]])
+})
+
+test('a product the task list gave no folder fails the build instead of running from a guessed one', () => {
     const union = { 'products/small_one/backend/test_c.py::test_c': 100 }
 
-    const matrix = buildMatrix(['small-one'], union, true)
+    assert.throws(() => buildMatrix(['small-one'], union, true, new Map()), /'small-one' has no directory/)
+})
 
-    assert.equal(matrix[0].filters, '--filter=@posthog/products-small-one')
-    assert.equal(matrix[0].pytest_args, '')
+const LEG = (product, shard = null) => ({
+    product,
+    cwd: `products/${product.replace(/-/g, '_')}`,
+    argv: [...PRODUCT_PYTEST_ARGV],
+    shard,
+})
+const SHARD = (group, splits) => ({ group, splits, argv: ['--splits', String(splits), '--group', String(group)] })
+
+for (const { name, matrix, error } of [
+    {
+        name: 'a selected product with no leg',
+        matrix: [{ group: 'a', legs: [LEG('a')] }],
+        error: /'b' has no leg/,
+    },
+    {
+        name: 'one job holding a product twice',
+        matrix: [{ group: 'a, b', legs: [LEG('a'), LEG('b'), LEG('a')] }],
+        error: /holds product 'a' twice/,
+    },
+    {
+        name: 'a split product missing a shard',
+        matrix: [
+            { group: 'a', legs: [LEG('a')] },
+            { group: 'b (1/3)', legs: [LEG('b', SHARD(1, 3))] },
+            { group: 'b (3/3)', legs: [LEG('b', SHARD(3, 3))] },
+        ],
+        error: /'b' does not run shards 1..3 exactly once/,
+    },
+    {
+        name: 'a split product that also runs unsplit',
+        matrix: [
+            { group: 'a', legs: [LEG('a')] },
+            { group: 'b (1/2)', legs: [LEG('b', SHARD(1, 2))] },
+            { group: 'b (2/2), b', legs: [LEG('b', SHARD(2, 2))] },
+            { group: 'b', legs: [LEG('b')] },
+        ],
+        error: /'b' does not run shards 1..2 exactly once/,
+    },
+    {
+        name: 'a product that runs unsplit in two jobs',
+        matrix: [
+            { group: 'a', legs: [LEG('a')] },
+            { group: 'b', legs: [LEG('b')] },
+            { group: 'b again', legs: [LEG('b')] },
+        ],
+        error: /'b' does not run shards/,
+    },
+    {
+        name: 'a leg with no pytest arguments',
+        matrix: [{ group: 'a, b', legs: [LEG('a'), { ...LEG('b'), argv: [] }] }],
+        error: /'b' has no pytest arguments/,
+    },
+    {
+        name: 'a shard leg with no split flags',
+        matrix: [
+            { group: 'a', legs: [LEG('a')] },
+            { group: 'b (1/2)', legs: [LEG('b', SHARD(1, 2))] },
+            { group: 'b (2/2)', legs: [LEG('b', { ...SHARD(2, 2), argv: [] })] },
+        ],
+        error: /shard leg of 'b' has no split flags/,
+    },
+    {
+        name: 'a working directory outside products/',
+        matrix: [{ group: 'a, b', legs: [LEG('a'), { ...LEG('b'), cwd: 'products/../etc' }] }],
+        error: /runs from 'products\/\.\.\/etc'/,
+    },
+]) {
+    test(`checkMatrix refuses ${name}`, () => {
+        assert.throws(() => checkMatrix(matrix, ['a', 'b'], anyFolder), error)
+    })
+}
+
+test('checkMatrix refuses a product folder without a package.json', () => {
+    // The folder name passes the pattern check, so only the package.json check refuses it.
+    const matrix = [{ group: 'a', legs: [{ ...LEG('a'), cwd: 'products/nonexistent_product' }] }]
+
+    assert.throws(() => checkMatrix(matrix, ['a']), /not a product folder/)
 })
 
 test('productSplitShards sizes the worst chunk, not the mean', () => {
@@ -197,7 +300,7 @@ test('a product that fits one shard is packed, not split by its own margin', () 
     assert.ok(300 <= TARGET_WALL_SECONDS - PRODUCT_JOB_OVERHEAD_SECONDS)
     assert.equal(productSplitShards({ work: 300, heavyCount: 0, lightWork: 300, maxLight: 30, testCount: 10 }), 1)
 
-    const matrix = buildMatrix(['mid-one'], union, true)
+    const matrix = buildMatrix(['mid-one'], union, true, dirsOf('mid-one'))
 
     assert.equal(matrix.length, 1)
     assert.equal(matrix[0].group, 'mid-one')
@@ -214,25 +317,28 @@ test("a split product's last shard absorbs a small product without leaking split
     const work = testCount * 30
     assert.equal(productSplitShards({ work, heavyCount: 0, lightWork: work, maxLight: 30, testCount }), 2)
 
-    const matrix = buildMatrix(['big-one', 'small-one'], union, true)
+    const matrix = buildMatrix(['big-one', 'small-one'], union, true, dirsOf('big-one', 'small-one'))
 
     // Two jobs, not three: small-one rides along in the lighter second shard.
-    assert.equal(matrix.length, 2)
-    const shared = matrix.find((entry) => entry.group.includes('small-one'))
-    assert.equal(shared.group, 'big-one (2/2), small-one')
-    assert.equal(shared.legs.length, 2)
+    assert.deepEqual(shape(matrix), [
+        ['big-one (1/2)', [['big-one', '1/2']]],
+        ['big-one (2/2), small-one', [['big-one', '2/2'], ['small-one', null]]],
+    ])
+    checkMatrix(matrix, ['big-one', 'small-one'], anyFolder)
     // Both shards split by file, so neither collects the other's test files.
-    assert.deepEqual(
-        matrix
-            .flatMap((entry) => entry.legs)
-            .filter((leg) => leg.filters === '--filter=@posthog/products-big-one')
-            .map((leg) => leg.pytest_args),
-        [
-            '-- --splits 2 --group 1 --splitting-algorithm optimal_chunks --split-granularity file',
-            '-- --splits 2 --group 2 --splitting-algorithm optimal_chunks --split-granularity file',
-        ]
-    )
-    // The whole product runs in its own leg, so it never sees --splits/--group.
-    assert.equal(shared.legs[1].filters, '--filter=@posthog/products-small-one')
-    assert.equal(shared.legs[1].pytest_args, '')
+    assert.deepEqual(matrix[1].legs[0].shard.argv, [
+        '--splits',
+        '2',
+        '--group',
+        '2',
+        '--splitting-algorithm',
+        'optimal_chunks',
+        '--split-granularity',
+        'file',
+    ])
+    // The split flags live in shard, never in argv, so the whole product in the same
+    // job and the quarantine rerun of a shard both run unsplit.
+    for (const leg of matrix.flatMap((entry) => entry.legs)) {
+        assert.deepEqual(leg.argv, [...PRODUCT_PYTEST_ARGV])
+    }
 })

@@ -149,7 +149,7 @@ describe('aiObservabilitySharedLogic', () => {
         })
     })
 
-    // The traces and sessions lists read and write their own filters and dates there.
+    // The traces, sessions and people lists read and write their own filters and dates there.
     describe('the redesigned list paths with the navigation flag on', () => {
         const NAV = FEATURE_FLAGS.AI_OBSERVABILITY_NAV_REDESIGN
 
@@ -188,7 +188,8 @@ describe('aiObservabilitySharedLogic', () => {
             ['leaves its range alone on the errors path with the flag on', [NAV], urls.aiObservabilityErrors(), false],
             ['follows the errors path with the flag off', [], urls.aiObservabilityErrors(), true],
             ['leaves its range alone on the tools path with the flag on', [NAV], urls.aiObservabilityTools(), false],
-            ['follows the users path with the flag on', [NAV], urls.aiObservabilityUsers(), true],
+            ['leaves its range alone on the people path with the flag on', [NAV], urls.aiObservabilityUsers(), false],
+            ['follows the people path with the flag off', [], urls.aiObservabilityUsers(), true],
         ])('%s', async (_name, flags, path, follows) => {
             const logic = mountWithFlags(flags)
             const { dateFrom } = logic.values.dateFilter
@@ -227,24 +228,25 @@ describe('aiObservabilitySharedLogic', () => {
         it('keeps an explicit test account choice of false when it syncs the range on another path', async () => {
             const logic = mountWithFlags([NAV])
 
-            router.actions.push(`${urls.aiObservabilityUsers()}?date_from=-30d&filter_test_accounts=false`)
+            router.actions.push(`${urls.aiObservabilityGenerations()}?date_from=-30d&filter_test_accounts=false`)
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.shouldFilterTestAccounts).toBe(false)
             expect(router.values.location.search).toContain('filter_test_accounts=false')
         })
 
-        it('hands a test account choice of false made on the users path to the shell', async () => {
+        it('hands a test account choice of false made on an older page to the shell through the URL', async () => {
             router.actions.push(urls.aiObservabilityTraces())
             shellScopeLogic.mount()
             shellScopeLogic.actions.setFilterTestAccounts(true)
             const logic = mountWithFlags([NAV])
-            router.actions.push(urls.aiObservabilityUsers(), router.values.searchParams)
+            router.actions.push(urls.aiObservabilityGenerations(), router.values.searchParams)
             await expectLogic(logic).toFinishAllListeners()
             expect(logic.values.shouldFilterTestAccounts).toBe(true)
 
             logic.actions.setShouldFilterTestAccounts(false)
             await expectLogic(logic).toFinishAllListeners()
+            router.actions.push(urls.aiObservabilityTraces(), router.values.searchParams)
 
             expect(shellScopeLogic.values.filterTestAccounts).toBe(false)
         })
@@ -259,6 +261,7 @@ describe('aiObservabilitySharedLogic', () => {
             ['a session page', urls.aiObservabilitySession('abc'), { timestamp: '2026-09-01T10:00:00Z', trace: 't1' }],
             ['the errors list', urls.aiObservabilityErrors(), { order: 'users', view: 'new' }],
             ['the tools list', urls.aiObservabilityTools(), { order: 'calls', view: 'failing' }],
+            ['the people list', urls.aiObservabilityUsers(), { order: 'cost', person: 'person-a' }],
         ])('does not rewrite the URL of %s', async (_name, path, params) => {
             router.actions.push(path, params)
             const logic = mountWithFlags([NAV])
@@ -276,7 +279,7 @@ describe('aiObservabilitySharedLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
             expect(logic.values.shouldFilterTestAccounts).toBe(false)
 
-            router.actions.push(urls.aiObservabilityUsers())
+            router.actions.push(urls.aiObservabilityGenerations())
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.shouldFilterTestAccounts).toBe(true)

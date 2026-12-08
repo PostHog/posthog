@@ -121,6 +121,15 @@ describe("local-tools registry", () => {
     },
   );
 
+  it("hides the tools that touch the sandbox from a tool-only cloud run", () => {
+    const names = enabledLocalTools(
+      { cwd: "/repo", token: "ghs_x", taskId: "task-1", taskRunId: "run-1" },
+      { environment: "cloud", channelMode: true, toolOnly: true },
+    ).map((t) => t.name);
+
+    expect(names.sort()).toEqual(["show_actions", "task_summary_update"]);
+  });
+
   it("does not treat legacy taskRunId-only metadata as cloud", () => {
     const tools = enabledLocalTools({ cwd: "/repo", token: undefined }, {
       taskRunId: "run-1",
