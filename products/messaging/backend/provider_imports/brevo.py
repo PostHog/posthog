@@ -54,7 +54,12 @@ from products.messaging.backend.provider_imports.brevo_records import (
     read_blocked_contacts,
     read_blocked_domains,
 )
-from products.messaging.backend.provider_imports.brevo_templates import convert_email, convert_text
+from products.messaging.backend.provider_imports.brevo_templates import (
+    ConvertedEmail,
+    ConvertedText,
+    convert_email,
+    convert_text,
+)
 from products.messaging.backend.provider_imports.contacts import (
     CONTACT_COUNT_LABELS,
     MAX_CONTACT_MEMBERSHIPS,
@@ -908,6 +913,25 @@ class _Email:
 
 
 @frozen
+class _Conversion:
+    email: ConvertedEmail
+    preview: ConvertedText
+
+
+def _convert(emails: list[_Email]) -> dict[str, _Conversion]:
+    """Converts a page's emails before its save, because the save holds a database transaction open while it runs."""
+    return {
+        email.key: _Conversion(
+            # A transactional send carries no person properties, so contact conditions can't decide what it shows.
+            email=convert_email(email.subject, email.html, transactional=email.transactional),
+            preview=convert_text(email.preview, allows_raw=False, transactional=email.transactional),
+        )
+        for email in emails
+        if email.html.strip()
+    }
+
+
+@frozen
 class _BrevoSender:
     email: str = ""
     name: str = ""
@@ -947,7 +971,7 @@ def _fetch_templates(
         emails = [_template_email(template) for template in page.items if template.get("id") is not None]
         yield ImportPage(
             processed=len(page.items),
-            save=partial(_save_emails, context, emails, 0),
+            save=partial(_save_emails, context, emails, 0, _convert(emails)),
             checkpoint=_next_checkpoint(page.next_offset),
         )
 
@@ -1008,7 +1032,7 @@ def _fetch_campaigns(
         ]
         yield ImportPage(
             processed=len(page.items),
-            save=partial(_save_emails, context, selected, len(page.items) - len(selected)),
+            save=partial(_save_emails, context, selected, len(page.items) - len(selected), _convert(selected)),
             checkpoint=_next_checkpoint(page.next_offset),
         )
 
@@ -1022,7 +1046,9 @@ class _PendingTemplate:
     notes: tuple[str, ...]
 
 
-def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int) -> SavedPage:
+def _save_emails(
+    context: ImportContext, emails: list[_Email], not_selected: int, conversions: dict[str, _Conversion]
+) -> SavedPage:
     senders = _senders(context.team_id)
     taken = taken_template_keys(context.team_id, [email.key for email in emails])
     items: list[ImportItem] = []
@@ -1047,9 +1073,7 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             items.append(ImportItem(label=source.label, status="skipped", notes=("This has no content in Brevo.",)))
             continue
         taken.add(source.key)
-        # A transactional send carries no person properties, so contact conditions can't decide what it shows.
-        converted = convert_email(source.subject, source.html, transactional=source.transactional)
-        preview = convert_text(source.preview, allows_raw=False, transactional=source.transactional)
+        converted, preview = conversions[source.key].email, conversions[source.key].preview
         if converted.unconvertible or preview.unconvertible or len(converted.html) > MAX_CONVERTED_HTML_CHARS:
             counts["too_large"] += 1
             items.append(

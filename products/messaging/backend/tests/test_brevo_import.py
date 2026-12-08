@@ -4,6 +4,7 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import override_settings
 from django.utils import timezone
 
@@ -154,6 +155,21 @@ class TestBrevoImport(BaseTest):
         # Brevo documents no sort on consent groups.
         for request in paged:
             assert request["query"].get("sort") == (None if request["path"] == "/contacts/consent-groups" else "asc")
+
+    def test_templates_convert_before_the_page_save_opens_its_transaction(self) -> None:
+        baseline = len(connection.atomic_blocks)
+        depths: list[int] = []
+        real_convert = brevo.convert_email
+
+        def convert_and_record(*args: Any, **kwargs: Any) -> Any:
+            depths.append(len(connection.atomic_blocks))
+            return real_convert(*args, **kwargs)
+
+        self._patch("products.messaging.backend.provider_imports.brevo.convert_email", convert_and_record)
+
+        self._run(["templates"])
+
+        assert depths and set(depths) == {baseline}
 
     def test_choosing_every_campaign_imports_the_sent_one_with_subject_a(self) -> None:
         self.fake.data["campaigns"][1]["recipients"] = {"listIds": [2], "exclusionLists": [3]}
