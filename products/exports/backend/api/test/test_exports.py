@@ -1217,11 +1217,11 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_teammate_can_access_session_recording_png_export_by_other_user(self, _name, url_template) -> None:
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "session-png-peer@posthog.com", "password")
-        SessionRecording.objects.create(team=self.team, session_id="sess-png-shared")
+        create_recording_row(team_id=self.team.id, session_id="sess-png-shared")
 
         export = ExportedAsset.objects.create(
             team=self.team,
@@ -1298,16 +1298,16 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_cannot_access_export_pairing_allowed_dashboard_with_denied_recording(self, _name, url_template) -> None:
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
         other_user = User.objects.create_and_join(self.organization, "rbac-mixed@posthog.com", "password")
-        recording = SessionRecording.objects.create(team=self.team, session_id="mixed-asset-recording")
+        recording_id = create_recording_row(team_id=self.team.id, session_id="mixed-asset-recording")
 
         export = ExportedAsset.objects.create(
             team=self.team,
             dashboard_id=self.dashboard.id,
             export_format="image/png",
-            export_context={"session_recording_id": recording.session_id},
+            export_context={"session_recording_id": "mixed-asset-recording"},
             created_by=other_user,
         )
 
@@ -1316,7 +1316,7 @@ class TestExports(APIBaseTest):
 
         AccessControl.objects.create(
             resource="session_recording",
-            resource_id=str(recording.id),
+            resource_id=recording_id,
             team=self.team,
             access_level="none",
         )
@@ -1391,10 +1391,10 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_cannot_access_session_recording_export_after_losing_access(self, _name, url_template) -> None:
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
         other_user = User.objects.create_and_join(self.organization, "rbac-recording@posthog.com", "password")
-        recording = SessionRecording.objects.create(team=self.team, session_id="test-session-123")
+        recording_id = create_recording_row(team_id=self.team.id, session_id="test-session-123")
 
         export = ExportedAsset.objects.create(
             team=self.team,
@@ -1408,7 +1408,7 @@ class TestExports(APIBaseTest):
 
         AccessControl.objects.create(
             resource="session_recording",
-            resource_id=str(recording.id),
+            resource_id=recording_id,
             team=self.team,
             access_level="none",
         )
@@ -1424,11 +1424,11 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_teammate_can_access_system_session_video_export(self, _name, url_template) -> None:
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "signal-session-viewer@posthog.com", "password")
-        SessionRecording.objects.create(team=self.team, session_id="signal-sess-shared")
+        create_recording_row(team_id=self.team.id, session_id="signal-sess-shared")
 
         export = ExportedAsset.objects.create(
             team=self.team,
@@ -1453,11 +1453,11 @@ class TestExports(APIBaseTest):
     )
     def test_teammate_blocked_from_system_video_export_when_no_session_access(self, _name, url_template) -> None:
         """Session recording RBAC still gates system (signals pipeline) video exports."""
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "signal-session-blocked@posthog.com", "password")
-        recording = SessionRecording.objects.create(team=self.team, session_id="signal-sess-private")
+        recording_id = create_recording_row(team_id=self.team.id, session_id="signal-sess-private")
 
         export = ExportedAsset.objects.create(
             team=self.team,
@@ -1473,7 +1473,7 @@ class TestExports(APIBaseTest):
 
         AccessControl.objects.create(
             resource="session_recording",
-            resource_id=str(recording.id),
+            resource_id=recording_id,
             team=self.team,
             access_level="none",
         )
@@ -1590,11 +1590,11 @@ class TestExports(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_list_exports_with_session_recording_only_shows_own_matching_exports(self) -> None:
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "signal-session-lister@posthog.com", "password")
-        SessionRecording.objects.create(team=self.team, session_id="lookup-sess-filter")
+        create_recording_row(team_id=self.team.id, session_id="lookup-sess-filter")
 
         export = ExportedAsset.objects.create(
             team=self.team,
@@ -2414,9 +2414,9 @@ class TestExportsResourceAccessControl(APIBaseTest):
     def test_non_creator_sees_resource_level_user_access_level(self) -> None:
         # Session-recording exports are retrievable by non-creators, so this exercises the
         # non-creator branch of the serializer field (which resolves to the resource level).
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
-        SessionRecording.objects.create(team=self.team, session_id="export-rbac-session")
+        create_recording_row(team_id=self.team.id, session_id="export-rbac-session")
         asset = ExportedAsset.objects.create(
             team=self.team,
             export_format="video/mp4",
@@ -2439,9 +2439,9 @@ class TestExportsResourceAccessControl(APIBaseTest):
     def test_non_manager_member_cannot_modify_object_access_controls(self) -> None:
         # A session-recording export the member can retrieve (non-creator path), with the member
         # granted editor (so the request passes resource-level write checks) but not manager.
-        from products.session_replay.backend.models.session_recording import SessionRecording
+        from products.session_replay.backend.facade.testing import create_recording_row
 
-        SessionRecording.objects.create(team=self.team, session_id="export-acl-session")
+        create_recording_row(team_id=self.team.id, session_id="export-acl-session")
         asset = ExportedAsset.objects.create(
             team=self.team,
             export_format="video/mp4",

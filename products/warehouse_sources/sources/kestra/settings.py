@@ -10,6 +10,8 @@ ENDPOINTS = {
     "logs": "logs/search",
     "task_outputs": "outputs/tasks/{executionId}/{taskRunId}",
     "daily_execution_statistics": "usages/all",
+    "namespaces": "namespaces/search",
+    "concurrency_limits": "concurrency-limit/search",
 }
 # Lists the task runs of an execution that stored outputs; task_outputs then reads each one.
 TASK_OUTPUT_RUNS_PATH = "outputs/tasks/{executionId}"
@@ -30,6 +32,15 @@ PRIMARY_KEYS = {
     "logs": ["entry_id"],
     "task_outputs": ["executionId", "taskRunId"],
     "daily_execution_statistics": ["start_date"],
+    "namespaces": ["id"],
+    # Kestra stores a namespace limit with an empty flowId, and the tenant limit with both fields empty.
+    "concurrency_limits": ["namespace", "flowId"],
+}
+# Kestra sorts concurrency limits by namespace and flow itself, and its search takes no sort parameter.
+FULL_REFRESH_SORTS = {
+    "flows": ["namespace:asc", "id:asc"],
+    "triggers": ["namespace:asc", "flowId:asc", "triggerId:asc"],
+    "namespaces": ["id:asc"],
 }
 INCREMENTAL_FIELDS = {
     "executions": [incremental_field("start_date")],

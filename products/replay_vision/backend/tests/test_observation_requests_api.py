@@ -24,6 +24,7 @@ from posthog.models.utils import generate_random_token_secret
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
+from products.replay_vision.backend.error_kinds import INELIGIBLE_KINDS, FailureKind
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -37,11 +38,11 @@ from products.replay_vision.backend.observation_requests import (
     RequestSession,
     RequestSessionState,
     _complete_page,
-    _unanswered_reason,
     complete_settled_requests,
     recording_viewer_access,
     request_progress,
     start_waiting_requests,
+    unanswered_reasons,
 )
 from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
@@ -459,7 +460,21 @@ class TestUnansweredReason:
             session_id="s1", scan_outcome=ScanOutcome(scan_outcome), state=state, observation=observation
         )
 
-        assert _unanswered_reason(session) == expected
+        assert unanswered_reasons(session) == expected
+
+    @parameterized.expand(
+        [(kind.value, RequestSessionState.INELIGIBLE) for kind in sorted(INELIGIBLE_KINDS)]
+        + [(kind.value, RequestSessionState.FAILED) for kind in FailureKind]
+    )
+    def test_every_error_kind_has_its_own_reason(self, kind: str, state: RequestSessionState) -> None:
+        session = RequestSession(
+            session_id="s1",
+            scan_outcome=ScanOutcome.STARTED,
+            state=state,
+            observation=ReplayObservation(error_reason=f"{kind}:"),
+        )
+
+        assert unanswered_reasons(session) not in (["Replay Vision can't scan this session."], ["The scan failed."])
 
 
 class TestCompleteSettledRequests(APIBaseTest):

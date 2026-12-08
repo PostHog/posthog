@@ -29,7 +29,6 @@ export const ServiceAccountProfilePicture = React.forwardRef<HTMLSpanElement, Se
             <ProfilePictureFrame
                 ref={ref}
                 {...frameProps}
-                nameAndEmail={name}
                 displayName={name}
                 customAvatar={<ServiceAccountAvatar user={user} name={name} />}
             />
