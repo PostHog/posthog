@@ -2,11 +2,12 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
 
 import { IconPlus, IconX } from '@posthog/icons'
-import { LemonButton, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
+import { LemonButton, LemonSwitch, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { IconLink } from 'lib/lemon-ui/icons'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
@@ -30,7 +31,9 @@ export interface TicketLinkedIssuesPanelProps {
 export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps): JSX.Element {
     const logic = useMountedLogic(ticketLinkedIssuesLogic({ ticketId: ticket.id }))
     const { references, referencesLoading, saving, statusByReferenceId } = useValues(logic)
-    const { loadReferences, unlinkIssue } = useActions(logic)
+    const { loadReferences, unlinkIssue, setSharedWithCustomer } = useActions(logic)
+    const { currentTeam } = useValues(teamLogic)
+    const sharesAllPullRequests = !!currentTeam?.conversations_settings?.share_linked_pull_request_status
     const { getIntegrationsByKind, integrationsLoading } = useValues(integrationsLogic)
 
     const integrations = getIntegrationsByKind([...ISSUE_TRACKER_KINDS]) as IssueTrackerIntegration[]
@@ -133,6 +136,20 @@ export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps
                                                 <LemonTag size="small" type={ISSUE_STATUS_TAG_TYPES[status.category]}>
                                                     {status.label}
                                                 </LemonTag>
+                                            ) : null}
+                                            {reference.resource_type === 'pull_request' ? (
+                                                <LemonSwitch
+                                                    size="xsmall"
+                                                    label="Share with customer"
+                                                    data-attr="ticket-share-pull-request"
+                                                    checked={sharesAllPullRequests || reference.shared_with_customer}
+                                                    disabledReason={
+                                                        sharesAllPullRequests
+                                                            ? 'The project shares every linked pull request. Change this in the support settings.'
+                                                            : editDisabledReason
+                                                    }
+                                                    onChange={(shared) => setSharedWithCustomer(reference.id, shared)}
+                                                />
                                             ) : null}
                                         </div>
                                         {status?.pull_requests.length ? (

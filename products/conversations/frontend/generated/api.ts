@@ -48,6 +48,7 @@ import type {
     PaginatedTicketMessageListApi,
     PaginatedTicketTagListApi,
     PaginatedTicketViewListApi,
+    PatchedTicketExternalReferenceUpdateApi,
     PatchedTicketMacroApi,
     PatchedTicketNoteUpdateRequestApi,
     PatchedTicketUpdateRequestApi,
@@ -841,6 +842,37 @@ export const conversationsTicketsExternalReferencesCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(ticketExternalReferenceCreateRequestApi),
     })
+}
+
+export const getConversationsTicketsExternalReferencesPartialUpdateUrl = (
+    projectId: string,
+    id: string,
+    referenceId: string
+) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/${referenceId}/`
+}
+
+/**
+ * Share a linked pull request with the customer of the ticket, or stop sharing it.
+ *
+ * The customer sees the pull request's title and current status on their own ticket, never its link.
+ */
+export const conversationsTicketsExternalReferencesPartialUpdate = async (
+    projectId: string,
+    id: string,
+    referenceId: string,
+    patchedTicketExternalReferenceUpdateApi?: PatchedTicketExternalReferenceUpdateApi,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi> => {
+    return apiMutator<TicketExternalReferenceApi>(
+        getConversationsTicketsExternalReferencesPartialUpdateUrl(projectId, id, referenceId),
+        {
+            ...options,
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(patchedTicketExternalReferenceUpdateApi),
+        }
+    )
 }
 
 export const getConversationsTicketsExternalReferencesDestroyUrl = (

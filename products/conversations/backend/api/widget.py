@@ -63,6 +63,11 @@ from products.conversations.backend.cache import (
 )
 from products.conversations.backend.models import SigningSecret, Ticket
 from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel, ChannelDetail
+from products.conversations.backend.services.customer_pull_requests import (
+    CustomerPullRequest,
+    customer_pull_requests,
+    shares_all_pull_requests,
+)
 from products.conversations.backend.services.identity import (
     canonicalize_claim_value,
     identity_claim_has_expired,
@@ -697,6 +702,15 @@ class WidgetMessageView(APIView):
         )
 
 
+def _linked_pull_requests(ticket: Ticket, team: Team) -> list[CustomerPullRequest]:
+    try:
+        return customer_pull_requests(ticket, share_all=shares_all_pull_requests(team))
+    except Exception as e:
+        # The list is an addition to the thread, so a failure to build it must not fail the thread.
+        capture_exception(e, {"ticket_id": str(ticket.id)})
+        return []
+
+
 class WidgetMessagesView(APIView):
     """
     GET /api/conversations/v1/widget/messages/<ticket_id>
@@ -769,6 +783,7 @@ class WidgetMessagesView(APIView):
             "ticket_id": str(ticket.id),
             "ticket_status": ticket.status,
             "unread_count": ticket.unread_customer_count,
+            "linked_pull_requests": _linked_pull_requests(ticket, team),
         }
 
         # Check cache (after stays constant between polls until new message arrives)

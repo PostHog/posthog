@@ -34,6 +34,9 @@ class TicketExternalReference(TeamScopedRootMixin, UUIDModel):
     external_id = models.CharField(max_length=EXTERNAL_ID_MAX_LENGTH)
     url = models.URLField(max_length=URL_MAX_LENGTH)
     title = models.CharField(max_length=500, blank=True, default="")
+    # An agent's choice to show this pull request to the customer of the ticket. The project setting
+    # that shares every linked pull request applies on top of it.
+    shared_with_customer = models.BooleanField(default=False, db_default=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, db_constraint=False, related_name="+"
     )

@@ -1,3 +1,4 @@
+import uuid
 from typing import Any
 
 from posthog.test.base import APIBaseTest
@@ -358,3 +359,57 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert response.json() == [
             {"reference_id": gitlab_issue["id"], "category": "done", "label": "Closed", "pull_requests": []}
         ]
+
+    def test_customer_sees_only_shared_pull_requests_without_their_links(self) -> None:
+        self.team.conversations_settings = {"widget_public_token": "widget-token"}
+        self.team.save()
+        session_id = str(uuid.uuid4())
+        self.ticket.widget_session_id = session_id
+        self.ticket.save()
+        issue = self._link({"repository": "web", "number": 42}).json()
+        shared = self._link({"repository": "web", "number": 44, "resource_type": "pull_request"}).json()
+        self._link({"repository": "web", "number": 45, "resource_type": "pull_request"})
+        pull_request = {"__typename": "PullRequest", "state": "OPEN", "isDraft": False, "reviewDecision": "APPROVED"}
+
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            variables = kwargs["json_body"]["variables"]
+            aliases = [name[1:] for name in variables if name.startswith("n")]
+            return MagicMock(
+                status_code=200,
+                json=lambda: {"data": {f"i{index}": {"issueOrPullRequest": pull_request} for index in aliases}},
+            )
+
+        def customer_view() -> list[dict[str, Any]]:
+            response = self.client.get(
+                f"/api/conversations/v1/widget/messages/{self.ticket.id}?widget_session_id={session_id}",
+                HTTP_X_CONVERSATIONS_TOKEN="widget-token",
+            )
+            assert response.status_code == 200, response.json()
+            return response.json()["linked_pull_requests"]
+
+        with patch.object(GitHubIntegrationBase, "api_request", fake_github):
+            nothing_shared = customer_view()
+            issue_share = self.client.patch(
+                f"{self._url()}{issue['id']}/", {"shared_with_customer": True}, content_type="application/json"
+            )
+            pull_request_share = self.client.patch(
+                f"{self._url()}{shared['id']}/", {"shared_with_customer": True}, content_type="application/json"
+            )
+            one_shared = customer_view()
+            self.team.conversations_settings = {
+                **self.team.conversations_settings,
+                "share_linked_pull_request_status": True,
+            }
+            self.team.save()
+            all_shared = customer_view()
+
+        assert nothing_shared == []
+        assert issue_share.status_code == 400, issue_share.json()
+        assert pull_request_share.status_code == 200, pull_request_share.json()
+        assert (pull_request_share.json()["resource_type"], pull_request_share.json()["shared_with_customer"]) == (
+            "pull_request",
+            True,
+        )
+        # The customer gets no link and no repository name, because the repository can be private.
+        assert one_shared == [{"title": "Checkout fails", "status": "Approved", "status_category": "in_progress"}]
+        assert all_shared == one_shared * 2

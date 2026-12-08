@@ -47,6 +47,7 @@ export function QuillWidgetSection({
     onWidgetPositionChange,
     onRequireEmailChange,
     onCollectNameChange,
+    onSharePullRequestStatusChange,
     onGreetingInputChange,
     onSaveGreeting,
     onPlaceholderTextChange,
@@ -72,6 +73,7 @@ export function QuillWidgetSection({
     onWidgetPositionChange: (position: WidgetPosition) => void
     onRequireEmailChange: (checked: boolean) => void
     onCollectNameChange: (checked: boolean) => void
+    onSharePullRequestStatusChange: (checked: boolean) => void
     onGreetingInputChange: (value: string) => void
     onSaveGreeting: () => void
     onPlaceholderTextChange: (value: string) => void
@@ -224,6 +226,15 @@ export function QuillWidgetSection({
                                     </>
                                 )}
                             </div>
+                        </QuillSettingsSubsection>
+
+                        <QuillSettingsSubsection title="Linked pull requests">
+                            <QuillSettingsSwitchRow
+                                label="Share status with customers"
+                                description="Customers see the title and status of every pull request linked to their ticket. When this is off, agents can share individual pull requests from a ticket."
+                                checked={!!settings?.share_linked_pull_request_status}
+                                onCheckedChange={onSharePullRequestStatusChange}
+                            />
                         </QuillSettingsSubsection>
 
                         <Separator />

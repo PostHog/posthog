@@ -21,6 +21,7 @@ import {
     conversationsTicketsExternalReferencesCreate,
     conversationsTicketsExternalReferencesDestroy,
     conversationsTicketsExternalReferencesList,
+    conversationsTicketsExternalReferencesPartialUpdate,
     conversationsTicketsExternalReferencesStatusesList,
 } from '../../generated/api'
 import type {
@@ -96,11 +97,21 @@ export interface ticketLinkedIssuesLogicActions {
     referenceSaved: (reference: TicketExternalReferenceApi) => {
         reference: TicketExternalReferenceApi
     }
+    referenceUpdated: (reference: TicketExternalReferenceApi) => {
+        reference: TicketExternalReferenceApi
+    }
     saveFailed: (error: unknown) => {
         error: unknown
     }
     saveFinished: () => {
         value: true
+    }
+    setSharedWithCustomer: (
+        referenceId: string,
+        shared: boolean
+    ) => {
+        referenceId: string
+        shared: boolean
     }
     unlinkIssue: (referenceId: string) => {
         referenceId: string
@@ -161,6 +172,8 @@ export const ticketLinkedIssuesLogic: LogicWrapper<ticketLinkedIssuesLogicType> 
         unlinkIssue: (referenceId: string) => ({ referenceId }),
         referenceSaved: (reference: TicketExternalReferenceApi) => ({ reference }),
         referenceRemoved: (referenceId: string) => ({ referenceId }),
+        referenceUpdated: (reference: TicketExternalReferenceApi) => ({ reference }),
+        setSharedWithCustomer: (referenceId: string, shared: boolean) => ({ referenceId, shared }),
         saveFinished: true,
         saveFailed: (error: unknown) => ({ error }),
     }),
@@ -195,6 +208,8 @@ export const ticketLinkedIssuesLogic: LogicWrapper<ticketLinkedIssuesLogicType> 
             referenceSaved: (state, { reference }) => withReference(state, reference),
             referenceRemoved: (state, { referenceId }) =>
                 state ? state.filter((reference) => reference.id !== referenceId) : state,
+            referenceUpdated: (state, { reference }) =>
+                state ? state.map((existing) => (existing.id === reference.id ? reference : existing)) : state,
         },
         saveError: [
             null as unknown,
@@ -210,6 +225,7 @@ export const ticketLinkedIssuesLogic: LogicWrapper<ticketLinkedIssuesLogicType> 
                 createIssue: () => true,
                 linkIssue: () => true,
                 unlinkIssue: () => true,
+                setSharedWithCustomer: () => true,
                 saveFinished: () => false,
             },
         ],
@@ -270,6 +286,21 @@ export const ticketLinkedIssuesLogic: LogicWrapper<ticketLinkedIssuesLogicType> 
                 actions.referenceRemoved(referenceId)
             } catch (error) {
                 lemonToast.error(failureMessage(error, "Couldn't unlink the issue. Try again."))
+            } finally {
+                actions.saveFinished()
+            }
+        },
+        setSharedWithCustomer: async ({ referenceId, shared }) => {
+            try {
+                const reference = await conversationsTicketsExternalReferencesPartialUpdate(
+                    String(getCurrentTeamId()),
+                    props.ticketId,
+                    referenceId,
+                    { shared_with_customer: shared }
+                )
+                actions.referenceUpdated(reference)
+            } catch (error) {
+                lemonToast.error(failureMessage(error, "Couldn't change sharing. Try again."))
             } finally {
                 actions.saveFinished()
             }

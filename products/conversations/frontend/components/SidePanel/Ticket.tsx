@@ -7,6 +7,7 @@ import { cn } from 'lib/utils/css-classes'
 
 import { MessageInput } from '../Chat/MessageInput'
 import { MessageList } from '../Chat/MessageList'
+import { CustomerLinkedPullRequests } from '../CustomerLinkedPullRequests/CustomerLinkedPullRequests'
 import { sidepanelTicketsLogic } from './sidepanelTicketsLogic'
 
 interface TicketProps {
@@ -29,7 +30,8 @@ export function Ticket({
     messagesMinHeight = fillParent ? '0' : '300px',
     messagesMaxHeight = fillParent ? 'none' : '400px',
 }: TicketProps): JSX.Element {
-    const { messages, messagesLoading, messageSending, currentTicket } = useValues(sidepanelTicketsLogic)
+    const { messages, messagesLoading, messageSending, currentTicket, linkedPullRequests } =
+        useValues(sidepanelTicketsLogic)
     const { sendMessage, setView } = useActions(sidepanelTicketsLogic)
 
     return (
@@ -64,6 +66,11 @@ export function Ticket({
                     {currentTicket?.status === 'on_hold' ? 'On hold' : currentTicket?.status}
                 </LemonTag>
             </div>
+            {linkedPullRequests.length > 0 ? (
+                <div className="pt-2 shrink-0">
+                    <CustomerLinkedPullRequests pullRequests={linkedPullRequests} />
+                </div>
+            ) : null}
             <LemonDivider />
             <MessageList
                 messages={messages}

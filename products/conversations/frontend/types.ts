@@ -2,7 +2,11 @@ import type { AccessControlLevel } from '~/types'
 
 import { MAX_ASSIGNEE_FILTER_ENTRIES } from './components/Assignee'
 import type { AssigneeFilterEntry, TicketAssignee } from './components/Assignee'
-import type { AiTriageResultEnumApi, TicketViewFiltersApi } from './generated/api.schemas'
+import type {
+    AiTriageResultEnumApi,
+    ExternalIssueStatusCategoryEnumApi,
+    TicketViewFiltersApi,
+} from './generated/api.schemas'
 
 export type { AssigneeFilterEntry }
 
@@ -212,6 +216,14 @@ export interface ConversationTicket {
         current_url?: string
         [key: string]: any
     }
+}
+
+/** A linked pull request as the widget API gives it to the customer of a ticket. It carries no link. */
+export interface CustomerLinkedPullRequest {
+    title: string
+    /** Null when the tracker did not answer. */
+    status: string | null
+    status_category: ExternalIssueStatusCategoryEnumApi | null
 }
 
 export interface ConversationMessage {

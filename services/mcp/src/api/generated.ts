@@ -106201,6 +106201,11 @@ export namespace Schemas {
       readonly retention_last_updated?: string | null;
     }
 
+    export interface PatchedTicketExternalReferenceUpdate {
+      /** True to show this pull request's title and status to the customer of the ticket, false to stop. Only a linked pull request can be shared. */
+      shared_with_customer?: boolean;
+    }
+
     export interface PatchedTicketMacro {
       /** UUID of the macro. */
       readonly id?: string;
@@ -136625,6 +136630,10 @@ export namespace Schemas {
       readonly title: string;
       /** When the issue was linked to the ticket. */
       readonly created_at: string;
+      /** Whether the link points at an issue or at a pull request. Only GitHub links can be pull requests. */
+      readonly resource_type: ExternalResourceTypeEnum;
+      /** Whether an agent shared this pull request with the customer of the ticket. The customer sees its title and status, never its link. Always false for an issue. The project setting that shares all linked pull requests is not reflected here. */
+      readonly shared_with_customer: boolean;
     }
 
     export interface TicketExternalReferenceCreateRequest {

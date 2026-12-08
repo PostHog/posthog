@@ -28,6 +28,8 @@ const references: TicketExternalReferenceApi[] = [
         url: 'https://github.com/example-org/web/issues/1234',
         title: 'Checkout button does nothing on Safari',
         created_at: '2024-01-02T00:00:00Z',
+        resource_type: 'issue',
+        shared_with_customer: false,
     },
     {
         id: '0190a1b2-0000-7000-8000-0000000000a2',
@@ -36,6 +38,8 @@ const references: TicketExternalReferenceApi[] = [
         url: 'https://linear.app/example/issue/ENG-42',
         title: 'Retry payment webhooks after a timeout with a much longer title than fits',
         created_at: '2024-01-03T00:00:00Z',
+        resource_type: 'issue',
+        shared_with_customer: false,
     },
     {
         id: '0190a1b2-0000-7000-8000-0000000000a3',
@@ -44,6 +48,8 @@ const references: TicketExternalReferenceApi[] = [
         url: 'https://github.com/example-org/web/pull/1260',
         title: 'Retry the payment webhook after a timeout',
         created_at: '2024-01-04T00:00:00Z',
+        resource_type: 'pull_request',
+        shared_with_customer: true,
     },
 ]
 

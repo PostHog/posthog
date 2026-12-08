@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import (
     serializers,
     status as drf_status,
@@ -28,6 +28,11 @@ from products.conversations.backend.models.constants import (
     ExternalIssueStatusCategory,
     ExternalPullRequestState,
     ExternalResourceType,
+)
+from products.conversations.backend.services.customer_pull_requests import (
+    clear_customer_pull_requests,
+    is_pull_request,
+    set_pull_request_sharing,
 )
 from products.conversations.backend.services.external_issue_status import external_issue_statuses
 from products.conversations.backend.services.external_issues import (
@@ -83,11 +88,40 @@ class TicketExternalReferenceSerializer(serializers.ModelSerializer):
     url = serializers.URLField(read_only=True, help_text="Link to the issue in the tracker.")
     title = serializers.CharField(read_only=True, help_text="The issue title when it was linked. Can be empty.")
     created_at = serializers.DateTimeField(read_only=True, help_text="When the issue was linked to the ticket.")
+    resource_type = serializers.SerializerMethodField(
+        help_text="Whether the link points at an issue or at a pull request. Only GitHub links can be pull requests."
+    )
+    shared_with_customer = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether an agent shared this pull request with the customer of the ticket. The customer sees "
+        "its title and status, never its link. Always false for an issue. The project setting that shares all "
+        "linked pull requests is not reflected here.",
+    )
 
     class Meta:
         model = TicketExternalReference
-        fields = ["id", "provider", "external_id", "url", "title", "created_at"]
+        fields = [
+            "id",
+            "provider",
+            "external_id",
+            "url",
+            "title",
+            "created_at",
+            "resource_type",
+            "shared_with_customer",
+        ]
         read_only_fields = fields
+
+    @extend_schema_field(serializers.ChoiceField(choices=ExternalResourceType.choices))
+    def get_resource_type(self, reference: TicketExternalReference) -> str:
+        return ExternalResourceType.PULL_REQUEST if is_pull_request(reference) else ExternalResourceType.ISSUE
+
+
+class TicketExternalReferenceUpdateSerializer(serializers.Serializer):
+    shared_with_customer = serializers.BooleanField(
+        help_text="True to show this pull request's title and status to the customer of the ticket, false to stop. "
+        "Only a linked pull request can be shared."
+    )
 
 
 class LinkedPullRequestSerializer(serializers.Serializer):
@@ -264,7 +298,12 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         )
 
     def _report_external_reference_action(
-        self, request: Request, event: str, ticket: Ticket, reference: TicketExternalReference
+        self,
+        request: Request,
+        event: str,
+        ticket: Ticket,
+        reference: TicketExternalReference,
+        extra_properties: dict[str, Any] | None = None,
     ) -> None:
         try:
             report_user_action(
@@ -274,6 +313,7 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
                     "provider": reference.provider,
                     "channel_source": ticket.channel_source,
                     "resource_type": reference.external_context.get("resource_type") or ExternalResourceType.ISSUE,
+                    **(extra_properties or {}),
                 },
                 team=self.team,
                 request=request,
@@ -375,6 +415,7 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             return Response({"detail": str(e)}, status=drf_status.HTTP_400_BAD_REQUEST)
 
         if created:
+            clear_customer_pull_requests(ticket)
             self._report_external_reference_action(request, event, ticket, reference)
         return Response(
             TicketExternalReferenceSerializer(reference).data,
@@ -400,8 +441,39 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         reference = unlink_external_issue(ticket=ticket, reference_id=reference_id)
         if reference is None:
             return Response({"detail": "Linked issue not found."}, status=drf_status.HTTP_404_NOT_FOUND)
+        clear_customer_pull_requests(ticket)
         self._report_external_reference_action(request, "support ticket issue unlinked", ticket, reference)
         return Response(status=drf_status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(
+        parameters=[_TICKET_ID_PARAM, _REFERENCE_ID_PARAM],
+        request=TicketExternalReferenceUpdateSerializer,
+        responses={
+            200: TicketExternalReferenceSerializer,
+            400: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
+            404: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
+        },
+    )
+    @delete_external_reference.mapping.patch
+    def update_external_reference(self, request: Request, reference_id: str, **kwargs: str) -> Response:
+        """Share a linked pull request with the customer of the ticket, or stop sharing it.
+
+        The customer sees the pull request's title and current status on their own ticket, never its link.
+        """
+        ticket = self.get_object()
+        serializer = TicketExternalReferenceUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        shared = serializer.validated_data["shared_with_customer"]
+        try:
+            reference = set_pull_request_sharing(ticket=ticket, reference_id=reference_id, shared=shared)
+        except ExternalIssueError as e:
+            return Response({"detail": str(e)}, status=drf_status.HTTP_400_BAD_REQUEST)
+        if reference is None:
+            return Response({"detail": "Linked issue not found."}, status=drf_status.HTTP_404_NOT_FOUND)
+        self._report_external_reference_action(
+            request, "support ticket pull request sharing changed", ticket, reference, {"shared": shared}
+        )
+        return Response(TicketExternalReferenceSerializer(reference).data)
 
     @extend_schema(
         parameters=[ExternalIssueSearchQuerySerializer],

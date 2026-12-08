@@ -18,6 +18,8 @@ function makeReference(id: string, externalId: string): TicketExternalReferenceA
         url: `https://github.com/acme/${externalId.replace('#', '/issues/')}`,
         title: 'Checkout fails',
         created_at: '2026-01-01T00:00:00Z',
+        resource_type: 'issue',
+        shared_with_customer: false,
     }
 }
 
@@ -89,5 +91,21 @@ describe('ticketLinkedIssuesLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.statusByReferenceId).toEqual({ 'ref-1': existingStatus, 'ref-2': addedStatus })
         expect(logic.values.references).toEqual([existing, added])
+    })
+
+    it('keeps the order of the links when one is shared with the customer', async () => {
+        const second = makeReference('ref-2', 'web#43')
+        logic.actions.loadReferencesSuccess([existing, second])
+        useMocks({
+            patch: { [`${REFERENCES_URL}:reference_id/`]: () => [200, { ...existing, shared_with_customer: true }] },
+        })
+
+        await logic.asyncActions.setSharedWithCustomer('ref-1', true)
+
+        expect(logic.values.references?.map((reference) => [reference.id, reference.shared_with_customer])).toEqual([
+            ['ref-1', true],
+            ['ref-2', false],
+        ])
+        expect(logic.values.saving).toBe(false)
     })
 })

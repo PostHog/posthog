@@ -13,7 +13,7 @@ import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePane
 import { initKeaTests } from '~/test/init'
 import { BillingType, SidePanelTab } from '~/types'
 
-import type { ConversationTicket } from '../../types'
+import type { ConversationTicket, CustomerLinkedPullRequest } from '../../types'
 import { liveTicketsLogic, sidepanelTicketsLogic } from './sidepanelTicketsLogic'
 import { loadTicketsAcrossTabs } from './ticketsAcrossTabs'
 
@@ -87,6 +87,30 @@ describe('sidepanelTicketsLogic', () => {
         expect(
             (posthog.capture as jest.Mock).mock.calls.filter(([event]) => event === 'support widget load failed')
         ).toHaveLength(0)
+    })
+
+    it('shows the shared pull requests of the open ticket only', async () => {
+        const shared: CustomerLinkedPullRequest[] = [
+            { title: 'Fix checkout', status: 'Approved', status_category: 'in_progress' },
+        ]
+        ;(posthog as any).conversations.getMessages = jest.fn().mockImplementation(async (ticketId: string) => ({
+            messages: [],
+            has_more: false,
+            linked_pull_requests: ticketId === 't1' ? shared : undefined,
+        }))
+        logic = sidepanelTicketsLogic.build()
+        logic.mount()
+        const ticket = { id: 't1', status: 'open', message_count: 1, created_at: '2026-07-21T00:00:00Z' } as const
+
+        logic.actions.setCurrentTicket(ticket)
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.linkedPullRequests).toEqual(shared)
+
+        logic.actions.setTicketLinkedPullRequests('t1', shared)
+        logic.actions.setCurrentTicket({ ...ticket, id: 't2' })
+        expect(logic.values.linkedPullRequests).toEqual([])
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.linkedPullRequests).toEqual([])
     })
 
     it('opens the composer with the prefilled message when the support form intent exists at mount', async () => {
