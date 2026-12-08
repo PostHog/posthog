@@ -28,12 +28,15 @@ PATH="$PATH:/sbin:/usr/sbin"
 
 MANIFEST_HASH=""
 if [ -f "$FLOX_MANIFEST" ]; then
+  # on-activate.sh exports variables too, so an edit there must also invalidate the cache.
+  ENV_SOURCES=("$FLOX_MANIFEST")
+  [ -f "$PROJECT_DIR/.flox/env/on-activate.sh" ] && ENV_SOURCES+=("$PROJECT_DIR/.flox/env/on-activate.sh")
   if command -v md5sum &>/dev/null; then
-    MANIFEST_HASH=$(md5sum "$FLOX_MANIFEST" | awk '{print $1}')
+    MANIFEST_HASH=$(cat "${ENV_SOURCES[@]}" | md5sum | awk '{print $1}')
   elif command -v md5 &>/dev/null; then
-    MANIFEST_HASH=$(md5 -q "$FLOX_MANIFEST")
+    MANIFEST_HASH=$(cat "${ENV_SOURCES[@]}" | md5 -q)
   elif command -v shasum &>/dev/null; then
-    MANIFEST_HASH=$(shasum "$FLOX_MANIFEST" | awk '{print $1}')
+    MANIFEST_HASH=$(cat "${ENV_SOURCES[@]}" | shasum | awk '{print $1}')
   fi
 fi
 
@@ -83,7 +86,7 @@ fi
 ENV_CONTENT=""
 while IFS='=' read -r key value; do
   ENV_CONTENT="${ENV_CONTENT}$(printf 'export %s=%q\n' "$key" "$value")"$'\n'
-done < <(echo "$FLOX_ENV_SNAPSHOT" | grep -E "^(PATH|FLOX_|UV_PROJECT_ENVIRONMENT|OPENSSL_|LDFLAGS|CPPFLAGS|RUST_|LIBRARY_PATH|MANPATH|DOTENV_FILE|DEBUG|POSTHOG_SKIP_MIGRATION_CHECKS|FLAGS_REDIS_URL|RUSTC_WRAPPER|SCCACHE_)=")
+done < <(echo "$FLOX_ENV_SNAPSHOT" | grep -E "^(PATH|FLOX_|UV_PROJECT_ENVIRONMENT|OPENSSL_|LDFLAGS|CPPFLAGS|RUST_|LIBRARY_PATH|MANPATH|DOTENV_FILE|DEBUG|POSTHOG_SKIP_MIGRATION_CHECKS|FLAGS_REDIS_URL|RUSTC_WRAPPER|SCCACHE_|MYPY_CACHE_DIR)=")
 
 if [ -d "$VENV_DIR/bin" ]; then
   ENV_CONTENT="${ENV_CONTENT}export PATH=\"${VENV_DIR}/bin:\$PATH\""$'\n'

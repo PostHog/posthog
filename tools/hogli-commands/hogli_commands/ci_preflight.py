@@ -236,7 +236,7 @@ DIFF_CHECKS: list[DiffCheck] = [
         # changed-file subset both blames files outside the diff and misses reverse-dependency
         # breakage), and that costs minutes cold. Naming the command lets the agent judge.
         verify=None,
-        advice="a type error costs a full CI re-run — consider `uv run mypy .` (what CI runs)",
+        advice="run `uv run mypy .` only if the diff changes a signature, a field, or an importable name; otherwise CI checks types",
     ),
     DiffCheck(
         key="django-template-format",
