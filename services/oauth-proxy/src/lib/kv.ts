@@ -44,7 +44,12 @@ async function sha256(raw: string): Promise<Uint8Array> {
 }
 
 export async function getClientMapping(kv: KVNamespace, proxyClientId: string): Promise<ClientMapping | null> {
-    const data = await kv.get(`${CLIENT_PREFIX}${proxyClientId}`, 'json')
+    const key = `${CLIENT_PREFIX}${proxyClientId}`
+    // A key over the KV limit makes `get` throw, and no client_id a region issues at registration is that long.
+    if (new TextEncoder().encode(key).length > 512) {
+        return null
+    }
+    const data = await kv.get(key, 'json')
     return data as ClientMapping | null
 }
 
