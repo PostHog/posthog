@@ -422,6 +422,27 @@ describe('Hono MCP analytics contexts', () => {
         ],
         ['an email document edit', 'workflows-patch-email-template', { id: 'template-id', operations: [] }, false],
         [
+            'a forwarded email template edit in a connected project',
+            'posthog-connection-forward',
+            { id: '1', method: 'PATCH', path: 'api/projects/7/messaging_templates/template-id/' },
+            false,
+        ],
+        [
+            'a forwarded workflow edit through exec',
+            'exec',
+            {
+                command:
+                    'call posthog-connection-forward {"id":"1","method":"PATCH","path":"api/projects/7/hog_flows/wf/"}',
+            },
+            false,
+        ],
+        [
+            'a forwarded persons read',
+            'posthog-connection-forward',
+            { id: '1', method: 'GET', path: 'api/projects/7/persons/' },
+            true,
+        ],
+        [
             'an email document edit in a connected project',
             'posthog-connection-call',
             { connection_id: '1', tool: 'workflows-patch-email-template', arguments: { id: 'template-id' } },
