@@ -140,9 +140,9 @@ This endpoint serves flag definitions for server-side SDKs that evaluate flags l
 Authenticated via:
 
 - Project secret API key (`Authorization: Bearer phs_...`), or
-- Personal API key with `feature_flag:read` scope. The key's user also needs at least member access to the project and viewer access to feature flags under the project's access control rules, as Django's `has_permission` checks them. Organization admins, and organizations without the `access_control` feature, skip these rules. Per-flag rules do not apply, because every caller gets the same cached payload: a grant on single flags does not open the endpoint, and a denial on one flag does not hide it.
+- Personal API key with `feature_flag:read` scope. The key's user also needs at least member access to the project and viewer access to feature flags under the access control rules of the team the token names, as Django's `has_permission` checks them. Organization admins, and organizations without the `access_control` feature, skip these rules. Per-flag rules do not apply, because every caller gets the same cached payload: a grant on single flags does not open the endpoint, and a denial on one flag does not hide it.
 
-A personal-key caller who fails the access check gets 403 with an empty body, also when its `If-None-Match` ETag is current. Each pod caches the answer per team and user for `AUTH_TOKEN_CACHE_TTL_SECONDS` (default 300s), so a rule change takes effect within that window. Database errors are not cached. `flags_flag_definitions_access_denied_total` counts the denials.
+A personal-key caller who fails the access check gets 403 with an empty body, also when its `If-None-Match` ETag is current. Each pod caches the answer per team and user for `FLAG_DEFINITIONS_ACCESS_CACHE_TTL_SECONDS` (default 60s), capped at `AUTH_TOKEN_CACHE_TTL_SECONDS`, so a rule change takes effect within that window. Database errors are not cached. `flags_flag_definitions_access_denied_total` counts the denials.
 
 Current implementation returns flag definitions with cohort data from HyperCache (Redis, then S3). There is no PostgreSQL fallback: a miss in both tiers returns 503. Supports ETag-based conditional requests (`If-None-Match` header) to avoid re-transferring unchanged definitions. Rate limited per team (default 600/minute).
 
