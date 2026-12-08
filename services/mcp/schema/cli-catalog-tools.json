@@ -52505,7 +52505,19 @@
         },
         "response": {
             "list": true,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": [
+                    "internal_targeting_flag",
+                    "targeting_flag",
+                    "linked_flag",
+                    "feature_flag_keys",
+                    "appearance",
+                    "form_content",
+                    "iteration_start_dates"
+                ],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "list_items",

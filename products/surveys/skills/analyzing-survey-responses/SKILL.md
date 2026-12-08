@@ -20,7 +20,7 @@ For a survey that does not show or does not record responses, use `debugging-sur
 
 ## Find the survey
 
-Orient on surveys. Order matters — busy projects can have 100+ active surveys, and `surveys-get-all` is **never the right cold-start move** there. Each survey object is 30–50 KB (questions, internal targeting flag, appearance theme, creator metadata) and even `limit: 5` returns ~30 KB. Listing the lot blows the token budget before you've made a single decision.
+Orient on surveys. Order matters — busy projects can have 100+ active surveys, and `surveys-get-all` is **never the right cold-start move** there. Each row carries the survey's full questions and creator metadata. It leaves out the full feature flag objects, appearance, hosted-form content and `iteration_start_dates`, which `survey-get` returns. Listing the lot blows the token budget before you've made a single decision.
 
 Right order:
 
@@ -195,7 +195,7 @@ The natural fits are a single validated theme (≥ 5 converging respondents, wit
 - `surveys-global-stats` — project-wide aggregate. **Start here** every cold start; cheap sanity check on overall survey health before any per-survey work.
 - `survey-stats` — per-survey response statistics: `shown` / `dismissed` / `sent` counts, unique respondents, conversion rates, timing. Date-filterable.
 - `survey-get` — full survey config for a candidate: questions (with ids and types), `type` (popover / widget / api — affects how `survey shown` semantics read), targeting (`linked_flag_id` / `targeting_flag_id` / `linked_insight_id` / `conditions`), schedule (`start_date`, `end_date`), iteration config, `updated_at`. Read this before drawing conclusions about score changes — question wording changes invalidate trend comparisons.
-- `surveys-get-all` — last-resort discovery. Each survey object is 30–50 KB and busy projects have 100+ active surveys; calling this with `limit > 5` will blow your token budget. Prefer `surveys-global-stats` + an `execute-sql` ranking query (see "Get oriented" above) to find the candidate set, then `survey-get` per id. Use `surveys-get-all {"search": "..."}` if you need to resolve a name from a memory entry.
+- `surveys-get-all` — last-resort discovery. Each row carries the survey's full questions and busy projects have 100+ active surveys; calling this with a large `limit` will blow your token budget. Prefer `surveys-global-stats` + an `execute-sql` ranking query (see "Get oriented" above) to find the candidate set, then `survey-get` per id. Use `surveys-get-all {"search": "..."}` if you need to resolve a name from a memory entry.
 - `execute-sql` against `events` — for raw response analysis (rating trends, theme aggregation). The property reference, the dual response-key coalesce, and the `$survey_submission_id` dedupe SQL are all in [`references/response-querying.md`](references/response-querying.md).
 - `read-data-schema event_property_values` — sample response values to confirm property keys exist and have the shape you expect before running heavy aggregations.
 - `query-trends` — confirm `survey shown` / `survey sent` volume trends with weekly comparisons. Cheaper than a full SQL aggregation when you just need the shape.

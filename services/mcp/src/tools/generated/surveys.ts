@@ -5,7 +5,7 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/surveys/api'
 import { withUiApp } from '@/resources/ui-apps'
 import { normalizeParamAliases } from '@/tools/cast-helpers'
-import { withPostHogUrl, type WithPostHogUrl } from '@/tools/tool-utils'
+import { withPostHogUrl, omitResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
 const SurveyCreateSchema = () => {
@@ -417,12 +417,26 @@ const surveysGetAll = (): ToolBase<
                     type: params.type,
                 },
             })
+            const filtered = {
+                ...result,
+                results: (result.results ?? []).map((item: any) =>
+                    omitResponseFields(item, [
+                        'internal_targeting_flag',
+                        'targeting_flag',
+                        'linked_flag',
+                        'feature_flag_keys',
+                        'appearance',
+                        'form_content',
+                        'iteration_start_dates',
+                    ])
+                ),
+            } as typeof result
             return await withPostHogUrl(
                 context,
                 {
-                    ...result,
+                    ...filtered,
                     results: await Promise.all(
-                        (result.results ?? []).map((item) => withPostHogUrl(context, item, `/surveys/${item.id}`))
+                        (filtered.results ?? []).map((item) => withPostHogUrl(context, item, `/surveys/${item.id}`))
                     ),
                 },
                 '/surveys'
