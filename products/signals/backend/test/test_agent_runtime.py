@@ -128,3 +128,144 @@ class TestResolveAgentRuntime:
     def test_flag_read_failure_falls_back_to_default(self, step: str, expected: AgentRuntime) -> None:
         with patch(_PAYLOAD_FN_PATH, side_effect=RuntimeError("flag service down")):
             assert resolve_agent_runtime(2, step) == expected
+
+
+class TestResearchModelSelection:
+    @parameterized.expand(
+        [
+            (
+                "treatment",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5", "service_tier": "flex"},
+                "research",
+                {},
+                AgentRuntime(runtime_adapter="codex", model="gpt-5.5", service_tier="flex"),
+            ),
+            ("json_payload", "test", '{"runtime_adapter":"codex","model":"gpt-5.5"}', "research", {}, _CODEX_NO_EFFORT),
+            ("control", "control", {}, "research", {}, _SONNET_MODEL_ONLY),
+            ("disabled", False, {}, "research", {}, _SONNET_MODEL_ONLY),
+            ("not_loaded", None, {}, "research", {}, _SONNET_MODEL_ONLY),
+            ("empty_variant", "", {}, "research", {}, _SONNET_MODEL_ONLY),
+            ("missing_payload", "test", None, "research", {}, _SONNET_MODEL_ONLY),
+            ("invalid_json", "test", "{", "research", {}, _SONNET_MODEL_ONLY),
+            ("list_payload", "test", [], "research", {}, _SONNET_MODEL_ONLY),
+            ("missing_adapter", "test", {"model": "gpt-5.5"}, "research", {}, _SONNET_MODEL_ONLY),
+            (
+                "invalid_adapter",
+                "test",
+                {"runtime_adapter": [], "model": "gpt-5.5"},
+                "research",
+                {},
+                _SONNET_MODEL_ONLY,
+            ),
+            ("missing_model", "test", {"runtime_adapter": "codex"}, "research", {}, _SONNET_MODEL_ONLY),
+            ("blank_model", "test", {"runtime_adapter": "codex", "model": " "}, "research", {}, _SONNET_MODEL_ONLY),
+            (
+                "invalid_effort",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5", "reasoning_effort": []},
+                "research",
+                {},
+                _SONNET_MODEL_ONLY,
+            ),
+            (
+                "invalid_tier",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5", "service_tier": {}},
+                "research",
+                {},
+                _SONNET_MODEL_ONLY,
+            ),
+            (
+                "team_pin",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5"},
+                "research",
+                {"research": {"model": "claude-sonnet-4-6"}},
+                _SONNET_MODEL_ONLY,
+            ),
+            (
+                "team_wildcard_pin",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5"},
+                "research",
+                {"*": {"model": "claude-sonnet-4-6"}},
+                _SONNET_MODEL_ONLY,
+            ),
+            (
+                "empty_team_pin",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5"},
+                "research",
+                {"research": {}},
+                DEFAULT_RUNTIME,
+            ),
+            (
+                "other_step",
+                "test",
+                {"runtime_adapter": "codex", "model": "gpt-5.5"},
+                "implementation",
+                {},
+                _SONNET_MODEL_ONLY,
+            ),
+        ]
+    )
+    def test_experiment_resolution(
+        self,
+        _name: str,
+        variant: object,
+        variant_payload: object,
+        step: str,
+        team_steps: dict,
+        expected: AgentRuntime,
+    ) -> None:
+        pipeline = {"team_configs": {"2": {"steps": team_steps}, "*": {"steps": {"*": {"model": "claude-sonnet-4-6"}}}}}
+
+        def payload_for_flag(key: str, distinct_id: str, match_value: object) -> object:
+            if key == "signals-pipeline-models":
+                return pipeline
+            return variant_payload
+
+        with (
+            patch(_PAYLOAD_FN_PATH, side_effect=payload_for_flag),
+            patch("products.signals.backend.agent_runtime.posthoganalytics.get_feature_flag", return_value=variant),
+        ):
+            assert resolve_agent_runtime(2, step) == expected
+
+    def test_assignment_uses_a_stable_team_identity(self) -> None:
+        identities: list[str] = []
+
+        def variant_for_team(key: str, distinct_id: str, **kwargs: object) -> str:
+            identities.append(distinct_id)
+            return "test" if distinct_id == "signals-research-team-2" else "control"
+
+        def payload_for_variant(key: str, distinct_id: str, match_value: object) -> object:
+            if key == "signals-pipeline-models":
+                return {"team_configs": {"*": {"steps": {"research": {"model": "claude-sonnet-4-6"}}}}}
+            return {"runtime_adapter": "codex", "model": "gpt-5.5"} if match_value == "test" else {}
+
+        with (
+            patch(_PAYLOAD_FN_PATH, side_effect=payload_for_variant),
+            patch(
+                "products.signals.backend.agent_runtime.posthoganalytics.get_feature_flag", side_effect=variant_for_team
+            ),
+        ):
+            assert [resolve_agent_runtime(team_id, "research") for team_id in (2, 3, 2)] == [
+                _CODEX_NO_EFFORT,
+                _SONNET_MODEL_ONLY,
+                _CODEX_NO_EFFORT,
+            ]
+        assert identities == ["signals-research-team-2", "signals-research-team-3", "signals-research-team-2"]
+
+    def test_experiment_read_failure_keeps_the_pipeline_pin(self) -> None:
+        with (
+            patch(
+                _PAYLOAD_FN_PATH,
+                return_value={"team_configs": {"*": {"steps": {"research": {"model": "claude-sonnet-4-6"}}}}},
+            ),
+            patch(
+                "products.signals.backend.agent_runtime.posthoganalytics.get_feature_flag",
+                side_effect=RuntimeError("unavailable"),
+            ),
+        ):
+            assert resolve_agent_runtime(2, "research") == _SONNET_MODEL_ONLY
