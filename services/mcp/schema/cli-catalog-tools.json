@@ -37043,6 +37043,149 @@
             "validators": []
         }
     },
+    "llma-session-get": {
+        "name": "llma-session-get",
+        "kind": "http",
+        "requires": ["hook:aiObservability/sessionGetHooks"],
+        "hooks": "aiObservability/sessionGetHooks",
+        "uiApp": "llm-session",
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/ai_observability/sessions/{id}/turns/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "around",
+                    "key": "around",
+                    "csv": false
+                },
+                {
+                    "param": "before_cursor",
+                    "key": "before_cursor",
+                    "csv": false
+                },
+                {
+                    "param": "cursor",
+                    "key": "cursor",
+                    "csv": false
+                },
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "timestamp_hint",
+                    "key": "timestamp_hint",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["session_id"]
+            },
+            "casts": {},
+            "validators": []
+        }
+    },
+    "llma-session-list": {
+        "name": "llma-session-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/ai_observability/sessions/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "cursor",
+                    "key": "cursor",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "filter_test_accounts",
+                    "key": "filter_test_accounts",
+                    "csv": false
+                },
+                {
+                    "param": "group_key",
+                    "key": "group_key",
+                    "csv": false
+                },
+                {
+                    "param": "group_type_index",
+                    "key": "group_type_index",
+                    "csv": false
+                },
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "person_id",
+                    "key": "person_id",
+                    "csv": false
+                },
+                {
+                    "param": "properties",
+                    "key": "properties",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "llma-summarization-create": {
         "name": "llma-summarization-create",
         "kind": "http",
@@ -37112,6 +37255,126 @@
         },
         "input": {
             "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "llma-trace-get": {
+        "name": "llma-trace-get",
+        "kind": "http",
+        "requires": ["hook:aiObservability/traceGetHooks"],
+        "hooks": "aiObservability/traceGetHooks",
+        "uiApp": "llm-trace",
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/ai_observability/traces/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "timestamp_hint",
+                    "key": "timestamp_hint",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["trace_id"]
+            },
+            "casts": {},
+            "validators": []
+        }
+    },
+    "llma-trace-node-get": {
+        "name": "llma-trace-node-get",
+        "kind": "http",
+        "requires": ["hook:aiObservability/traceNodeGetHooks"],
+        "hooks": "aiObservability/traceNodeGetHooks",
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/ai_observability/traces/{id}/nodes/{node_id}/",
+            "pathParams": ["id", "node_id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "timestamp_hint",
+                    "key": "timestamp_hint",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["trace_id"]
+            },
+            "casts": {},
+            "validators": []
+        }
+    },
+    "llma-trace-node-raw-get": {
+        "name": "llma-trace-node-raw-get",
+        "kind": "http",
+        "requires": ["hook:aiObservability/traceNodeGetHooks"],
+        "hooks": "aiObservability/traceNodeGetHooks",
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/ai_observability/traces/{id}/nodes/{node_id}/raw/",
+            "pathParams": ["id", "node_id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "timestamp_hint",
+                    "key": "timestamp_hint",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["trace_id"]
+            },
             "casts": {},
             "validators": []
         }

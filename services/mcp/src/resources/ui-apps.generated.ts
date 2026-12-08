@@ -20,6 +20,8 @@ export const GET_STARTED_RESOURCE_URI = 'ui://posthog/get-started.html'
 export const INLINE_SCAN_RESOURCE_URI = 'ui://posthog/inline-scan.html'
 export const INSIGHT_ACTORS_RESOURCE_URI = 'ui://posthog/insight-actors.html'
 export const LLM_COSTS_RESOURCE_URI = 'ui://posthog/llm-costs.html'
+export const LLM_SESSION_RESOURCE_URI = 'ui://posthog/llm-session.html'
+export const LLM_TRACE_RESOURCE_URI = 'ui://posthog/llm-trace.html'
 export const QUERY_RESULTS_RESOURCE_URI = 'ui://posthog/query-results.html'
 export const RENDER_UI_RESOURCE_URI = 'ui://posthog/render-ui.html'
 export const SESSION_RECORDING_RESOURCE_URI = 'ui://posthog/session-recording.html'
@@ -58,6 +60,8 @@ export type UiAppKey =
     | 'inline-scan'
     | 'insight-actors'
     | 'llm-costs'
+    | 'llm-session'
+    | 'llm-trace'
     | 'query-results'
     | 'render-ui'
     | 'session-recording'
@@ -96,6 +100,8 @@ export const URI_MAP: Record<UiAppKey, string> = {
     'inline-scan': INLINE_SCAN_RESOURCE_URI,
     'insight-actors': INSIGHT_ACTORS_RESOURCE_URI,
     'llm-costs': LLM_COSTS_RESOURCE_URI,
+    'llm-session': LLM_SESSION_RESOURCE_URI,
+    'llm-trace': LLM_TRACE_RESOURCE_URI,
     'query-results': QUERY_RESULTS_RESOURCE_URI,
     'render-ui': RENDER_UI_RESOURCE_URI,
     'session-recording': SESSION_RECORDING_RESOURCE_URI,
@@ -137,6 +143,8 @@ export const DISPATCHABLE_APP_KEYS: UiAppKey[] = [
     'inline-scan',
     'insight-actors',
     'llm-costs',
+    'llm-session',
+    'llm-trace',
     'query-results',
     'session-recording',
     'survey',
@@ -288,6 +296,20 @@ export const UI_APPS: Array<{
         uri: LLM_COSTS_RESOURCE_URI,
         description: 'Llm Costs detail view',
         appDir: 'generated/llm-costs',
+    },
+    {
+        name: 'PostHog AI Session',
+        uri: LLM_SESSION_RESOURCE_URI,
+        description: 'One AI session as a conversation, turn by turn. Open a turn to see its span tree.',
+        appDir: 'llm-session',
+        clipboardWrite: true,
+    },
+    {
+        name: 'PostHog AI Trace',
+        uri: LLM_TRACE_RESOURCE_URI,
+        description: 'One AI trace as a span tree, with the input and output of the selected step.',
+        appDir: 'llm-trace',
+        clipboardWrite: true,
     },
     {
         name: 'Query Results',

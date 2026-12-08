@@ -54,6 +54,11 @@ export const ToolConfigSchema = z
          * tools' own descriptions.
          */
         agent_note: z.string().optional(),
+        /**
+         * Appended to the `render-ui` result when this tool's UI app renders, so the agent knows what the person
+         * already sees and keeps its reply short. Needs `ui_app`.
+         */
+        rendered_note: z.string().optional(),
         exclude_params: z.array(z.string()).optional(),
         include_params: z.array(z.string()).optional(),
         /**

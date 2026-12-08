@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { resolveScopePreset } from '@/lib/scope-preset'
 import type { ConfirmedActionRecord } from '@/tools/confirmed-action-runtime'
+import { RENDER_UI_TOOL_NAME } from '@/tools/render-ui'
 
 import { placementState } from 'products/workflows/mcp/messagingPlacements'
 
@@ -108,6 +109,11 @@ function isGuidanceAudience(state: ResolvedState): boolean {
     )
 }
 
+// `render-ui` is served outside the roster, and only to hosts that draw MCP apps.
+function hasTool(state: ResolvedState, name: string): boolean {
+    return name === RENDER_UI_TOOL_NAME ? state.renderUiEnabled : state.allTools.some((tool) => tool.name === name)
+}
+
 // The flag and org consent decide only whether the text goes out: an eligible caller with the
 // flag off, or without AI consent, is counted the same way, so the stamped outcome gives a
 // control group and a measure of how often consent blocks the notice.
@@ -116,7 +122,7 @@ function ruleApplies(rule: GuidanceRule, state: ResolvedState, preset: string): 
     const withheldForConsent = rule.requiresAiConsent === true && state.aiConsentGiven !== true
     return (
         rule.trigger.presets.includes(preset as GuidanceRule['trigger']['presets'][number]) &&
-        (withheldForConsent || rule.requiresTool.every((name) => state.allTools.some((tool) => tool.name === name)))
+        (withheldForConsent || rule.requiresTool.every((name) => hasTool(state, name)))
     )
 }
 

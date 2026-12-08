@@ -3,7 +3,14 @@ import type { App } from '@modelcontextprotocol/ext-apps'
 import { useCallback } from 'react'
 
 import { ActionListView, ActionView, type ActionData, type ActionListData } from 'products/actions/mcp/apps'
-import { LLMCostsView, type LLMCostsData } from 'products/ai_observability/mcp/apps'
+import {
+    LLMCostsView,
+    LLMSessionView,
+    LLMTraceView,
+    type LLMCostsData,
+    type LLMSessionData,
+    type LLMTraceData,
+} from 'products/ai_observability/mcp/apps'
 import { CohortListView, CohortView, type CohortData, type CohortListData } from 'products/cohorts/mcp/apps'
 import {
     ErrorDetailsView,
@@ -441,6 +448,12 @@ export const RENDER_DISPATCH: Partial<Record<UiAppKey, (props: RenderDispatchPro
         <InsightActorsView data={data as InsightActorsData} openLink={openLink} />
     ),
     'llm-costs': ({ data }) => <LLMCostsView data={data as LLMCostsData} />,
+    'llm-session': ({ data, openLink, app }) => (
+        <LLMSessionView data={data as LLMSessionData} openLink={openLink} app={app} />
+    ),
+    'llm-trace': ({ data, openLink, app }) => (
+        <LLMTraceView data={data as LLMTraceData} openLink={openLink} app={app} />
+    ),
     'query-results': ({ data }) => <Component data={data} />,
     'session-recording': ({ data }) => <SessionRecordingView recording={data as SessionRecordingData} />,
     survey: ({ data }) => <SurveyView survey={data as SurveyData} />,

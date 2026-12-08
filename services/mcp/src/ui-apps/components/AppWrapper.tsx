@@ -1,10 +1,12 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { type ReactElement, type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactElement, type ReactNode, useCallback, useEffect } from 'react'
 
 import { Button } from '@posthog/quill'
 
 import { useToolResult, type UseToolResultOptions, type UseToolResultReturn } from '../hooks/useToolResult'
+import { setAppEventSink } from '../lib/appEvents'
+import { useHostDisplayMode } from '../lib/useHostDisplayMode'
 import { PostHogLogo } from './PostHogLogo'
 
 export interface AppWrapperProps<T> extends UseToolResultOptions {
@@ -18,34 +20,16 @@ function ExpandButton({
     app: App | null
     onDisplayModeChanged?: () => void
 }): ReactElement | null {
-    const [supportsFullscreen, setSupportsFullscreen] = useState(false)
-    const [isFullscreen, setIsFullscreen] = useState(false)
-
-    useEffect(() => {
-        if (!app) {
-            return
-        }
-        const ctx = app.getHostContext()
-        const available = ctx?.availableDisplayModes ?? []
-        if (available.includes('fullscreen')) {
-            setSupportsFullscreen(true)
-            setIsFullscreen(ctx?.displayMode === 'fullscreen')
-        }
-    }, [app])
+    const { isFullscreen, supportsFullscreen, requestDisplayMode } = useHostDisplayMode(app)
 
     const handleToggle = useCallback(() => {
-        if (!app) {
-            return
-        }
-        const target = isFullscreen ? 'inline' : 'fullscreen'
-        app.requestDisplayMode({ mode: target }).then((result) => {
-            setIsFullscreen(result.mode === 'fullscreen')
+        void requestDisplayMode(isFullscreen ? 'inline' : 'fullscreen').then(() => {
             // Host needs time to resize the container after the mode switch.
             // Read dimensions immediately, then again after a short delay.
             onDisplayModeChanged?.()
             setTimeout(() => onDisplayModeChanged?.(), 200)
         })
-    }, [app, isFullscreen, onDisplayModeChanged])
+    }, [isFullscreen, requestDisplayMode, onDisplayModeChanged])
 
     if (!supportsFullscreen) {
         return null
@@ -68,6 +52,11 @@ export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): Rea
     const toolResult = useToolResult<T>(options)
     const { data, isConnected, error, isCancelled, openLink, app, containerDimensions, refreshContainerDimensions } =
         toolResult
+
+    useEffect(() => {
+        setAppEventSink(toolResult.capture)
+        return () => setAppEventSink(null)
+    }, [toolResult.capture])
 
     const posthogUrl =
         data && typeof data === 'object' && '_posthogUrl' in data

@@ -1568,7 +1568,7 @@ function generateToolCode(
         toolName,
         `async (context: Context, ${paramsName}: z.infer<ReturnType<typeof ${schemaName}>>) => {
 ${handlerBody}    }`
-    )},
+    )},${config.rendered_note ? `\n    renderedNote: ${JSON.stringify(config.rendered_note)},` : ''}
 }`
 
     const factoryBody = appKey ? `withUiApp('${appKey}', ${toolBody})` : `(${toolBody})`
