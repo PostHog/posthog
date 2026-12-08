@@ -31,7 +31,7 @@ from products.data_quality.backend.logic.checks import upsert_check
 from products.data_quality.backend.logic.exceptions import SubjectAccessUnverifiable
 from products.data_quality.backend.logic.permissions import restrict_subject_types, writable_subjects
 from products.data_quality.backend.logic.posthog_tables import by_name
-from products.data_quality.backend.logic.runner import run_check
+from products.data_quality.backend.logic.runner import CheckOutcome, run_check
 from products.data_quality.backend.logic.subject_access import (
     DeferredDatabase,
     DenialContext,
@@ -46,6 +46,7 @@ from products.data_quality.backend.logic.subject_access import (
 )
 from products.data_quality.backend.logic.subjects import resolve_subject
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
+from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 
@@ -389,23 +390,21 @@ class TestMetricSubjectAccess(BaseTest):
         )
         return check, suite
 
-    @parameterized.expand([("metric_table",), ("extra_view",)])
-    def test_runtime_denies_each_composed_warehouse_reference(self, denied_subject: str) -> None:
-        check, suite = self._check_and_suite()
+    def _deny(self, resource: str, resource_id: object) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save(update_fields=["available_product_features"])
-        subject = self.metric_table if denied_subject == "metric_table" else self.extra_view
         AccessControl.objects.create(
             team=self.team,
-            resource="warehouse_table" if denied_subject == "metric_table" else "warehouse_view",
-            resource_id=str(subject.id),
+            resource=resource,
+            resource_id=str(resource_id),
             organization_member=self.organization_membership,
             access_level="none",
         )
         cache.clear()
 
+    def _run_resolving_access(self, check: DataQualityCheck, suite: DataQualitySuiteRun) -> CheckOutcome:
         def execute_with_resolution(
             *, query: ast.SelectQuery, team: Team, user: User, bypass_warehouse_access_control: bool, **kwargs: object
         ) -> SimpleNamespace:
@@ -430,9 +429,51 @@ class TestMetricSubjectAccess(BaseTest):
                 "products.data_quality.backend.logic.runner.execute_hogql_query", side_effect=execute_with_resolution
             ),
         ):
-            outcome = run_check(check, suite, self.team)
+            return run_check(check, suite, self.team)
+
+    @parameterized.expand([("metric_table",), ("extra_view",)])
+    def test_runtime_denies_each_composed_warehouse_reference(self, denied_subject: str) -> None:
+        check, suite = self._check_and_suite()
+        subject = self.metric_table if denied_subject == "metric_table" else self.extra_view
+        self._deny("warehouse_table" if denied_subject == "metric_table" else "warehouse_view", subject.id)
+
+        outcome = self._run_resolving_access(check, suite)
+
         assert outcome.status == "errored"
         assert subject.name in outcome.error
+
+    def test_an_automated_column_check_cannot_follow_a_join_into_a_denied_table(self) -> None:
+        orders = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format="Parquet",
+            url_pattern="s3://bucket/orders",
+            columns={"amount": {"clickhouse": "Int64", "hogql": "integer"}},
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="orders",
+            source_table_key="amount",
+            joining_table_name="revenue_rows",
+            joining_table_key="amount",
+            field_name="revenue",
+        )
+        check, _ = upsert_check(
+            team=self.team,
+            user=self.user,
+            subject_type="table",
+            subject_uuid=str(orders.id),
+            check_type="not_null",
+            column_name="revenue.amount",
+            config={},
+        )
+        suite = DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="scheduled")
+        self._deny("warehouse_table", self.metric_table.id)
+
+        outcome = self._run_resolving_access(check, suite)
+
+        assert outcome.status == "errored"
+        assert "revenue_rows" in outcome.error
 
     @parameterized.expand(
         [

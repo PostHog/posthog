@@ -379,6 +379,33 @@ class TestCheckRunner(BaseTest):
         assert query.call_args.kwargs["bypass_warehouse_access_control"] is False
         assert query.call_args.kwargs["user"] == self.user
 
+    @parameterized.expand(
+        [
+            ("dotted_view_column", SubjectType.VIEW, "customer.email", True),
+            ("table_column_it_does_not_list", SubjectType.TABLE, "customer", True),
+            ("table_column_it_lists", SubjectType.TABLE, "customer_id", False),
+        ]
+    )
+    def test_an_automated_column_check_runs_as_its_author_when_the_column_can_leave_the_subject(
+        self, _name: str, subject_type: SubjectType, column_name: str, runs_as_author: bool
+    ) -> None:
+        self._materialize_view()
+        suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
+            team=self.team, trigger=SuiteRunTrigger.SCHEDULED
+        )
+        subject = (
+            {"saved_query_id": self.view.id}
+            if subject_type == SubjectType.VIEW
+            else {"saved_query_id": None, "table": self.view.table}
+        )
+        check = self._check(subject_type=subject_type, column_name=column_name, created_by=self.user, **subject)
+
+        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
+            run_check(check, suite_run, self.team)
+
+        assert query.call_args.kwargs["bypass_warehouse_access_control"] is not runs_as_author
+        assert query.call_args.kwargs["user"] == (self.user if runs_as_author else None)
+
     @parameterized.expand([("custom_sql", CheckType.CUSTOM_SQL), ("relationships", CheckType.RELATIONSHIPS)])
     def test_a_manual_referencing_check_without_an_initiator_never_reaches_the_warehouse(
         self, _name, check_type: CheckType

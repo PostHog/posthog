@@ -37,7 +37,7 @@ from .contracts import CompiledCheck, Evaluation, SubjectRef
 from .run_records import record_check_run
 from .staged_audit import StagedSubjectOverride, build_staged_database, replayable_failing_rows_query
 from .subject_access import check_type_reads_beyond_subject, pin_referenced_subjects
-from .subjects import resolve_subject
+from .subjects import resolve_subject, subject_column_type
 from .types.common import within_bounds
 
 QUERY_TYPE = "data_quality_check"
@@ -157,7 +157,19 @@ def _authorize(check: DataQualityCheck, suite_run: DataQualitySuiteRun) -> _Auth
 
 def _needs_a_principal(check: DataQualityCheck) -> bool:
     """Whether the run must execute as a user rather than under the service bypass."""
-    return check_type_reads_beyond_subject(check.check_type) or check.subject_type == SubjectType.POSTHOG_TABLE
+    return (
+        check_type_reads_beyond_subject(check.check_type)
+        or check.subject_type == SubjectType.POSTHOG_TABLE
+        or _column_can_leave_subject(check)
+    )
+
+
+def _column_can_leave_subject(check: DataQualityCheck) -> bool:
+    if "." in check.column_name:
+        return True
+    if not check.column_name or check.subject_type != SubjectType.TABLE:
+        return False
+    return subject_column_type(check.team_id, check.subject_type, check.subject_uuid, check.column_name) is None
 
 
 def _database(
