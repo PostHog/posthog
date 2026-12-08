@@ -1198,8 +1198,15 @@ def set_pull_request_draft(github: GitHubIntegration, pull_request_node_id: str,
     return changed.get("isDraft") is is_draft
 
 
+def last_link_back(body: str) -> re.Match[str] | None:
+    last_start = body.rfind(LINK_BACK_START)
+    if last_start == -1:
+        return None
+    return LINK_BACK_PATTERN.match(body, last_start)
+
+
 def joined_source_link(body: str, source_urls: list[str], flags: DraftFlags) -> JoinedSourceLink | None:
-    link_back = LINK_BACK_PATTERN.search(body)
+    link_back = last_link_back(body)
     new_urls = unlinked_source_urls(link_back, source_urls)
     if not new_urls:
         return None
@@ -1210,7 +1217,7 @@ def joined_source_link(body: str, source_urls: list[str], flags: DraftFlags) -> 
 
 
 def has_room_to_join(body: str, source_urls: list[str]) -> bool:
-    link_back = LINK_BACK_PATTERN.search(body)
+    link_back = last_link_back(body)
     new_urls = unlinked_source_urls(link_back, source_urls)
     summary_link = joined_body_link(body, link_back, new_urls, [flag_summary_line(new_urls)])
     return not new_urls or is_body_within_limit(summary_link.joined_body)

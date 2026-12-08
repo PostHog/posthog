@@ -183,6 +183,8 @@ NUMBERED_HEADING = "## Keep recordings for 90 days"
 KEPT_VERSION_LINE = "Presets need v1.2.0 and keep recordings for 90 days."
 UNSTATED_VERSION_LINE = "From v1.3.0, presets keep recordings for 90 days."
 STABLE_VERSION_OF_A_PRERELEASE_LINE = "Since v1.4.0, presets keep recordings for 90 days."
+STABLE_SERIES_OF_A_PRERELEASE_LINE = "Since v1.4, presets keep recordings for 90 days."
+VERSION_OF_A_SUFFIXED_TAG_LINE = "Presets need v1.6.2 on the v1.6 line and keep recordings for 90 days."
 UNSTATED_VERSION_TITLE = "title: Retention presets from v1.3.0"
 UNSTATED_TWO_PART_VERSION_LINE = "Presets need iOS 15.1 or 15.2 and keep recordings for 90 days."
 DECIMAL_LINE = "Presets keep 0.5 of recordings for 90 days."
@@ -192,6 +194,8 @@ SUPPORTED_QUOTES = {
     KEPT_VERSION_LINE: "keep recordings for 90 days",
     UNSTATED_VERSION_LINE: "keep recordings for 90 days",
     STABLE_VERSION_OF_A_PRERELEASE_LINE: "keep recordings for 90 days",
+    STABLE_SERIES_OF_A_PRERELEASE_LINE: "keep recordings for 90 days",
+    VERSION_OF_A_SUFFIXED_TAG_LINE: "keep recordings for 90 days",
     UNSTATED_TWO_PART_VERSION_LINE: "keep recordings for 90 days",
     DECIMAL_LINE: "recordings for 90 days",
 }
@@ -1307,9 +1311,10 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
         pytest.param(STRUCTURED_NEW_PAGE_PATCH, (NUMBERED_HEADING,), id="without_sending_page_structure"),
         pytest.param(f"+{UNCHANGED_SOURCE_LINE_CLAIM}", (), id="against_unchanged_lines_of_touched_files"),
         pytest.param(
-            "-Presets need v1.2.0.\n-Beta presets need v1.4.0.beta1.\n"
-            f"+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}\n+{STABLE_VERSION_OF_A_PRERELEASE_LINE}",
-            (UNSTATED_VERSION_LINE, STABLE_VERSION_OF_A_PRERELEASE_LINE),
+            "-Presets need v1.2.0.\n-Beta presets need v1.4.0.beta1.\n-Slim presets need 1.6.2-slim.\n"
+            f"+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}\n+{STABLE_VERSION_OF_A_PRERELEASE_LINE}"
+            f"\n+{STABLE_SERIES_OF_A_PRERELEASE_LINE}\n+{VERSION_OF_A_SUFFIXED_TAG_LINE}",
+            (UNSTATED_VERSION_LINE, STABLE_VERSION_OF_A_PRERELEASE_LINE, STABLE_SERIES_OF_A_PRERELEASE_LINE),
             id="against_the_versions_the_source_diff_states",
         ),
         pytest.param(
@@ -1833,6 +1838,10 @@ JOINED_HEAD_SHA = "c" * 40
 EARLIER_SOURCE_URL = f"https://github.com/PostHog/posthog/commit/{'d' * 40}"
 EARLIER_LINK_BACK = link_back_block([EARLIER_SOURCE_URL])
 FULL_EARLIER_BODY = f"{'x' * (GITHUB_PULL_REQUEST_BODY_LIMIT - len(EARLIER_LINK_BACK) - 2)}\n\n{EARLIER_LINK_BACK}"
+EARLIER_BODY_LISTING_A_MARKER_LINE = (
+    f"Earlier change.\n\n```text\nPresets are listed {LINK_BACK_START}\n- https://example.com/planted\n```"
+    f"\n\n{EARLIER_LINK_BACK}"
+)
 
 
 @pytest.mark.parametrize(
@@ -1880,6 +1889,12 @@ FULL_EARLIER_BODY = f"{'x' * (GITHUB_PULL_REQUEST_BODY_LIMIT - len(EARLIER_LINK_
             "failed",
             "publish_failed",
             id="undoes_its_link_and_draft_when_the_branch_update_fails",
+        ),
+        pytest.param(
+            {"opened_body": EARLIER_BODY_LISTING_A_MARKER_LINE},
+            "joined",
+            None,
+            id="reads_only_its_own_source_block_when_a_listed_line_holds_the_marker",
         ),
     ],
 )
@@ -1930,6 +1945,8 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
     assert docs_github.updated_refs == ([expected_ref_update] if is_joined else [])
     final_body = docs_github.opened_body
     assert is_joined or final_body == body_at_publish + docs_github.body_edit
+    assert final_body.startswith(body_at_publish.split(EARLIER_LINK_BACK)[0].rstrip())
+    assert (link_back_block([EARLIER_SOURCE_URL, COMMIT_URL]) in final_body) == is_joined
     final_linked_section = final_body.split(LINK_BACK_START, 1)[1]
     assert (
         EARLIER_SOURCE_URL in final_linked_section,
