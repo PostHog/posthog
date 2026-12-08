@@ -506,6 +506,12 @@ def start_broadcast_ab_test(
         raise serializers.ValidationError({"actions": _ENGAGEMENT_EVENTS_OFF})
     _refuse_go_live(actions, edges, step)
     config = step.get("config") or {}
+    if [arm.get("weight") for arm in config["arms"]] != [50, 50]:
+        raise serializers.ValidationError(
+            {
+                "actions": "A broadcast A/B test sends each arm to the same share of people, so give both arms a weight of 50."
+            }
+        )
     clicks = config.get("metric") == HogFlowABTestMetric.CLICKS
     deadline_hours = config.get("deadline_hours") or (4 if clicks else 24)
     # The goal window counts conversions, and stays whole even when the deadline judges the test sooner.
@@ -560,6 +566,23 @@ def start_broadcast_ab_test(
         "metric": config.get("metric"),
         "deadline_hours": deadline_hours,
     }
+
+
+def end_unsent_broadcast_ab_test(*, team_id: int, user_id: int, experiment_id: int) -> None:
+    """End the experiment of a send that never reached the queue, so a retry leaves no running test behind."""
+    from products.experiments.backend.facade.lifecycle import end_experiment  # noqa: PLC0415
+
+    end_experiment(
+        team=Team.objects.get(id=team_id),
+        user=User.objects.get(id=user_id),
+        experiment_id=experiment_id,
+        conclusion=None,
+        conclusion_comment="The broadcast's send never reached the queue.",
+        open_cleanup_pr=False,
+        repository=None,
+        set_repository_as_team_default=False,
+        request_context={"request": None},
+    )
 
 
 def launch_ab_tests(

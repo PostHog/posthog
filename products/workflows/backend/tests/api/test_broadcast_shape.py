@@ -3,6 +3,7 @@ from typing import Any
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+import requests
 from parameterized import parameterized
 from rest_framework import status
 
@@ -155,11 +156,32 @@ class TestBroadcastShapeAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
 
+    @parameterized.expand(
+        [
+            (
+                "both_arms_reach_one_email",
+                [
+                    AB_TEST_EDGES[0],
+                    {**AB_TEST_EDGES[1], "to": "email_node"},
+                    {**AB_TEST_EDGES[2], "to": "email_node"},
+                    {"from": "ab_test_node", "to": "email_2", "type": "continue"},
+                    *AB_TEST_EDGES[3:],
+                ],
+            ),
+            ("trigger_joins_as_a_branch", [{**AB_TEST_EDGES[0], "type": "branch", "index": 0}, *AB_TEST_EDGES[1:]]),
+        ]
+    )
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_an_ab_test_broadcast_branches_each_arm_to_its_own_email(
+        self, _name: str, edges: list[dict], _ab_steps: MagicMock, _flag: MagicMock
+    ) -> None:
+        self._assert_refused(self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], edges))
+
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
-    def test_each_ab_test_broadcast_send_starts_its_own_hidden_experiment(
+    def test_each_ab_test_broadcast_send_starts_its_own_experiment(
         self, _ab_steps: MagicMock, dispatch: MagicMock, _flag: MagicMock
     ) -> None:
         created = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES, status="active")
@@ -190,6 +212,22 @@ class TestBroadcastShapeAPI(APIBaseTest):
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
     @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_an_ab_test_broadcast_send_that_never_connects_ends_its_experiment(
+        self, _ab_steps: MagicMock, dispatch: MagicMock, _flag: MagicMock
+    ) -> None:
+        dispatch.return_value.raise_for_status.side_effect = requests.ConnectTimeout()
+        created = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES, status="active")
+
+        sent = self.client.post(self._url(created.json()["id"], "/batch_jobs"), {}, format="json")
+
+        assert sent.status_code != status.HTTP_200_OK
+        assert not HogFlowBatchJob.objects.filter(hog_flow_id=created.json()["id"]).exists()
+        assert Experiment.objects.get(team=self.team).end_date is not None
+
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
     def test_an_ab_test_broadcast_keeps_its_goal_window_apart_from_the_deadline(
         self, _ab_steps: MagicMock, _dispatch: MagicMock, _flag: MagicMock
     ) -> None:
@@ -211,6 +249,7 @@ class TestBroadcastShapeAPI(APIBaseTest):
             ("engagement capture off", "Capture email engagement events"),
             ("click tracking off", "click tracking off"),
             ("a holdout arm", "holdout arm"),
+            ("uneven weights", "weight of 50"),
             ("a key without experiment:write", "experiment:write"),
         ]
     )
@@ -226,8 +265,12 @@ class TestBroadcastShapeAPI(APIBaseTest):
         headers: dict[str, str] = {}
         if error == "click tracking off":
             email = {**SECOND_EMAIL, "config": {**SECOND_EMAIL["config"], "click_tracking_enabled": False}}
-        elif error == "holdout arm":
-            arms = [{"key": "control", "weight": 50}, {"key": "test", "weight": 50, "holdout": True}]
+        elif error in ("holdout arm", "weight of 50"):
+            challenger = {"holdout": True} if error == "holdout arm" else {"weight": 20}
+            arms = [
+                {"key": "control", "weight": 100 - challenger.get("weight", 50)},
+                {"key": "test", "weight": 50, **challenger},
+            ]
             ab_test = {**AB_TEST, "config": {**AB_TEST["config"], "arms": arms}}
         created = self._create([TRIGGER, ab_test, EMAIL, email, EXIT], AB_TEST_EDGES, status="active")
         assert created.status_code == status.HTTP_201_CREATED, created.json()

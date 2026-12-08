@@ -73,11 +73,28 @@ def has_ab_test_broadcast_shape(actions: object, edges: object) -> bool:
     if len(steps) != 5 or [len(by_type[kind]) for kind in kinds] != [1, 1, 2, 1]:
         return False
     (trigger,), (ab_test,), emails, (exit_step,) = (by_type[kind] for kind in kinds)
-    return _is_batch_trigger(trigger) and _paths(edges) == {
-        _Path(source=trigger.get("id"), target=ab_test.get("id")),
-        *(_Path(source=ab_test.get("id"), target=email.get("id")) for email in emails),
-        *(_Path(source=email.get("id"), target=exit_step.get("id")) for email in emails),
-    }
+    # Arm 0 and arm 1 each branch to their own email, and every other join is a plain continue.
+    arms = {edge.get("index"): edge.get("to") for edge in _dicts(edges) if edge.get("type") == "branch"}
+    email_ids = {email.get("id") for email in emails}
+    return (
+        _is_batch_trigger(trigger)
+        and set(arms) == {0, 1}
+        and set(arms.values()) == email_ids
+        and {
+            (
+                edge.get("from"),
+                edge.get("to"),
+                edge.get("type"),
+                edge.get("index") if edge.get("type") == "branch" else None,
+            )
+            for edge in _dicts(edges)
+        }
+        == {
+            (trigger.get("id"), ab_test.get("id"), "continue", None),
+            *((ab_test.get("id"), arms[index], "branch", index) for index in (0, 1)),
+            *((email_id, exit_step.get("id"), "continue", None) for email_id in email_ids),
+        }
+    )
 
 
 def joins_in_order(edges: object, trigger_id: object, message_id: object, exit_id: object) -> bool:

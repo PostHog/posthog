@@ -25,7 +25,7 @@ from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job imp
     dispatch_queued_no_resolver,
 )
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
-from products.workflows.backend.services.ab_tests import start_broadcast_ab_test
+from products.workflows.backend.services.ab_tests import end_unsent_broadcast_ab_test, start_broadcast_ab_test
 from products.workflows.backend.services.batch_audience_cohorts import realtime_cohort_is_ready, sole_audience_cohort_id
 from products.workflows.backend.utils.batch_trigger_limit import resolve_batch_audience_limit
 
@@ -95,6 +95,10 @@ def create_batch_job(
         # queue the resolver and still answer with a gateway error. Other workflows keep the failed run.
         if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS and isinstance(error, requests.ConnectTimeout):
             HogFlowBatchJob.objects.filter(pk=job.pk).delete()
+            if ab_test is not None:
+                end_unsent_broadcast_ab_test(
+                    team_id=team_id, user_id=created_by_id, experiment_id=ab_test["experiment_id"]
+                )
         raise
     return to_batch_job(job)
 
