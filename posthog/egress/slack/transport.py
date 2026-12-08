@@ -86,7 +86,7 @@ def _is_slack_web_api_path(path: str) -> bool:
     if "%2f" in lowered or "%5c" in lowered:
         return True
     segments = [segment for segment in lowered.split("/") if segment]
-    if "." in segments or ".." in segments:
+    if any(segment.split(";")[0] in (".", "..") for segment in segments):
         return True
     if not segments:
         return False
