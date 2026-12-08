@@ -29,7 +29,8 @@ def _is_retryable_matching_events_error(error: Exception) -> bool:
 
 
 def matching_events(team: Team, query: RecordingsQuery) -> MatchedEvents:
-    """Raises ClickHouseAtCapacity for a ClickHouse error the client can retry."""
+    """Raises MatchingEventsQueryRejectedError for a query that names no single session or holds no event
+    filter, and ClickHouseAtCapacity for a ClickHouse error the client can retry."""
     if not query.session_ids or len(query.session_ids) != 1:
         raise MatchingEventsQueryRejectedError("Must specify exactly one session_id")
     if not recordings_query_has_event_filters(query):

@@ -302,7 +302,7 @@ class SessionRecordingViewSet(
         try:
             matched = session_replay_api.matching_events(team=self.team, query=query)
         except MatchingEventsQueryRejectedError as e:
-            raise exceptions.ValidationError(str(e))
+            raise exceptions.ValidationError(str(e)) from e
 
         response = JsonResponse(data=MatchingEventsResponse(results=matched.events).model_dump())
 
