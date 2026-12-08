@@ -856,7 +856,7 @@ _WRITING_REPORT = f"""# Writing the report
 
 A report you author renders in the inbox like any pipeline report: `title` is the headline, `summary` is the body, and each `evidence` item becomes a bound signal backing the report.
 
-- **Title:** one tight headline naming the issue and the entity it affects.
+- **Title:** one tight headline naming what you found and the entity it affects, for example `Taxonomic filter: users mix up events and properties`. Leave out your own name, the word "digest", and the run date: the inbox and Slack already show which scout wrote the report and when. A self-improvement report keeps the fixed title its own guidance sets.
 - **Brief:** one or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. Do not write it in the first person. Leave out your own name, the run date and openers such as "Summary for", because the post already shows who wrote it and when. "Nothing new" is a valid brief when it is true: say so and give the one reason.
 - **Summary:** front-load the verdict and structure the body per *Writing the summary* below.
 {_REPORT_WRITING_STYLE}- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
@@ -1013,7 +1013,7 @@ When a report would have had better evidence from a product this project does no
 # edit-only guidance name it exactly; the surface it describes is the section's first sentence.
 _WRITING_SUMMARY = f"""# Writing the summary
 
-Everything you write for a reader follows one rule: {_FRONT_LOAD_RULE}. Whatever you name by id, link it, per *Linking what you reference*.
+Everything you write for a reader follows one rule: {_FRONT_LOAD_RULE}. Open with that verdict, never with your own name, the run date, or a preamble such as "Summary for <scout>": the reader already sees which scout wrote it and when. Whatever you name by id, link it, per *Linking what you reference*.
 
 Your close-out `summary` renders in the scout's run history **collapsed to the first ~2 lines** until expanded, so applied here that means one or two sentences stating the outcome (what was found, with the key number, or that the run was quiet), a blank line, then two to five short bullets for what you checked, what you skipped and why, and what you wrote to memory. When the run fixed entries per *Scratchpad upkeep*, one bullet says how many it corrected, retired and merged. A run that changed no entry adds nothing.
 
