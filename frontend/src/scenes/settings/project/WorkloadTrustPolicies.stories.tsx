@@ -5,6 +5,7 @@ import { waitFor, within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { userLogic } from 'scenes/userLogic'
 
 import { useStorybookMocks } from '~/mocks/browser'
@@ -225,6 +226,20 @@ function TrustedWorkloads(): JSX.Element {
                 subject_name: 'Acme/web',
                 found_via: 'your GitHub integration',
             },
+            '/api/organizations/:organization_id/service_accounts/': {
+                count: 1,
+                next: null,
+                previous: null,
+                results: [
+                    {
+                        id: 'deploys',
+                        name: 'Deploys',
+                        user: createdBy,
+                        is_active: true,
+                        created_at: '2026-09-30T10:00:00Z',
+                    },
+                ],
+            },
             '/api/projects/:team_id/workload_trust_policies/': {
                 count: 2,
                 next: null,
@@ -241,6 +256,7 @@ function TrustedWorkloads(): JSX.Element {
                         claim_labels: claimLabels,
                         scopes: ['annotation:write', 'error_tracking:write'],
                         enabled: true,
+                        service_account: { id: 'deploys', name: 'Deploys', is_active: true },
                         created_by: createdBy,
                         created_at: '2026-10-01T10:00:00Z',
                         updated_at: '2026-10-01T10:00:00Z',
@@ -303,5 +319,14 @@ export const AfterAddingShowsTheJobSnippet: Story = {
             await userEvent.click(submit)
         }
         await body.findByText('Set up the workload')
+    },
+}
+
+export const AddingAPolicyThatActsAsAServiceAccount: Story = {
+    render: () => <TrustedWorkloads />,
+    parameters: { featureFlags: [FEATURE_FLAGS.SERVICE_ACCOUNTS] },
+    play: async (context) => {
+        await AddingAGitHubRepository.play?.(context)
+        await within(context.canvasElement.ownerDocument.body).findByText('None (acts as the organization owner)')
     },
 }

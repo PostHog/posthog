@@ -15,6 +15,7 @@ from django.contrib.auth.backends import BaseBackend
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
 
@@ -61,7 +62,7 @@ from posthog.models.personal_api_key import (
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey, find_project_secret_api_key
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.team import Team
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.utils import (
     OAUTH_ACCESS_TOKEN_PREFIX,
     PERSONAL_API_KEY_PREFIX,
@@ -786,10 +787,10 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
     Authenticates API requests made with the short-lived token a workload gets by exchanging its
     provider's OIDC token under a workload trust policy (`posthog.workload_identity.token_exchange`).
 
-    The token is a stateless JWT signed with the OIDC key. It acts as the organization owner the
-    exchange resolved, pinned to one project and to the policy's scope ceiling. Every request checks
-    that the owner is still an owner and that the policy is still enabled and unchanged since the token
-    was minted, so disabling or editing a policy cuts its tokens off within
+    The token is a stateless JWT signed with the OIDC key. It acts as the policy's service account, or
+    for a policy without one as the organization owner the exchange resolved, pinned to one project
+    and to the policy's scope ceiling. Every request checks that the account is still active, or the
+    owner still an owner, and that the policy is still enabled and unchanged since the token was minted, so disabling or editing a policy cuts its tokens off within
     `WORKLOAD_TRUST_POLICY_ACTIVE_CACHE_SECONDS`.
     """
 
@@ -881,21 +882,21 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
                 detail="The workload trust policy behind this token was changed, disabled or deleted. Exchange a new OIDC token."
             )
 
-        # The token acts as an owner, so it stops working as soon as that user leaves the
-        # organization or is no longer an owner.
+        # The token acts as the policy's service account or as an owner, so it stops working as soon as that
+        # account is disabled or leaves the organization, or the owner is no longer an owner.
         membership = (
             OrganizationMembership.objects.filter(
+                Q(user__type=UserType.SERVICE_ACCOUNT) | Q(level=OrganizationMembership.Level.OWNER),
                 organization_id=str(claims["org_id"]),
                 user__uuid=str(claims["user_uuid"]),
                 user__is_active=True,
-                level=OrganizationMembership.Level.OWNER,
             )
             .select_related("user")
             .first()
         )
         if membership is None:
             raise AuthenticationFailed(
-                detail="The organization owner this workload token acts as is no longer an owner."
+                detail="The service account or organization owner this workload token acts as can no longer use it."
             )
 
         raw_workload = claims.get("workload")

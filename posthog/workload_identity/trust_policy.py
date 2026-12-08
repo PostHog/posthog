@@ -54,6 +54,7 @@ from posthog.rate_limit import (
 )
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.scopes.exposure import RISKY_SCOPE_WARNINGS
+from posthog.service_accounts import operations as service_account_operations
 from posthog.tasks.email import WorkloadTrustPolicyChange, send_workload_trust_policy_changed
 from posthog.workload_identity.providers import (
     SNIPPET_HOST,
@@ -78,6 +79,7 @@ UNSUPPORTED_ISSUER_MESSAGE = "This issuer isn't a supported workload provider."
 PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload provider."
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
+SERVICE_ACCOUNT_NOT_FOUND_MESSAGE = "This isn't an active service account in the organization."
 
 
 def _validate_exact_value(value: str, field_label: str) -> str:
@@ -290,6 +292,14 @@ class WorkloadConditionsSerializerMixin(serializers.Serializer):
         return workload_claim_labels(instance.provider)
 
 
+class WorkloadServiceAccountSerializer(serializers.Serializer):
+    id = serializers.UUIDField(source="uuid", help_text="The service account's ID.")
+    name = serializers.CharField(source="first_name", help_text="The service account's display name.")
+    is_active = serializers.BooleanField(
+        help_text="Whether the account is enabled. A disabled account's policy mints no tokens."
+    )
+
+
 class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serializers.ModelSerializer):
     name = serializers.CharField(max_length=200, help_text="A name that says what the policy is for.")
     scopes = CIScopeListField(
@@ -300,6 +310,20 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
     )
     enabled = serializers.BooleanField(
         required=False, help_text="Whether the policy can mint tokens. Disabling it cuts off its tokens."
+    )
+    service_account = WorkloadServiceAccountSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="The service account tokens from this policy act as, or null when they act as the oldest owner.",
+    )
+    service_account_id = serializers.UUIDField(
+        write_only=True,
+        required=False,
+        allow_null=True,
+        help_text=(
+            "The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest "
+            "owner of the organization."
+        ),
     )
     created_by = UserBasicSerializer(read_only=True, allow_null=True)
 
@@ -316,14 +340,42 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             "claim_labels",
             "scopes",
             "enabled",
+            "service_account",
+            "service_account_id",
             "created_by",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "provider", "claim_labels", "created_by", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "provider",
+            "claim_labels",
+            "service_account",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def _resolve_service_account(self, attrs: dict[str, Any]) -> None:
+        if "service_account_id" not in attrs:
+            return
+        account_id = attrs.pop("service_account_id")
+        if account_id is None:
+            attrs["service_account"] = None
+            return
+        team = cast(Team, self.context["get_team"]())
+        membership = (
+            service_account_operations.service_accounts(team.organization)
+            .filter(user__uuid=account_id, user__is_active=True)
+            .first()
+        )
+        if membership is None:
+            raise serializers.ValidationError({"service_account_id": SERVICE_ACCOUNT_NOT_FOUND_MESSAGE})
+        attrs["service_account"] = membership.user
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         attrs = validate_workload_trust_conditions(attrs, instance=self.instance)
+        self._resolve_service_account(attrs)
         team = cast(Team, self.context["get_team"]())
         identity = {
             field: attrs.get(field, getattr(self.instance, field, None))
@@ -533,7 +585,7 @@ class WorkloadTrustPolicyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     ]
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
-        return WorkloadTrustPolicy.objects.all().select_related("created_by").order_by("-created_at")
+        return WorkloadTrustPolicy.objects.all().select_related("created_by", "service_account").order_by("-created_at")
 
     def perform_create(self, serializer: serializers.BaseSerializer) -> None:
         policy = serializer.save(created_by=self.request.user)

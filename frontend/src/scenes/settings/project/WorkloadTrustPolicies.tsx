@@ -42,14 +42,14 @@ export function WorkloadTrustPolicies(): JSX.Element {
         return <QuillWorkloadTrustPolicies createDisabledReason={createDisabledReason} />
     }
 
-    // Policies hand out tokens that act as the organization owner, so the section asks for a recent login.
+    // Policies hand out tokens that can act as the organization owner, so the section asks for a recent login.
     return (
         <TimeSensitiveAuthenticationArea>
             <>
                 <p>
                     A trusted workload, such as a CI job, gets short-lived tokens for this project, so you don't have to
-                    store an API key with it. Tokens act as the organization owner and carry only the scopes the policy
-                    lists.
+                    store an API key with it. Tokens act as the policy's service account, or as the organization owner
+                    when the policy has none, and carry only the scopes the policy lists.
                 </p>
                 <LemonButton
                     type="primary"
@@ -102,6 +102,11 @@ export function WorkloadTrustPolicies(): JSX.Element {
                                         <span className="text-secondary text-xs">
                                             {policy.claim_labels.subject} {policy.subject}
                                         </span>
+                                        {policy.service_account && (
+                                            <span className="text-secondary text-xs">
+                                                Acts as {policy.service_account.name}
+                                            </span>
+                                        )}
                                     </div>
                                 ),
                             },

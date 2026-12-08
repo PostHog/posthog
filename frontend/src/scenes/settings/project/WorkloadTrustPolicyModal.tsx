@@ -11,6 +11,7 @@ import { riskyScopeWarning } from 'lib/scopes'
 import { QuillWorkloadTrustPolicyModal } from './QuillWorkloadTrustPolicyModal'
 import { WorkloadConditionRows } from './WorkloadConditionRows'
 import { WorkloadProviderIcon } from './WorkloadProviderIcon'
+import { WorkloadServiceAccountField } from './WorkloadServiceAccountField'
 import { WorkloadSetupSnippet } from './WorkloadSetupSnippet'
 import { WorkloadSubjectFields } from './WorkloadSubjectFields'
 import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
@@ -26,6 +27,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
         scopeSearchTerm,
         editingProvider,
         showingSetup,
+        showServiceAccount,
     } = useValues(workloadTrustPoliciesLogic)
     const { setEditingPolicyId, submitEditingPolicy, setScopeLevel, setScopeSearchTerm } =
         useActions(workloadTrustPoliciesLogic)
@@ -66,6 +68,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                 onSubmit={submitEditingPolicy}
                 providers={providers?.supported ?? []}
                 showConditions={!!editingProvider?.condition_claims.length}
+                showServiceAccount={showServiceAccount}
                 scopeSearchTerm={scopeSearchTerm}
                 onScopeSearchTermChange={setScopeSearchTerm}
                 scopeRows={scopeRows.map(renderScopeRow)}
@@ -130,6 +133,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                         />
                     </LemonField>
                     <WorkloadSubjectFields />
+                    {showServiceAccount ? <WorkloadServiceAccountField /> : null}
                     {editingProvider?.condition_claims.length ? (
                         <LemonField
                             name="conditions"

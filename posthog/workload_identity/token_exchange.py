@@ -35,6 +35,7 @@ from posthog.auth import WORKLOAD_ACCESS_TOKEN_TYPE
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models import OrganizationMembership, Team, User
+from posthog.models.user import UserType
 from posthog.models.workload_trust_policy import (
     WorkloadTrustPolicy,
     WorkloadTrustPolicyRequest,
@@ -110,6 +111,7 @@ class WorkloadExchangeErrorCode(StrEnum):
     POLICY_REQUEST_PENDING = "workload_policy_request_pending"
     NO_USABLE_SCOPES = "workload_no_usable_scopes"
     NO_OWNER = "workload_no_owner"
+    SERVICE_ACCOUNT_UNAVAILABLE = "workload_service_account_unavailable"
     NOT_CONFIGURED = "workload_not_configured"
     PROVIDER_UNAVAILABLE = "workload_provider_unavailable"
     RATE_LIMITED = "workload_rate_limited"
@@ -422,6 +424,36 @@ def oldest_owner(organization_id: Any) -> User | None:
     return membership.user if membership else None
 
 
+def _principal(policy: WorkloadTrustPolicy, organization_id: Any) -> User:
+    """The user the token acts as: the policy's service account, or for a policy without one, the oldest owner."""
+    if policy.service_account_id is not None:
+        account = User.objects.filter(
+            pk=policy.service_account_id,
+            is_active=True,
+            type=UserType.SERVICE_ACCOUNT,
+            organization_membership__organization_id=organization_id,
+        ).first()
+        if account is None:
+            raise WorkloadExchangeError(
+                WorkloadExchangeErrorCode.SERVICE_ACCOUNT_UNAVAILABLE,
+                "The service account this workload acts as is disabled, deleted or no longer in the organization. "
+                "Ask an admin to edit the trust policy.",
+                http_status=status.HTTP_403_FORBIDDEN,
+                oauth_error="access_denied",
+                details={"policy_id": str(policy.pk)},
+            )
+        return account
+    owner = oldest_owner(organization_id)
+    if owner is None:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.NO_OWNER,
+            "The project's organization has no active owner for workload tokens to act as.",
+            http_status=status.HTTP_403_FORBIDDEN,
+            oauth_error="access_denied",
+        )
+    return owner
+
+
 def _sign(payload: dict[str, Any]) -> str:
     if not getattr(settings, "OIDC_RSA_PRIVATE_KEY", None):
         raise _not_configured()
@@ -479,14 +511,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             details={"policy_id": str(policy.pk)},
         )
 
-    owner = oldest_owner(team.organization_id)
-    if owner is None:
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.NO_OWNER,
-            "The project's organization has no active owner for workload tokens to act as.",
-            http_status=status.HTTP_403_FORBIDDEN,
-            oauth_error="access_denied",
-        )
+    principal = _principal(policy, team.organization_id)
 
     now = int(time.time())
     expires_at = min(now + WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS, oidc_expires_at)
@@ -497,7 +522,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
         "iss": site_url,
         "aud": site_url,
         "sub": f"workload_trust_policy:{policy.pk}",
-        "user_uuid": str(owner.uuid),
+        "user_uuid": str(principal.uuid),
         "org_id": str(team.organization_id),
         "team_id": team.id,
         "policy_id": str(policy.pk),

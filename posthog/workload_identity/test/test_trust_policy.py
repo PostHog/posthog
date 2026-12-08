@@ -21,6 +21,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
+from posthog.service_accounts import operations as service_account_operations
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
@@ -247,6 +248,42 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
             response = self.client.post(self.url, _payload(conditions=conditions), format="json")
 
         assert response.status_code == expected_status, response.json()
+
+    def test_a_policy_can_name_and_clear_the_service_account_it_acts_as(self) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        account = service_account_operations.create_service_account(self.organization, name="Deploys").user
+
+        created = self.client.post(self.url, _payload(service_account_id=str(account.uuid)), format="json")
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        assert created.json()["service_account"] == {"id": str(account.uuid), "name": "Deploys", "is_active": True}
+        policy_url = f"{self.url}{created.json()['id']}/"
+
+        renamed = self.client.patch(policy_url, {"name": "Renamed"}, format="json")
+        assert renamed.json()["service_account"]["id"] == str(account.uuid)
+
+        cleared = self.client.patch(policy_url, {"service_account_id": None}, format="json")
+        assert cleared.status_code == status.HTTP_200_OK, cleared.json()
+        assert cleared.json()["service_account"] is None
+        assert WorkloadTrustPolicy.objects.for_team(self.team.id).get().service_account_id is None
+
+    @parameterized.expand([("disabled",), ("other_organization",), ("human",)])
+    def test_rejects_a_user_that_is_not_an_active_service_account_of_the_organization(self, case: str) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        if case == "disabled":
+            account = service_account_operations.create_service_account(self.organization, name="Deploys").user
+            account.is_active = False
+            account.save(update_fields=["is_active"])
+        elif case == "other_organization":
+            other = Organization.objects.create(name="Other")
+            account = service_account_operations.create_service_account(other, name="Theirs").user
+        else:
+            account = self.user
+
+        response = self.client.post(self.url, _payload(service_account_id=str(account.uuid)), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "service_account_id"
+        assert not WorkloadTrustPolicy.objects.for_team(self.team.id).exists()
 
     def test_impersonated_sessions_can_read_but_not_change_policies(self) -> None:
         self._set_level(OrganizationMembership.Level.OWNER)

@@ -257,7 +257,7 @@ The payload holds the provider, the actor label, the subject name, the claims th
 The actor label and the run link come from the provider's templates, formatted with the recorded claims.
 A workload trigger comes before an agent trigger, because the server verified the workload and agent intent is a claim.
 The row also gets the server-derived client tag `workload:<subject name>`, and the API drops an `x-posthog-client` header that claims the `workload:` prefix.
-The activity log names the workload as the actor, using its provider's actor label, linked to its run and its trust policy, instead of the organization owner the token acts as.
+The activity log names the workload as the actor, using its provider's actor label, linked to its run and its trust policy, instead of the user the token acts as: the policy's service account, or the organization owner when the policy has none.
 Filter these rows with the client filter, or with a detail filter on `trigger.payload.subject_name` or a recorded claim such as `trigger.payload.claims.run_id`.
 
 ### Client IP

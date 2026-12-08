@@ -23,6 +23,7 @@ import type { WorkloadJobSettingsApi, WorkloadProviderApi } from '~/generated/co
 
 import { WorkloadConditionRows } from './WorkloadConditionRows'
 import { WorkloadProviderIcon } from './WorkloadProviderIcon'
+import { WorkloadServiceAccountField } from './WorkloadServiceAccountField'
 import { WorkloadSetupSnippet } from './WorkloadSetupSnippet'
 import { WorkloadSubjectFields } from './WorkloadSubjectFields'
 import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
@@ -37,6 +38,7 @@ export function QuillWorkloadTrustPolicyModal({
     onSubmit,
     providers,
     showConditions,
+    showServiceAccount,
     scopeSearchTerm,
     onScopeSearchTermChange,
     scopeRows,
@@ -51,6 +53,7 @@ export function QuillWorkloadTrustPolicyModal({
     onSubmit: () => void
     providers: WorkloadProviderApi[]
     showConditions: boolean
+    showServiceAccount: boolean
     scopeSearchTerm: string
     onScopeSearchTermChange: (searchTerm: string) => void
     scopeRows: JSX.Element[]
@@ -123,6 +126,7 @@ export function QuillWorkloadTrustPolicyModal({
                                     )}
                                 </KeaField>
                                 <WorkloadSubjectFields />
+                                {showServiceAccount ? <WorkloadServiceAccountField /> : null}
                                 {showConditions ? (
                                     <KeaField name="conditions" noStyle>
                                         {({ error }) => (

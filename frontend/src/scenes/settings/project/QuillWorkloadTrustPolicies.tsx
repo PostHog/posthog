@@ -79,6 +79,11 @@ export function QuillWorkloadTrustPolicies({
                         <Text size="xs" variant="muted" render={<span />}>
                             {row.original.claim_labels.subject} {row.original.subject}
                         </Text>
+                        {row.original.service_account && (
+                            <Text size="xs" variant="muted" render={<span />}>
+                                Acts as {row.original.service_account.name}
+                            </Text>
+                        )}
                     </div>
                 ),
             },
@@ -178,8 +183,8 @@ export function QuillWorkloadTrustPolicies({
             <div className="flex flex-col items-start gap-2">
                 <Text size="xs" render={<p className="m-0" />}>
                     A trusted workload, such as a CI job, gets short-lived tokens for this project, so you don't have to
-                    store an API key with it. Tokens act as the organization owner and carry only the scopes the policy
-                    lists.
+                    store an API key with it. Tokens act as the policy's service account, or as the organization owner
+                    when the policy has none, and carry only the scopes the policy lists.
                 </Text>
                 <Button
                     variant="primary"

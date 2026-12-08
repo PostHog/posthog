@@ -6543,6 +6543,15 @@ export interface WorkloadClaimLabelsApi {
     conditions: WorkloadClaimLabelsApiConditions
 }
 
+export interface WorkloadServiceAccountApi {
+    /** The service account's ID. */
+    id: string
+    /** The service account's display name. */
+    name: string
+    /** Whether the account is enabled. A disabled account's policy mints no tokens. */
+    is_active: boolean
+}
+
 /**
  * Claims the token must carry, as claim name to exact value, for example a branch or an environment. Only the provider's condition claims are allowed. An empty value removes the condition.
  */
@@ -6587,6 +6596,13 @@ export interface WorkloadTrustPolicyApi {
     scopes: string[]
     /** Whether the policy can mint tokens. Disabling it cuts off its tokens. */
     enabled?: boolean
+    /** The service account tokens from this policy act as, or null when they act as the oldest owner. */
+    readonly service_account: WorkloadServiceAccountApi | null
+    /**
+     * The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.
+     * @nullable
+     */
+    service_account_id?: string | null
     readonly created_by: UserBasicApi | null
     readonly created_at: string
     readonly updated_at: string
@@ -6645,6 +6661,13 @@ export interface PatchedWorkloadTrustPolicyApi {
     scopes?: string[]
     /** Whether the policy can mint tokens. Disabling it cuts off its tokens. */
     enabled?: boolean
+    /** The service account tokens from this policy act as, or null when they act as the oldest owner. */
+    readonly service_account?: WorkloadServiceAccountApi | null
+    /**
+     * The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.
+     * @nullable
+     */
+    service_account_id?: string | null
     readonly created_by?: UserBasicApi | null
     readonly created_at?: string
     readonly updated_at?: string

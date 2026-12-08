@@ -26,6 +26,7 @@ from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.redis import TEST_clear_clients
+from posthog.service_accounts import operations as service_account_operations
 from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
@@ -192,6 +193,30 @@ class TestWorkloadTokenExchange(APIBaseTest):
                 "policy_name": "Production deploys",
             },
         }
+
+    def test_token_acts_as_the_policys_service_account_until_it_is_disabled(self) -> None:
+        account = service_account_operations.create_service_account(self.organization, name="Deploys").user
+        self.policy.service_account = account
+        self.policy.save()
+        path = f"/api/projects/{self.team.id}/annotations/"
+
+        token = self._access_token()
+        created = self._call(
+            "post", path, token, {"content": "Deployed", "date_marker": "2026-01-01T00:00:00Z", "scope": "project"}
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        annotation = get_annotation(
+            team_id=self.team.id, organization_id=self.team.organization_id, annotation_id=created.json()["id"]
+        )
+        assert annotation.created_by_id == account.id
+
+        account.is_active = False
+        account.save(update_fields=["is_active"])
+
+        assert self._call("get", path, token).status_code == status.HTTP_401_UNAUTHORIZED
+        refused = self._exchange()
+        assert refused.status_code == status.HTTP_403_FORBIDDEN
+        assert refused.json()["error_code"] == "workload_service_account_unavailable"
 
     @parameterized.expand(
         [
