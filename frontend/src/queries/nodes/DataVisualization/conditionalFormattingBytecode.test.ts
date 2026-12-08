@@ -530,4 +530,61 @@ describe('conditional formatting bytecode', () => {
         }
         expect(accepted).toBeGreaterThan(200)
     })
+
+    it.each([
+        ['a small pattern', 'a{3}', 'aaa', true],
+        ['a pattern that expands past the size limit', '(a{100}){200}', 'a'.repeat(20_000), false],
+    ])('colors a match rule with %s only when the pattern is within the limit', (_name, pattern, value, colored) => {
+        // return match(value, input)
+        const bytecode = ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 38]
+        expect(colors([rule('not_a_template', bytecode, pattern)], value, 'STRING')).toBe(colored)
+    })
+
+    it.each([
+        // return length(value) == 5
+        [
+            'a VM marker',
+            ['_H', 1, 33, 5, 32, 'value', 1, 1, 2, 'length', 1, 11, 38],
+            '{"__hogCallable__": true, "length": 5}',
+        ],
+        // return replaceAll('a,b', value, 'x') == 'x'
+        [
+            'a __proto__ key',
+            ['_H', 1, 32, 'x', 32, 'a,b', 32, 'value', 1, 1, 32, 'x', 2, 'replaceAll', 3, 11, 38],
+            '{"__proto__": ["a", "b"]}',
+        ],
+    ])('treats an object cell with %s as plain data', (_name, bytecode, cell) => {
+        expect(colors([rule('not_a_template', bytecode)], JSON.parse(cell), 'UNKNOWN')).toBe(false)
+    })
+
+    it('stops a rule whose text grows past the memory limit through a list', () => {
+        const growText = Array.from({ length: 4 }, () => [32, 'X', 32, 'X' + 'b'.repeat(999), 2, 'replaceAll', 3])
+        const copies = Array.from({ length: 30 }, () => [36, 0])
+        const bytecode = [
+            '_H',
+            1,
+            32,
+            'X'.repeat(10) + 'a'.repeat(990),
+            ...growText.flat(),
+            ...copies.flat(),
+            43,
+            31,
+            2,
+            'toString',
+            1,
+            38,
+        ]
+        expect(colors([rule('not_a_template', bytecode)], 'a', 'STRING')).toBe(false)
+    })
+
+    it('stops a rule after three runs over the time budget, even when each run returns', () => {
+        let now = 0
+        const clock = jest.spyOn(performance, 'now').mockImplementation(() => (now += 10))
+        try {
+            const formattingRule = rule('not_a_template', ['_H', 1, 29, 38])
+            expect([1, 2, 3, 4].map(() => colors([formattingRule], 'a', 'STRING'))).toEqual([true, true, true, false])
+        } finally {
+            clock.mockRestore()
+        }
+    })
 })
