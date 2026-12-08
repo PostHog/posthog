@@ -42,6 +42,7 @@ class TestBytecodeSigning(SimpleTestCase):
             "inputs": {
                 "url": {"bytecode": {"a": to_bytecode("1"), "b": 5}},
                 "mixed": {"bytecode": {"a": to_bytecode("1"), "b": _plain(to_bytecode("2"))}},
+                "tuple": {"bytecode": [to_bytecode("1"), (_plain(to_bytecode("2")),)]},
             },
         }
         sign_compiled_bytecode(1, node)
@@ -50,7 +51,8 @@ class TestBytecodeSigning(SimpleTestCase):
         assert verify_bytecode(1, node["inputs"]["url"]["bytecode"], node["inputs"]["url"]["bytecode_sig"])
         assert "bytecode_sig" not in node["client"]
         assert "bytecode_sig" not in node["inputs"]["mixed"]
-        assert count_unsigned_programs(1, [node]) == 2
+        assert "bytecode_sig" not in node["inputs"]["tuple"]
+        assert count_unsigned_programs(1, [node]) == 3
 
     @parameterized.expand(
         [
