@@ -1989,9 +1989,16 @@ export const UsersIntegrationsGithubPrepareCallbackCreateBody = /* @__PURE__ */ 
  * ``connect_from`` is preserved for first-party clients so they return to
  * the originating client immediately.
  *
- * In both cases the response key is ``install_url`` for compatibility with callers.
+ * **Discover:** with ``discover``, skip the install page. The user signs in
+ * with GitHub, PostHog links every installation that account can access,
+ * and the browser returns to ``next``.
+ *
+ * In every case the response key is ``install_url`` for compatibility with callers.
  * @summary Start GitHub personal integration linking
  */
+export const usersIntegrationsGithubStartCreateBodyDiscoverDefault = false
+export const usersIntegrationsGithubStartCreateBodyNextMax = 2048
+
 export const UsersIntegrationsGithubStartCreateBody = /* @__PURE__ */ zod.object({
     team_id: zod
         .number()
@@ -2001,6 +2008,17 @@ export const UsersIntegrationsGithubStartCreateBody = /* @__PURE__ */ zod.object
         .string()
         .optional()
         .describe('Optional client hint (e.g. posthog_code) for return routing after OAuth.'),
+    discover: zod
+        .boolean()
+        .default(usersIntegrationsGithubStartCreateBodyDiscoverDefault)
+        .describe(
+            "Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page."
+        ),
+    next: zod
+        .string()
+        .max(usersIntegrationsGithubStartCreateBodyNextMax)
+        .optional()
+        .describe('Relative path on this site to return to after linking. Only used with `discover`.'),
 })
 
 /**

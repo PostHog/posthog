@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from urllib.parse import urlparse
@@ -51,6 +52,7 @@ from django.utils import timezone as django_timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.http import content_disposition_header
 
+import structlog
 import posthoganalytics
 from rest_framework.exceptions import (
     PermissionDenied as ApiPermissionDenied,
@@ -141,7 +143,6 @@ from products.tasks.backend.feature_flags import (
     get_model_access_error,
     gitlab_tasks_enabled,
     own_subscription_cloud_enabled as own_subscription_cloud_enabled,
-    pi_cloud_runtime_enabled,
     run_stream_presence_gated,
 )
 from products.tasks.backend.github_repository_access import (
@@ -152,6 +153,9 @@ from products.tasks.backend.logic.log_slice import (
     LogPart,
     LogPartSummary,
     log_entries,
+    page_log_entries,
+    page_log_objects,
+    page_log_parts,
     slice_log_parts_from,
     slice_log_parts_tail,
     summarize_log_part,
@@ -162,7 +166,11 @@ from products.tasks.backend.logic.model_access import InvalidModelAccess, resolv
 from products.tasks.backend.logic.services import storage_deletion
 from products.tasks.backend.logic.services.agent_command import send_set_config_option
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
-from products.tasks.backend.logic.services.gateway_model_pin import GATEWAY_PRODUCT_STATE_KEY, pinned_run_allows_model
+from products.tasks.backend.logic.services.gateway_model_pin import (
+    GATEWAY_FAMILY_MODELS_STATE_KEY,
+    GATEWAY_PRODUCT_STATE_KEY,
+    pinned_run_allows_model,
+)
 from products.tasks.backend.logic.services.gateway_usage import refresh_task_run_cost
 from products.tasks.backend.logic.services.image_builder import (
     ensure_image_builder_task,
@@ -200,7 +208,6 @@ from products.tasks.backend.models import (
     MCP_CREDENTIAL_OWNER_STATE_KEY,
     PRIOR_RUN_SUMMARY_STATE_KEY,
     PRIOR_RUN_TAGS_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     TASK_RUN_FINISH_REPORT_STATE_KEY,
     TASK_RUN_SUMMARY_STATE_KEY,
     TASK_RUN_TAGS_STATE_KEY,
@@ -223,6 +230,7 @@ from products.tasks.backend.models import (
     TaskClient,
     TaskClientProvenance,
     TaskCommentActivity,
+    TaskGitHubApiResumeError,
     TaskOwnershipChangedError,
     TaskPin,
     TaskRun,
@@ -271,6 +279,7 @@ from products.tasks.backend.stale_runs import (
     reopen_swept_runs,
     runs_to_sweep,
 )
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, OwnershipVersion
 from products.tasks.backend.storage import (
     TaskRunLog as TaskRunLog,
     read_run_log,
@@ -317,6 +326,7 @@ if TYPE_CHECKING:
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
 
 logger = logging.getLogger(__name__)
+structured_logger = structlog.get_logger(__name__)
 
 _TASK_LOG_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="task-log-read")
 
@@ -487,7 +497,6 @@ __all__ = [
     "list_task_runs",
     "list_tasks",
     "list_workflow_last_runs",
-    "pi_cloud_runtime_enabled",
     "gitlab_repository_error",
     "gitlab_tasks_enabled",
     "prepare_task_run_artifact_uploads",
@@ -507,6 +516,9 @@ __all__ = [
     "read_task_run_conversation_logs",
     "thread_view_of_log_content",
     "read_task_run_conversation_log_slice",
+    "read_task_run_conversation_log_page",
+    "check_task_run_history_context",
+    "page_log_objects",
     "mark_task_run_stream_watched",
     "read_task_run_logs",
     "record_comment_activity",
@@ -3527,6 +3539,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "sandbox_jwt_kid",
         "agent_egress_probe",
         "agent_egress_git_reads",
+        "github_api_read_access",
         DEV_STACK_PREVIEW_STATE_KEY,
         "sandbox_cpu_cores",
         "sandbox_memory_gb",
@@ -3601,6 +3614,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "billing_product",
         # A removed stamp lets a model change leave the token's pin, and the gateway denies every turn.
         GATEWAY_PRODUCT_STATE_KEY,
+        GATEWAY_FAMILY_MODELS_STATE_KEY,
         # Names the agent (scout, custom agent, workflow) the run executes, lifted onto its
         # $ai_generation events. A PATCHable value would bill a caller's spend to another agent.
         "ai_agent_name",
@@ -3645,6 +3659,31 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
     }
 )
 
+_AGENT_WRITTEN_RUN_STATE_KEYS = frozenset(
+    {"agent_version", "benjamin_version", "budget_guard", "token_usage", "upstream_turn_retry"}
+)
+_LISTED_RUN_STATE_PATCH_KEYS = _TASK_RUN_PUBLIC_STATE_KEYS | _TASK_RUN_AGENT_STATE_KEYS | _AGENT_WRITTEN_RUN_STATE_KEYS
+_MAX_LOGGED_STATE_KEYS = 20
+_STATE_KEY_SAFE_TO_LOG = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: Iterable[str], *, caller_is_agent: bool) -> None:
+    from products.tasks.backend.metrics import observe_run_state_patch_unlisted_keys  # noqa: PLC0415
+
+    unlisted = (key for key in state_keys if key not in _LISTED_RUN_STATE_PATCH_KEYS)
+    sampled = set(islice(unlisted, _MAX_LOGGED_STATE_KEYS))
+    if not sampled:
+        return
+    observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
+    named = sorted(key for key in sampled if isinstance(key, str) and _STATE_KEY_SAFE_TO_LOG.fullmatch(key))
+    structured_logger.info(
+        "task_run_state_patch_unlisted_keys",
+        run_id=str(run_id),
+        keys=named,
+        withheld_key_count=len(sampled) - len(named),
+    )
+
+
 _TERMINAL_TASK_RUN_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 
 TASK_RUN_FAILURE_ERROR_TYPES = (
@@ -3660,6 +3699,7 @@ TASK_RUN_FAILURE_ERROR_TYPES = (
     "turn_ended_without_response",
     "subscription_usage_limit",
     "task_spend_limit",
+    "gateway_usage_limit",
     "agent_error",
     "ActiveSessionCapError",
 )
@@ -4185,6 +4225,11 @@ def update_task_run(
         else {}
     )
     has_state_mutation = has_state_merge or bool(state_remove_keys) or bool(state_append)
+    _note_unlisted_run_state_patch_keys(
+        run.id,
+        chain(validated_data["state"] if has_state_merge else (), state_remove_keys, state_append),
+        caller_is_agent=caller_is_agent,
+    )
     update_fields: set[str] = set()
 
     with transaction.atomic():
@@ -5915,9 +5960,11 @@ def report_task_analysis_activity(
     return append_analysis_activity(run=run, activity=activity)
 
 
-def read_task_run_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> str | None:
+def read_task_run_logs(
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None = None
+) -> str | None:
     """Concatenated JSONL logs across the run's resume chain (oldest ancestor first)."""
-    logs = get_task_run_logs(run_id, task_id, team_id)
+    logs = get_task_run_logs(run_id, task_id, team_id, viewer=viewer)
     if logs is None:
         return None
     return read_task_run_log_content(logs)
@@ -5992,16 +6039,49 @@ def thread_view_of_log_content(log_content: str) -> str:
     return "\n".join(lines)
 
 
+def _check_chain_context(chain: list[TaskRun], team_id: int, viewer: contracts.TaskRunContextViewer | None) -> None:
+    if viewer is None:
+        return
+    from products.signals.backend.facade.metric_access import metric_context_reader
+
+    reader = metric_context_reader(team_id=team_id, user_id=viewer.user_id, token_scopes=viewer.token_scopes)
+    for ancestor in chain:
+        state = ancestor.state or {}
+        if "analytics_query_context" in state and not reader(state["analytics_query_context"]):
+            raise contracts.TaskRunContextUnreadable()
+
+
+def check_task_run_history_context(
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None
+) -> None:
+    run = _get_visible_run(run_id, task_id, team_id)
+    if run is not None:
+        _check_chain_context(run.get_history_chain(), team_id, viewer)
+
+
 def read_task_run_conversation_logs(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, include_history: bool = True
+    run_id: str | UUID,
+    task_id: str | UUID,
+    team_id: int,
+    *,
+    viewer: contracts.TaskRunContextViewer | None = None,
+    include_history: bool = True,
 ) -> str | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
     chain = run.get_history_chain() if include_history else [run]
+    _check_chain_context(chain, team_id, viewer)
+    return _conversation_log_content(run, chain)
+
+
+def _conversation_log_content(run: TaskRun, chain: list[TaskRun]) -> str:
     if len(chain) < 2 or run.task.runtime != Task.Runtime.PI:
         return read_task_run_log_content([ancestor.log for ancestor in chain])
+    return _marked_log_content(chain)
 
+
+def _marked_log_content(chain: list[TaskRun]) -> str:
     contents = _TASK_LOG_READ_EXECUTOR.map(lambda ancestor: read_task_run_log_content([ancestor.log]), chain)
     parts: list[str] = []
     for ancestor, content in zip(chain, contents):
@@ -6078,6 +6158,7 @@ def read_task_run_conversation_log_slice(
     tail_bytes: int,
     before: int | None = None,
     start: int | None = None,
+    viewer: contracts.TaskRunContextViewer | None = None,
     include_history: bool = True,
 ) -> contracts.TaskRunLogSliceDTO | None:
     """Part of the conversation log, read from the run logs that overlap it.
@@ -6089,12 +6170,12 @@ def read_task_run_conversation_log_slice(
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    if run.task.runtime == Task.Runtime.PI:
-        content = read_task_run_conversation_logs(run_id, task_id, team_id, include_history=include_history)
-        if content is None:
-            return None
-        return contracts.TaskRunLogSliceDTO(content=content, offset=0, count=0, sliced=False)
     chain = run.get_history_chain() if include_history else [run]
+    _check_chain_context(chain, team_id, viewer)
+    if run.task.runtime == Task.Runtime.PI:
+        return contracts.TaskRunLogSliceDTO(
+            content=_conversation_log_content(run, chain), offset=0, count=0, sliced=False
+        )
     parts = _conversation_log_parts([ancestor.log for ancestor in chain])
     if start is not None:
         sliced = slice_log_parts_from(parts, start, tail_bytes)
@@ -6110,6 +6191,33 @@ def read_task_run_conversation_log_slice(
     )
 
 
+def read_task_run_conversation_log_page(
+    run_id: str | UUID,
+    task_id: str | UUID,
+    team_id: int,
+    *,
+    start: int,
+    limit: int | None,
+    log_filter: contracts.TaskRunLogFilter,
+    viewer: contracts.TaskRunContextViewer | None = None,
+    include_history: bool = True,
+) -> contracts.TaskRunLogPageDTO | None:
+    run = _get_visible_run(run_id, task_id, team_id)
+    if run is None:
+        return None
+    chain = run.get_history_chain() if include_history else [run]
+    _check_chain_context(chain, team_id, viewer)
+    origin = str(chain[0].id)
+    if run.task.runtime == Task.Runtime.PI:
+        content = _marked_log_content(chain)
+    elif log_filter == contracts.TaskRunLogFilter():
+        parts = _conversation_log_parts([ancestor.log for ancestor in chain])
+        return page_log_parts(parts, start=start, limit=limit, origin=origin)
+    else:
+        content = read_task_run_log_content([ancestor.log for ancestor in chain])
+    return page_log_entries(log_entries(content), start=start, limit=limit, log_filter=log_filter, origin=origin)
+
+
 def read_task_run_log_tail(run_id: str | UUID, task_id: str | UUID, team_id: int, *, max_bytes: int) -> str | None:
     """The newest whole JSONL entries of the run's own log, at most `max_bytes`. None when the run is not visible.
 
@@ -6121,12 +6229,16 @@ def read_task_run_log_tail(run_id: str | UUID, task_id: str | UUID, team_id: int
     return read_run_log_tail(run.log, max_bytes)
 
 
-def get_task_run_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> list[TaskRunLog] | None:
+def get_task_run_logs(
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None = None
+) -> list[TaskRunLog] | None:
     """Logs across the run's resume chain (oldest ancestor first). ``None`` if the run isn't found."""
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    return [ancestor.log for ancestor in run.get_resume_chain()]
+    chain = run.get_resume_chain()
+    _check_chain_context(chain, team_id, viewer)
+    return [ancestor.log for ancestor in chain]
 
 
 def get_task_run_log_size(logs: list[TaskRunLog], *, strict: bool = False) -> int:
@@ -7787,7 +7899,7 @@ def get_conversation_task_dtos(
 
 
 def task_analysis_enabled(team: Team, user: User) -> bool:
-    """Rollout gate for the PostHog-funded analysis endpoint, fail-closed like the Pi gates."""
+    """Rollout gate for the PostHog-funded analysis endpoint; fail-closed when evaluation fails."""
     distinct_id = user.distinct_id or f"user_{user.id}"
     organization_id = str(team.organization_id)
     try:
@@ -9432,7 +9544,7 @@ def handoff_task(
         locked.state = {
             key: value for key, value in (locked.state or {}).items() if key != MCP_CREDENTIAL_OWNER_STATE_KEY
         }
-        locked.state[TASK_OWNERSHIP_VERSION_STATE_KEY] = str(uuid4())
+        OwnershipVersion.rotate(locked)
         locked.save()
         from products.signals.backend.facade.report_tasks import (  # noqa: PLC0415 — cross-product write kept off the api import path
             queue_task_handoff_claims,
@@ -10749,6 +10861,15 @@ def run_task(
             return contracts.TaskRunResult(
                 error=contracts.TaskValidationError(kind="detail", detail="Invalid resume_from_run_id")
             )
+        if not previous_run.supports_github_api_resume():
+            return contracts.TaskRunResult(
+                error=contracts.TaskValidationError(
+                    kind="validation_error",
+                    code="invalid_input",
+                    detail=str(TaskGitHubApiResumeError()),
+                    attr="resume_from_run_id",
+                )
+            )
         previous_is_import_run = "imported_from" in (previous_run.state or {})
         if not previous_run.matches_task_ownership(task):
             return contracts.TaskRunResult(
@@ -11310,6 +11431,12 @@ def run_task(
         return contracts.TaskRunResult(
             error=contracts.TaskValidationError(
                 kind="validation_error", code="run_in_progress", detail=str(error), attr="status"
+            )
+        )
+    except TaskGitHubApiResumeError as error:
+        return contracts.TaskRunResult(
+            error=contracts.TaskValidationError(
+                kind="validation_error", code="invalid_input", detail=str(error), attr="resume_from_run_id"
             )
         )
     except TaskOwnershipChangedError:

@@ -49,38 +49,60 @@ services:
             retries: 10
 
     objectstorage:
-        # SeaweedFS, S3-compatible object storage on objectstorage:19000.
-        # The bootstrap loop registers the canonical dev credentials plus an anonymous
-        # identity — SeaweedFS's POST-policy handler rejects presigned POST uploads when
-        # no identities exist. See docker-compose.base.yml `objectstorage` for full
-        # rationale (incl. the >= 4.05 Content-Encoding and >= 4.49 gRPC pins, and why only
-        # S3 listens on the network).
+        # The Rust stack has no browser app, so its default CORS origin is http://localhost.
+        # See docker-compose.base.yml objectstorage for the bootstrap and version constraints.
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
-        ports:
-            - '127.0.0.1:19000:19000'
+        depends_on:
+            - objectstorage-guard
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: &objectstorage-origins '${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost}'
+        volumes:
+            - objectstorage-status:/objectstorage-status
         entrypoint:
             - /bin/sh
             - -c
             - |
+                rm -f /objectstorage-status/ready || exit 1
+
+                cleared() {
+                    for SETTING in policy cors; do
+                        STATUS=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                            --user object_storage_root_user:object_storage_root_password \
+                            -X DELETE "http://127.0.0.1:19000/$$1?$$SETTING")
+                        { [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]; } || return 1
+                    done
+                    [ "$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                        --user object_storage_root_user:object_storage_root_password -X PUT \
+                        --data '<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>' \
+                        "http://127.0.0.1:19000/$$1?publicAccessBlock")" = 200 ]
+                }
+                foreign_origin_refused() {
+                    ! curl -s -o /dev/null -D - -X OPTIONS -H 'Origin: http://example.com' \
+                        -H 'Access-Control-Request-Method: GET' http://127.0.0.1:19000/posthog/x \
+                        | grep -qi '^access-control-allow-origin'
+                }
                 (
                     while true; do
-                        printf 's3.configure -access_key=object_storage_root_user -secret_key=object_storage_root_password -user=posthog -actions=Admin -apply\ns3.configure -user=anonymous -actions=Admin -apply\ns3.bucket.create -name capture\ns3.bucket.create -name posthog\n' \
+                        printf 's3.configure -access_key=object_storage_root_user -secret_key=object_storage_root_password -user=posthog -actions=Admin -apply\ns3.configure -user=anonymous -delete -apply\ns3.bucket.create -name capture\ns3.bucket.create -name posthog\n' \
                                 | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1 || true
                         BUCKETS=$$(echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                         IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                         if echo "$$BUCKETS" | grep -q capture \
                                 && echo "$$BUCKETS" | grep -q posthog \
                                 && echo "$$IDENTITIES" | grep -q object_storage_root_user \
-                                && echo "$$IDENTITIES" | grep -q anonymous; then
-                            touch /tmp/objectstorage-ready
-                            echo "Objectstorage SeaweedFS ready with required buckets and identities"
+                                && ! echo "$$IDENTITIES" | grep -q anonymous \
+                                && cleared capture && cleared posthog \
+                                && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ] \
+                                && foreign_origin_refused; then
+                            touch /objectstorage-status/ready || exit 1
+                            echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and cross-origin reads"
                             break
                         fi
                         sleep 1
                     done
                 ) &
-                exec /usr/bin/weed "$$@"
+                exec /usr/bin/weed "$$@" "-s3.allowedOrigins=$$OBJECT_STORAGE_ALLOWED_ORIGINS"
             - --
         # volumePreallocate=false so per-bucket collections grow on demand instead of
         # reserving 1 GiB per volume — see docker-compose.base.yml `objectstorage`.
@@ -100,11 +122,20 @@ services:
                 '-s3.autoCreateBucket=false',
             ]
         healthcheck:
-            test: ['CMD', 'test', '-f', '/tmp/objectstorage-ready']
+            test: ['CMD', 'test', '-f', '/objectstorage-status/ready']
             interval: 5s
             timeout: 5s
             retries: 30
             start_period: 10s
+
+    objectstorage-guard:
+        extends:
+            file: ../docker-compose.base.yml
+            service: objectstorage-guard
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: *objectstorage-origins
+        ports:
+            - '127.0.0.1:19000:19000'
 
     kafka-ui:
         image: provectuslabs/kafka-ui:latest
@@ -132,3 +163,6 @@ services:
         ports:
             - '127.0.0.1:15432:5432'
         command: postgres -c max_connections=1000 -c idle_in_transaction_session_timeout=300000
+
+volumes:
+    objectstorage-status:

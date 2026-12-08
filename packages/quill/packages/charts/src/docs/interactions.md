@@ -75,8 +75,9 @@ A chart finds that x by an identical label, or for ISO date labels by the bucket
 Date labels without a timezone offset read as UTC on both sides.
 The time-series charts join by default; set `config.syncHover: false` to leave one out.
 Other charts join only with `config.syncHover: true`, because many of them pass labels that are not x values, such as funnel steps or point indices.
-Only the hovered chart shows its tooltip and point highlights.
+Only the hovered chart shows its tooltip and point highlights, unless a chart sets `config.tooltip.showWhenSynced`: that chart then shows its own tooltip and highlights at the synced x, so a row of charts reads out their values at one moment.
 The other charts draw the crosshair even with `showCrosshair` off.
+`<ChartHoverSync enabled={false}>` turns syncing off without remounting the charts inside it.
 A pinned tooltip keeps its chart's x, so the crosshair returns to it when a later hover elsewhere ends.
 `chart.syncedIndex()` in the test helpers reads where the crosshair is drawn.
 Charts in different providers do not sync, so wrap each group that should move together, and leave a chart outside to keep it independent.

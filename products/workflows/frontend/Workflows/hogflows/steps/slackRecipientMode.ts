@@ -34,11 +34,19 @@ type SlackStep = {
 const hasValue = (value: unknown): boolean =>
     value !== undefined && value !== null && (typeof value !== 'string' || value.trim() !== '')
 
-export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipientMode): T {
+const hasCustomText = (text: unknown, inputsSchema: CyclotronJobInputSchemaType[]): boolean =>
+    hasValue(text) && !objectsEqual(text, inputsSchema.find(({ key }) => key === 'text')?.default)
+
+export function switchSlackStep<T extends SlackStep>(
+    step: T,
+    mode: SlackRecipientMode,
+    inputsSchema: CyclotronJobInputSchemaType[]
+): T {
     const inputs = step.config.inputs
     const kept = Object.fromEntries(
         SHARED_INPUT_KEYS.filter((key) => hasValue(inputs?.[key]?.value)).map((key) => [key, inputs![key]])
     )
+    const keepsPlainText = mode === 'channel' && hasCustomText(kept.text?.value, inputsSchema)
     // The worker overlays a step's mappings on its inputs, so the old template's mappings would
     // override the workspace the editor shows.
     const { mappings: _mappings, ...config } = step.config
@@ -47,7 +55,7 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
         config: {
             ...config,
             template_id: TEMPLATE_ID_BY_MODE[mode],
-            inputs: { ...kept, ...(mode === 'channel' && kept.text ? { blocks: { value: [] } } : {}) },
+            inputs: { ...kept, ...(keepsPlainText ? { blocks: { value: [] } } : {}) },
         },
     }
 }
@@ -56,10 +64,17 @@ const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(va
 
 export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
     const inputs = sanitizeInputs({ inputs_schema: inputsSchema, inputs: step.config.inputs })
+    const text = inputs.text?.value
     return inputsSchema
         .filter(({ key, default: defaultValue }) => {
             const value = inputs[key]?.value
-            return !SHARED_INPUT_KEYS.includes(key) && isSet(value) && !objectsEqual(value, defaultValue)
+            if (SHARED_INPUT_KEYS.includes(key)) {
+                return false
+            }
+            if (key === 'blocks' && hasValue(text) && Array.isArray(value)) {
+                return !objectsEqual(value, hasCustomText(text, inputsSchema) ? [] : defaultValue)
+            }
+            return isSet(value) && !objectsEqual(value, defaultValue)
         })
         .map(({ label }) => label)
 }

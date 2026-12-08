@@ -52,7 +52,6 @@ from posthog.models.comment import Comment
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.comment.utils import DESKTOP_COMMENT_SCOPES, OBSERVATION_NOTE_PLACEHOLDER, build_comment_item_url
 from posthog.models.messaging import MessagingRecord, get_email_hashes
-from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_notification_lock import (
     GovernedSetting,
     effective_notification_settings,
@@ -66,15 +65,13 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.conversations.backend.models import Ticket
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.tasks.backend.facade import api as tasks_facade
+from products.workflows.backend.facade import api as workflows_api
 from products.workflows.backend.facade.contracts import WorkflowWithUnusableSenders
 
 logger = structlog.get_logger(__name__)
@@ -1044,7 +1041,9 @@ def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[Workfl
     for workflow in workflows:
         creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
         audience = (admins | {creator}) if creator else admins
-        for user in _users_who_can_view_workflow(team, workflow.id, workflow.created_by_id, audience):
+        for user in workflows_api.users_who_can_view_workflow(
+            team=team, workflow_id=workflow.id, created_by_id=workflow.created_by_id, users=audience
+        ):
             workflows_by_reader.setdefault(user, []).append(workflow)
     readers_by_workflows: dict[tuple[str, ...], list[User]] = {}
     for user, readable in workflows_by_reader.items():
@@ -1148,36 +1147,6 @@ def _shortened(value: str, max_length: int) -> str:
 def _without_links(value: str) -> str:
     # The template autoescapes markup, but a mail client still links a URL-shaped name.
     return html.unescape(sanitize_email_string(value))
-
-
-def _users_who_can_view_workflow(
-    team: Team, hog_flow_id: str, created_by_id: int | None, users: Collection[User]
-) -> list[User]:
-    """The `users` that the workflow detail route lets view this workflow, checked the way that route checks them."""
-    workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
-    workflow = Resource(type=ResourceType.HOG_FLOW, id=hog_flow_id, project_id=team.id, created_by_id=created_by_id)
-    with authorization.authorization_session():
-        return [
-            user
-            for user in users
-            if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
-            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
-        ]
-
-
-def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
-    in_project, on_workflows, on_workflow = authorization.check(
-        [
-            CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-            for resource in (project, workflows, workflow)
-        ]
-    )
-    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
-
-
-def _granted_any(subject: Subject, workflows: Resource) -> bool:
-    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
-    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -2245,9 +2214,20 @@ def send_team_hog_functions_digest(team_id: int, hog_function_ids: list[str] | N
     logger.info(f"Scheduled HogFunctions digest email for team {team_id} with {len(function_metrics)} failed functions")
 
 
+PERSONAL_API_KEY_EXPOSED_TEXT = "was publicly exposed."
+
+
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
-def send_personal_api_key_exposed(user_id: int, personal_api_key_id: str, old_mask_value: str, more_info: str) -> None:
+def send_personal_api_key_exposed(
+    user_id: int,
+    personal_api_key_id: str,
+    old_mask_value: str | None,
+    more_info: str,
+    exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+    *,
+    wait_for_delivery: bool = False,
+) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
 
@@ -2261,13 +2241,19 @@ def send_personal_api_key_exposed(user_id: int, personal_api_key_id: str, old_ma
         template_context={
             "preheader": "Personal API key has been deactivated",
             "label": personal_api_key.label,
+            "exposure_text": exposure_text,
             "more_info": more_info,
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/settings/user-api-keys",
         },
     )
     message.add_user_recipient(user)
-    message.send()
+    if not wait_for_delivery:
+        message.send()
+        return
+    if message.send(send_async=False, retry=False):
+        raise EmailRecipientUndeliverableError("the exposed key email was refused as undeliverable")
+    raise_if_delivery_rejected(message.campaign_key, user.email)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

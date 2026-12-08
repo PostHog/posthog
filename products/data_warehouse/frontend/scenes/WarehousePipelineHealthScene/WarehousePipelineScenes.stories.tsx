@@ -33,7 +33,7 @@ const READY_WAREHOUSE = {
     secrets_state: 'ready',
     ready_at: daysAgo(30),
     failed_at: null,
-    trino: { state: 'ready', hoglake: false, connection: null },
+    trino: { state: 'ready', hoglake: false, shared_hoglake_access: false, connection: null },
     has_backfill: true,
     table_suffix: null,
     team_onboarded: true,

@@ -151,3 +151,35 @@ export function parseReportSummary(summary: string | null | undefined): ParsedRe
         sections,
     }
 }
+
+const PARAGRAPH_BREAK = /\n\s*\n/
+const TRAILING_CHART_LINK = /(?<=[.!?])\s*\[[^[\]]*\]\(chart:[^)[]*\)\.?(?=\s*$|\n)/gm
+const CHART_LINK = /\[([^[\]]*)\]\(chart:[^)[]*\)/g
+
+/**
+ * The summary's opening paragraph, without chart links. Mirrors the lead `report_sections` in
+ * products/signals/backend/report_sections.py serves on the report page, for a summary that changed
+ * after the page loaded.
+ */
+export function reportSummaryLead(summary: string | null | undefined): string {
+    const parsed = parseReportSummary(summary)
+    const opening = parsed.sections[0]
+    const openingBody = opening && (opening.kind === 'problem' || opening.kind === 'other') ? opening.body : ''
+    const source = parsed.lead || openingBody
+    const paragraph =
+        source
+            .split(PARAGRAPH_BREAK)
+            .find((part) => part.trim())
+            ?.trim() ?? ''
+    return paragraph.replace(TRAILING_CHART_LINK, '').replace(CHART_LINK, '$1').trim()
+}
+
+/**
+ * The Problem section, else the lead. A summary whose headings are all unrecognized has neither, so it
+ * shows whole rather than reading as missing. Null only for an empty summary.
+ */
+export function reportProblemMarkdown(summary: string | null | undefined): string | null {
+    const parsed = parseReportSummary(summary)
+    const problem = parsed.sections.find((section) => section.kind === 'problem')?.body
+    return problem || parsed.lead || summary?.trim() || null
+}

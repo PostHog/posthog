@@ -80,6 +80,7 @@ function buildComparisonRows(
     const precomputedVariants = precomputed.variant_results || []
 
     for (const dv of directVariants) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const pv = precomputedVariants.find((v) => v.key === dv.key)
         rows.push(buildRow(dv, pv ?? null, metric, baseCurrency))
     }

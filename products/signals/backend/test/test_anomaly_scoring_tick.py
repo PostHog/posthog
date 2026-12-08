@@ -55,6 +55,7 @@ from products.signals.backend.anomaly_scores.config import (
     AIJudgeConfig,
     AnomalyScoringConfig,
     IntervalScoring,
+    ProjectDailyChecks,
     ScoringRun,
     covers_team,
     in_rollout,
@@ -261,6 +262,32 @@ class TestTickConfig(SimpleTestCase):
             max_checks_per_insight_per_run=10,
             max_checks_per_project_per_day=50,
         )
+
+    @parameterized.expand(
+        [
+            # name, shared cap, override map, (cap of team 2, cap of team 3)
+            ("shared_cap_above_the_old_maximum", 4000, None, (4000, 4000)),
+            ("shared_cap_clamped", 100_000, None, (5000, 5000)),
+            ("override", 50, {"2": 3000}, (3000, 50)),
+            ("override_below_the_shared_cap", 50, {"2": 10}, (10, 50)),
+            ("override_clamped", 50, {"2": 100_000}, (5000, 50)),
+            ("empty_override", 50, {}, (50, 50)),
+            ("override_not_an_object", 50, [["2", 3000]], (50, 50)),
+            ("invalid_entries_ignored", 50, {"2": 0, "3": "3000", "x": 3000, "-3": 3000, "4": True}, (50, 50)),
+            ("key_too_long_for_int", 50, {"9" * 5000: 3000, "2": 3000}, (3000, 50)),
+            ("one_invalid_entry_keeps_the_valid_ones", 50, {"2": 3000, "3": -1}, (3000, 50)),
+        ]
+    )
+    def test_the_daily_ai_check_cap_by_project(
+        self, _name: str, shared: int, by_team: Any, caps: tuple[int, int]
+    ) -> None:
+        payload: dict[str, Any] = {"max_checks_per_project_per_day": shared}
+        if by_team is not None:
+            payload["max_checks_per_project_per_day_by_team"] = by_team
+
+        ai_judge = parse_config({"enabled": True, "ai_judge": payload}).ai_judge
+
+        assert (ai_judge.max_checks_per_day(2), ai_judge.max_checks_per_day(3)) == caps
 
     @parameterized.expand(
         [
@@ -2713,19 +2740,34 @@ class TestAIJudgeProfile(BaseTest):
 
     @parameterized.expand(
         [
-            ("no_consent", False, 50, 0, "paused", timedelta(0)),
-            ("daily_cap_spent_by_the_other_insight", True, 1, 1, "cap", timedelta(0)),
+            ("no_consent", False, 50, None, 0, "paused", timedelta(0)),
+            ("daily_cap_spent_by_the_other_insight", True, 1, None, 1, "cap", timedelta(0)),
             # The second pick started before UTC midnight, and its calls come after it.
-            ("daily_cap_of_the_call_day", True, 1, 1, "cap", timedelta(seconds=30)),
+            ("daily_cap_of_the_call_day", True, 1, None, 1, "cap", timedelta(seconds=30)),
+            ("daily_cap_of_the_project", True, 50, 1, 1, "cap", timedelta(0)),
         ]
     )
     def test_no_model_call_without_consent_or_past_the_daily_cap(
-        self, _name: str, consent: bool, daily_cap: int, calls: int, reason: str, started_before_call: timedelta
+        self,
+        _name: str,
+        consent: bool,
+        daily_cap: int,
+        project_daily_cap: int | None,
+        calls: int,
+        reason: str,
+        started_before_call: timedelta,
     ) -> None:
         self.organization.is_ai_data_processing_approved = consent
         self.organization.save()
         ai_judge = AIJudgeConfig(
-            team_ids=(self.team.id,), max_checks_per_insight_per_run=10, max_checks_per_project_per_day=daily_cap
+            team_ids=(self.team.id,),
+            max_checks_per_insight_per_run=10,
+            max_checks_per_project_per_day=daily_cap,
+            max_checks_per_project_per_day_by_team=(
+                (ProjectDailyChecks(team_id=self.team.id, max_checks=project_daily_cap),)
+                if project_daily_cap is not None
+                else ()
+            ),
         )
         first, second = (Insight.objects.create(team=self.team, saved=True, query=_trends()) for _ in range(2))
 
