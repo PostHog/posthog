@@ -22,6 +22,27 @@
             ],
             "description": "Identifier used to bucket users into rollout percentages and variants — `distinct_id` (user ID, the default) or `device_id`. Using `device_id` is incompatible with `ensure_experience_continuity=true`."
         },
+        "condition_ids": {
+            "anyOf": [
+                {
+                    "items": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
+                    "type": "array"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time."
+        },
         "ensure_experience_continuity": {
             "anyOf": [
                 {
