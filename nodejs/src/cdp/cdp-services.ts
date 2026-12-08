@@ -505,7 +505,7 @@ export function createMessageDelivery(
         connectionTimeoutMillis: MESSAGE_DELIVERY_CONNECT_TIMEOUT_MS,
     })
     // pg throws an uncaught exception when an idle client errors with no listener attached.
-    pool.on('error', (error) => logger.error('⚠️', 'Email delivery record pool error', { error }))
+    pool.on('error', (error) => logger.error('⚠️', 'Email delivery record pool error', { error: String(error) }))
     let stopped: Promise<void> | null = null
     return { delivery: new MessageDelivery({ pool }), stop: () => (stopped ??= pool.end()) }
 }
