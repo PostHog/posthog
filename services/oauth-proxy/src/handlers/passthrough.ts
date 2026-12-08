@@ -171,7 +171,10 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
             return errorResponse(duplicateParamError(duplicate))
         }
         token = params.get('token')
-        const basic = params.get('client_id') ? null : basicCredentials(headers.get('authorization'))
+        const basic = basicCredentials(headers.get('authorization'))
+        if (basic && params.has('client_id') && params.get('client_id') !== basic.clientId) {
+            return errorResponse({ error: 'invalid_request', error_description: 'Conflicting client_id' })
+        }
         clientId = params.get('client_id') ?? basic?.clientId ?? null
         // The client_id and secret rewrite only reads the body, so Basic credentials move there for both regions.
         if (basic && (await getClientMapping(kv, basic.clientId))) {
@@ -181,7 +184,7 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
             headers.delete('authorization')
             headers.delete('content-length')
         }
-        hasSecret = Boolean(params.get('client_secret'))
+        hasSecret = Boolean(params.get('client_secret') || basic)
     }
 
     const rebuild = (): Request =>

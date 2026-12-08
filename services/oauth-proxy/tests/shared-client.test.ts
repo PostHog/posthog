@@ -104,7 +104,12 @@ function stubRevokeRegions(statuses: Partial<Record<Region, number>> = {}): { ca
             const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
             const expectedSecret = region === 'eu' ? MAPPING.eu_client_secret : MAPPING.us_client_secret
             const secret = body.get('client_secret')
-            if (body.get('client_id') !== expectedClient || (secret !== null && secret !== expectedSecret)) {
+            const basic = new Headers(init?.headers).get('authorization')
+            if (
+                body.get('client_id') !== expectedClient ||
+                (secret !== null && secret !== expectedSecret) ||
+                (basic !== null && basic !== `Basic ${btoa(`${expectedClient}:${expectedSecret}`)}`)
+            ) {
                 return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 })
             }
             regions.revoked.push(`${region}:${body.get('token')}`)
@@ -318,16 +323,31 @@ describe('a client shared by users in both regions', () => {
         expect(regions.revoked).toContain('eu:rt_eu')
     })
 
-    it('revokes an EU token in EU for a client that authenticates with HTTP Basic', async () => {
+    it.each([
+        ['', {}],
+        [' and a body client_id', { client_id: PROXY_CLIENT_ID }],
+    ])('revokes an EU token in EU for a client that authenticates with HTTP Basic%s', async (_, body) => {
         const regions = stubRevokeRegions()
 
         const response = await revoke(
-            { token: 'rt_eu' },
+            { token: 'rt_eu', ...body },
             { Authorization: `Basic ${btoa(`${PROXY_CLIENT_ID}:us_secret`)}` }
         )
 
         expect(response.status).toBe(200)
         expect(regions.revoked).toContain('eu:rt_eu')
+    })
+
+    it('rejects a body client_id that conflicts with the HTTP Basic one', async () => {
+        const regions = stubRevokeRegions()
+
+        const response = await revoke(
+            { token: 'rt_eu', client_id: 'other_client' },
+            { Authorization: `Basic ${btoa(`${PROXY_CLIENT_ID}:us_secret`)}` }
+        )
+
+        expect(response.status).toBe(400)
+        expect(regions.called).toEqual([])
     })
 
     it.each([401, 429, 503])('returns a %d from EU instead of the US 200', async (status) => {
