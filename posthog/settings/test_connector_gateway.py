@@ -169,6 +169,7 @@ print(json.dumps({
     "attempts": attempts,
     "inherited": inherited,
     "worker": settings.CONNECTOR_GATEWAY_WORKER,
+    "object_storage": settings.OBJECT_STORAGE_ENABLED,
     "geoip_loads": len(geoip_loads),
     "geoip": posthog.geoip.geoip is not None,
     "orm_error": orm_error,
@@ -198,6 +199,7 @@ def test_worker_settings_start_django_without_stores_network_or_geoip() -> None:
     # A pinned environment, so the result depends on the settings module and not on what the machine sets.
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
     env.update(_INHERITED_STORE_ENV)
+    env["OBJECT_STORAGE_ENABLED"] = "1"
     env["DJANGO_SETTINGS_MODULE"] = "posthog.settings.connector_gateway"
     env["PYTHONPATH"] = str(REPO_ROOT)
 
@@ -211,6 +213,7 @@ def test_worker_settings_start_django_without_stores_network_or_geoip() -> None:
         "attempts": [],
         "inherited": [],
         "worker": True,
+        "object_storage": False,
         "geoip_loads": 0,
         "geoip": False,
         "orm_error": "ImproperlyConfigured",

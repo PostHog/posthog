@@ -9,6 +9,7 @@ ORM call fail with `ImproperlyConfigured` instead of trying to connect.
 from posthog.settings import *  # noqa: F403
 
 CONNECTOR_GATEWAY_WORKER = True
+OBJECT_STORAGE_ENABLED = False
 
 DATABASES = {alias: {**config, "ENGINE": "django.db.backends.dummy"} for alias, config in DATABASES.items()}  # noqa: F405
 DATABASE_ROUTERS = []
