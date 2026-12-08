@@ -1887,8 +1887,14 @@ class TestManifestDataOrigins(SimpleTestCase):
 
 
 class TestCustomSourceCredentialsToReenter(SimpleTestCase):
-    def test_param_type_change_counts_as_a_manifest_change(self):
-        # `1 == True` in Python, yet the path binds them to different hosts.
+    @parameterized.expand(
+        [
+            ("type", 1, True),
+            ("key_order", [{"a": "x", "b": "y"}], [{"b": "y", "a": "x"}]),
+        ]
+    )
+    def test_value_change_python_sees_as_equal_counts_as_a_manifest_change(self, _name, old, new):
+        # Python sees these as equal, yet the path binds them to different hosts.
         def manifest(shard: Any) -> str:
             return json.dumps(
                 {
@@ -1903,7 +1909,7 @@ class TestCustomSourceCredentialsToReenter(SimpleTestCase):
             )
 
         assert CustomSource().job_inputs_credentials_to_reenter(
-            {"manifest_json": manifest(True)}, {"manifest_json": manifest(1), "auth_token": "tok"}
+            {"manifest_json": manifest(new)}, {"manifest_json": manifest(old), "auth_token": "tok"}
         ) == {"auth_token"}
 
 

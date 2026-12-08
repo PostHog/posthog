@@ -8622,7 +8622,7 @@ class TestExternalDataSource(APIBaseTest):
         client: dict[str, Any] = {"base_url": "https://api.example.com"}
         if auth is not None:
             client["auth"] = auth
-        new_manifest = {"resources": [{"name": "resource_0", "endpoint": {"path": "/users"}}], "client": client}
+        new_manifest = {"client": client, "resources": [{"name": "resource_0", "endpoint": {"path": "/users"}}]}
 
         response = self.client.patch(
             f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",

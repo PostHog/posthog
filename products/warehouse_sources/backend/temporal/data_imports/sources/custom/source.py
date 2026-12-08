@@ -833,8 +833,8 @@ _OAUTH2_SECRET_FIELDS = frozenset({"auth_oauth2_client_secret", "auth_oauth2_ref
 
 
 def _same_json(a: Any, b: Any) -> bool:
-    # `1 == True` in Python, but a path template renders them differently, so compare JSON text.
-    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+    # `1 == True` in Python and dicts ignore key order, but a path template renders both differently.
+    return json.dumps(a) == json.dumps(b)
 
 
 def _manifest_auth(manifest: dict[str, Any] | None) -> dict[str, Any] | None:
