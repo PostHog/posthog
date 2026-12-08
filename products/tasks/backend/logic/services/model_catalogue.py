@@ -26,7 +26,7 @@ from products.tasks.backend import model_catalog
 from products.tasks.backend.logic.services.gateway_model_pin import (
     admitted_listing,
     agent_models,
-    model_allowed_by_product_pin,
+    models_allowed_by_product_pin,
     offered_listing,
 )
 from products.tasks.backend.logic.services.gateway_models import GatewayModel, known_gateway_models, list_gateway_models
@@ -183,6 +183,13 @@ def _choices(
     return tuple(choices)
 
 
+def _available(product: Product, listing: tuple[GatewayModel, ...], include_unoffered: bool) -> tuple[ModelChoice, ...]:
+    offered = offered_listing(product, listing)
+    if not include_unoffered:
+        return _choices(offered, listing)
+    return _choices(admitted_listing(product, listing), listing, frozenset(listed.id for listed in offered))
+
+
 def available_model_choices(product: Product, *, include_unoffered: bool = False) -> tuple[ModelChoice, ...]:
     """Every model a run on the given gateway product may use.
 
@@ -190,11 +197,7 @@ def available_model_choices(product: Product, *, include_unoffered: bool = False
     offer" rather than falling back to a hardcoded list, so a gateway outage can't route
     a run to a model the gateway would reject anyway.
     """
-    listing = list_gateway_models(product)
-    offered = offered_listing(product, listing)
-    if not include_unoffered:
-        return _choices(offered, listing)
-    return _choices(admitted_listing(product, listing), listing, frozenset(listed.id for listed in offered))
+    return _available(product, list_gateway_models(product), include_unoffered)
 
 
 def cost_baseline_label() -> str:
@@ -202,10 +205,10 @@ def cost_baseline_label() -> str:
 
 
 def plan_model_choices(product: Product, plan_pin: str, *, include_unoffered: bool = False) -> tuple[ModelChoice, ...]:
-    return tuple(
-        replace(choice, allowed=model_allowed_by_product_pin(plan_pin, choice.model))
-        for choice in available_model_choices(product, include_unoffered=include_unoffered)
-    )
+    listing = list_gateway_models(product)
+    choices = _available(product, listing, include_unoffered)
+    allowed = models_allowed_by_product_pin(plan_pin, (choice.model for choice in choices), listing)
+    return tuple(replace(choice, allowed=choice.model in allowed) for choice in choices)
 
 
 def supported_efforts(runtime_adapter: str, model: str) -> tuple[str, ...]:

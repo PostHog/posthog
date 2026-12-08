@@ -191,6 +191,16 @@ def model_allowed_by_product_pin(product: str, model: str | None) -> bool:
     return gateway_model_id(model) in admitted_family_models(product)
 
 
+def models_allowed_by_product_pin(
+    product: str, models: Iterable[str], listing: Iterable[GatewayModel]
+) -> frozenset[str]:
+    pin = PRODUCT_ALLOWED_MODELS.get(product)
+    admitted = family_models(product, listing).admitted
+    return frozenset(
+        model for model in models if pin is None or _in_static_pin(pin, model) or gateway_model_id(model) in admitted
+    )
+
+
 def pinned_run_allows_model(state: dict[str, Any] | None, model: str | None) -> bool:
     product = (state or {}).get(GATEWAY_PRODUCT_STATE_KEY)
     if not isinstance(product, str):
