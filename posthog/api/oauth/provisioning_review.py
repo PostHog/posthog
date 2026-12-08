@@ -29,6 +29,7 @@ from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.email import EMAIL_TASK_KWARGS, EmailMessage, get_email_team_and_org_context, is_email_available
 from posthog.helpers.email_utils import sanitize_display_name
+from posthog.llm.system_one_client import system_one_configured
 from posthog.models.oauth import OAuthApplication, revoke_application_sessions
 from posthog.models.oauth_provisioning_review import (
     CIMDProvisioningReview,
@@ -81,9 +82,10 @@ PARTNER_NOTE_STATUSES = frozenset(
 
 
 def review_required() -> bool:
-    """Self-hosted instances have no PostHog staff to decide a review, so their partners keep the
-    self-serve behavior of being active as soon as they register. Cloud partners wait for staff."""
-    return is_cloud()
+    """Cloud partners wait for staff. A self-hosted instance that configures the AI gateway opted into
+    review, so its partners wait for its staff too. Other self-hosted instances keep the self-serve
+    behavior of being active as soon as they register."""
+    return is_cloud() or system_one_configured()
 
 
 def application_console_url(application_id: object) -> str:
