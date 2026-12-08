@@ -72,6 +72,28 @@ class SearchMatchTypeSerializerMixin(serializers.Serializer):
         return data
 
 
+# Every member who sees this user's avatar gets these, so only the shape the renderer reads goes out.
+MAX_SHARED_HEDGEHOG_ACCESSORIES = 32
+MAX_SHARED_HEDGEHOG_VALUE_LENGTH = 64
+
+
+def _shared_hedgehog_value(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and len(value) <= MAX_SHARED_HEDGEHOG_VALUE_LENGTH else None
+
+
+def _shared_hedgehog_accessories(accessories: Any) -> Optional[list]:
+    """An accessory is a plain id, or `{"id", "color"}` once it has a colour (hedgehog-mode 0.1.0+)."""
+    if not isinstance(accessories, list):
+        return None
+    shared: list = []
+    for item in accessories[:MAX_SHARED_HEDGEHOG_ACCESSORIES]:
+        if _shared_hedgehog_value(item):
+            shared.append(item)
+        elif isinstance(item, dict) and _shared_hedgehog_value(item.get("id")):
+            shared.append({"id": item["id"], "color": _shared_hedgehog_value(item.get("color"))})
+    return shared
+
+
 class UserBasicSerializer(serializers.ModelSerializer):
     type = serializers.ChoiceField(
         choices=UserType.choices, read_only=True, help_text="Whether this user is a human or a service account."
@@ -94,23 +116,19 @@ class UserBasicSerializer(serializers.ModelSerializer):
         ]
 
     def get_hedgehog_config(self, user: User) -> Optional[dict]:
-        if user.hedgehog_config:
-            if user.hedgehog_config.get("version") == 2:
-                actor_options = user.hedgehog_config.get("actor_options", {})
-                return {
-                    "use_as_profile": user.hedgehog_config.get("use_as_profile"),
-                    "color": actor_options.get("color"),
-                    "accessories": actor_options.get("accessories"),
-                    "skin": actor_options.get("skin"),
-                }
-            else:
-                return {
-                    "use_as_profile": user.hedgehog_config.get("use_as_profile"),
-                    "color": user.hedgehog_config.get("color"),
-                    "accessories": user.hedgehog_config.get("accessories"),
-                    "skin": user.hedgehog_config.get("skin"),
-                }
-        return None
+        config = user.hedgehog_config
+        # Saved verbatim from the user, so it may not even be an object.
+        if not config or not isinstance(config, dict):
+            return None
+        options = config.get("actor_options") if config.get("version") == 2 else config
+        if not isinstance(options, dict):
+            options = {}
+        return {
+            "use_as_profile": config.get("use_as_profile") is True,
+            "color": _shared_hedgehog_value(options.get("color")),
+            "accessories": _shared_hedgehog_accessories(options.get("accessories")),
+            "skin": _shared_hedgehog_value(options.get("skin")),
+        }
 
 
 class ProjectBasicSerializer(serializers.ModelSerializer):

@@ -10,6 +10,18 @@ function isOptionalString(value: unknown): boolean {
     return value === undefined || value === null || typeof value === 'string'
 }
 
+// An accessory is a plain id, or `{ id, color }` once it has been given a colour (hedgehog-mode 0.1.0+).
+function isAccessory(item: unknown): boolean {
+    if (typeof item === 'string') {
+        return true
+    }
+    if (!item || typeof item !== 'object') {
+        return false
+    }
+    const { id, color } = item as Record<string, unknown>
+    return typeof id === 'string' && isOptionalString(color)
+}
+
 export function profileHedgehogConfig(
     user: ProfilePictureProps['user']
 ): HedgehogConfig | MinimalHedgehogConfig | null {
@@ -26,9 +38,7 @@ export function profileHedgehogConfig(
         typeof options === 'object' &&
         (accessories === undefined ||
             accessories === null ||
-            (Array.isArray(accessories) &&
-                accessories.length <= MAX_ACCESSORIES &&
-                accessories.every((item) => typeof item === 'string'))) &&
+            (Array.isArray(accessories) && accessories.length <= MAX_ACCESSORIES && accessories.every(isAccessory))) &&
         isOptionalString(options.skin) &&
         isOptionalString(options.color)
     return valid ? (config as HedgehogConfig | MinimalHedgehogConfig) : null
