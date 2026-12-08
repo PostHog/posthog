@@ -281,7 +281,7 @@ class AwsS3DestinationTest(DestinationTest):
 
         integration = kwargs.get("integration", None)
         if integration is not None:
-            self.organization_id = integration.team.organization_id
+            self.organization_id = integration["organization_id"]
 
     @property
     def steps(self) -> collections.abc.Sequence[DestinationTestStep]:

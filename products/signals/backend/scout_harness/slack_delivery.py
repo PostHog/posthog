@@ -391,6 +391,28 @@ def _report_header(report: SignalReport) -> str:
     return title if len(title) <= 150 else title[:147].rstrip() + "..."
 
 
+def _report_brief(report: SignalReport) -> str:
+    """The report's brief as one plain line, or an empty string when the report has none.
+
+    Only scouts write a brief, so a report the pipeline or a project member authored has none and its
+    post keeps the title-led layout."""
+    return " ".join((report.brief or "").split())
+
+
+def _report_brief_block(brief: str) -> dict:
+    # A rich text element is plain text, so the brief is never read as markup or a mention.
+    return {
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": brief}]}],
+    }
+
+
+def _report_fallback(report: SignalReport, scout_name: str, header: str) -> str:
+    """The notification text: the scout, then the brief when the report has one, else the title."""
+    lead = _report_brief(report) or header[:200]
+    return f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(lead)}"
+
+
 def _report_link_block(report: SignalReport) -> dict:
     report_url = build_report_url(report.team_id, report.id, ReportLinkSource.SLACK_SCOUT)
     return {
@@ -418,6 +440,8 @@ def build_scout_report_slack_message(
         _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
+    if brief := _report_brief(report):
+        blocks.append(_report_brief_block(brief))
 
     # Chart links in the prose still reduce to their label; the charts themselves follow the prose
     # as image blocks, the way the inbox places charts the summary doesn't reference inline.
@@ -429,19 +453,18 @@ def build_scout_report_slack_message(
     # `render_budget` shares one render allowance across a delivery's initial build and any rebuild.
     blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
-    return blocks, fallback
+    return blocks, _report_fallback(report, scout_name, header)
 
 
 def _report_summary_chunks(report: SignalReport) -> list[str]:
     """Split the report summary into one chunk of Markdown per section.
 
-    Called only for a threaded delivery. The first chunk leads the channel and each later one
-    becomes a reply, so the thread mirrors the report's outline at any length. Length is not the
-    test: a typical digest fits inside one Slack block, so a length test leaves it as one wall of
-    text. A section is opened by a Markdown heading or a bold label, so the summary threads whether
-    the scout wrote `## Evidence` or `**Evidence**`. A summary with neither has no seam and stays
-    one chunk. A summary with more sections than `MAX_THREAD_SEGMENTS` has them grouped, so one
+    Called only for a threaded delivery. Without a brief, the first chunk leads the channel and each
+    later one becomes a reply; with one, every chunk is a reply. Either way the thread mirrors the
+    report's outline at any length. Length is not the test: a typical digest fits inside one Slack
+    block, so a length test leaves it as one wall of text. A section is opened by a Markdown heading
+    or a bold label, so the summary threads whether the scout wrote `## Evidence` or `**Evidence**`.
+    A summary with neither has no seam and stays one chunk. A summary with more sections than `MAX_THREAD_SEGMENTS` has them grouped, so one
     delivery cannot post a reply per paragraph of a malformed report. A section too long for one
     Slack block is hard-chunked on its line ends. The split runs after `strip_chart_references`
     so a chart link never straddles two messages."""
@@ -534,13 +557,14 @@ def build_scout_report_thread_slack_messages(
     delivery_id: str | None = None,
     render_budget: ChartRenderBudget | None = None,
 ) -> ScoutReportThreadMessages:
-    """Render a report as a channel lead plus one reply per remaining summary chunk.
+    """Render a report as a channel lead plus one reply per summary chunk the lead does not carry.
 
-    The lead carries the scout name, the report title, the first summary chunk, the charts, and the
-    report link. Every later chunk becomes a threaded reply, so the channel shows a short lead and
-    the thread holds the report's sections in order, with nothing clipped at the block's cap. A
-    summary that opens with a heading puts that first section in the lead, so the channel never
-    shows a title-only stub."""
+    The lead carries the scout name, the report title, the brief or else the first summary chunk, the
+    charts, and the report link. The remaining chunks become threaded replies, so the channel shows a
+    short lead and the thread holds the report's sections in order, with nothing clipped at the
+    block's cap. Without a brief, a summary that opens with a heading puts that first section in the
+    lead, so the channel never shows a title-only stub. With a brief, the whole summary goes to the
+    thread, because the brief already says what the report found."""
     scout_name = _scout_name(run)
     header = _report_header(report)
     lead_blocks: list[dict] = [
@@ -549,16 +573,22 @@ def build_scout_report_thread_slack_messages(
     ]
 
     chunks = _report_summary_chunks(report)
-    if chunks:
-        lead_blocks.append(slack_markdown_block(chunks[0]))
+    if brief := _report_brief(report):
+        lead_blocks.append(_report_brief_block(brief))
+        reply_chunks = chunks
+    else:
+        if chunks:
+            lead_blocks.append(slack_markdown_block(chunks[0]))
+        reply_chunks = chunks[1:]
     # Charts ride the lead rather than a reply: the lead is the message the channel sees, and the
-    # replies only carry the summary's tail for anyone who opens the thread.
+    # replies only carry the summary for anyone who opens the thread.
     lead_blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     lead_blocks.append(_report_link_block(report))
 
-    reply_blocks = [[slack_markdown_block(chunk)] for chunk in chunks[1:]]
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
-    return ScoutReportThreadMessages(lead_blocks=lead_blocks, fallback=fallback, reply_blocks=reply_blocks)
+    reply_blocks = [[slack_markdown_block(chunk)] for chunk in reply_chunks]
+    return ScoutReportThreadMessages(
+        lead_blocks=lead_blocks, fallback=_report_fallback(report, scout_name, header), reply_blocks=reply_blocks
+    )
 
 
 def build_scout_report_note_slack_message(

@@ -404,7 +404,13 @@ class TestTrinoRoute:
             ("GET", f"{W}/trino"): (
                 200,
                 {
-                    "trino": {"org_id": ORG, "enabled": True, "backend": "ducklake", "hoglake_initialized": False},
+                    "trino": {
+                        "org_id": ORG,
+                        "enabled": True,
+                        "backend": "ducklake",
+                        "hoglake_initialized": False,
+                        "shared_hoglake_access": True,
+                    },
                     "live": _TRINO_LIVE,
                 },
             )
@@ -416,13 +422,22 @@ class TestTrinoRoute:
 
         assert body["backend"] == "ducklake"
         assert body["hoglake_initialized"] is False
+        assert body["shared_hoglake_access"] is True
         assert body["status"] == _TRINO_LIVE["status"]
 
     @_routes(
         {
             ("GET", f"{W}/trino"): (
                 200,
-                {"trino": {"org_id": ORG, "enabled": True, "backend": "hoglake", "hoglake_initialized": True}},
+                {
+                    "trino": {
+                        "org_id": ORG,
+                        "enabled": True,
+                        "backend": "hoglake",
+                        "hoglake_initialized": True,
+                        "shared_hoglake_access": "yes",
+                    }
+                },
             )
         }
     )
@@ -431,6 +446,28 @@ class TestTrinoRoute:
 
         assert body["backend"] == "hoglake"
         assert body["hoglake_initialized"] is True
+        assert body["shared_hoglake_access"] is False
+
+    @_routes(
+        {
+            ("GET", f"{W}/trino"): (
+                200,
+                {
+                    "trino": {
+                        "org_id": "0194d640-5db4-0000-6cde-000000000001",
+                        "enabled": True,
+                        "backend": "ducklake",
+                        "shared_hoglake_access": True,
+                    },
+                    "live": _TRINO_LIVE,
+                },
+            )
+        }
+    )
+    def test_shared_hoglake_access_of_another_organizations_tenancy_is_ignored(self, fake: FakeHogtower) -> None:
+        body = _mapped("GET", "/trino").json()
+
+        assert body["shared_hoglake_access"] is False
 
     @_routes({("GET", f"{W}/trino"): (200, {"trino": None})})
     def test_no_tenancy_is_disabled(self, fake: FakeHogtower) -> None:

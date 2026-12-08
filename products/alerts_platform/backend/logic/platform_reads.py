@@ -60,6 +60,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import (
+    DeliveryPath,
     PlatformAlertCheckStatus,
     PlatformAlertKind,
     PlatformAlertOwner,
@@ -71,7 +72,12 @@ from products.alerts_platform.backend.logic import (
     platform_alert_events,
     source_configs,
 )
-from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration, PlatformAlertThread
+from products.alerts_platform.backend.models import (
+    PlatformAlert,
+    PlatformAlertConfiguration,
+    PlatformAlertDeliveryPath,
+    PlatformAlertThread,
+)
 
 
 def instance_view(alert: PlatformAlert, configuration: PlatformAlertConfiguration) -> PlatformAlertSnapshot:
@@ -733,6 +739,26 @@ def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetim
             provider=LEGACY_EVENTS_PROVIDER,
             updated_at__gte=since,
         )
+        .exists()
+    )
+
+
+def firing_delivers_through_hog_functions(*, team_id: int, public_id: UUID) -> bool:
+    """Whether a firing the alert is in now stored the HogFunction path when it started."""
+    current_firing = PlatformAlert.objects.for_team(team_id).filter(
+        configuration=OuterRef("configuration"),
+        grouping_key=OuterRef("grouping_key"),
+        firing_started_at=OuterRef("episode_started_at"),
+    )
+    return (
+        PlatformAlertDeliveryPath.objects.for_team(team_id)
+        .filter(
+            configuration__in=PlatformAlertConfiguration.objects.for_team(team_id).filter(
+                PlatformAlertConfiguration.with_destination_alert_ids([public_id])
+            ),
+            path=DeliveryPath.HOG_FUNCTION,
+        )
+        .filter(Exists(current_firing))
         .exists()
     )
 
