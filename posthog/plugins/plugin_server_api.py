@@ -598,6 +598,13 @@ def _resolve_within(host: str, port: int, deadline: float) -> tuple[Any, ...]:
     return found[0]
 
 
+def _left_of(deadline: float) -> float:
+    left = deadline - monotonic()
+    if left <= 0:
+        raise TransactionalPushDeadlineExceeded("The push request ran past its deadline")
+    return left
+
+
 def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], deadline: float) -> requests.Response:
     """POST on a connection of its own that gives up at `deadline`. Requests only times out a silent socket, so an
     answer whose headers or body trickle in could hold the worker much longer. A redirect is returned unread."""
@@ -612,14 +619,18 @@ def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], dea
     connection.response_class = _response_reading_until(deadline)
     port = parts.port or connection.default_port
     *_, address = _resolve_within(parts.hostname or "", port, deadline)
-    # Connects to the address already found. TLS still checks the certificate against the host name.
+    # Connects to the address already found, within what the lookup left of the deadline. TLS still checks the
+    # certificate against the host name.
     connection._create_connection = (  # type: ignore[attr-defined]
-        lambda _address, timeout, source_address=None: socket.create_connection(address[:2], timeout, source_address)
+        lambda _address, _timeout, source_address=None: socket.create_connection(
+            address[:2], min(TRANSACTIONAL_PUSH_CONNECT_TIMEOUT_SECONDS, _left_of(deadline)), source_address
+        )
     )
+    answer: http.client.HTTPResponse | None = None
     try:
         connection.connect()
         if connection.sock is not None:
-            connection.sock.settimeout(max(deadline - monotonic(), 0.001))
+            connection.sock.settimeout(_left_of(deadline))
         path = parts.path + (f"?{parts.query}" if parts.query else "")
         connection.request("POST", path, body=data, headers=headers)
         answer = connection.getresponse()
@@ -635,7 +646,11 @@ def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], dea
             raise requests.ReadTimeout(str(e)) from e
         raise requests.ConnectionError(str(e)) from e
     finally:
+        # A response read to its end on a closing connection owns the socket, so closing the connection alone leaks it.
+        if answer is not None:
+            answer.close()
         connection.close()
+    assert answer is not None
     response = requests.Response()
     response.status_code = answer.status
     response.headers = CaseInsensitiveDict(answer.getheaders())
