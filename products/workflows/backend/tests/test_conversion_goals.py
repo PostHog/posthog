@@ -186,17 +186,24 @@ class TestConversionGoalsRecordedOnSave(APIBaseTest):
         assert deleted.status_code == 204
         assert self._goals(flow_id) == {}
 
-    def test_an_unsigned_stored_conversion_keeps_the_signatures_of_its_goal(self) -> None:
+    @parameterized.expand([("unsigned", None), ("signature_that_does_not_verify", "v1.dGFtcGVyZWQ")])
+    def test_a_stored_conversion_that_does_not_verify_keeps_the_signatures_of_its_goal(
+        self, _name: str, stored_signature: str | None
+    ) -> None:
         flow_id = self._create(self._event_goal("purchase"))
-        assert "events_sigs" in self._goals(flow_id)["purchase"].goal
+        signed_goal = self._goals(flow_id)["purchase"].goal
+        assert "events_sigs" in signed_goal
         conversion = HogFlow.objects.get(pk=flow_id).conversion
+        assert conversion is not None
         for entry in conversion["events"]:
             entry["filters"].pop("bytecode_sig")
+            if stored_signature is not None:
+                entry["filters"]["bytecode_sig"] = stored_signature
         HogFlow.objects.filter(pk=flow_id).update(conversion=conversion)
 
         self._patch(flow_id, {"conversion": self._event_goal("signup")})
 
-        assert "events_sigs" in self._goals(flow_id)["purchase"].goal
+        assert self._goals(flow_id)["purchase"].goal == signed_goal
 
     def test_a_draft_records_its_goal_only_when_it_goes_live(self) -> None:
         flow_id = self._create(self._event_goal("purchase"), status="draft")

@@ -11,7 +11,7 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.hogql.compiler.bytecode_signing import verify_bytecode
+from posthog.hogql.compiler.bytecode_signing import sign_bytecode, verify_bytecode
 
 from posthog.models import Team
 
@@ -23,7 +23,12 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_conversion_goal import HogFlowConversionGoal
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import _compile_conversion
-from products.workflows.backend.services.conversion_goals import goal_hash, pin_conversion_goal, record_conversion_goals
+from products.workflows.backend.services.conversion_goals import (
+    goal_hash,
+    pin_conversion_goal,
+    record_conversion_goals,
+    sign_stored_conversion_goals,
+)
 
 from common.hogvm.python.execute import execute_bytecode
 
@@ -607,6 +612,32 @@ class TestRefreshHogFlows(BaseTest):
         signatures = [row.goal["properties_sig"], *row.goal["events_sigs"]]
         for program, signature in zip(programs, signatures, strict=True):
             assert verify_bytecode(flow.team_id, program, signature, keys=["new-key"]), row.goal
+
+    def test_does_not_count_a_goal_signed_only_with_a_retired_key(self):
+        flow = self.archived_flow
+        conversion = self._unsigned_conversion("purchase")
+        HogFlow.objects.filter(pk=flow.pk).update(conversion=conversion)
+        record_conversion_goals(flow.team_id, flow.id, [conversion])
+        goal = pin_conversion_goal(conversion)
+        assert goal is not None
+        # A lenient recompile that fails keeps the stored bytecode and the signature it already carried.
+        retired_goal = {
+            **goal,
+            "properties_sig": sign_bytecode(flow.team_id, goal["properties"], ["old-key"]),
+            "events_sigs": [sign_bytecode(flow.team_id, program, ["old-key"]) for program in goal["events"]],
+        }
+
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=["new-key", "old-key"]):
+            result = sign_stored_conversion_goals(
+                team_id=None,
+                hog_flow_id=str(flow.id),
+                signed_goals=lambda _team_id, _conversions: {goal_hash(goal): retired_goal},
+                dry_run=False,
+            )
+
+        assert result.signed == 0
+        assert [unsigned.hog_flow_id for unsigned in result.left_unsigned] == [flow.id]
+        assert HogFlowConversionGoal.objects.unscoped().get(hog_flow=flow).goal == goal
 
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_refuses_to_save_without_a_signing_key(self, mock_reload):
