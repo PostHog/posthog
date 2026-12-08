@@ -619,6 +619,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
         assert cohort.filters is not None
         leaf = cohort.filters["properties"]["values"][0]["values"][0]
         self.assertEqual((leaf["key"], leaf["type"], leaf["operator"]), ("email", "person", "is_set"))
+        self.assertEqual(cohort.groups, [])
         self.assertEqual(
             cohort.condition_type,
             {
@@ -672,6 +673,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
         self.assertEqual(
             (leaf["key"], leaf["type"], leaf["operator"], leaf["value"]), ("name", "person", "exact", "Alice")
         )
+        self.assertEqual(cohort.groups, [])
 
     @parameterized.expand(
         [
