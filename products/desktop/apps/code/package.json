@@ -93,7 +93,7 @@
     "@posthog/electron-trpc": "workspace:*",
     "@posthog/enricher": "link:../../../../packages/agent/packages/enricher",
     "@posthog/git": "link:../../../../packages/agent/packages/git",
-    "@posthog/hedgehog-mode": "^0.0.63",
+    "@posthog/hedgehog-mode": "^0.1.1",
     "@posthog/host-router": "workspace:*",
     "@posthog/host-trpc": "workspace:*",
     "@posthog/platform": "workspace:*",

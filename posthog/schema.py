@@ -3155,16 +3155,6 @@ class MetricsYAxisSettings(BaseModel):
     )
 
 
-class MinimalHedgehogConfig(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    accessories: list[HedgehogActorAccessoryOption] | None = None
-    color: HedgehogActorColorOption | None = None
-    skin: HedgehogActorSkinOption | None = None
-    use_as_profile: bool
-
-
 class ModeContext(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6663,6 +6653,17 @@ class HeatmapSettings(BaseModel):
     yAxisLabel: str | None = None
 
 
+class HedgehogActorAccessory1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    color: HedgehogActorColorOption | None = Field(
+        default=None,
+        description="One of the hedgehog's colours; see accessory-colors.ts.",
+    )
+    id: HedgehogActorAccessoryOption
+
+
 class HogQLAlertConfig(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -7964,6 +7965,19 @@ class MetricsVariableValue(BaseModel):
         description=("The definition of a variable set to All, so that a SQL query can load its options."),
     )
     values: list[str]
+
+
+class MinimalHedgehogConfig(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    accessories: list[HedgehogActorAccessoryOption | HedgehogActorAccessory1] | None = Field(
+        default=None,
+        description="Read with `wornAccessories`, write with `toAccessory`.",
+    )
+    color: HedgehogActorColorOption | None = None
+    skin: HedgehogActorSkinOption | None = None
+    use_as_profile: bool
 
 
 class MultiQuestionFormField(BaseModel):

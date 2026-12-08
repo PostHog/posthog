@@ -33329,10 +33329,40 @@
             "enum": ["asc", "desc"],
             "type": "string"
         },
+        "HedgehogActorAccessory": {
+            "anyOf": [
+                {
+                    "$ref": "#/definitions/HedgehogActorAccessoryOption"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "color": {
+                            "anyOf": [
+                                {
+                                    "$ref": "#/definitions/HedgehogActorColorOption"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "One of the hedgehog's colours; see accessory-colors.ts."
+                        },
+                        "id": {
+                            "$ref": "#/definitions/HedgehogActorAccessoryOption"
+                        }
+                    },
+                    "required": ["id"],
+                    "type": "object"
+                }
+            ],
+            "description": "An entry in `accessories`: a plain id, or an object once there's more to say about it (so far, a colour). New per-accessory fields go on the object."
+        },
         "HedgehogActorAccessoryOption": {
             "enum": [
                 "beret",
                 "cap",
+                "catherine-wheel",
                 "chef",
                 "cowboy",
                 "eyepatch",
@@ -45358,8 +45388,9 @@
             "additionalProperties": false,
             "properties": {
                 "accessories": {
+                    "description": "Read with `wornAccessories`, write with `toAccessory`.",
                     "items": {
-                        "$ref": "#/definitions/HedgehogActorAccessoryOption"
+                        "$ref": "#/definitions/HedgehogActorAccessory"
                     },
                     "type": "array"
                 },

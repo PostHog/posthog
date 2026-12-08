@@ -1851,6 +1851,7 @@ class HeatmapSortOrder(StrEnum):
 class HedgehogActorAccessoryOption(StrEnum):
     BERET = "beret"
     CAP = "cap"
+    CATHERINE_WHEEL = "catherine-wheel"
     CHEF = "chef"
     COWBOY = "cowboy"
     EYEPATCH = "eyepatch"
