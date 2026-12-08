@@ -130,6 +130,9 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_observability.backend.facade import api as ai_observability_api
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.access import (
     dashboard_access_method,
     record_dashboard_access,
@@ -3048,11 +3051,18 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if scopes_caller_lacks(self.context["request"], ["insight:write"]):
             denied = {str(id) for id, _, _ in insights}
         else:
-            denied = set(
-                self.context["view"].user_access_control.denied_object_ids(
-                    "insight", [(str(id), team_id, created_by_id) for id, team_id, created_by_id in insights], "editor"
-                )
+            allowed = authorization.check(
+                [
+                    CheckRequest(
+                        resource=Resource(
+                            type=ResourceType.INSIGHT, id=str(id), project_id=team_id, created_by_id=created_by_id
+                        ),
+                        action=Action.EDIT,
+                    )
+                    for id, team_id, created_by_id in insights
+                ]
             )
+            denied = {str(id) for (id, _, _), ok in zip(insights, allowed) if not ok}
         self._skipped_insight_ids = sorted(int(id) for id in denied)
         return [id for id, _, _ in insights if str(id) not in denied]
 
