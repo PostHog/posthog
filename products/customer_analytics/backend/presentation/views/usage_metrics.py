@@ -2,6 +2,8 @@ from typing import Any, cast
 
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.request import Request
+from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import GroupUsageMetric, User
@@ -163,8 +165,11 @@ class GroupUsageMetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         ):
             raise PermissionDenied()
 
-    def perform_create(self, serializer: serializers.BaseSerializer) -> None:
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         self._require_project_admin()
+        return super().create(request, *args, **kwargs)
+
+    def perform_create(self, serializer: serializers.BaseSerializer) -> None:
         serializer.save(team=self.team, group_type_index=self.parents_query_dict["group_type_index"])
 
     def perform_destroy(self, instance: GroupUsageMetric) -> None:

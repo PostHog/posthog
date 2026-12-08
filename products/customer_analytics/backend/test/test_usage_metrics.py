@@ -84,10 +84,24 @@ class GroupUsageMetricViewSetTestCase(APIBaseTest):
         )
         self.assertIsNotNone(metric.bytecode, "Should set bytecode automatically")
 
-    def test_member_cannot_create_metric(self):
+    @parameterized.expand(
+        [
+            ("events", {"foo": "bar"}),
+            (
+                "data_warehouse",
+                {
+                    "source": "data_warehouse",
+                    "table_name": "missing_table",
+                    "timestamp_field": "timestamp",
+                    "key_field": "id",
+                },
+            ),
+        ]
+    )
+    def test_member_cannot_create_metric(self, _name: str, filters: dict[str, str]) -> None:
         self._set_member_project_access()
 
-        response = self.client.post(self.url, {"name": "Events", "filters": {"foo": "bar"}})
+        response = self.client.post(self.url, {"name": "Events", "filters": filters})
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(GroupUsageMetric.objects.filter(team=self.team, name="Events").exists())
