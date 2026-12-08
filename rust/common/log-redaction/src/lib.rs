@@ -301,7 +301,8 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
         return Err(name.end());
     }
     if !matches!(decoded.as_str(), "cookie" | "set-cookie")
-        && text[..value_start].ends_with(char::is_whitespace)
+        && found.name("scheme").is_none()
+        && ends_in_quote_gap(separator.as_str())
         && starts_credential_field(&text[value_start..end])
     {
         return Err(name.end());
@@ -375,6 +376,11 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
                 .trim_end_matches([';', ' ', '\t'])
                 .len()
     }))
+}
+
+fn ends_in_quote_gap(separator: &str) -> bool {
+    let trimmed = separator.trim_end();
+    trimmed.len() < separator.len() && trimmed.ends_with(['"', '\''])
 }
 
 fn starts_credential_field(value: &str) -> bool {

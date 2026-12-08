@@ -67,6 +67,7 @@ _SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
 _SCHEME_WORD = re.compile(r"(?i:bearer|basic|token|digest)\Z")
 _FIELD_START = re.compile(r"\s++[\w.-]++[:=]")
 _FIELD_NAME = re.compile(r"([\w.-]++)[:=]")
+_QUOTE_GAP = re.compile(r"[\"']\s++\Z")
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:{_AMBIGUOUS_NAMES})(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
 # The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
@@ -110,7 +111,7 @@ def _redact_assignments(text: str) -> str:
         name = unquote(match["name"]).lower()
         if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
-        if name not in _COOKIE_NAMES and text[position - 1 : position].isspace() and _starts_credential_field(value[0]):
+        if name not in _COOKIE_NAMES and _QUOTE_GAP.search(match[0]) and _starts_credential_field(value[0]):
             continue
         # A sentence can end right after the id, so trailing punctuation does not count against it.
         if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0].rstrip(".:)]")) is not None:

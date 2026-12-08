@@ -71,6 +71,7 @@ const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const FIELD_START = /^\s+[\w.-]+[:=]/
 const FIELD_NAME = /^([\w.-]+)[:=]/
+const QUOTE_GAP = /["']\s+$/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
@@ -243,7 +244,7 @@ const redactAssignments = (text: string): string => {
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
         const field = FIELD_NAME.exec(text.slice(end, VALUE.lastIndex))
-        if (!COOKIE_NAME.test(name) && /\s/.test(text[end - 1]) && field && isCredentialName(field[1])) {
+        if (!COOKIE_NAME.test(name) && QUOTE_GAP.test(separator[0]) && field && isCredentialName(field[1])) {
             continue
         }
         // A sentence can end right after the id, so trailing punctuation does not count against it.
