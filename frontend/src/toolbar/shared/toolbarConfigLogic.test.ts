@@ -1369,9 +1369,8 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         const otherHostPkce = JSON.stringify({ verifier: 'v', ts: Date.now(), uiHost: 'https://us.posthog.com' })
-        const noHostPkce = JSON.stringify({ verifier: 'v', ts: Date.now() })
 
-        // The last column is what storage holds afterwards: a verifier for another host stays for its own callback.
+        // The last column is what storage holds afterwards: only a live verifier for another host stays for its own callback.
         it.each([
             [
                 'the verifier has expired',
@@ -1381,7 +1380,12 @@ describe('toolbar toolbarConfigLogic', () => {
             ['the PKCE data is corrupted', 'not-valid-json{{{', null],
             ['no PKCE data exists', null, null],
             ['the verifier was created for another uiHost', otherHostPkce, otherHostPkce],
-            ['the verifier names no uiHost', noHostPkce, noHostPkce],
+            ['the verifier names no uiHost', JSON.stringify({ verifier: 'v', ts: Date.now() }), null],
+            [
+                'an expired verifier was created for another uiHost',
+                JSON.stringify({ verifier: 'v', ts: Date.now() - 11 * 60 * 1000, uiHost: 'https://us.posthog.com' }),
+                null,
+            ],
         ])('aborts token exchange when %s', async (_label, pkce, storedAfter) => {
             const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
             if (pkce === null) {

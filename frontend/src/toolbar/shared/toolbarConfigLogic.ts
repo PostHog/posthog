@@ -971,9 +971,10 @@ function takePkceVerifier(uiHost: string): string | null {
     }
 
     // A hash-supplied uiHost can change between sign-in and callback, so the verifier only goes
-    // to the host it was created for. It stays stored, so a stray callback for another host
-    // cannot break a sign-in still pending on its own host.
-    if (pkceData.verifier && pkceData.uiHost !== uiHost) {
+    // to the host it was created for. A live verifier for another host stays stored, so a stray
+    // callback cannot break a sign-in still pending on that host.
+    const expired = !!pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS
+    if (pkceData.verifier && pkceData.uiHost && !expired && pkceData.uiHost !== uiHost) {
         toolbarLogger.warn('auth', 'PKCE verifier was created for a different uiHost')
         return null
     }
@@ -983,8 +984,12 @@ function takePkceVerifier(uiHost: string): string | null {
         toolbarLogger.warn('auth', 'No PKCE verifier found, cannot exchange code')
         return null
     }
-    if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
+    if (expired) {
         toolbarLogger.warn('auth', 'PKCE verifier expired')
+        return null
+    }
+    if (pkceData.uiHost !== uiHost) {
+        toolbarLogger.warn('auth', 'PKCE verifier names no uiHost')
         return null
     }
     return pkceData.verifier
