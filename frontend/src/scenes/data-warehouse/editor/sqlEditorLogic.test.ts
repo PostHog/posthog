@@ -514,14 +514,32 @@ describe('sqlEditorLogic', () => {
                 .toMatchValues({ queryInput: restoredQuery, hasEditorChanges: false })
         })
 
-        it('opens a view with the query in the link as unsaved edits', async () => {
+        it.each([
+            ['SQL', 'SELECT edited', 'SELECT edited', true],
+            [
+                'visualization node',
+                {
+                    kind: NodeKind.DataVisualizationNode,
+                    source: { kind: NodeKind.HogQLQuery, query: 'SELECT edited' },
+                },
+                'SELECT edited',
+                true,
+            ],
+            ['number', 5, '5', true],
+            [
+                'node with a non-string query',
+                { kind: NodeKind.DataVisualizationNode, source: { kind: NodeKind.HogQLQuery, query: 5 } },
+                MOCK_VIEW.query.query,
+                false,
+            ],
+        ])('opens a view with the %s in the link', async (_, openQuery, expectedQuery, expectedChanges) => {
             mountEditor()
             await expectLogic(logic, () =>
-                router.actions.push(urls.sqlEditor({ view_id: MOCK_VIEW.id, query: 'SELECT edited' }))
+                router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id, open_query: openQuery })
             )
                 .toDispatchActions(['createTab', 'setQueryInput'])
                 .toFinishAllListeners()
-                .toMatchValues({ queryInput: 'SELECT edited', hasEditorChanges: true })
+                .toMatchValues({ queryInput: expectedQuery, hasEditorChanges: expectedChanges })
             expect(logic.values.editingView?.id).toBe(MOCK_VIEW.id)
             expect(logic.values.editingView?.query?.query).toBe(MOCK_VIEW.query.query)
         })
@@ -556,26 +574,63 @@ describe('sqlEditorLogic', () => {
         })
 
         it.each([
-            ['new query', {}, 'SELECT unfinished'],
-            ['view', { open_view: MOCK_VIEW.id }, 'SELECT unfinished'],
-            ['insight', { open_insight: MOCK_INSIGHT_SHORT_ID }, 'SELECT unfinished'],
-            ['cleared view', { open_view: MOCK_VIEW.id }, ''],
-        ])('restores a %s after leaving before the URL debounce', async (_, searchParams, editedQuery) => {
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
+            ['new query', {}, 'SELECT unfinished', 'SELECT unfinished'],
+            ['view', { open_view: MOCK_VIEW.id }, 'SELECT unfinished', 'SELECT unfinished'],
+            ['insight', { open_insight: MOCK_INSIGHT_SHORT_ID }, 'SELECT unfinished', 'SELECT unfinished'],
+            ['cleared view', { open_view: MOCK_VIEW.id }, '', MOCK_VIEW.query.query],
+        ])(
+            'restores a %s after leaving before the URL debounce',
+            async (_, searchParams, editedQuery, restoredQuery) => {
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
 
-            logic.actions.setQueryInput(editedQuery)
+                logic.actions.setQueryInput(editedQuery)
+                logic.unmount()
+                initKeaTests()
+                mountEditor()
+
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+                    .toMatchValues({ queryInput: restoredQuery })
+                    .toNotHaveDispatchedActions(['runQuery'])
+            }
+        )
+
+        it.each([
+            ['discarded', (): void => logic.actions.discardChanges()],
+            [
+                'saved',
+                (): void =>
+                    logic.actions.updateViewSuccess({
+                        id: MOCK_VIEW.id,
+                        query: { kind: NodeKind.HogQLQuery, query: 'SELECT unfinished' },
+                        types: [],
+                    }),
+            ],
+        ])('marks a view reopened with unsaved changes until they are %s', async (_, endChanges) => {
+            const openView = async (): Promise<void> => {
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+            }
+            mountEditor()
+            await openView()
+            logic.actions.setQueryInput('SELECT unfinished')
+            expect(logic.values.showsUnsavedViewChangesNotice).toBe(false)
             logic.unmount()
             initKeaTests()
             mountEditor()
 
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-                .toMatchValues({ queryInput: editedQuery })
-                .toNotHaveDispatchedActions(['runQuery'])
+            await openView()
+            expect(logic.values.showsUnsavedViewChangesNotice).toBe(true)
+
+            endChanges()
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setQueryInput('SELECT new_edit')
+            expect(logic.values.showsUnsavedViewChangesNotice).toBe(false)
         })
 
         it.each([{}, { open_insight: MOCK_INSIGHT_SHORT_ID }])(
