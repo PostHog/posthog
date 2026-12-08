@@ -2299,6 +2299,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 "id": None,  # to create a new Insight
                 "last_refresh": now(),
                 "name": (existing_tile.insight.name + " (Copy)") if existing_tile.insight.name else None,
+                # The serialized query applies the request's filter override parameters, which the copy must not keep.
+                "query": existing_tile.insight.query,
             }
             new_data.pop("dashboards", None)
             new_tags = new_data.pop("tags", None)
@@ -2321,6 +2323,13 @@ class DashboardSerializer(DashboardMetadataSerializer):
             # Create new insight's tags separately. Force create tags on dashboard duplication.
             self._attempt_set_tags(new_tags, insight)
 
+            check_can_add_insight_to_dashboard(
+                cast(User, self.context["request"].user),
+                dashboard,
+                insight.query,
+                user_access_control,
+                tile_overrides=existing_tile.filters_overrides,
+            )
             DashboardTile.objects.create(
                 dashboard=dashboard,
                 team_id=dashboard.team_id,

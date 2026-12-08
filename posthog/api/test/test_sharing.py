@@ -2921,6 +2921,27 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "governed_view" in str(response.json())
 
+    def test_duplicated_tile_keeps_the_stored_query_not_the_request_filter_override(self):
+        self._deny_editor()
+        self.insight.query = {
+            "kind": "DataTableNode",
+            "source": {"kind": "HogQLQuery", "query": "SELECT event FROM events WHERE {filters}"},
+        }
+        self.insight.save()
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+        override = json.dumps({"properties": [{"type": "hogql", "key": "(SELECT count() FROM governed_view) > 0"}]})
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/?filters_override={override}",
+            {"duplicate_tiles": [{"id": tile.id}]},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        copy = Insight.objects.exclude(id=self.insight.id).get(dashboard_tiles__dashboard=dashboard)
+        assert "governed_view" not in json.dumps(copy.query)
+
     def test_notebook_edit_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
         DataWarehouseSavedQuery.objects.create(
