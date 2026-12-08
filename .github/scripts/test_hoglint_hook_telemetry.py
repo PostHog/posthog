@@ -215,12 +215,13 @@ class TestRunProperties:
                 "the stored summary hoglint-summary-p8-bb",
                 (False, True),
             ),
-            ("", "", (False, False)),
+            ("", "", (None, False)),
+            ("the base was read from a cache", "a summary from somewhere else", (None, None)),
         ],
-        ids=["both_stored", "both_scanned", "stored_base_lacks_couplings", "base_predates_hoglint"],
+        ids=["both_stored", "both_scanned", "stored_base_lacks_couplings", "base_predates_hoglint", "reworded"],
     )
     def test_the_pre_push_event_says_which_summaries_came_from_the_store(
-        self, base_source: str, head_source: str, expected: tuple[bool, bool], repo: Path
+        self, base_source: str, head_source: str, expected: tuple[bool | None, bool | None], repo: Path
     ) -> None:
         report = {"format": 1, "command": "compare", "base": {"source": base_source}, "head": {"source": head_source}}
         properties = properties_of(repo, report, 0, hook="pre-push")

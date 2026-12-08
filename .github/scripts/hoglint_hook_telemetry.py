@@ -65,8 +65,12 @@ MAX_PAYLOAD_BYTES = 32 * 1024
 TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
 # The hex text of 32 random bytes.
 TELEMETRY_KEY_LENGTH = 64
-HOOKS = ["pre-commit", "pre-push", "warm-post-checkout", "warm-post-merge", "warm-post-rewrite", "warm-post-commit"]
-# compare's JSON says where the base summary came from only in words, and a miss ends with these.
+# The hooks whose hoglint run is a `compare`: the pre-push check and the background warms.
+COMPARE_HOOKS = ["pre-push", "warm-post-checkout", "warm-post-merge", "warm-post-rewrite", "warm-post-commit"]
+HOOKS = ["pre-commit", *COMPARE_HOOKS]
+# compare's JSON says where each summary came from only in words: a stored summary that stood in for
+# the scan starts with STORED_SUMMARY, and a base scan that ran ends with BASE_SCAN_RAN.
+STORED_SUMMARY = "the stored summary "
 BASE_SCAN_RAN = "so the full base scan ran"
 # The pushed branch's name rides to the sender with the event and is hashed there, never sent.
 PUSHED_BRANCH = "pushed_branch"
@@ -147,6 +151,24 @@ class CompareRun:
         self.report = report
         self.status = status
 
+    # Whether a stored summary stood in for the scan of a side, which is most of the wait. Words
+    # that match neither form give None, so a reworded message reads as unknown, not as a hit.
+    @staticmethod
+    def base_from_store(source: str) -> bool | None:
+        if source.endswith(BASE_SCAN_RAN):
+            return False
+        if source.startswith(STORED_SUMMARY):
+            return True
+        return None
+
+    @staticmethod
+    def head_from_store(source: str) -> bool | None:
+        if not source:
+            return False
+        if source.startswith(STORED_SUMMARY):
+            return True
+        return None
+
     def properties(self) -> dict[str, Any]:
         check = self.report.get("check") or {}
         rows = [row for row in [*check.get("findings", []), *check.get("unknowns", [])] if row.get("blocking")]
@@ -174,10 +196,8 @@ class CompareRun:
             "ledger_lines_added": counts.get("ledger_lines_added", 0),
             # compare does not count exception entries.
             "exceptions_added": None,
-            # Whether a stored summary stood in for the scan of each side, which is most of the
-            # wait. The base source is empty when the base predates hoglint.
-            "base_from_store": bool(base_source) and BASE_SCAN_RAN not in base_source,
-            "head_from_store": bool(head_source),
+            "base_from_store": self.base_from_store(base_source),
+            "head_from_store": self.head_from_store(head_source),
         }
 
 
@@ -186,7 +206,7 @@ def git_text(*args: str) -> str:
 
 
 def changed_file_count(args: argparse.Namespace) -> int | None:
-    if args.hook != "pre-commit":
+    if args.hook in COMPARE_HOOKS:
         if not (args.base and args.head):
             return None
         names = git_text("diff", "--name-only", args.base, args.head)
@@ -223,7 +243,7 @@ def run_properties(args: argparse.Namespace) -> dict[str, Any]:
             pass
     if not isinstance(report, dict):
         properties: dict[str, Any] = {"outcome": "report_unreadable", "hoglint_status": args.status}
-    elif args.hook != "pre-commit":
+    elif args.hook in COMPARE_HOOKS:
         properties = CompareRun(report, args.status).properties()
     else:
         properties = CheckRun(report, args.status).properties()

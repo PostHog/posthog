@@ -12,8 +12,7 @@ HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Start Hoglint's background check of the new merge base, so the first push
 # of this branch finds it stored (bin/helpers/hoglint-command.sh).
 # HOGLINT_WARM_DISABLED=1 turns it off.
-if [ -f "$HOOK_DIR/../bin/helpers/worktree-borrow.sh" ] && [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
-    . "$HOOK_DIR/../bin/helpers/worktree-borrow.sh"
+if [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
     . "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
     posthog_hoglint_warm post-checkout "$HOOK_DIR"
 fi

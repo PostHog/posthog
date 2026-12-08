@@ -1,13 +1,12 @@
 #!/bin/sh
 [ -f "$(dirname "$0")/_/husky.sh" ] && . "$(dirname "$0")/_/husky.sh"
 
-# The fallback for a merge base that no checkout, merge or rebase warmed, such as
-# after a `git fetch` with no checkout: start Hoglint's background check of it
-# (bin/helpers/hoglint-command.sh). It returns at once when the merge base is done.
+# The fallback for a merge base that no checkout, merge or rebase warmed: start
+# Hoglint's background check of it (bin/helpers/hoglint-command.sh), which ends
+# at once when the merge base is done.
 # Resolve the helpers relative to this hook file, not cwd, as .husky/post-checkout explains.
 HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -f "$HOOK_DIR/../bin/helpers/worktree-borrow.sh" ] && [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
-    . "$HOOK_DIR/../bin/helpers/worktree-borrow.sh"
+if [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
     . "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
     posthog_hoglint_warm post-commit "$HOOK_DIR"
 fi

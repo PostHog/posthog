@@ -1,7 +1,7 @@
 #!/bin/sh
 # Functions that find the hoglint the git hooks run, and that warm the pre-push hook's merge base in
-# the background. POSIX sh; sourced by the husky hooks after
-# bin/helpers/worktree-borrow.sh, whose posthog_main_repo they use. Sourcing has no side effects,
+# the background. POSIX sh; sourced by the husky hooks. posthog_find_hoglint needs
+# bin/helpers/worktree-borrow.sh sourced first, for posthog_main_repo. Sourcing has no side effects,
 # and nothing here exits or sets -e, because it runs inside the hook's shell.
 
 # Echo the hoglint version that the uv.lock in the git object $1 pins (`:uv.lock` for the index,
@@ -56,26 +56,47 @@ posthog_find_hoglint() {
     return 0
 }
 
-# The pre-push hook runs `hoglint compare` against the merge base with origin/master, a master
-# commit this machine may never have judged, and scanning it is most of a first push's wait. The
-# warm runs `compare --base <merge base> --head <merge base>` in the background after a checkout,
-# merge, rebase or commit, which stores the merge base's summary where that later compare reads
-# it. One warm per merge base and hoglint version per machine: a done marker and a mkdir lock
-# under hoglint's cache.
+# Stop process $1 when it runs longer than $2 seconds: TERM at the deadline, and KILL five seconds
+# later, so a run that hangs while it shuts down cannot hold its caller. POSIX sh has no `timeout`,
+# and macOS ships none. The watchdog creates file $3 when it fires, which tells a timeout from a
+# crash, and stops its own sleep when the run ends first. Its output goes to /dev/null, because a
+# harness that reads the hook's output waits for every process that holds it open. Sets
+# hoglint_watchdog to its pid, which the caller kills when the run ends.
+posthog_hoglint_watchdog() {
+    (
+        trap 'kill "$_ph_sleep" 2>/dev/null; exit 0' TERM
+        sleep "$2" &
+        _ph_sleep=$!
+        wait "$_ph_sleep" || exit 0
+        touch "$3"
+        kill "$1" 2>/dev/null || exit 0
+        sleep 5 &
+        _ph_sleep=$!
+        wait "$_ph_sleep" || exit 0
+        kill -9 "$1" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
+    hoglint_watchdog=$!
+}
 
-# Set _ph_warm_lock, _ph_warm_done and _ph_warm_log for merge base $1 and hoglint version $2.
+# The pre-push hook compares a branch with its merge base with origin/master, a master commit this
+# machine may never have judged, and that scan is most of a first push's wait. So after a checkout,
+# merge, rebase or commit, a background warm runs `compare --base <merge base> --head <merge base>`,
+# which stores the merge base's summary where the later compare reads it. A done marker and a mkdir
+# lock under hoglint's cache keep it to one warm per merge base and hoglint version per machine.
+
+# Set _ph_warm_dir, _ph_warm_lock and _ph_warm_done for merge base $1 and hoglint version $2.
 posthog_hoglint_warm_paths() {
     _ph_warm_dir="${XDG_CACHE_HOME:-$HOME/.cache}/hoglint/warm"
     _ph_warm_lock="$_ph_warm_dir/$1-$2.lock"
     _ph_warm_done="$_ph_warm_dir/$1-$2.done"
-    _ph_warm_log="$_ph_warm_dir/$1-$2.log"
 }
 
-# Succeed when a warm holds the lock $1: its pid is alive, or it has not written its pid yet. The
-# spawner writes the pid right after mkdir, so a lock without one that is a minute old is stale.
+# Succeed when a live warm holds the lock $1. The warm writes its pid right after it takes the lock,
+# so a lock with no pid counts as live for its first minute.
 posthog_hoglint_warm_lock_live() {
     [ -d "$1" ] || return 1
-    _ph_warm_pid="$(cat "$1/pid" 2>/dev/null || true)"
+    _ph_warm_pid=""
+    [ -f "$1/pid" ] && read -r _ph_warm_pid <"$1/pid"
     if [ -n "$_ph_warm_pid" ]; then
         kill -0 "$_ph_warm_pid" 2>/dev/null
         return
@@ -83,7 +104,7 @@ posthog_hoglint_warm_lock_live() {
     [ -z "$(find "$1" -prune -mmin +1 2>/dev/null)" ]
 }
 
-# Take the lock $1, taking over a stale one. The rename lets only one of two hooks that both found
+# Take the lock $1, taking over a stale one. The rename lets only one of two warms that both found
 # the lock stale remove it.
 posthog_hoglint_warm_take_lock() {
     mkdir "$1" 2>/dev/null && return 0
@@ -93,91 +114,68 @@ posthog_hoglint_warm_take_lock() {
     mkdir "$1" 2>/dev/null
 }
 
-# The detached warm itself, started by posthog_hoglint_warm through `sh -c` in the checkout's root.
-# Arguments: the merge base, the hoglint version, the trigger for the event's `git_hook`, and the
-# developer's POSTHOG_TELEMETRY_OPT_OUT. It looks for hoglint here and not in the hook, because each
-# `hoglint --version` it tries starts Python, which git would wait for. The watchdog is the pre-push
-# hook's, with a longer deadline, because nothing waits on this run. Only an exit the pre-push hook
-# counts as judged (0, 1 or 2) marks the merge base done, so a crash or a timeout lets the next
-# trigger try again.
+# The detached warm, started by posthog_hoglint_warm in the checkout's root with the trigger ($1)
+# and the developer's POSTHOG_TELEMETRY_OPT_OUT ($2). Its git reads and its hoglint lookup run here
+# and not in the hook, because git waits for the hook, and each `hoglint --version` starts Python.
+# Only an exit the pre-push hook counts as judged (0, 1 or 2) marks the merge base done, so after a
+# crash or a timeout the next trigger tries again.
 posthog_hoglint_warm_run() {
-    _ph_base="$1"
-    posthog_hoglint_warm_paths "$_ph_base" "$2"
-    _ph_hook="warm-$3"
-    _ph_opt_out="$4"
-    _ph_timeout=300
-    posthog_find_hoglint "$PWD" "$2"
+    # Fully qualified, because git resolves a tag named origin/master before the remote branch.
+    _ph_base="$(git merge-base refs/remotes/origin/master HEAD 2>/dev/null || true)"
+    [ -n "$_ph_base" ] || return 0
+    _ph_pin="$(posthog_hoglint_pin HEAD:uv.lock)"
+    [ -n "$_ph_pin" ] || return 0
+    posthog_hoglint_warm_paths "$_ph_base" "$_ph_pin"
+    [ -f "$_ph_warm_done" ] && return 0
+    mkdir -p "$_ph_warm_dir" 2>/dev/null || return 0
+    posthog_hoglint_warm_take_lock "$_ph_warm_lock" || return 0
+    echo "$$" >"$_ph_warm_lock/pid"
+    posthog_find_hoglint "$PWD" "$_ph_pin"
     if [ -z "$hoglint_bin" ]; then
         rm -rf "$_ph_warm_lock"
         return 0
     fi
-    _ph_bin="$hoglint_bin"
-    _ph_python="$hoglint_python"
     _ph_json="$_ph_warm_lock/compare.json"
-    _ph_started_ns="$("$_ph_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
+    _ph_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     _ph_status=0
-    "$_ph_bin" compare --base "$_ph_base" --head "$_ph_base" --json-out "$_ph_json" </dev/null &
+    "$hoglint_bin" compare --base "$_ph_base" --head "$_ph_base" --json-out "$_ph_json" </dev/null &
     _ph_pid=$!
-    (
-        trap 'kill "$_ph_sleep" 2>/dev/null; exit 0' TERM
-        sleep "$_ph_timeout" &
-        _ph_sleep=$!
-        wait "$_ph_sleep" || exit 0
-        touch "$_ph_json.timeout"
-        kill "$_ph_pid" 2>/dev/null || exit 0
-        sleep 5 &
-        _ph_sleep=$!
-        wait "$_ph_sleep" || exit 0
-        kill -9 "$_ph_pid" 2>/dev/null
-    ) </dev/null >/dev/null 2>&1 &
-    _ph_watchdog=$!
+    posthog_hoglint_watchdog "$_ph_pid" 300 "$_ph_json.timeout"
     wait "$_ph_pid" || _ph_status=$?
-    kill "$_ph_watchdog" 2>/dev/null || true
+    kill "$hoglint_watchdog" 2>/dev/null || true
     if [ -f "$_ph_json.timeout" ]; then
-        "$_ph_python" .github/scripts/hoglint_hook_telemetry.py --hook "$_ph_hook" --could-not-run timeout --telemetry-opt-out "$_ph_opt_out" </dev/null || true
+        "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook "warm-$1" --could-not-run timeout --telemetry-opt-out "$2" </dev/null || true
     else
         case "$_ph_status" in
             0 | 1 | 2)
                 : >"$_ph_warm_done"
-                find "$_ph_warm_dir" -type f \( -name '*.done' -o -name '*.log' \) -mtime +14 -exec rm -f {} + 2>/dev/null
+                find "$_ph_warm_dir" -type f -name '*.done' -mtime +14 -exec rm -f {} + 2>/dev/null
                 ;;
         esac
-        "$_ph_python" .github/scripts/hoglint_hook_telemetry.py "$_ph_json" --hook "$_ph_hook" --status "$_ph_status" --base "$_ph_base" --head "$_ph_base" --started-ns "$_ph_started_ns" --telemetry-opt-out "$_ph_opt_out" </dev/null || true
+        "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$_ph_json" --hook "warm-$1" --status "$_ph_status" --base "$_ph_base" --head "$_ph_base" --started-ns "$_ph_started_ns" --telemetry-opt-out "$2" </dev/null || true
     fi
     rm -rf "$_ph_warm_lock"
 }
 
-# Start a warm of the merge base of HEAD with origin/master, and return at once with no output.
-# $1 names the trigger (post-checkout, post-merge, post-rewrite or post-commit), and $2 is the
-# hook's directory, which holds the path to this file. A rebase or merge in progress starts no
-# warm, because post-rewrite and post-merge run at its end. The run gets no terminal and no pipe
-# of git's, so git never waits on it; `nohup` keeps it alive when the terminal closes, and macOS
-# has no `setsid`. The run looks for the hoglint the pre-push hook would find, and ends at once
-# without one.
+# Start a warm of HEAD's merge base with origin/master and return at once, with no output. $1 names
+# the trigger (post-checkout, post-merge, post-rewrite or post-commit), and $2 is the hook's
+# directory. A rebase or merge in progress starts none, because post-rewrite and post-merge run at
+# its end. The warm gets no terminal and no pipe of git's, so git never waits on it, and `nohup`
+# keeps it alive when the terminal closes, because macOS has no `setsid`.
 posthog_hoglint_warm() {
     [ "${HOGLINT_WARM_DISABLED:-}" = "1" ] && return 0
     [ "${HOGLINT_PRE_PUSH_DISABLED:-}" = "1" ] && return 0
     [ -n "${CI:-}" ] && return 0
+    _ph_git="$(git rev-parse --git-dir --show-toplevel 2>/dev/null)" || return 0
+    { read -r _ph_git_dir; read -r _ph_root; } <<EOF
+$_ph_git
+EOF
     for _ph_marker in rebase-merge rebase-apply MERGE_HEAD; do
-        [ -e "$(git rev-parse --git-path "$_ph_marker" 2>/dev/null)" ] && return 0
+        [ -e "$_ph_git_dir/$_ph_marker" ] && return 0
     done
-    # Fully qualified, because git resolves a tag named origin/master before the remote branch.
-    _ph_base="$(git merge-base refs/remotes/origin/master HEAD 2>/dev/null || true)"
-    [ -n "$_ph_base" ] || return 0
-    _ph_version="$(posthog_hoglint_pin HEAD:uv.lock)"
-    [ -n "$_ph_version" ] || return 0
-    posthog_hoglint_warm_paths "$_ph_base" "$_ph_version"
-    [ -f "$_ph_warm_done" ] && return 0
-    posthog_hoglint_warm_lock_live "$_ph_warm_lock" && return 0
-    _ph_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-    [ -n "$_ph_root" ] || return 0
-    mkdir -p "$_ph_warm_dir" 2>/dev/null || return 0
-    posthog_hoglint_warm_take_lock "$_ph_warm_lock" || return 0
     (cd "$_ph_root" && exec nohup nice -n 19 sh -c \
         '. "$1/worktree-borrow.sh" && . "$1/hoglint-command.sh" && shift && posthog_hoglint_warm_run "$@"' sh \
-        "$2/../bin/helpers" "$_ph_base" "$_ph_version" "$1" "${POSTHOG_TELEMETRY_OPT_OUT:-}") \
-        </dev/null >"$_ph_warm_log" 2>&1 &
-    echo "$!" >"$_ph_warm_lock/pid" 2>/dev/null || true
+        "$2/../bin/helpers" "$1" "${POSTHOG_TELEMETRY_OPT_OUT:-}") </dev/null >/dev/null 2>&1 &
     return 0
 }
 

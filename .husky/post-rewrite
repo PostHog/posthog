@@ -8,8 +8,7 @@
 
 # Resolve the helpers relative to this hook file, not cwd, as .husky/post-checkout explains.
 HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -f "$HOOK_DIR/../bin/helpers/worktree-borrow.sh" ] && [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
-    . "$HOOK_DIR/../bin/helpers/worktree-borrow.sh"
+if [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
     . "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
     posthog_hoglint_warm post-rewrite "$HOOK_DIR"
 fi

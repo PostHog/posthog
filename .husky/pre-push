@@ -208,38 +208,18 @@ do
         continue
     fi
     # A background warm of this merge base (bin/helpers/hoglint-command.sh) stores what this
-    # compare reads, so wait for it rather than scan the same base a second time. The wait comes
-    # out of the two minutes.
-    posthog_hoglint_warm_wait "$merge_base" "$hoglint_pin" "$hoglint_timeout"
-    if [ "$hoglint_warm_waited" -ge "$hoglint_timeout" ]; then
-        hoglint_not_judged timeout "it took longer than $hoglint_timeout seconds"
-        continue
-    fi
+    # compare reads, so wait for it rather than scan the same base a second time. The wait takes at
+    # most half of the two minutes, so a stuck warm still leaves compare a minute of its own.
+    posthog_hoglint_warm_wait "$merge_base" "$hoglint_pin" $((hoglint_timeout / 2))
     hoglint_deadline=$((hoglint_timeout - hoglint_warm_waited))
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     hoglint_json="$(mktemp)"
     hoglint_status=0
-    # POSIX sh has no `timeout`, and macOS ships none, so a watchdog stops the run: TERM at the
-    # deadline, and KILL five seconds later, so a run that hangs while it shuts down cannot hold
-    # the push. The watchdog leaves a file when it fires, which tells a timeout from a crash, and
-    # stops its own sleep when the run ends first. Its output goes to /dev/null, because a harness
-    # that reads the hook's output waits for every process that holds it open. A background job
+    # A watchdog (bin/helpers/hoglint-command.sh) stops the run at the deadline. A background job
     # ignores Ctrl-C, so the trap stops both when the push is interrupted.
     "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" --json-out "$hoglint_json" </dev/null &
     hoglint_pid=$!
-    (
-        trap 'kill "$hoglint_sleep" 2>/dev/null; exit 0' TERM
-        sleep "$hoglint_deadline" &
-        hoglint_sleep=$!
-        wait "$hoglint_sleep" || exit 0
-        touch "$hoglint_json.timeout"
-        kill "$hoglint_pid" 2>/dev/null || exit 0
-        sleep 5 &
-        hoglint_sleep=$!
-        wait "$hoglint_sleep" || exit 0
-        kill -9 "$hoglint_pid" 2>/dev/null
-    ) </dev/null >/dev/null 2>&1 &
-    hoglint_watchdog=$!
+    posthog_hoglint_watchdog "$hoglint_pid" "$hoglint_deadline" "$hoglint_json.timeout"
     trap 'kill "$hoglint_pid" "$hoglint_watchdog" 2>/dev/null; exit 130' INT TERM
     wait "$hoglint_pid" || hoglint_status=$?
     trap - INT TERM
