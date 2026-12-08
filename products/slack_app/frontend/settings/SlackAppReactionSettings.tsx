@@ -2,9 +2,6 @@ import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonSwitch } from '@posthog/lemon-ui'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
 import type {
     SlackAppReactionChoiceApi,
     SlackAppReactionChoicesApi,
@@ -30,8 +27,8 @@ function choiceOf(choices: SlackAppReactionChoicesApi, kind: ReactionKind): Slac
 }
 
 function CustomEmojiNotice({ integrationId }: { integrationId: number }): JSX.Element | null {
-    const { catalog, catalogLoadFailed } = useValues(slackReactionEmojiLogic({ integrationId }))
-    if (catalogLoadFailed || catalog?.custom_emoji_status === 'unavailable') {
+    const { catalog } = useValues(slackReactionEmojiLogic({ integrationId }))
+    if (catalog?.custom_emoji_status === 'unavailable') {
         return (
             <p className="text-secondary text-xs m-0">
                 Couldn't load this workspace's custom emoji. Standard emoji are listed. Refresh the page to try again.
@@ -50,12 +47,11 @@ function CustomEmojiNotice({ integrationId }: { integrationId: number }): JSX.El
 
 /** The emoji PostHog reacts with in Slack, for the whole workspace or for this person's own messages. */
 export function SlackAppReactionSettings({ level }: { level: 'workspace' | 'personal' }): JSX.Element | null {
-    const { featureFlags } = useValues(featureFlagLogic)
     const { settings, selectedIntegrationId, workspaceSettingsDisabledReason, personalSettingsDisabledReason } =
         useValues(slackAppSettingsLogic)
     const { updateWorkspaceSettings, updatePersonalSettings } = useActions(slackAppSettingsLogic)
 
-    if (!featureFlags[FEATURE_FLAGS.SLACK_APP_EMOJIS_SETTINGS] || !settings || selectedIntegrationId === null) {
+    if (!settings?.reactions_configurable || selectedIntegrationId === null) {
         return null
     }
 

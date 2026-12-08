@@ -7,6 +7,8 @@ export interface SlackStandardEmoji {
     character: string
 }
 
+import { retryImport } from 'lib/utils/retryImport'
+
 let loading: Promise<SlackStandardEmoji[]> | null = null
 
 function characterFromHexcode(hexcode: string): string {
@@ -21,7 +23,7 @@ function characterFromHexcode(hexcode: string): string {
 
 /** Slack's standard emoji names, from the `iamcal` shortcode set that Slack uses. Loaded once, on first use. */
 export function loadSlackStandardEmoji(): Promise<SlackStandardEmoji[]> {
-    loading ??= import('emojibase-data/en/shortcodes/iamcal.json')
+    loading ??= retryImport(() => import('emojibase-data/en/shortcodes/iamcal.json'))
         .then(({ default: shortcodes }) =>
             Object.entries(shortcodes).map(([hexcode, value]) => {
                 const names = Array.isArray(value) ? value : [value]

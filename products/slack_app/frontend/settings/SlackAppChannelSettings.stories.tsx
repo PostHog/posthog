@@ -3,49 +3,9 @@ import { Meta, StoryObj } from '@storybook/react'
 import { mswDecorator } from '~/mocks/browser'
 
 import { SlackAppChannelSettings } from './SlackAppChannelSettings'
+import { SLACK_INTEGRATIONS, slackAppSettingsResponse } from './slackAppSettingsStoryMocks'
 
-const INTEGRATIONS = {
-    results: [{ id: 7, kind: 'slack', display_name: 'Hedgebox', config: {}, created_at: '2023-01-01T00:00:00Z' }],
-}
-
-const REACTION = { emoji: null, enabled: null }
-const REACTIONS = { working: REACTION, done: REACTION, error: REACTION, polite: REACTION }
-
-const SETTINGS = {
-    integration_id: 7,
-    slack_workspace_name: 'Hedgebox',
-    can_edit_workspace: false,
-    workspace: {
-        reactions: REACTIONS,
-        external_channels_enabled: false,
-        default_integration_id: null,
-        channel_welcome_mode: 'channel',
-        untagged_followup_mode: null,
-        untagged_question_mode: null,
-        thread_join_mode: null,
-    },
-    personal: {
-        slack_user_id: 'U123',
-        reactions: REACTIONS,
-        effective_reactions: {
-            working: { emoji: 'eyes', enabled: true },
-            done: { emoji: 'white_check_mark', enabled: false },
-            error: { emoji: 'warning', enabled: false },
-            polite: { emoji: 'orange_heart', enabled: true },
-        },
-        default_integration_id: null,
-        project_options: [
-            { integration_id: 7, project_name: 'Hedgebox web', organization_name: 'Hedgebox' },
-            { integration_id: 8, project_name: 'Hedgebox mobile', organization_name: 'Hedgebox' },
-        ],
-        untagged_followup_mode: 'ask',
-        untagged_question_mode: 'ask',
-        thread_join_mode: 'allow',
-        auto_model_choice: false,
-        feature_tips_enabled: true,
-        inherited_settings: ['untagged_followup_mode', 'untagged_question_mode', 'thread_join_mode'],
-    },
-}
+const SLACK_APP_SETTINGS = slackAppSettingsResponse({ can_edit_workspace: false })
 
 const SLACK_CHANNELS = {
     channels: [
@@ -73,9 +33,9 @@ function channelsDecorator(
 ): ReturnType<typeof mswDecorator> {
     return mswDecorator({
         get: {
-            '/api/environments/:team_id/integrations/': INTEGRATIONS,
-            '/api/projects/:team_id/integrations/': INTEGRATIONS,
-            '/api/projects/:team_id/slack_app_settings/:id/': SETTINGS,
+            '/api/environments/:team_id/integrations/': SLACK_INTEGRATIONS,
+            '/api/projects/:team_id/integrations/': SLACK_INTEGRATIONS,
+            '/api/projects/:team_id/slack_app_settings/:id/': SLACK_APP_SETTINGS,
             '/api/projects/:team_id/slack_app_settings/:id/channels/': { channels },
             '/api/projects/:team_id/slack_app_settings/:id/repositories/': {
                 repositories: ['hedgebox/api', 'hedgebox/mobile', 'hedgebox/web'],
