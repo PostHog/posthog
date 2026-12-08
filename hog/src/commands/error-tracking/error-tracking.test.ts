@@ -844,7 +844,7 @@ describe('hog error-tracking upload', () => {
                 '.git': 'gitdir: gitdata\n',
                 'gitdata/HEAD': 'ref: refs/heads/main\n',
                 'gitdata/commondir': '..\n',
-                'gitdata/refs/heads/main': `${'c0ffee00'.repeat(5)}\n`,
+                'gitdata/refs/heads/main': `${EXAMPLE_APP_GIT.commit_id}\n`,
             },
             { 'gitdata/refs/heads/main': 'commit-id-shaped.txt' },
         ],
