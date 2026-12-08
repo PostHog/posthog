@@ -2,12 +2,14 @@ import { MakeLogicType, actions, connect, kea, listeners, path, reducers, select
 import type { FieldName } from 'kea-forms/lib'
 import { router, urlToAction } from 'kea-router'
 
+import { signedInAccountsLogic } from 'lib/components/Account/signedInAccountsLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { isEmail } from 'lib/utils/url'
 import { AuthEntry, AuthStep } from 'scenes/authentication/shared/authStepViewed'
 import { urls } from 'scenes/urls'
 
+import type { SignedInAccountApi } from '~/generated/core/api.schemas'
 import type { PreflightStatus } from '~/types'
 
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
@@ -109,6 +111,9 @@ export interface authLogicActions {
     submitLogin: () => {
         value: boolean
     } // loginLogic
+    signInAgain: (account: SignedInAccountApi) => {
+        account: SignedInAccountApi
+    } // signedInAccountsLogic
     precheckSignupEmail: (email: string) => {
         email: string
     } // signupLogic
@@ -197,6 +202,8 @@ export const authLogic = kea<authLogicType>([
             ['panel', 'pendingInvite', 'isSignupEmailChecking', 'signupEmailError'],
         ],
         actions: [
+            signedInAccountsLogic,
+            ['signInAgain'],
             loginLogic,
             [
                 'precheck',
@@ -326,6 +333,10 @@ export const authLogic = kea<authLogicType>([
         ],
     }),
     listeners(({ actions, values }) => ({
+        signInAgain: ({ account }) => {
+            actions.setLoginValue('email', account.email)
+            actions.precheck({ email: account.email })
+        },
         // The email card is one form, and its submit button finishes whichever path the email took
         submitEmailStep: () => {
             if (values.step === 'login') {

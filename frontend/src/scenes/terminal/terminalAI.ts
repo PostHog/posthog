@@ -1,4 +1,4 @@
-import { getCookie } from 'lib/api'
+import { expectedUserHeader, getCookie } from 'lib/api'
 
 import { getTerminalAiCreateUrl } from 'products/posthog_ai/frontend/generated/api'
 
@@ -92,13 +92,15 @@ export class TerminalAI {
         const idle = new AbortController()
         let idleTimer = setTimeout(() => idle.abort(), 120_000)
         try {
-            const response = await fetch(getTerminalAiCreateUrl(projectId), {
+            const url = getTerminalAiCreateUrl(projectId)
+            const response = await fetch(url, {
                 method: 'POST',
                 credentials: 'same-origin',
                 redirect: 'error',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRFToken': getCookie('posthog_csrftoken') || '',
+                    ...expectedUserHeader(url),
                 },
                 body: JSON.stringify(body),
                 signal: AbortSignal.any([signal, generation.controller.signal, idle.signal]),

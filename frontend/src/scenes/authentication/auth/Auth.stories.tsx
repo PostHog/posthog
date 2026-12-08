@@ -40,13 +40,40 @@ const NEW_ACCOUNT_STEPS: StepOption[] = [
     'Pending invite',
 ]
 
-const SIGNED_IN_ACCOUNTS_OPTIONS = ['None', 'Current and another', 'All set aside', 'At the limit'] as const
+const SIGNED_IN_ACCOUNTS_OPTIONS = [
+    'None',
+    'Current and another',
+    'All set aside',
+    'After a logout',
+    'At the limit',
+] as const
 type SignedInAccountsOption = (typeof SIGNED_IN_ACCOUNTS_OPTIONS)[number]
 
 const SIGNED_IN_ACCOUNT_FIXTURES: SignedInAccountApi[] = [
-    { id: 'account-1', email: 'jane.doe@example.com', first_name: 'Jane', last_name: 'Doe', is_current: true },
-    { id: 'account-2', email: 'jane@example.org', first_name: 'Jane', last_name: '', is_current: false },
-    { id: 'account-3', email: 'side-project@example.com', first_name: '', last_name: '', is_current: false },
+    {
+        id: 'account-1',
+        email: 'jane.doe@example.com',
+        first_name: 'Jane',
+        last_name: 'Doe',
+        is_current: true,
+        requires_sign_in: false,
+    },
+    {
+        id: 'account-2',
+        email: 'jane@example.org',
+        first_name: 'Jane',
+        last_name: '',
+        is_current: false,
+        requires_sign_in: false,
+    },
+    {
+        id: 'account-3',
+        email: 'side-project@example.com',
+        first_name: '',
+        last_name: '',
+        is_current: false,
+        requires_sign_in: false,
+    },
 ]
 
 function signedInAccountsFixture(option: SignedInAccountsOption): SignedInAccountsApi {
@@ -55,7 +82,9 @@ function signedInAccountsFixture(option: SignedInAccountsOption): SignedInAccoun
             ? SIGNED_IN_ACCOUNT_FIXTURES
             : option === 'All set aside'
               ? SIGNED_IN_ACCOUNT_FIXTURES.slice(1)
-              : SIGNED_IN_ACCOUNT_FIXTURES.slice(0, 2)
+              : option === 'After a logout'
+                ? SIGNED_IN_ACCOUNT_FIXTURES.slice(1).map((account) => ({ ...account, requires_sign_in: true }))
+                : SIGNED_IN_ACCOUNT_FIXTURES.slice(0, 2)
     return { accounts, max_accounts: 3 }
 }
 

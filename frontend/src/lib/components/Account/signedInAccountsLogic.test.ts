@@ -12,19 +12,24 @@ jest.mock('lib/utils/accountChangeChannel', () => ({
     listenForAccountChange: () => () => {},
 }))
 
-const account = (id: string, isCurrent: boolean): SignedInAccountApi => ({
+const account = (id: string, isCurrent: boolean, requiresSignIn = false): SignedInAccountApi => ({
     id,
     email: `${id}@example.com`,
     first_name: '',
     last_name: '',
     is_current: isCurrent,
+    requires_sign_in: requiresSignIn,
 })
 
 describe('signedInAccountsLogic', () => {
     let addRequests: number
+    let switchRequests: number
+    let removedAccountIds: string[]
 
     beforeEach(() => {
         addRequests = 0
+        switchRequests = 0
+        removedAccountIds = []
     })
 
     it.each([
@@ -58,5 +63,51 @@ describe('signedInAccountsLogic', () => {
         } finally {
             Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
         }
+    })
+
+    it('choosing an account after a logout opens the login form instead of switching', async () => {
+        useMocks({
+            get: { '/api/login/accounts/': () => [200, { accounts: [account('one', false, true)], max_accounts: 3 }] },
+            post: {
+                '/api/login/accounts/switch/': () => {
+                    switchRequests += 1
+                    return [204]
+                },
+            },
+        })
+        initKeaTests()
+        const logic = signedInAccountsLogic()
+        logic.mount()
+        await expectLogic(logic, () => logic.actions.loadSignedInAccounts()).toFinishAllListeners()
+
+        await expectLogic(logic, () => logic.actions.switchAccount(logic.values.accounts[0])).toFinishAllListeners()
+
+        expect(switchRequests).toEqual(0)
+        expect(logic.values.showAccountChooser).toEqual(false)
+    })
+
+    it('removing a parked account logs it out and leaves the rest listed', async () => {
+        let accounts = [account('one', true), account('two', false)]
+        useMocks({
+            get: { '/api/login/accounts/': () => [200, { accounts, max_accounts: 3 }] },
+            post: {
+                '/api/login/accounts/remove/': async ({ request }) => {
+                    const { account_id } = (await request.json()) as { account_id: string }
+                    removedAccountIds.push(account_id)
+                    accounts = accounts.filter((listed) => listed.id !== account_id)
+                    return [204]
+                },
+            },
+        })
+        initKeaTests()
+        const logic = signedInAccountsLogic()
+        logic.mount()
+        await expectLogic(logic, () => logic.actions.loadSignedInAccounts()).toFinishAllListeners()
+
+        await expectLogic(logic, () => logic.actions.removeAccount(logic.values.accounts[1])).toFinishAllListeners()
+
+        expect(removedAccountIds).toEqual(['two'])
+        expect(logic.values.accounts.map((listed) => listed.id)).toEqual(['one'])
+        expect(logic.values.removingAccountId).toBeNull()
     })
 })

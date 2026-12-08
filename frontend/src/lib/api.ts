@@ -2042,7 +2042,8 @@ function clientBuildHeader(url: string): Record<string, string> {
 
 // After another tab switches accounts, the server answers 409 to this header and the page reloads, so a
 // stale tab never acts as the other account. Same-origin only, for the same reason as the client build header.
-function expectedUserHeader(url: string): Record<string, string> {
+// Requests sent with `fetch` directly add it too.
+export function expectedUserHeader(url: string): Record<string, string> {
     const userUuid = window.POSTHOG_APP_CONTEXT?.current_user?.uuid
     if (!userUuid || isOAuthMode() || new URL(url, window.location.origin).origin !== window.location.origin) {
         return {}
@@ -3488,7 +3489,7 @@ const api = {
             fetchEventSource(url, {
                 signal: abortController.signal,
                 credentials: 'include',
-                headers: newEventsTableHeader(url),
+                headers: { ...expectedUserHeader(url), ...newEventsTableHeader(url) },
                 openWhenHidden: true,
                 onopen: async (response) => {
                     apiStatusLogic.findMounted()?.actions.onApiResponse(response.clone())

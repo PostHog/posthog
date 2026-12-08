@@ -10,6 +10,7 @@ import {
     IconPlus,
     IconPlusSmall,
     IconReceipt,
+    IconSort,
     IconServer,
     IconShieldLock,
     IconToggle,
@@ -488,74 +489,132 @@ export function NewAccountMenu({
                                     Account
                                 </Label>
                                 <DropdownMenuSeparator />
-                                <Menu.Item
-                                    render={(props) => (
-                                        <Link
-                                            {...props}
-                                            to={urls.settings(user?.organization?.id ? 'user' : 'user-danger-zone')}
-                                            buttonProps={{
-                                                className: 'flex items-center gap-2 h-fit',
-                                                menuItem: true,
-                                                truncate: true,
-                                            }}
-                                            tooltip="User settings"
-                                            tooltipPlacement="right"
-                                            data-attr="new-account-menu-account-owner-button"
-                                        >
-                                            <ProfilePicture user={user} size="xs" />
-                                            <span className="flex flex-col truncate">
-                                                <span className="font-semibold truncate">{user?.first_name}</span>
-                                                <span className="text-tertiary text-xs truncate">{user?.email}</span>
-                                            </span>
-                                        </Link>
-                                    )}
-                                />
-
-                                {otherAccounts.map((account) => (
+                                <div className="flex items-center gap-0.5">
                                     <Menu.Item
-                                        key={account.id}
-                                        onClick={() => switchAccount(account, urls.default())}
-                                        render={
-                                            <ButtonPrimitive
-                                                menuItem
-                                                className="flex items-center gap-2 h-fit"
-                                                data-attr="new-account-menu-switch-to-account"
-                                            >
-                                                <ProfilePicture user={account} size="xs" />
-                                                <span className="flex flex-col truncate">
-                                                    <span className="truncate">
-                                                        {account.first_name || account.email}
-                                                    </span>
-                                                    {account.first_name && (
-                                                        <span className="text-tertiary text-xs truncate">
-                                                            {account.email}
-                                                        </span>
-                                                    )}
-                                                </span>
-                                            </ButtonPrimitive>
-                                        }
-                                    />
-                                ))}
-
-                                {accountSwitchingEnabled && (
-                                    <Menu.Item
-                                        onClick={() => addAccount()}
-                                        disabled={!!accountLimitReason}
-                                        render={
-                                            <ButtonPrimitive
-                                                menuItem
-                                                disabledReasons={
-                                                    accountLimitReason ? { [accountLimitReason]: true } : undefined
-                                                }
+                                        render={(props) => (
+                                            <Link
+                                                {...props}
+                                                to={urls.settings(user?.organization?.id ? 'user' : 'user-danger-zone')}
+                                                className="flex-1 min-w-0"
+                                                buttonProps={{
+                                                    className: 'flex items-center gap-2 h-fit',
+                                                    menuItem: true,
+                                                    truncate: true,
+                                                }}
+                                                tooltip="User settings"
                                                 tooltipPlacement="right"
-                                                data-attr="new-account-menu-add-account-button"
+                                                data-attr="new-account-menu-account-owner-button"
                                             >
-                                                <IconPlus />
-                                                Add another account
-                                            </ButtonPrimitive>
-                                        }
+                                                <ProfilePicture user={user} size="xs" />
+                                                <span className="flex flex-col truncate">
+                                                    <span className="font-semibold truncate">{user?.first_name}</span>
+                                                    <span className="text-tertiary text-xs truncate">
+                                                        {user?.email}
+                                                    </span>
+                                                </span>
+                                            </Link>
+                                        )}
                                     />
-                                )}
+                                    {otherAccounts.length > 0 ? (
+                                        <Menu.SubmenuRoot>
+                                            <Menu.SubmenuTrigger
+                                                openOnHover={false}
+                                                render={
+                                                    <ButtonPrimitive
+                                                        iconOnly
+                                                        tooltip="Switch account"
+                                                        tooltipPlacement="right"
+                                                        aria-label="Switch account"
+                                                        data-attr="new-account-menu-switch-account"
+                                                    >
+                                                        <IconSort />
+                                                    </ButtonPrimitive>
+                                                }
+                                            />
+                                            <Menu.Portal>
+                                                <Menu.Positioner className="z-[var(--z-popover)]">
+                                                    <Menu.Popup className="primitive-menu-content min-w-56 max-w-[var(--available-width)]">
+                                                        <Label intent="menu" className="px-2">
+                                                            Switch to
+                                                        </Label>
+                                                        {otherAccounts.map((account) => (
+                                                            <Menu.Item
+                                                                key={account.id}
+                                                                onClick={() => switchAccount(account, urls.default())}
+                                                                render={
+                                                                    <ButtonPrimitive
+                                                                        menuItem
+                                                                        className="flex items-center gap-2 h-fit ph-no-capture"
+                                                                        data-attr="new-account-menu-switch-to-account"
+                                                                    >
+                                                                        <ProfilePicture
+                                                                            name={
+                                                                                account.first_name ||
+                                                                                account.email.split('@')[0]
+                                                                            }
+                                                                            size="xs"
+                                                                        />
+                                                                        <span className="flex flex-col truncate">
+                                                                            <span className="truncate">
+                                                                                {account.first_name || account.email}
+                                                                            </span>
+                                                                            {account.first_name && (
+                                                                                <span className="text-tertiary text-xs truncate">
+                                                                                    {account.email}
+                                                                                </span>
+                                                                            )}
+                                                                        </span>
+                                                                    </ButtonPrimitive>
+                                                                }
+                                                            />
+                                                        ))}
+                                                        {accountSwitchingEnabled && (
+                                                            <>
+                                                                <DropdownMenuSeparator />
+                                                                <Menu.Item
+                                                                    onClick={() => addAccount()}
+                                                                    disabled={!!accountLimitReason}
+                                                                    render={
+                                                                        <ButtonPrimitive
+                                                                            menuItem
+                                                                            disabledReasons={
+                                                                                accountLimitReason
+                                                                                    ? { [accountLimitReason]: true }
+                                                                                    : undefined
+                                                                            }
+                                                                            tooltipPlacement="right"
+                                                                            data-attr="new-account-menu-add-account-button"
+                                                                        >
+                                                                            <IconPlus />
+                                                                            Add another account
+                                                                        </ButtonPrimitive>
+                                                                    }
+                                                                />
+                                                            </>
+                                                        )}
+                                                    </Menu.Popup>
+                                                </Menu.Positioner>
+                                            </Menu.Portal>
+                                        </Menu.SubmenuRoot>
+                                    ) : (
+                                        accountSwitchingEnabled && (
+                                            <Menu.Item
+                                                onClick={() => addAccount()}
+                                                render={
+                                                    <ButtonPrimitive
+                                                        iconOnly
+                                                        tooltip="Add another account"
+                                                        tooltipPlacement="right"
+                                                        aria-label="Add another account"
+                                                        data-attr="new-account-menu-add-account-button"
+                                                    >
+                                                        <IconPlus />
+                                                    </ButtonPrimitive>
+                                                }
+                                            />
+                                        )
+                                    )}
+                                </div>
 
                                 <Menu.Item
                                     onClick={() => logout()}

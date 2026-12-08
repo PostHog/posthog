@@ -78,13 +78,20 @@ describe('userLogic', () => {
                 localStorage.setItem('theme', 'dark')
                 sessionStorage.setItem('other-session-state', 'keep')
                 sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, '{}')
+                localStorage.setItem('draft-query-1', '{}')
+                localStorage.setItem('ph_replay_fixed_heatmap_example', '{}')
+                sessionStorage.setItem('posthog_ai_pending_prompt', '{}')
 
                 userLogic.actions.logout(false, nextUrl)
 
                 expect(submit).toHaveBeenCalledTimes(1)
                 expect(submittedNext).toEqual(nextUrl ?? null)
                 expect(Object.keys(localStorage)).toEqual(['theme'])
-                expect(Object.keys(sessionStorage)).toEqual(['other-session-state'])
+                // The page that the logout lands on tells the other tabs once the server ended the session.
+                expect(Object.keys(sessionStorage).sort()).toEqual([
+                    'other-session-state',
+                    'posthog-account-change-pending',
+                ])
             }
         )
 

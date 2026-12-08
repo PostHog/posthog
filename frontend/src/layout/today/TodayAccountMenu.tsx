@@ -1,13 +1,18 @@
+import { Menu } from '@base-ui/react/menu'
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { IconExternal, IconGear, IconLeave, IconPlus } from '@posthog/icons'
+import { IconExternal, IconGear, IconLeave, IconPlus, IconSort } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
     DropdownMenuCheckboxItem,
     DropdownMenuContent,
+    DropdownMenuGroup,
     DropdownMenuItem,
+    DropdownMenuLabel,
     DropdownMenuSeparator,
+    DropdownMenuSub,
+    DropdownMenuSubContent,
     DropdownMenuTrigger,
     cn,
 } from '@posthog/quill'
@@ -69,44 +74,86 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
                 }
             />
             <DropdownMenuContent side={placement === 'phone-footer' ? 'top' : 'right'} align="end" className="w-64">
-                <DropdownMenuItem
-                    render={todayMenuLinkItem(urls.settings(user?.organization?.id ? 'user' : 'user-danger-zone'))}
-                    className="h-auto py-1.5"
-                    data-attr="today-rail-user-settings"
-                >
-                    <ProfilePicture user={user} size="xs" />
-                    <span className="flex flex-col items-start min-w-0 text-left">
-                        <span className="truncate font-semibold">{user?.first_name}</span>
-                        <span className="truncate text-xs text-secondary">{user?.email}</span>
-                    </span>
-                </DropdownMenuItem>
-                {otherAccounts.map((account) => (
+                <div className="flex items-center gap-0.5">
                     <DropdownMenuItem
-                        key={account.id}
-                        onClick={() => switchAccount(account, urls.default())}
-                        className="h-auto py-1.5"
-                        data-attr="today-rail-switch-to-account"
+                        render={todayMenuLinkItem(urls.settings(user?.organization?.id ? 'user' : 'user-danger-zone'))}
+                        className="h-auto py-1.5 flex-1 min-w-0"
+                        data-attr="today-rail-user-settings"
                     >
-                        <ProfilePicture user={account} size="xs" />
+                        <ProfilePicture user={user} size="xs" />
                         <span className="flex flex-col items-start min-w-0 text-left">
-                            <span className="truncate">{account.first_name || account.email}</span>
-                            {account.first_name && (
-                                <span className="truncate text-xs text-secondary">{account.email}</span>
-                            )}
+                            <span className="truncate font-semibold">{user?.first_name}</span>
+                            <span className="truncate text-xs text-secondary">{user?.email}</span>
                         </span>
                     </DropdownMenuItem>
-                ))}
-                {accountSwitchingEnabled && (
-                    <DropdownMenuItem
-                        onClick={() => addAccount()}
-                        disabled={!!accountLimitReason}
-                        description={accountLimitReason ? 'Log out of an account to add another' : undefined}
-                        data-attr="new-account-menu-add-account-button"
-                    >
-                        <IconPlus />
-                        Add another account
-                    </DropdownMenuItem>
-                )}
+                    {otherAccounts.length > 0 ? (
+                        <DropdownMenuSub>
+                            <Menu.SubmenuTrigger
+                                openOnHover={false}
+                                aria-label="Switch account"
+                                title="Switch account"
+                                data-attr="today-rail-switch-account"
+                                render={<Button size="icon-sm" />}
+                            >
+                                <IconSort />
+                            </Menu.SubmenuTrigger>
+                            <DropdownMenuSubContent className="w-64">
+                                <DropdownMenuGroup>
+                                    <DropdownMenuLabel>Switch to</DropdownMenuLabel>
+                                    {otherAccounts.map((account) => (
+                                        <DropdownMenuItem
+                                            key={account.id}
+                                            onClick={() => switchAccount(account, urls.default())}
+                                            className="h-auto py-1.5 ph-no-capture"
+                                            data-attr="today-rail-switch-to-account"
+                                        >
+                                            <ProfilePicture
+                                                name={account.first_name || account.email.split('@')[0]}
+                                                size="xs"
+                                            />
+                                            <span className="flex flex-col items-start min-w-0 text-left">
+                                                <span className="truncate">{account.first_name || account.email}</span>
+                                                {account.first_name && (
+                                                    <span className="truncate text-xs text-secondary">
+                                                        {account.email}
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </DropdownMenuItem>
+                                    ))}
+                                </DropdownMenuGroup>
+                                {accountSwitchingEnabled && (
+                                    <>
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem
+                                            onClick={() => addAccount()}
+                                            disabled={!!accountLimitReason}
+                                            description={
+                                                accountLimitReason ? 'Log out of an account to add another' : undefined
+                                            }
+                                            data-attr="new-account-menu-add-account-button"
+                                        >
+                                            <IconPlus />
+                                            Add another account
+                                        </DropdownMenuItem>
+                                    </>
+                                )}
+                            </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                    ) : (
+                        accountSwitchingEnabled && (
+                            <DropdownMenuItem
+                                onClick={() => addAccount()}
+                                aria-label="Add another account"
+                                tooltip="Add another account"
+                                render={<Button size="icon-sm" />}
+                                data-attr="new-account-menu-add-account-button"
+                            >
+                                <IconPlus />
+                            </DropdownMenuItem>
+                        )
+                    )}
+                </div>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                     render={todayMenuLinkItem(urls.settings('project'))}

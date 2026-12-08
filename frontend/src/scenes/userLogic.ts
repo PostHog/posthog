@@ -9,7 +9,11 @@ import api, { ApiConfig, getCookie } from 'lib/api'
 import { DashboardCompatibleScenes } from 'lib/components/SceneDashboardChoice/sceneDashboardChoiceModalLogic'
 // eslint-disable-next-line import/no-cycle
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { broadcastAccountChange, listenForAccountChange } from 'lib/utils/accountChangeChannel'
+import {
+    broadcastAccountChangeAfterNavigation,
+    broadcastPendingAccountChange,
+    listenForAccountChange,
+} from 'lib/utils/accountChangeChannel'
 import { getAppContext } from 'lib/utils/getAppContext'
 import { claimLogoutScopedStorage, clearLogoutScopedStorage } from 'lib/utils/logoutScopedStorage'
 import { clearSession, isOAuthMode, setOAuthContextIds } from 'lib/utils/oauthClient'
@@ -479,6 +483,26 @@ export function clearBrowserStateOfAccount(): void {
     clearSQLEditorDrafts()
     clearPendingAiPrompt()
     clearLogoutScopedStorage()
+    clearAccountKeyedStorage()
+}
+
+// Features that store this account's data under these keys: insight drafts (`insightDataLogic`), classic
+// PostHog AI's pending prompt (`pendingAiPrompt`) and replay snapshots for heatmaps (`replayIframeData`).
+const ACCOUNT_STORAGE_KEY_PREFIXES = ['draft-query-', 'posthog_ai_pending_prompt', 'ph_replay_fixed_heatmap_']
+
+function clearAccountKeyedStorage(): void {
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+        try {
+            for (let index = storage.length - 1; index >= 0; index--) {
+                const key = storage.key(index)
+                if (key && ACCOUNT_STORAGE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+                    storage.removeItem(key)
+                }
+            }
+        } catch {
+            // Disabled storage must not prevent a logout or a switch.
+        }
+    }
 }
 
 export const userLogic = kea<userLogicType>([
@@ -755,8 +779,17 @@ export const userLogic = kea<userLogicType>([
                 allAccountsInput.name = 'all_accounts'
                 allAccountsInput.value = 'true'
                 form.appendChild(allAccountsInput)
-                broadcastAccountChange()
             }
+
+            // The server answers 409 when this tab's account is no longer the session's, as after a switch in another tab.
+            if (values.user) {
+                const expectedUserInput = document.createElement('input')
+                expectedUserInput.type = 'hidden'
+                expectedUserInput.name = 'expected_user'
+                expectedUserInput.value = values.user.uuid
+                form.appendChild(expectedUserInput)
+            }
+            broadcastAccountChangeAfterNavigation()
 
             // The server turns a known reason into the message the login page shows.
             if (reason) {
@@ -1165,14 +1198,16 @@ export const userLogic = kea<userLogicType>([
         cache.disposables.add(
             () =>
                 listenForAccountChange(() => {
-                    // A signed-in page shows the account that another tab just left, so it loads again.
-                    if (values.user) {
+                    // A signed-in page shows the account that another tab just left, and an account list shows
+                    // accounts that another tab just switched to or logged out of, so both load again.
+                    if (values.user || getAppContext()?.has_parked_accounts) {
                         window.location.reload()
                     }
                 }),
             'accountChangeReload',
             { pauseOnPageHidden: false }
         )
+        broadcastPendingAccountChange()
         const preloadedUser = getAppContext()?.current_user
         if (preloadedUser) {
             actions.loadUserSuccess(preloadedUser)

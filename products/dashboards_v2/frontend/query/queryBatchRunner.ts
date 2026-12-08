@@ -1,4 +1,4 @@
-import { getCookie } from 'lib/api'
+import { expectedUserHeader, getCookie } from 'lib/api'
 
 import { PropertyOperator } from '~/types'
 
@@ -181,7 +181,8 @@ async function postBatch(
             throw abortError()
         }
         timer.attempt()
-        const response = await fetch(getDashboardV2QueryBatchCreateUrl(String(project)), {
+        const url = getDashboardV2QueryBatchCreateUrl(String(project))
+        const response = await fetch(url, {
             method: 'POST',
             credentials: 'same-origin',
             signal,
@@ -191,6 +192,7 @@ async function postBatch(
                 'Content-Type': 'application/json',
                 'X-CSRFToken': getCookie('posthog_csrftoken') || '',
                 traceparent: timer.trace.traceparent,
+                ...expectedUserHeader(url),
             },
             body: JSON.stringify(body),
         })

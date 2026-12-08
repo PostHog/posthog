@@ -66,9 +66,9 @@ export function Auth(): JSX.Element | null {
     const { step, entry } = useValues(authLogic)
     const { user } = useValues(userLogic)
     const { preflight } = useValues(preflightLogic)
-    const { waitingForAccounts, showAccountChooser, addingAccount, hasCurrentAccount } =
+    const { waitingForAccounts, showAccountChooser, addingAccount, hasCurrentAccount, accountsLoadFailed } =
         useValues(signedInAccountsLogic)
-    const { setAddingAccount } = useActions(signedInAccountsLogic)
+    const { setAddingAccount, loadSignedInAccounts } = useActions(signedInAccountsLogic)
     const { startConditionalPasskeyLogin } = useActions(passkeyLogic)
     const isReturning = useLastLoginMethod() !== null
 
@@ -109,6 +109,14 @@ export function Auth(): JSX.Element | null {
             {/* Signup never had this redirect, and a pending OAuth connection belongs to this region */}
             {preflight?.cloud && entry === 'login' && !pendingConnection && <RedirectIfLoggedInOtherInstance />}
             <StepComponent />
+            {entry === 'login' && accountsLoadFailed && (
+                <p className="mt-5 mb-0 text-sm text-secondary text-center">
+                    Couldn't load the other accounts on this browser.{' '}
+                    <Link onClick={() => loadSignedInAccounts()} data-attr="retry-signed-in-accounts">
+                        Try again
+                    </Link>
+                </p>
+            )}
             {addingAccount && !hasCurrentAccount && (
                 <p className="mt-5 mb-0 text-sm text-secondary text-center">
                     <Link onClick={() => setAddingAccount(false)} data-attr="back-to-signed-in-accounts">
