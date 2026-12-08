@@ -55,7 +55,13 @@ const BreadcrumbItem = React.forwardRef<HTMLLIElement, React.ComponentProps<'li'
     ref
 ) {
     return (
-        <li ref={ref} data-slot="breadcrumb-item" className={cn('flex min-w-0 items-center', className)} {...props} />
+        <li
+            ref={ref}
+            data-slot="breadcrumb-item"
+            // A folded link keeps its icon's width, so its item must not shrink under it and cover the separator.
+            className={cn('flex min-w-0 items-center has-data-folded:shrink-0', className)}
+            {...props}
+        />
     )
 })
 
@@ -80,6 +86,7 @@ const BreadcrumbLink = React.forwardRef<HTMLButtonElement, BreadcrumbLinkProps>(
         <Button
             ref={ref}
             data-slot="breadcrumb-link"
+            data-folded={folded || undefined}
             size={folded ? 'icon' : size}
             tooltip={folded ? (tooltip ?? text.props.children) : tooltip}
             className={cn(
