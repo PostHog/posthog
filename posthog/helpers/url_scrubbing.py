@@ -105,6 +105,7 @@ def is_credential_name(name: str) -> bool:
 def _redact_assignments(text: str) -> str:
     parts: list[str] = []
     position = 0
+    rewound_end = 0
     while (match := _ASSIGNMENT.search(text, position)) is not None:
         parts.append(text[position : match.end()])
         position = match.end()
@@ -122,7 +123,10 @@ def _redact_assignments(text: str) -> str:
         if custom_scheme:
             end = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            end = _cookie_end(text, position, value.end())
+            # A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
+            end, scanned = _cookie_end(text, position, value.end(), position >= rewound_end)
+            if end < scanned:
+                rewound_end = scanned
             if end == position:
                 continue
         else:
@@ -133,11 +137,11 @@ def _redact_assignments(text: str) -> str:
     return "".join(parts)
 
 
-def _cookie_end(text: str, value_start: int, start: int) -> int:
+def _cookie_end(text: str, value_start: int, start: int, rewind: bool) -> tuple[int, int]:
     rest = _COOKIE_REST.match(text, start)
     end = rest.end() if rest else start
-    open_pair_start = _open_pair_start(text, value_start, end)
-    return end if open_pair_start is None else open_pair_start
+    open_pair_start = _open_pair_start(text, value_start, end) if rewind else None
+    return (end if open_pair_start is None else open_pair_start), end
 
 
 def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
