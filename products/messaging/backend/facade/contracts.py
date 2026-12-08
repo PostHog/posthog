@@ -595,6 +595,17 @@ class PushStatusReason(LabeledStrEnum):
     UNKNOWN = "unknown", "Unknown"
 
 
+class PushStatusApiReason(LabeledStrEnum):
+    """The reasons the status API shows. A send key can't read people, so none says whether a person exists."""
+
+    NO_DEVICE = "no_device", "No device"
+    INTEGRATION_ERROR = "integration_error", "Integration error"
+    PROVIDER_ERROR = "provider_error", "Provider error"
+    CANCELED = "canceled", "Canceled"
+    ERROR = "error", "Error"
+    UNKNOWN = "unknown", "Unknown"
+
+
 @frozen
 class TransactionalPushStatus:
     run_id: str

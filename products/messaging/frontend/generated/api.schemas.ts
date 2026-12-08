@@ -452,9 +452,9 @@ export const PushSendStatusEnumApi = {
  * * `error` - Error
  * * `unknown` - Unknown
  */
-export type PushStatusReasonEnumApi = (typeof PushStatusReasonEnumApi)[keyof typeof PushStatusReasonEnumApi]
+export type PushStatusApiReasonEnumApi = (typeof PushStatusApiReasonEnumApi)[keyof typeof PushStatusApiReasonEnumApi]
 
-export const PushStatusReasonEnumApi = {
+export const PushStatusApiReasonEnumApi = {
     NoDevice: 'no_device',
     IntegrationError: 'integration_error',
     ProviderError: 'provider_error',
@@ -483,7 +483,7 @@ export interface PushStatusApi {
      * * `canceled` - Canceled
      * * `error` - Error
      * * `unknown` - Unknown */
-    reason: PushStatusReasonEnumApi | null
+    reason: PushStatusApiReasonEnumApi | null
 }
 
 /**
