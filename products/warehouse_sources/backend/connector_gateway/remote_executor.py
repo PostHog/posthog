@@ -8,7 +8,8 @@ Two kinds of call stay in this process even when the flag is on, because the wor
 
 - A config whose `aws_auth` uses an IAM role. `common/aws_auth.py` calls AWS STS inside the source call, and
   the worker has no AWS role.
-- A Custom source with OAuth2 credentials. It stores rotated secrets in the database, which the worker lacks.
+- A credential check or a preview of a Custom source with OAuth2 credentials. It stores rotated secrets in the
+  database, which the worker lacks.
 """
 
 import re
@@ -67,7 +68,7 @@ from products.warehouse_sources.backend.connector_gateway.source_args import (
     PreviewResourceArgs,
     ValidateCredentialsArgs,
 )
-from products.warehouse_sources.backend.connector_gateway.source_calls import CUSTOM_OAUTH2_FIELDS
+from products.warehouse_sources.backend.connector_gateway.source_calls import _CUSTOM_OAUTH2_FIELDS
 from products.warehouse_sources.backend.connector_gateway.webhook_cdc_destination_codecs import (
     decode_cdc_fields,
     decode_cdc_prerequisites,
@@ -760,7 +761,7 @@ class RemoteExecutor:
         local_reason = _aws_role_reason(config)
         if local_reason is None:
             job_inputs = SourceRegistry.get_source(source_type).serialize_config(config)
-            local_reason = _custom_oauth2_reason(source_type, job_inputs)
+            local_reason = _custom_oauth2_reason(action, source_type, job_inputs)
         if local_reason is not None:
             return self._run_locally(action, local_reason, local)
         team = self._team(team_id)
@@ -841,8 +842,19 @@ def _aws_role_reason(config: Config) -> str | None:
     return None
 
 
-def _custom_oauth2_reason(source_type: SourceKey, job_inputs: Mapping[str, Any]) -> str | None:
-    if source_type == ExternalDataSourceType.CUSTOM and any(job_inputs.get(name) for name in CUSTOM_OAUTH2_FIELDS):
+# The worker refuses these calls for a Custom source with OAuth2 secrets, because they adopt or rotate the secrets
+# in a database row (`guard_custom_oauth2` in `source_actions.py`).
+_CUSTOM_OAUTH2_DATABASE_ACTIONS = frozenset(
+    {ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, ConnectorAction.SOURCE_PREVIEW_RESOURCE}
+)
+
+
+def _custom_oauth2_reason(action: ConnectorAction, source_type: SourceKey, job_inputs: Mapping[str, Any]) -> str | None:
+    if (
+        action in _CUSTOM_OAUTH2_DATABASE_ACTIONS
+        and source_type == ExternalDataSourceType.CUSTOM
+        and any(job_inputs.get(name) for name in _CUSTOM_OAUTH2_FIELDS)
+    ):
         return "custom_oauth2"
     return None
 
