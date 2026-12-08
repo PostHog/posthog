@@ -23,12 +23,7 @@ from posthog.admin.inlines.totp_device_inline import TOTPDeviceInline
 from posthog.admin.inlines.user_social_auth_inline import UserSocialAuthInline
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models import User
-from posthog.models.user import (
-    STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE,
-    STAFF_EMAIL_REQUIRED_MESSAGE,
-    STAFF_REQUIREMENTS_MESSAGE,
-    email_allows_staff,
-)
+from posthog.models.user import STAFF_EMAIL_REQUIRED_MESSAGE, STAFF_REQUIREMENTS_MESSAGE, email_allows_staff
 from posthog.models.webauthn_credential import WebauthnCredential
 
 
@@ -44,11 +39,8 @@ class UserChangeForm(DjangoUserChangeForm):
         is_staff = bool(self.cleaned_data.get("is_staff", False))
         if is_staff and not email_allows_staff(self.instance.email):
             raise ValidationError(STAFF_EMAIL_REQUIRED_MESSAGE)
-        if self.instance.grants_staff(is_staff):
-            if not self.instance.is_active:
-                raise ValidationError(STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE)
-            if not self.instance.may_hold_staff():
-                raise ValidationError(STAFF_REQUIREMENTS_MESSAGE)
+        if self.instance.grants_staff(is_staff) and not self.instance.may_hold_staff():
+            raise ValidationError(STAFF_REQUIREMENTS_MESSAGE)
 
         return is_staff
 

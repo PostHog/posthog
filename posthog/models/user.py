@@ -161,7 +161,6 @@ ROLE_CHOICES = (
 )
 
 STAFF_EMAIL_REQUIRED_MESSAGE = "Only users with a posthog.com email address can be staff."
-STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE = "Reactivate this account and save it before making it staff."
 STAFF_REQUIREMENTS_MESSAGE = (
     "Only active accounts with a verified posthog.com email that belong to PostHog's own organization can be staff."
 )
@@ -455,6 +454,7 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
                 user=self, organization_id__in=settings.POSTHOG_INTERNAL_ORG_IDS
             ).exists()
         except DjangoValidationError:
+            # An entry of the setting is not a UUID, so no membership can be confirmed.
             return False
 
     def apply_staff_requirements(self) -> None:
@@ -483,11 +483,13 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         if stored_is_staff and not email_allows_staff(self.email):
             raise ValidationError({"is_staff": STAFF_EMAIL_REQUIRED_MESSAGE})
         if (
-            not is_staff_deferred
+            settings.STAFF_REQUIREMENTS_ENFORCED
+            and not is_staff_deferred
             and self.grants_staff(stored_is_staff)
             and not getattr(self, "_original_is_active", True)
         ):
-            raise ValidationError({"is_staff": STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE})
+            # The account was inactive when loaded, so this save would reactivate it and make it staff at once.
+            raise ValidationError({"is_staff": STAFF_REQUIREMENTS_MESSAGE})
         if self._withheld_is_staff is None:
             super().save(*args, **kwargs)
         else:

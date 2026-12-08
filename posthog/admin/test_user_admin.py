@@ -12,7 +12,7 @@ from parameterized import parameterized
 
 from posthog.admin.admins.user_admin import UserAdmin, UserChangeForm
 from posthog.models import User
-from posthog.models.user import STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE, STAFF_REQUIREMENTS_MESSAGE
+from posthog.models.user import STAFF_REQUIREMENTS_MESSAGE
 
 
 class TestUserAdminTicketParam(BaseTest):
@@ -79,13 +79,12 @@ class TestUserAdminTicketParam(BaseTest):
 class TestUserChangeFormStaff(BaseTest):
     @parameterized.expand(
         [
-            ("inactive_account", {"is_active": False}, False, [STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE]),
-            ("inactive_account_already_staff", {"is_active": False, "is_staff": True}, False, None),
+            ("requirements_not_enforced", {"is_active": False}, False, None),
             ("requirements_not_met", {}, True, [STAFF_REQUIREMENTS_MESSAGE]),
             ("requirements_not_met_already_staff", {"is_staff": True}, True, None),
         ]
     )
-    def test_making_a_user_staff_reports_the_unmet_requirement(
+    def test_making_a_user_staff_reports_unmet_requirements(
         self, _name: str, fields: dict, enforced: bool, expected_errors: list[str] | None
     ):
         user = User.objects.create(email="candidate@posthog.com", **fields)
