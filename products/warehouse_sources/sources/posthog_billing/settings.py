@@ -97,6 +97,8 @@ FORECAST_ITEM_FIELDS = (
     "tier_forecast",
 )
 
+TIER_FORECAST_FIELDS = ("up_to", "projected_usage", "projected_amount_usd")
+
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in POSTHOG_BILLING_ENDPOINTS.items()
 }

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Optional, cast
 
 from products.warehouse_sources.sources.posthog_billing._config import PosthogBillingSourceConfig
@@ -70,6 +71,8 @@ class PosthogBillingSource(ResumableSource[PosthogBillingSourceConfig, PosthogBi
 In PostHog, go to Settings, User, Personal API keys and create a key with the `billing:read` scope and access to the organization. Find the organization ID under Settings, Organization, General.
 
 The usage, spend and project tables need a user who can see billing usage and spend, and cover only this project unless you include every project. The invoice and forecast tables need full billing access, which organization owners have, and sync only when you turn them on below.
+
+Everyone who can query this project's data warehouse can read the synced tables. Turning a switch off later doesn't remove rows that are already synced.
 """,
             iconPath="/static/warehouse-sources/posthog_billing/icon.png",
             docsUrl="https://posthog.com/docs/cdp/sources/posthog-billing",
@@ -100,6 +103,7 @@ The usage, spend and project tables need a user who can see billing usage and sp
                         type=SourceFieldInputConfigType.TEXT,
                         required=True,
                         placeholder="018f1234-5678-7abc-def0-123456789abc",
+                        caption="To import another organization, create a new source.",
                         secret=False,
                     ),
                     SourceFieldSelectConfig(
@@ -181,6 +185,14 @@ The usage, spend and project tables need a user who can see billing usage and sp
             },
             default_incremental_lookback_seconds=INCREMENTAL_LOOKBACK_SECONDS,
         )
+
+    def validate_sync_config(
+        self, get_config: Callable[[], PosthogBillingSourceConfig], is_schema_enabled: Callable[[str], bool]
+    ) -> str | None:
+        gated = [name for name, config in POSTHOG_BILLING_ENDPOINTS.items() if config.needs_full_access]
+        if any(is_schema_enabled(name) for name in gated) and not get_config().full_billing_tables:
+            return FULL_BILLING_TABLES_OFF
+        return None
 
     def get_endpoint_permissions(
         self,

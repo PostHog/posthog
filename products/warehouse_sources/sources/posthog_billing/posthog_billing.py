@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.posthog_billing.settings import (
     INVOICE_FIELDS,
     POSTHOG_BILLING_ENDPOINTS,
     REGION_HOSTS,
+    TIER_FORECAST_FIELDS,
     PosthogBillingEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -41,8 +42,8 @@ SERIES_BREAKDOWNS = json.dumps(["type", "team"])
 
 INVALID_ORGANIZATION_ID = "The organization ID must be a UUID. Copy it from Settings, Organization, General in PostHog."
 FULL_BILLING_TABLES_OFF = (
-    'Invoices and forecast are off for this source. Turn on "Sync invoices and forecast" in the source settings '
-    "and enter the personal API key again."
+    'The invoices and forecast tables need "Sync invoices and forecast" turned on. Turn it on in the source '
+    "settings and enter the personal API key again, or turn those tables off."
 )
 BROAD_KEY = (
     "This key can do more than read billing. Create a personal API key with only the `billing:read` scope and "
@@ -162,10 +163,18 @@ def forecast_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     }
     rows: list[dict[str, Any]] = []
     for product in data.get("products") or []:
-        rows.append({**_pick(product, FORECAST_ITEM_FIELDS), "parent_key": None, **shared})
+        rows.append({**_forecast_item(product), "parent_key": None, **shared})
         for addon in product.get("addons") or []:
-            rows.append({**_pick(addon, FORECAST_ITEM_FIELDS), "parent_key": product.get("key"), **shared})
+            rows.append({**_forecast_item(addon), "parent_key": product.get("key"), **shared})
     return rows
+
+
+def _forecast_item(item: dict[str, Any]) -> dict[str, Any]:
+    row = _pick(item, FORECAST_ITEM_FIELDS)
+    tiers = row["tier_forecast"]
+    if isinstance(tiers, list):
+        row["tier_forecast"] = [_pick(tier, TIER_FORECAST_FIELDS) for tier in tiers if isinstance(tier, dict)]
+    return row
 
 
 def invoice_rows(results: Any) -> list[dict[str, Any]]:
@@ -385,7 +394,7 @@ def _check_key_scopes(region: str, api_key: str) -> tuple[bool, str | None]:
         scopes = None
     if not isinstance(scopes, list):
         return False, "Couldn't check the scopes of this key. Try again in a few minutes."
-    if any(scope == "*" or str(scope).endswith(":write") for scope in scopes):
+    if set(scopes) != {"billing:read"}:
         return False, BROAD_KEY
     return True, None
 
@@ -416,10 +425,13 @@ def endpoint_permissions(
         allow_redirects=False,
         timeout=PROBE_TIMEOUT_SECONDS,
     )
+    if status == 200:
+        return permissions
     if status == 403:
-        for name in gated:
-            permissions[name] = (
-                "This table needs full billing access, which organization owners have, and admins unless billing "
-                "is limited to owners. Use a key of a user with that access."
-            )
-    return permissions
+        message = (
+            "This table needs full billing access, which organization owners have, and admins unless billing "
+            "is limited to owners. Use a key of a user with that access."
+        )
+    else:
+        message = "Couldn't check this key's access to invoices and the forecast. Try again in a few minutes."
+    return {**permissions, **dict.fromkeys(gated, message)}

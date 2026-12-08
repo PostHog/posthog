@@ -255,6 +255,7 @@ class TestRowShaping:
                         "key": "product_analytics",
                         "projected_amount_usd": "80.00",
                         "billing_contact": "someone@example.com",
+                        "tier_forecast": [{"up_to": 1000, "projected_amount_usd": "0.00", "internal_rate": "x"}],
                         "addons": [{"kind": "addon", "key": "group_analytics", "projected_amount_usd": "40.00"}],
                     }
                 ],
@@ -267,6 +268,7 @@ class TestRowShaping:
         ]
         assert "addons" not in rows[0]
         assert "billing_contact" not in rows[0]
+        assert rows[0]["tier_forecast"] == [{"up_to": 1000, "projected_usage": None, "projected_amount_usd": "0.00"}]
         assert {row["total_projected_amount_usd_after_discount"] for row in rows} == {"100.00"}
         assert {row["billing_period_start"] for row in rows} == {"2025-06-01T00:00:00Z"}
 
@@ -381,7 +383,7 @@ class TestCredentials:
         ("scopes", "message"),
         [
             (["billing:read"], None),
-            (["billing:read", "query:read"], None),
+            (["billing:read", "query:read"], BROAD_KEY),
             (["*"], BROAD_KEY),
             (["billing:read", "feature_flag:write"], BROAD_KEY),
         ],
@@ -408,8 +410,8 @@ class TestCredentials:
 
         assert network.requests_log == []
 
-    @pytest.mark.parametrize(("status", "denied"), [(200, False), (403, True)])
-    def test_full_access_tables_are_flagged_when_invoices_are_denied(self, status: int, denied: bool) -> None:
+    @pytest.mark.parametrize(("status", "denied"), [(200, False), (403, True), (401, True)])
+    def test_full_access_tables_are_offered_only_after_a_successful_probe(self, status: int, denied: bool) -> None:
         with scripted_network([ScriptedResponse(status=status, json={"results": []})]) as network:
             permissions = endpoint_permissions(
                 "eu", API_KEY, ORG_ID, ["spend_daily", "invoices", "forecast"], full_billing_tables=True
@@ -430,3 +432,20 @@ class TestCredentials:
             "invoices": FULL_BILLING_TABLES_OFF,
             "forecast": FULL_BILLING_TABLES_OFF,
         }
+
+    @pytest.mark.parametrize(
+        ("enabled", "full_billing_tables", "error"),
+        [
+            ({"spend_daily"}, False, None),
+            ({"spend_daily", "invoices"}, False, FULL_BILLING_TABLES_OFF),
+            ({"forecast"}, True, None),
+        ],
+    )
+    def test_full_access_tables_can_only_be_enabled_with_the_switch_on(
+        self, enabled: set[str], full_billing_tables: bool, error: str | None
+    ) -> None:
+        config = PosthogBillingSourceConfig(
+            region="eu", personal_api_key=API_KEY, organization_id=ORG_ID, full_billing_tables=full_billing_tables
+        )
+
+        assert PosthogBillingSource().validate_sync_config(lambda: config, enabled.__contains__) == error
