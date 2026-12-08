@@ -8,6 +8,7 @@ import { Tooltip as QuillTooltip, TooltipContent, TooltipTrigger } from '@postho
 import { SourceLoadingState } from '@posthog/replay-shared'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyDuration } from 'lib/utils/durations'
@@ -86,12 +87,13 @@ function UnplayableSpan({
     reason: string
     style: React.CSSProperties
 }): JSX.Element {
+    const floatingContainer = useFloatingContainer()
     // eslint-disable-next-line react/forbid-dom-props
     const span = <div className="PlayerSeekbar__unplayable" style={style} />
     return quill ? (
         <QuillTooltip>
             <TooltipTrigger render={span} />
-            <TooltipContent>{reason}</TooltipContent>
+            <TooltipContent container={floatingContainer ?? undefined}>{reason}</TooltipContent>
         </QuillTooltip>
     ) : (
         <Tooltip title={reason} placement="top">

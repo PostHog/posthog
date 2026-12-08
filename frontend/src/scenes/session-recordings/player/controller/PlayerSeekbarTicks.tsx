@@ -10,6 +10,7 @@ import { Tooltip as QuillTooltip, TooltipContent, TooltipTrigger } from '@postho
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { LazyRichContentPreview, LazyTextContent } from 'lib/components/RichContentEditor/LazyRichContent'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { autoCaptureEventToDescription } from 'lib/utils/events'
@@ -89,6 +90,7 @@ function PlayerSeekbarTick({
     offsetPx?: number
     quill: boolean
 }): JSX.Element | null {
+    const floatingContainer = useFloatingContainer()
     const position = (item.timeInRecording / endTimeMs) * 100
 
     if (position < 0 || position > 100) {
@@ -140,7 +142,7 @@ function PlayerSeekbarTick({
                 <LazyTextContent text={item.data.content ?? ''} data-attr="PlayerSeekbarTicks--text-content" />
             )}
             {quill ? (
-                <span className="flex items-center gap-1.5">
+                <span className="ph-no-capture flex items-center gap-1.5">
                     <QuillUserAvatar user={item.data.created_by} size="xs" />
                     {item.data.created_by?.first_name || item.data.created_by?.email}
                 </span>
@@ -172,7 +174,9 @@ function PlayerSeekbarTick({
             {quill ? (
                 <QuillTooltip onOpenChange={(open) => open && reportTooltipShown()}>
                     <TooltipTrigger delay={10} render={glyph} />
-                    <TooltipContent align="start">{title}</TooltipContent>
+                    <TooltipContent align="start" container={floatingContainer ?? undefined}>
+                        {title}
+                    </TooltipContent>
                 </QuillTooltip>
             ) : (
                 <Tooltip placement="top-start" delayMs={10} onOpen={reportTooltipShown} title={title}>

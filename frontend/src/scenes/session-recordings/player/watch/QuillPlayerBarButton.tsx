@@ -1,9 +1,24 @@
-import { Button, type ButtonProps } from '@posthog/quill'
+import { Button, type ButtonProps, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
-export function QuillPlayerBarButton({ size = 'icon-sm', ...props }: ButtonProps): JSX.Element {
+import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
+
+export function QuillPlayerBarButton({
+    size = 'icon-sm',
+    tooltip,
+    closeTooltipOnClick = true,
+    children,
+    ...props
+}: ButtonProps & { closeTooltipOnClick?: boolean }): JSX.Element {
+    const floatingContainer = useFloatingContainer()
+
     return (
         <span data-quill className="flex items-center text-foreground">
-            <Button size={size} {...props} />
+            <Tooltip>
+                <TooltipTrigger delay={0} closeOnClick={closeTooltipOnClick} render={<Button size={size} {...props} />}>
+                    {children}
+                </TooltipTrigger>
+                <TooltipContent container={floatingContainer ?? undefined}>{tooltip}</TooltipContent>
+            </Tooltip>
         </span>
     )
 }

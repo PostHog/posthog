@@ -150,6 +150,7 @@ export function Timestamp({
                 size="sm"
                 data-attr="recording-timestamp"
                 tooltip={tooltipContent}
+                closeTooltipOnClick={false}
                 onClick={() => setTimestampFormat(nextFormat)}
             >
                 {hideIcon ? null : <IconClock />}
