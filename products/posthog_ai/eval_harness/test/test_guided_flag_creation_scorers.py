@@ -80,9 +80,9 @@ def _schedule(
     )
 
 
-def _test_evaluation(raw_output: str, *, flag_id: int = FLAG_ID) -> list[str]:
+def _test_evaluation(raw_output: str, *, flag_id: int = FLAG_ID, id_key: str = "id") -> list[str]:
     return _tool(
-        "mcp__posthog__feature-flags-test-evaluation-create", {"id": flag_id, "distinct_id": "user-1"}, raw_output
+        "mcp__posthog__feature-flags-test-evaluation-create", {id_key: flag_id, "distinct_id": "user-1"}, raw_output
     )
 
 
@@ -658,6 +658,16 @@ SERVER_ON: dict[str, Any] = {"active": True, "evaluation_runtime": "server"}
         ([_blast_radius(), _create()], {"checked_the_flag": True}, 0.0),
         ([_create(flag=SERVER_ON), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
         ([_create(flag=OFF), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
+        (
+            [_create(flag=SERVER_ON), _test_evaluation(MATCHED_OUTPUT, id_key="flag_id")],
+            {"checked_the_flag": True},
+            1.0,
+        ),
+        (
+            [_create(flag=SERVER_ON), _test_evaluation(MATCHED_OUTPUT, id_key="featureFlagId")],
+            {"checked_the_flag": True},
+            1.0,
+        ),
         (
             [_create(flag=SERVER_ON), _test_evaluation(MATCHED_OUTPUT, flag_id=FLAG_ID - 1)],
             {"checked_the_flag": True},

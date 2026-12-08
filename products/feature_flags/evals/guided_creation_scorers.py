@@ -55,6 +55,7 @@ _SHELL_COMMAND_RE = re.compile(r"^(?:\S*/)?(?:bash|zsh|sh)\s+-l?c\b|^(?:rg|grep|
 _CODEX_RUNTIME = "codex"
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
+_FLAG_ID_KEYS = ("id", "flagId", "flag_id", "feature_flag_id", "featureFlagId")
 _CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
 
 
@@ -307,7 +308,8 @@ def _blast_radius_key(call: Any) -> tuple[str, Any]:
 
 
 def _evaluated_flag_id(call: Any) -> int | None:
-    value = call.input.get("id") if isinstance(call.input, dict) else None
+    tool_input = call.input if isinstance(call.input, dict) else {}
+    value = next((tool_input[key] for key in _FLAG_ID_KEYS if tool_input.get(key) is not None), None)
     if value is None:
         return None
     try:
