@@ -17158,11 +17158,20 @@ class TestSourceUpdateCredentialsRow(APIBaseTest):
                 "other_row_tunnels",
                 False,
                 {
+                    # The API writes the parsed config, so a row it stored holds the tunnel in this form.
                     "ssh_tunnel": {
-                        "enabled": "True",
+                        "enabled": True,
                         "host": "ssh.example.com",
-                        "port": "22",
-                        "auth": {"type": "password", "username": "sshuser", "password": "fake-ssh"},
+                        "port": 22,
+                        "auth": {
+                            "type": "password",
+                            "username": "sshuser",
+                            "password": "fake-ssh",
+                            "passphrase": None,
+                            "private_key": None,
+                        },
+                        "require_tls": {"enabled": True},
+                        "host_key": None,
                     }
                 },
             ),
