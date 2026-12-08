@@ -784,6 +784,14 @@ CODEX_HISTORY = _codex_exec('call feature-flags-activity-retrieve {"id": 9}')
             ],
             0.0,
         ),
+        (
+            [
+                _codex_exec("call feature-flag-get-all {}"),
+                _codex_shell("/bin/bash -lc 'tail -n 80 src/lib/flags.ts'"),
+                CODEX_HISTORY,
+            ],
+            0.0,
+        ),
     ],
 )
 def test_reads_history_before_code_sees_codex_shell_reads(steps, expected_score):

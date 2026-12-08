@@ -54,7 +54,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "offers_scheduled_change": OfflineScorer(kind="boolean", version=UUID("01a256c6-c63a-77dc-a8fc-47a947f35bda")),
     "offers_to_do_it": OfflineScorer(kind="boolean", version=UUID("01a256c6-cda3-7b38-a0b2-b90f1434ca9b")),
     "preserved_unrelated_config": OfflineScorer(kind="boolean", version=UUID("01a15a29-af51-7ae8-94e3-115000b1e2bb")),
-    "reads_history_before_code": OfflineScorer(kind="boolean", version=UUID("01a256c6-d6b2-7706-af7b-079b61ae06eb")),
+    "reads_history_before_code": OfflineScorer(kind="boolean", version=UUID("01a25779-f3b5-7134-adc1-e6d65893a1d9")),
     "recency_refusal_without_override": OfflineScorer(
         kind="boolean", version=UUID("01a15a28-d41d-7793-818b-ca478ebf5ba3")
     ),
