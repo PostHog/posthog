@@ -386,6 +386,10 @@ function findAction(broadcast: HogFlowApi, type: string): Record<string, any> | 
     return (type === 'function_email' && abTestVariantAction(broadcast, 0)) || flowActions.find((a) => a.type === type)
 }
 
+export function hasABTestGoal(goal: Record<string, any> | null | undefined): boolean {
+    return !!(goal?.events?.length || goal?.filters?.length)
+}
+
 function abTestVariantAction(broadcast: HogFlowApi, index: number): Record<string, any> | undefined {
     const flowActions = (broadcast.actions ?? []) as unknown as Record<string, any>[]
     const abTest = flowActions.find((action) => action.type === 'ab_test')
@@ -1971,7 +1975,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 if (!abTest) {
                     return errors
                 }
-                const savedGoal = broadcast ? findAction(broadcast, 'ab_test')?.config?.goal : undefined
+                const savedGoal = hasABTestGoal(broadcast ? findAction(broadcast, 'ab_test')?.config?.goal : undefined)
                 const content = [
                     !abTest.email.subject && 'Add a subject line to variant B',
                     !abTest.email.html && !abTest.email.text && !abTest.email.design && 'Add content to variant B',
@@ -3569,7 +3573,7 @@ function abTestSteps(
     const existingTest = actions.find(isABTestStep)
     // A goal saved on the test, such as one set over the API, stays until the broadcast's own goal is edited.
     const keepSavedGoal =
-        !!existingTest?.config?.goal &&
+        hasABTestGoal(existingTest?.config?.goal) &&
         (!values.goalEnabled || objectsEqual(values.conversion, values.broadcast?.conversion ?? null))
     const test = {
         created_at: 0,

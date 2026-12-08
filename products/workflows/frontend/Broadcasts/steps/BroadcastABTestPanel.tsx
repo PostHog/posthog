@@ -6,7 +6,7 @@ import { LemonButton, LemonDialog, LemonInput, LemonSegmentedButton, LemonSelect
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { broadcastABTestLogic } from '../broadcastABTestLogic'
-import { broadcastWizardLogic } from '../broadcastWizardLogic'
+import { broadcastWizardLogic, hasABTestGoal } from '../broadcastWizardLogic'
 
 /** Turns on an A/B test for an email broadcast, switches the editor between variants, and sets how the test is judged. */
 export function BroadcastABTestPanel(): JSX.Element {
@@ -21,7 +21,9 @@ export function BroadcastABTestPanel(): JSX.Element {
         broadcast?.actions?.find((action) => action.type === type)?.config as Record<string, any> | undefined
     const savedTest = savedConfig('ab_test')
     const savedAudience = savedConfig('trigger')?.filters
-    const estimateInputs = savedTest
+    // A goal test without a goal has nothing to estimate, and the panel already says so.
+    const estimable = savedTest && (savedTest.metric !== 'conversion' || hasABTestGoal(savedTest.goal))
+    const estimateInputs = estimable
         ? JSON.stringify([savedTest.metric, savedTest.goal, savedTest.deadline_hours, savedAudience])
         : null
     useEffect(() => {
@@ -99,6 +101,7 @@ export function BroadcastABTestPanel(): JSX.Element {
                             { value: 'clicks', label: 'Link clicks' },
                             { value: 'conversion', label: 'Goal conversions' },
                         ]}
+                        aria-label="Judge the test on"
                         data-attr="broadcast-ab-test-metric"
                     />
                     {goalError ? <span className="text-danger text-xs">{goalError}</span> : null}
@@ -121,6 +124,7 @@ export function BroadcastABTestPanel(): JSX.Element {
                                 deadlineHours: hours ? Math.min(168, Math.max(1, Math.round(hours))) : null,
                             })
                         }
+                        aria-label="Decide after (hours)"
                         data-attr="broadcast-ab-test-deadline"
                     />
                 </div>
