@@ -89,6 +89,7 @@ OLD_DENY_PATTERN_DEFS = {
             "dockerfile",
             "docker-compose(?!\\.(dev-full|playwright|sandbox)\\.yml$)",
             "\\.(github|depot)/workflows/(ci-security|codeql|auto-assign-reviewers)",
+            "\\.github/(workflows/prune-dead-branches\\.yml|scripts/prune_dead_branches\\.py)$",
             "\\.github/pr-deploy",
             "iam",
             "cloudflare",
@@ -102,7 +103,6 @@ OLD_DENY_PATTERN_DEFS = {
         "paths": [
             "\\.github/workflows",
             "\\.depot/workflows",
-            "^\\.github/scripts/prune_dead_branches\\.py$",
         ]
     },
     "dev_stack": {"paths": ["docker-compose\\.(dev-full|playwright|sandbox)\\.yml$"]},
