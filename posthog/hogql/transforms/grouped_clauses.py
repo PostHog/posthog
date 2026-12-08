@@ -255,17 +255,22 @@ def _key_parts(key: ast.Expr, aliases: dict[int, ast.Expr], seen: set[int]) -> I
         yield from _key_parts(element, aliases, seen)
 
 
+def source_select_type(table_type: ast.Type) -> ast.Type:
+    """The type of the select behind a subquery alias, a CTE or a view. Any other table type comes back unchanged."""
+    if isinstance(table_type, ast.CTETableAliasType):
+        table_type = table_type.cte_table_type
+    if isinstance(table_type, (ast.SelectQueryAliasType, ast.CTETableType, ast.SelectViewType)):
+        table_type = table_type.select_query_type
+    return table_type
+
+
 def reads_events_json_document(field_type: ast.Type | None, context: "HogQLContext") -> bool:
     """Whether a field reads a JSON document of the events table, through any alias, subquery, CTE, view or union."""
     while isinstance(field_type, ast.FieldAliasType):
         field_type = field_type.type
     if not isinstance(field_type, ast.FieldType):
         return False
-    table_type: ast.Type = field_type.table_type
-    if isinstance(table_type, ast.CTETableAliasType):
-        table_type = table_type.cte_table_type
-    if isinstance(table_type, (ast.SelectQueryAliasType, ast.CTETableType, ast.SelectViewType)):
-        table_type = table_type.select_query_type
+    table_type = source_select_type(field_type.table_type)
     while isinstance(table_type, ast.SelectSetQueryType):
         table_type = table_type.types[0]
     if isinstance(table_type, ast.SelectQueryType):

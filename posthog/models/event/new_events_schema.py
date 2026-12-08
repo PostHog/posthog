@@ -118,10 +118,9 @@ EVENTS_TABLE_ROLLOUT_FLAG = "new-events-table-rollout"
 # every project or to projects listed by id, never to a percentage, or the browser and the API disagree. The
 # browser sends no region, so this flag gets none here either, and a condition on region matches nowhere.
 EVENTS_TABLE_SELF_SERVE_FLAG = "new-events-table-self-serve"
-# Staff list in this flag's release conditions, by the group properties id and region, the projects that may
-# calculate on the whole properties column on events_json. HogQL rejects such a query from every other project
-# when an API key, an OAuth token or PostHog AI sends it. A listed project runs these queries at that table's
-# higher cost.
+# Staff list in this flag's release conditions, by the group properties id and region, the projects that
+# may_calculate_on_whole_document exempts from its check. A listed project runs calculations on the whole properties
+# column on events_json at that table's higher cost.
 EVENTS_TABLE_WHOLE_PROPERTIES_FLAG = "new-events-table-whole-properties-calculations"
 
 
