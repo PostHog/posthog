@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime
 
 from django.utils import timezone
 
@@ -14,9 +14,16 @@ from products.mcp_analytics.backend.facade.contracts import WrappedSnapshot
 from products.mcp_analytics.backend.models import MCPAnalyticsWrapped
 from products.mcp_analytics.backend.wrapped.cards import SCHEMA_VERSION
 
-# A wrap is a moment, not a report. It shows for this long after the job fills it, then the pop-up and the
-# header button go away on their own until someone runs the job again.
-DISPLAY_WINDOW = timedelta(days=14)
+
+def shows_until(year: int) -> datetime:
+    """When the header button goes away. It stays into January so people back from the holidays still find it."""
+    return datetime(year + 1, 1, 15, tzinfo=UTC)
+
+
+def pop_up_until(year: int) -> datetime:
+    """When the pop-up stops opening on its own. In January it would surprise people with the year before."""
+    return datetime(year + 1, 1, 1, tzinfo=UTC)
+
 
 # The event properties the wrap's cards are computed from (see queries.py). The job runs without a user, so the
 # stored cards can't be redacted per member: a member who may not read any of these gets no wrap at all.
@@ -54,7 +61,7 @@ def get_fresh_wrapped(team: Team, user: User | None) -> WrappedSnapshot | None:
                 team_id=data_team_id,
                 status=MCPAnalyticsWrapped.Status.READY,
                 schema_version=SCHEMA_VERSION,
-                generated_at__gte=timezone.now() - DISPLAY_WINDOW,
+                year__in=_showing_years(timezone.now()),
             )
             .order_by("-generated_at")
             .first()
@@ -64,6 +71,11 @@ def get_fresh_wrapped(team: Team, user: User | None) -> WrappedSnapshot | None:
     return WrappedSnapshot(
         year=snapshot.year,
         generated_at=snapshot.generated_at,
-        expires_at=snapshot.generated_at + DISPLAY_WINDOW,
+        expires_at=shows_until(snapshot.year),
+        pop_up_until=pop_up_until(snapshot.year),
         cards=snapshot.payload,
     )
+
+
+def _showing_years(now: datetime) -> list[int]:
+    return [now.year - 1, now.year] if now < shows_until(now.year - 1) else [now.year]
