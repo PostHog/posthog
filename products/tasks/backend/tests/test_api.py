@@ -2670,7 +2670,10 @@ class TestTaskAPI(BaseTaskAPITest):
                 "own_task",
                 "own_task_uppercase",
                 "limited_network",
-                "limited_scopes",
+                "limited_github",
+                "limited_mcp",
+                "no_mcp_read_scopes",
+                "no_gateway_scope",
                 "not_internal",
             )
             if not (path == "create" and case.startswith("own_task"))
@@ -2681,7 +2684,7 @@ class TestTaskAPI(BaseTaskAPITest):
     def test_sandbox_oauth_cannot_start_agent_run(self, path, case, mock_workflow, mock_internal_team):
         mock_internal_team.return_value = case != "not_internal"
         parent = self.create_task(created_by=self.create_organization_user("owner") if case == "other_owner" else None)
-        run_state = None
+        run_state: dict[str, Any] | None = None
         if case == "nested":
             run_state = {"agent_parent_task_id": str(uuid.uuid4())}
         elif case == "limited_network":
@@ -2692,13 +2695,20 @@ class TestTaskAPI(BaseTaskAPITest):
                 network_access_level=SandboxEnvironment.NetworkAccessLevel.TRUSTED,
             )
             run_state = {"sandbox_environment_id": str(environment.id)}
+        elif case == "limited_github":
+            run_state = {"github_read_access": True}
+        elif case == "limited_mcp":
+            run_state = {"config_snapshot": {"connectors": {}}}
         if case != "no_bound_run":
             parent.create_run(extra_state=run_state)
         if case == "forwarded":
             client = self._oauth_client(ARRAY_APP_CLIENT_ID_DEV)
             client.defaults["HTTP_X_POSTHOG_SANDBOX_ORIGIN"] = "1"
-        elif case == "limited_scopes":
-            client = self._sandbox_oauth_client(parent.id, internal_scope=True)
+        elif case == "no_mcp_read_scopes":
+            client = self._sandbox_oauth_client(parent.id, scopes=" ".join(resolve_scopes([])))
+        elif case == "no_gateway_scope":
+            scopes = [scope for scope in resolve_scopes("full") if scope != "llm_gateway:read"]
+            client = self._sandbox_oauth_client(parent.id, scopes=" ".join(scopes))
         else:
             client = self._starter_client(parent.id, bound=case != "unbound")
         target = parent if case.startswith("own_task") else self.create_task(title="Existing task")
@@ -2709,7 +2719,10 @@ class TestTaskAPI(BaseTaskAPITest):
             "own_task": "nested",
             "own_task_uppercase": "nested",
             "limited_network": "restricted",
-            "limited_scopes": "restricted",
+            "limited_github": "restricted",
+            "limited_mcp": "restricted",
+            "no_mcp_read_scopes": "restricted",
+            "no_gateway_scope": "restricted",
             "not_internal": None,
         }.get(case, "no_actor")
         refused_before = self._sandbox_start_count(path, expected_code) if expected_code else 0.0

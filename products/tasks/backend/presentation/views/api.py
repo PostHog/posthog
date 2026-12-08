@@ -313,8 +313,7 @@ _SANDBOX_RUN_START_DENIAL_MESSAGES: dict[tasks_contracts.SandboxRunStartDenial, 
         "This run was started from inside a task, so it cannot start more task runs. A person must start this run."
     ),
     tasks_contracts.SandboxRunStartDenial.RESTRICTED: (
-        "This run has limited network access or limited MCP scopes, so it cannot start task runs. "
-        "A person must start this run."
+        "This run has limited access, so it cannot start task runs. A person must start this run."
     ),
 }
 

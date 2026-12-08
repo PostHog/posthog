@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from uuid import UUID
 
 from posthog.scopes.checks import scopes_not_covered
-from posthog.temporal.oauth import MCP_READ_SCOPES
+from posthog.temporal.oauth import resolve_scopes
 
 from products.tasks.backend.facade import contracts
 from products.tasks.backend.metrics import observe_sandbox_run_start
@@ -43,6 +43,14 @@ def _as_uuid(value: str | UUID | None) -> UUID | None:
         return None
 
 
+_SCOPES_THAT_WRITE_DOES_NOT_COVER = frozenset({"llm_gateway:read"})
+
+
+def _lacks_new_run_scopes(token_scopes: Iterable[str]) -> bool:
+    held = frozenset(token_scopes)
+    return not _SCOPES_THAT_WRITE_DOES_NOT_COVER <= held or bool(scopes_not_covered(held, resolve_scopes("read_only")))
+
+
 def resolve_sandbox_run_starter(
     team_id: int,
     *,
@@ -56,8 +64,9 @@ def resolve_sandbox_run_starter(
 
     The credential user must be the person who created the run's task, so every gate the caller
     applies next runs as that person. A run that a sandbox started cannot start more runs.
-    The new run can have open network access and gets every MCP read scope, so a run that has
-    less of either cannot start one.
+    The new run can have open network access, write access to GitHub and every MCP connection of
+    its creator. Its token holds the read-only scope preset. A run that has less of any of these
+    cannot start one.
     """
     if sandbox_task_id is None or user_id is None or token_id is None:
         return contracts.SandboxRunStartDenial.NO_ACTOR
@@ -78,7 +87,12 @@ def resolve_sandbox_run_starter(
     # once ran as a child. `run_task` carries the parent keys across a resume of a child run.
     if _as_uuid(target_task_id) == sandbox_task_id or AGENT_PARENT_TASK_ID_STATE_KEY in (bound_run.state or {}):
         return contracts.SandboxRunStartDenial.NESTED
-    if not bound_run.has_open_network() or scopes_not_covered(token_scopes, MCP_READ_SCOPES):
+    if (
+        not bound_run.has_open_network()
+        or bound_run.has_limited_github_access()
+        or bound_run.has_limited_mcp_access()
+        or _lacks_new_run_scopes(token_scopes)
+    ):
         return contracts.SandboxRunStartDenial.RESTRICTED
     return contracts.SandboxRunStarter(parent_task_id=sandbox_task_id, parent_run_id=bound_run.id)
 

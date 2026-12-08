@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, OperationalError, connection
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone as django_timezone
 
 from parameterized import parameterized
@@ -3326,3 +3326,95 @@ class TestTaskRunGetSandboxEnvironment(TestCase):
     def test_returns_none_for_malformed_environment_id(self):
         run = self._create_run("not-a-uuid")
         self.assertIsNone(run.get_sandbox_environment())
+
+
+def _unsaved_run(
+    state: dict[str, Any],
+    *,
+    options: dict[str, Any] | None = None,
+    profile: TaskProfile | None = None,
+    origin_product: str = Task.OriginProduct.USER_CREATED,
+) -> TaskRun:
+    task = Task(options=options, profile=profile.key if profile else None, origin_product=origin_product)
+    return TaskRun(task=task, state=state)
+
+
+class TestTaskRunAccessLimits(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_limit", {}, None, None, False),
+            ("read_access", {"github_read_access": True}, None, None, True),
+            ("read_access_off", {"github_read_access": False}, None, None, False),
+            ("read_scope", {"github_token_scope": "read"}, None, None, True),
+            ("push_scope", {"github_token_scope": "push"}, None, None, True),
+            ("read_option", {}, {"github_access": "read"}, None, True),
+            ("none_option", {}, {"github_access": "none"}, None, True),
+            ("write_option", {}, {"github_access": "write"}, None, False),
+            ("write_profile", {}, None, USER, False),
+            ("no_github_profile", {}, None, NO_GITHUB_PROFILE, True),
+        ]
+    )
+    def test_has_limited_github_access(self, _name, state, options, profile, expected):
+        run = _unsaved_run(state, options=options, profile=profile)
+        registered = {profile.key: profile} if profile else {}
+        with patch.dict("products.tasks.backend.facade.profiles._profiles", registered):
+            self.assertEqual(run.has_limited_github_access(), expected)
+
+    @parameterized.expand(
+        [
+            ("no_limit", {}, Task.OriginProduct.USER_CREATED, None, False),
+            ("user_profile", {}, Task.OriginProduct.USER_CREATED, USER, False),
+            (
+                "connector_snapshot",
+                {"config_snapshot": {"connectors": {}}},
+                Task.OriginProduct.USER_CREATED,
+                None,
+                True,
+            ),
+            ("agent_origin", {}, Task.OriginProduct.SIGNALS_SCOUT, None, True),
+            (
+                "agent_profile",
+                {},
+                Task.OriginProduct.USER_CREATED,
+                replace(USER, key="test.agent", mcp_agent="support"),
+                True,
+            ),
+            (
+                "no_store_servers",
+                {},
+                Task.OriginProduct.USER_CREATED,
+                replace(USER, key="test.no_store_servers", mcp_store_servers=False),
+                True,
+            ),
+            (
+                "no_personal_mcp",
+                {},
+                Task.OriginProduct.USER_CREATED,
+                replace(USER, key="test.no_personal_mcp", personal_mcp=False),
+                True,
+            ),
+            (
+                "hidden_tools",
+                {},
+                Task.OriginProduct.USER_CREATED,
+                replace(USER, key="test.hidden_tools", mcp_exclude_tools=("dashboard-create",)),
+                True,
+            ),
+        ]
+    )
+    def test_has_limited_mcp_access(self, _name, state, origin_product, profile, expected):
+        run = _unsaved_run(state, profile=profile, origin_product=origin_product)
+        registered = {profile.key: profile} if profile else {}
+        with patch.dict("products.tasks.backend.facade.profiles._profiles", registered):
+            self.assertEqual(run.has_limited_mcp_access(), expected)
+
+    @parameterized.expand(
+        [
+            ("has_open_network", False),
+            ("has_limited_github_access", True),
+            ("has_limited_mcp_access", True),
+        ]
+    )
+    def test_unregistered_profile_counts_as_limited(self, check, expected):
+        run = TaskRun(task=Task(profile="test.unregistered"), state={})
+        self.assertEqual(getattr(run, check)(), expected)

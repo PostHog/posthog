@@ -3009,6 +3009,8 @@ class TaskRun(models.Model):
             if environment is None:
                 return False
         profile = self.task.stored_profile
+        if profile is None and self.task.profile:
+            return False
         if profile is not None and (environment is None or environment.internal):
             return profile.network.levels[0] == NetworkAccess.FULL
         if environment is None:
@@ -3017,6 +3019,27 @@ class TaskRun(models.Model):
             environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL
             and environment.updated_at <= self.created_at
         )
+
+    def has_limited_github_access(self) -> bool:
+        state = self.state or {}
+        if state.get("github_read_access") is True or state.get("github_token_scope") is not None:
+            return True
+        if self.task.github_access_limit not in (None, GithubAccess.WRITE):
+            return True
+        profile = self.task.stored_profile
+        if profile is None:
+            return bool(self.task.profile)
+        return profile.github_access != GithubAccess.WRITE
+
+    def has_limited_mcp_access(self) -> bool:
+        profile = self.task.stored_profile
+        if "config_snapshot" in (self.state or {}):
+            return True
+        if Task.mcp_agent_key_for(self.task.origin_product, profile) is not None:
+            return True
+        if profile is None:
+            return bool(self.task.profile)
+        return not (profile.mcp_store_servers and profile.personal_mcp and not profile.mcp_exclude_tools)
 
     _CLOUD_RESUME_CLEARED_STATE_KEYS = (
         "pending_user_message",
