@@ -2,7 +2,7 @@
 
 import secrets
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Literal
 
 import structlog
@@ -19,7 +19,7 @@ from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
 PERSON_BUDGET = Budget(burst=20, per_hour=1200)
 PROJECT_BUDGET = Budget(burst=60, per_hour=60)
 # A worker that dies mid-import never releases its claim, so the claim expires on its own.
-LEGACY_IMPORT_LOCK_SECONDS = 15 * 60
+CLAIM_SECONDS = 15 * 60
 # An import that outlives its claim must not release the claim of the import that started after it expired.
 RELEASE_OWN_CLAIM = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -42,9 +42,9 @@ def is_sendable_key(key: str) -> bool:
     return bool(key) and not any(ord(character) < 0x20 or ord(character) == 0x7F for character in key)
 
 
-def spend_person_key_check(user_id: int | None, team_id: int) -> None:
-    # Per project as well, so a key scoped to one project can't use up its owner's budget in another.
-    _spend(f"messaging_provider_key_check_rate:user:{user_id}:team:{team_id}", PERSON_BUDGET)
+def spend_person_key_check(user_id: int | None, team_id: int, credential: str) -> None:
+    # Per project and per credential, so a token can't use up its owner's budget in the app or in another project.
+    _spend(f"messaging_provider_key_check_rate:user:{user_id}:team:{team_id}:{credential}", PERSON_BUDGET)
 
 
 @contextmanager
@@ -67,24 +67,40 @@ def project_key_check(
 
 
 @contextmanager
-def one_legacy_customerio_import(team_id: int) -> Iterator[None]:
-    """The legacy Customer.io import reads every suppression on a web worker while the request waits, so a project
-    runs one at a time."""
-    key = f"messaging_legacy_customerio_import:{team_id}"
+def one_at_a_time(key: str, busy_message: str) -> Iterator[None]:
+    """Hold a claim on `key` while the block runs, and answer 409 when another request holds it."""
     owner = secrets.token_hex(16)
     try:
-        claimed = get_client().set(key, owner, nx=True, ex=LEGACY_IMPORT_LOCK_SECONDS)
+        claimed = get_client().set(key, owner, nx=True, ex=CLAIM_SECONDS)
     except RedisError as error:
         raise KeyCheckLimitsUnavailable() from error
     if not claimed:
-        raise Conflict("A Customer.io import is already running for this project. Wait for it to finish.")
+        raise Conflict(busy_message)
     try:
         yield
     finally:
         try:
             get_client().eval(RELEASE_OWN_CLAIM, 1, key, owner)
         except RedisError:
-            logger.warning("messaging_legacy_customerio_import_unlock_failed", team_id=team_id)
+            logger.warning("messaging_provider_import_claim_release_failed", key=key)
+
+
+def one_legacy_customerio_import(team_id: int) -> AbstractContextManager[None]:
+    """The legacy Customer.io import reads every suppression on a web worker while the request waits, so a project
+    runs one at a time."""
+    return one_at_a_time(
+        f"messaging_legacy_customerio_import:{team_id}",
+        "A Customer.io import is already running for this project. Wait for it to finish.",
+    )
+
+
+def one_import_start(team_id: int, provider: str) -> AbstractContextManager[None]:
+    """The active-run check comes before the key check, so two starts at once could both reach the provider. A start
+    holds this claim until its run exists, and the second start gets the same 409 an active run gives."""
+    return one_at_a_time(
+        f"messaging_provider_import_start:{team_id}:{provider}",
+        "An import from this tool is already starting for this project. Wait for it, then follow its progress.",
+    )
 
 
 def _spend(key: str, budget: Budget) -> None:

@@ -19,6 +19,7 @@ from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.rate_limit import hashed_personal_api_key_for_throttling
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -43,6 +44,7 @@ from products.messaging.backend.facade.provider_imports import (
 )
 from products.messaging.backend.presentation.provider_key_budget import (
     is_sendable_key,
+    one_import_start,
     project_key_check,
     spend_person_key_check,
 )
@@ -268,6 +270,14 @@ class ProviderUnavailable(APIException):
 _LOCAL_REJECTIONS = frozenset({"unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials"})
 
 
+def _credential(request: Request) -> str:
+    """Which credential made the request, so a token and its owner signed in to the app spend separate budgets."""
+    authenticator = getattr(request, "successful_authenticator", None)
+    if isinstance(authenticator, SessionAuthentication):
+        return "session"
+    return f"token:{hashed_personal_api_key_for_throttling(request) or type(authenticator).__name__}"
+
+
 def _provider_not_reached(error: Exception) -> bool:
     if isinstance(error, ProviderImportRejected):
         return error.reason in _LOCAL_REJECTIONS
@@ -382,14 +392,17 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
         # After the access checks, so a token that lacks a scope hears about the scope, and before any charge.
         self._refuse_key_from_a_token(request, data.get("api_key"))
-        spend_person_key_check(request.user.id, self.team_id)
+        spend_person_key_check(request.user.id, self.team_id, _credential(request))
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
-            with project_key_check(self.team_id, "start", provider_not_reached=_provider_not_reached):
+            with (
+                one_import_start(self.team_id, data["provider"]),
+                project_key_check(self.team_id, "start", provider_not_reached=_provider_not_reached),
+            ):
                 run = start_provider_import(
                     self.team_id,
                     data["provider"],
@@ -450,7 +463,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         data = request.validated_data
         self._refuse_key_from_a_token(request, data["api_key"])
-        spend_person_key_check(request.user.id, self.team_id)
+        spend_person_key_check(request.user.id, self.team_id, _credential(request))
         self._require_project_access("editor")
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")

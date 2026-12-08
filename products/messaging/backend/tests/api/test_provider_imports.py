@@ -405,6 +405,44 @@ class TestProviderImportsAPI(APIBaseTest):
         ).exists()
 
     @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
+    def test_a_token_has_its_own_budget_apart_from_its_owner_in_the_app(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored"}, created_by=self.user
+        )
+        ProviderImportRun.objects.for_team(self.team.id).create(
+            team=self.team, provider="customerio", steps=["suppressions"], status="queued"
+        )
+        token = {
+            "Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:write', 'person:read'])}"
+        }
+        start = {"provider": "customerio", "steps": ["suppressions"]}
+
+        by_token = [self.client.post(self._url(), start, headers=token).status_code for _ in range(2)]
+        in_the_app = self.client.post(f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "k"})
+
+        assert by_token == [409, 429]
+        assert in_the_app.status_code == status.HTTP_400_BAD_REQUEST, in_the_app.json()
+
+    def test_a_second_start_waits_out_the_key_check_of_the_first(
+        self, mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        start = {"provider": "customerio", "steps": ["suppressions"], "api_key": "app-key"}
+        second: list[int] = []
+
+        def a_second_start_arrives_while_the_first_checks_the_key(*args: object, **kwargs: object) -> MagicMock:
+            if not second:
+                second.append(self.client.post(self._url(), start).status_code)
+            return MagicMock()
+
+        mock_client_class.side_effect = a_second_start_arrives_while_the_first_checks_the_key
+
+        first = self.client.post(self._url(), start)
+
+        assert (first.status_code, second) == (status.HTTP_201_CREATED, [status.HTTP_409_CONFLICT])
+
+    @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_person_has_a_separate_budget_in_each_project(
         self, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:

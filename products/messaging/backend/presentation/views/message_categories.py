@@ -12,6 +12,7 @@ from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import SessionAuthentication
 
 from products.messaging.backend.facade.categories import (
     MESSAGE_CATEGORY_TYPE_CHOICES,
@@ -210,7 +211,11 @@ class MessageCategoryViewSet(
                 {"error": "The App API key has a line break or another character a key can't contain."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        spend_person_key_check(request.user.id, self.team_id)
+        spend_person_key_check(
+            request.user.id,
+            self.team_id,
+            "session" if isinstance(request.successful_authenticator, SessionAuthentication) else "token",
+        )
         try:
             with (
                 one_legacy_customerio_import(self.team_id),
