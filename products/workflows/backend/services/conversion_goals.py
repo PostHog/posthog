@@ -116,13 +116,18 @@ def record_conversion_goals(
         for key, (goal, event_names) in goals.items()
     ]
     if live_at is None:
-        HogFlowConversionGoal.objects.unscoped().bulk_create(
-            # A goal stored before signing gains its signatures when the workflow is saved again.
-            rows,
-            update_conflicts=True,
-            unique_fields=["hog_flow", "goal_hash"],
-            update_fields=["last_live_at", "goal"],
-        )
+        signed_rows = [row for row in rows if any(key in row.goal for key in GOAL_SIGNATURE_KEYS)]
+        unsigned_rows = [row for row in rows if not any(key in row.goal for key in GOAL_SIGNATURE_KEYS)]
+        # A goal stored before signing gains its signatures when the workflow is saved again. An unsigned goal
+        # shares its hash with the signed one, so it only moves the time and never strips the signatures.
+        for batch, update_fields in ((signed_rows, ["last_live_at", "goal"]), (unsigned_rows, ["last_live_at"])):
+            if batch:
+                HogFlowConversionGoal.objects.unscoped().bulk_create(
+                    batch,
+                    update_conflicts=True,
+                    unique_fields=["hog_flow", "goal_hash"],
+                    update_fields=update_fields,
+                )
     else:
         HogFlowConversionGoal.objects.unscoped().bulk_create(rows, ignore_conflicts=True)
     return len(goals)
