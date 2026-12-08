@@ -32,7 +32,7 @@ from posthog.helpers.two_factor_session import (
     is_two_factor_verified_in_session,
     set_two_factor_verified_in_session,
 )
-from posthog.models import Organization, Team, User
+from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.utils import hash_key_value
@@ -760,15 +760,28 @@ class TestTwoFactorPolicyOfTheTargetOrganization(APIBaseTest):
 
         self.assertEqual(responses[0], responses[1])
 
-    def test_personal_api_key_request_has_no_two_factor_check(self) -> None:
+    @parameterized.expand(
+        [
+            ("minted after joining", False, status.HTTP_200_OK),
+            ("minted before joining", True, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_personal_api_key_request_follows_when_the_key_was_minted(
+        self, _name: str, minted_before_joining: bool, expected_status: int
+    ) -> None:
         value = self._mint_key(self.strict_team)
+        if minted_before_joining:
+            key = PersonalAPIKey.objects.get(user=self.user)
+            OrganizationMembership.objects.filter(user=self.user, organization=self.strict_organization).update(
+                joined_at=key.created_at + datetime.timedelta(minutes=1)
+            )
         self.client.logout()
 
         response = self.client.get(
             f"/api/environments/{self.strict_team.id}/dashboards/", HTTP_AUTHORIZATION=f"Bearer {value}"
         )
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.status_code, expected_status, response.content)
 
     @parameterized.expand([("a project",), ("the organization",), ("every organization",)])
     def test_personal_api_key_creation_follows_the_target_organization(self, reach: str) -> None:

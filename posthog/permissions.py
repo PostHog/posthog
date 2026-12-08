@@ -31,7 +31,7 @@ from posthog.auth import (
 from posthog.cloud_utils import is_cloud
 from posthog.constants import AvailableFeature
 from posthog.exceptions import Conflict, EnterpriseFeatureException, InsufficientScope, PaidFeatureException
-from posthog.helpers.two_factor_session import enforce_two_factor
+from posthog.helpers.two_factor_session import enforce_two_factor, is_domain_sso_enforced
 from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR, is_enforcement_disable_request
 from posthog.models import Organization, OrganizationDomain, OrganizationMembership, Project, Team, User
 from posthog.models.oauth import OAuthAccessToken
@@ -345,11 +345,13 @@ class VerifiedDomainEnforcementPermission(BasePermission):
 
 class TwoFactorEnforcementPermission(BasePermission):
     """
-    Deny session requests to an organization that requires 2FA when the session hasn't met it.
+    Deny session and personal API key requests to an organization that requires 2FA when the credential hasn't met it.
 
     `SessionAuthentication` checks the current organization only, so this checks the URL-resolved
-    organization, for the same reason as `VerifiedDomainEnforcementPermission`. Token requests
-    pass: a token meets the policy when it is minted (`enforce_credential_two_factor`).
+    organization, for the same reason as `VerifiedDomainEnforcementPermission`. A token meets the
+    policy when it is minted (`enforce_credential_two_factor`). That check sees only the
+    organizations the user belonged to at that time, so a personal API key minted before the user
+    joined an organization that requires 2FA is refused there.
     """
 
     def has_permission(self, request: Request, view) -> bool:
@@ -373,11 +375,18 @@ class TwoFactorEnforcementPermission(BasePermission):
 
     @staticmethod
     def _applies(request: Request) -> bool:
-        return isinstance(request.user, User) and isinstance(request.successful_authenticator, SessionAuthentication)
+        return isinstance(request.user, User) and isinstance(
+            request.successful_authenticator, SessionAuthentication | PersonalAPIKeyAuthentication
+        )
 
     @staticmethod
     def _enforce(request: Request, organization: Organization) -> None:
         user = cast(User, request.user)
+        if isinstance(request.successful_authenticator, PersonalAPIKeyAuthentication):
+            TwoFactorEnforcementPermission._enforce_personal_api_key(
+                request, user, organization, request.successful_authenticator.personal_api_key
+            )
+            return
         # `SessionAuthentication` already checked the current organization; repeating it costs queries.
         # The policy flag is on the loaded row, so it goes before the membership lookup's cache round trip.
         if organization.pk == user.current_organization_id or not organization.enforce_2fa:
@@ -387,6 +396,23 @@ class TwoFactorEnforcementPermission(BasePermission):
         if get_cached_organization_membership(organization.pk, user) is None:
             return
         enforce_two_factor(request, user, organization)
+
+    @staticmethod
+    def _enforce_personal_api_key(
+        request: Request, user: User, organization: Organization, key: PersonalAPIKey
+    ) -> None:
+        if not organization.enforce_2fa:
+            return
+        membership = get_cached_organization_membership(organization.pk, user)
+        if membership is None or key.created_at >= membership.joined_at:
+            return
+        # Minting skips 2FA for a user whose email domain enforces SSO, so such a key met the policy.
+        if is_domain_sso_enforced(request):
+            return
+        raise PermissionDenied(
+            detail="This personal API key was created before you joined this organization, which requires 2FA. Create a new key.",
+            code="personal_api_key_two_factor_required",
+        )
 
 
 def url_target_organization(view) -> Optional[Organization]:
