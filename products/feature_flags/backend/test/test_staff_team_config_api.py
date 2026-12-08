@@ -356,11 +356,9 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
             SET_URL, {"team_id": self.team.id, "max_feature_flags_override": 5000}, format="multipart"
         )
 
-        # The form body never reaches validated_data at all, which is why team_id reads as missing
-        # rather than the request succeeding. Asserting the surviving setting rather than the exact
-        # status keeps this pinned to the harm if DRF changes how it signals the rejection.
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], "team_id")
+        # JSONParser refuses the form body before the serializer runs. The unchanged setting below
+        # pins the harm that the 415 guards against.
+        self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
         config.refresh_from_db()
         self.assertTrue(config.minimal_flag_called_events)
 

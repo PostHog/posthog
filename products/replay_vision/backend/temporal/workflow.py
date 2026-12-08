@@ -416,7 +416,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # drops the volatile cause so error tracking groups the outage by the stable message alone
                 # instead of minting a fresh issue per errno and pod address.
                 # Interpolate the code and detail into the message text, not `extra={...}`: the worker's
-                # stdlib formatter chain has no `ExtraAdder`, so record attributes never reach the rendered
+                # stdlib formatter chain keeps only allow-listed `extra=` fields, so these never reach the rendered
                 # line, and the promised on-call copy would carry neither field.
                 wf.logger.warning(
                     "replay_vision.rasterizer_infra_transient code=%s detail=%s",

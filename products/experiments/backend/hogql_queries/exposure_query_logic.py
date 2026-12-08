@@ -537,6 +537,9 @@ def _compares_an_event_value(prop: object) -> bool:
     return map_virtual_properties(field) is field and (prop.operator or PropertyOperator.EXACT) in _VALUE_OPERATORS
 
 
+PERSON_ENTITY_KEY = "person_id"
+
+
 def aggregates_by_group(group_type_index: object) -> bool:
     return isinstance(group_type_index, int)
 
@@ -544,4 +547,4 @@ def aggregates_by_group(group_type_index: object) -> bool:
 def get_entity_key(group_type_index: Optional[int]) -> str:
     if aggregates_by_group(group_type_index):
         return f"$group_{group_type_index}"
-    return "person_id"
+    return PERSON_ENTITY_KEY

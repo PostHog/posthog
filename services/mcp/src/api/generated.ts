@@ -45762,7 +45762,7 @@ export namespace Schemas {
       status: EmailDomainSetupStatusEnum;
       /** Whether the sender can send email. Set by email/verify once SES verifies the domain. */
       verified: boolean;
-      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. */
+      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. When the project has checked too often, this is the time of the last recorded status. */
       checked_at: string;
       /** The three setup steps, in order. */
       steps: EmailDomainStatusStep[];
@@ -78372,8 +78372,10 @@ export namespace Schemas {
       readonly year: number;
       /** When the wrap was computed. */
       readonly generated_at: string;
-      /** When the wrap stops showing, 14 days after it was computed. */
+      /** When the wrap stops showing: January 15 of the next year, in UTC. */
       readonly expires_at: string;
+      /** When the pop-up stops opening on its own: January 1 of the next year, in UTC. The header button still opens the wrap until `expires_at`. */
+      readonly pop_up_until: string;
       /** Values for each story card. */
       readonly cards: MCPWrappedCards;
     }
@@ -143962,7 +143964,7 @@ export namespace Schemas {
     export interface _MetricQueryResponse {
       /** One series per (clause, label-set). A single ungrouped query returns exactly one series with empty labels. */
       results: _MetricSeries[];
-      /** Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result. */
+      /** Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped. */
       hint?: string;
       /** Number of series left out because every point was zero or null. Set only when dropEmptySeries left some out. */
       omitted_empty_series?: number;
@@ -158091,7 +158093,7 @@ export namespace Schemas {
 
     export type IntegrationsEmailStatusRetrieveParams = {
     /**
-     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.
+     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has checked too often, it answers with the last recorded status.
      */
     refresh?: boolean;
     };
