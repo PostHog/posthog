@@ -6,6 +6,7 @@ from requests import Response
 
 from products.warehouse_sources.sources.hugging_face.settings import (
     HUGGING_FACE_ENDPOINTS,
+    REF_TYPES,
     REPO_KINDS,
     REPO_TYPES,
     HuggingFaceEndpointConfig,
@@ -104,7 +105,7 @@ def hugging_face_source(
 
     if config.kind == "tags":
         resource = _tags_resource(client, config, team_id, job_id)
-    elif config.kind in ("discussions", "commits"):
+    elif config.kind in ("discussions", "commits", "refs"):
 
         def save_fanout_checkpoint(state: Optional[dict[str, Any]]) -> None:
             if state:
@@ -188,6 +189,9 @@ def _list_resource(
     )
     if config.flatten_repo:
         resource.add_map(_flatten_repo)
+    if config.drop_fields:
+        drop_fields = config.drop_fields
+        resource.add_map(lambda row: {key: value for key, value in row.items() if key not in drop_fields})
     return resource
 
 
@@ -228,6 +232,7 @@ def _repo_fanout_resource(
     # A repo deleted between the listing and its child fetch.
     not_found: ResponseAction = {"status_code": 404, "action": "ignore"}
     child: EndpointResource
+    row_map: Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]
     if config.kind == "discussions":
         child = {
             "name": config.name,
@@ -248,6 +253,19 @@ def _repo_fanout_resource(
             },
         }
         row_map = _flatten_repo
+    elif config.kind == "refs":
+        # One object per repo that groups its refs by kind; rows are split out in `_ref_rows`.
+        child = {
+            "name": config.name,
+            "endpoint": {
+                "path": config.path,
+                "params": params,
+                "paginator": "single_page",
+                "response_actions": [not_found],
+            },
+            "include_from_parent": ["repo_kind", "id"],
+        }
+        row_map = _ref_rows
     else:
         # Commit rows don't name their repo, so carry it over from the parent row.
         child = {
@@ -293,12 +311,27 @@ def _flatten_repo(row: dict[str, Any]) -> dict[str, Any]:
     return {**row, "repo_type": row["repo"]["type"], "repo_name": row["repo"]["name"]}
 
 
-def _commit_row(row: dict[str, Any]) -> dict[str, Any]:
-    commit = dict(row)
-    repo_kind = commit.pop(make_parent_key_name("repos", "repo_kind"))
-    repo_name = commit.pop(make_parent_key_name("repos", "id"))
+def _pop_parent_repo(row: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    child = dict(row)
+    repo_kind = child.pop(make_parent_key_name("repos", "repo_kind"))
+    repo_name = child.pop(make_parent_key_name("repos", "id"))
     # Match the singular `repo_type` that discussions and likes carry ("model", not "models").
-    return {**commit, "repo_type": REPO_TYPES[repo_kind], "repo_name": repo_name}
+    return child, {"repo_type": REPO_TYPES[repo_kind], "repo_name": repo_name}
+
+
+def _commit_row(row: dict[str, Any]) -> dict[str, Any]:
+    commit, repo = _pop_parent_repo(row)
+    return {**commit, **repo}
+
+
+def _ref_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    refs_by_kind, repo = _pop_parent_repo(row)
+    return [
+        {**ref, "ref_type": REF_TYPES.get(kind, kind), **repo}
+        for kind, refs in refs_by_kind.items()
+        if isinstance(refs, list)
+        for ref in refs
+    ]
 
 
 def _tag_rows(tags_by_type: dict[str, Any]) -> list[dict[str, Any]]:

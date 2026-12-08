@@ -1,6 +1,7 @@
 import random
 import asyncio
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -28,7 +29,12 @@ from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.facade.constants import MAX_SCOUT_SUGGESTION_GOAL_CHARS
-from products.signals.backend.models import SignalScoutConfig, SignalScoutSuggestionSet, SignalSourceConfig
+from products.signals.backend.models import (
+    SignalScoutConfig,
+    SignalScoutSuggestionSet,
+    SignalSourceConfig,
+    SignalTeamConfig,
+)
 from products.signals.backend.scout_chat import SCOUT_CHAT_TEMPLATES, SCOUT_REFINE_SUGGESTION_PROMPT
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY
 from products.signals.backend.scout_harness.suggestions import (
@@ -1056,14 +1062,20 @@ async def test_runner_scans_a_project_that_is_over_its_pr_quota(asuggestion_team
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-async def test_runner_skips_unapproved_org_before_any_spend(asuggestion_team):
-    organization = asuggestion_team.organization
-    organization.is_ai_data_processing_approved = False
-    await sync_to_async(organization.save)()
+@pytest.mark.parametrize("skip_reason", ["ai_data_processing_not_approved", "github_disconnect_pending"])
+async def test_runner_skips_a_gated_team_before_any_spend(asuggestion_team, skip_reason):
+    if skip_reason == "ai_data_processing_not_approved":
+        organization = asuggestion_team.organization
+        organization.is_ai_data_processing_approved = False
+        await sync_to_async(organization.save)()
+    else:
+        await sync_to_async(SignalTeamConfig.objects.update_or_create)(
+            team=asuggestion_team, defaults={"github_disconnect_id": uuid4()}
+        )
     with patch(f"{_RUNNER}.MultiTurnSession.start", new_callable=AsyncMock) as start:
         result = await arun_scout_suggestions(asuggestion_team.id)
 
-    assert (result.status, result.skip_reason) == ("skipped", "ai_data_processing_not_approved")
+    assert (result.status, result.skip_reason) == ("skipped", skip_reason)
     start.assert_not_called()
     assert not await database_sync_to_async(SignalScoutSuggestionSet.all_teams.filter(team=asuggestion_team).exists)()
 

@@ -97,13 +97,18 @@ class TestVersionRouting:
             ("v3", "workflows", HELP_SCOUT_API_BASE),
             ("v3", "organizations", HELP_SCOUT_API_BASE),
             ("v3", "teams", HELP_SCOUT_API_BASE),
+            ("v3", "customer_properties", HELP_SCOUT_API_BASE),
+            # System users exist only on v3, so a v2 pin still calls the v3 route.
+            ("v2", "system_users", HELP_SCOUT_API_BASE_V3),
+            ("v3", "system_users", HELP_SCOUT_API_BASE_V3),
         ],
     )
     def test_request_url_follows_the_pinned_version(self, api_version: str, endpoint: str, base: str) -> None:
-        result = _run(endpoint, [_page(HELP_SCOUT_ENDPOINTS[endpoint].embedded_key, [])], api_version=api_version)
+        config = HELP_SCOUT_ENDPOINTS[endpoint]
+        result = _run(endpoint, [_page(config.embedded_key, [])], api_version=api_version)
 
         assert result.raised is None
-        assert [url.partition("?")[0] for url in result.urls] == [f"{base}/{endpoint}"]
+        assert [url.partition("?")[0] for url in result.urls] == [f"{base}{config.path}"]
 
     def test_unknown_version_is_rejected(self) -> None:
         result = _run("conversations", [], api_version="v9")
@@ -164,6 +169,21 @@ class TestTopLevelPagination:
 
         assert result.raised is None
         assert result.saved_states == []
+
+    @pytest.mark.parametrize(
+        "endpoint,embedded_key,row",
+        [
+            ("customer_properties", "customer-properties", {"slug": "plan", "type": "dropdown"}),
+            ("system_users", "system_users", {"id": 155250, "type": "system_user"}),
+        ],
+    )
+    def test_reads_rows_from_the_documented_embedded_key(
+        self, endpoint: str, embedded_key: str, row: dict[str, Any]
+    ) -> None:
+        result = _run(endpoint, [_page(embedded_key, [row])])
+
+        assert result.raised is None
+        assert result.rows == [row]
 
     def test_missing_embedded_block_yields_nothing(self) -> None:
         # A 200 body without an `_embedded` block is a legitimate empty page, not an error.
@@ -296,6 +316,7 @@ class TestFanout:
             # Mailbox fields have no v3 route, so a v3 pin keeps parent and child on v2.
             ("v3", "mailbox_fields", "mailboxes", "mailboxes/42/fields", HELP_SCOUT_API_BASE, {}),
             ("v3", "team_members", "teams", "teams/42/members", HELP_SCOUT_API_BASE, {}),
+            ("v3", "mailbox_folders", "mailboxes", "mailboxes/42/folders", HELP_SCOUT_API_BASE, {}),
         ],
     )
     def test_parent_and_child_endpoints(
@@ -324,6 +345,7 @@ class TestFanout:
             ("threads", "conversations", "conversation_id"),
             ("mailbox_fields", "mailboxes", "mailbox_id"),
             ("team_members", "teams", "team_id"),
+            ("mailbox_folders", "mailboxes", "mailbox_id"),
         ],
     )
     def test_child_rows_carry_the_parent_id(self, endpoint: str, parent: str, parent_key: str) -> None:
@@ -561,6 +583,7 @@ class TestValidateCredentials:
             ("v3", "mailbox_fields", f"{HELP_SCOUT_API_BASE}/mailboxes"),
             ("v3", "customers", f"{HELP_SCOUT_API_BASE_V3}/customers"),
             ("v3", "mailboxes", f"{HELP_SCOUT_API_BASE}/mailboxes"),
+            ("v2", "system_users", f"{HELP_SCOUT_API_BASE_V3}/system-users"),
             ("v3", None, f"{HELP_SCOUT_API_BASE}/users/me"),
         ],
     )
