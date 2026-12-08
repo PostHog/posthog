@@ -13,7 +13,6 @@ from products.authorization.backend.facade import api as authorization
 
 from ...facade.enums import CheckRunStatus, CheckSeverity
 from ...logic.runner import (
-    NO_PERSON_TO_RUN_AS,
     STAGED_FILES_UNREADABLE,
     CheckOutcome,
     record_unrunnable_check,
@@ -50,7 +49,7 @@ def _record_unaudited_batch(
 def _blocks_the_publish(result: CheckOutcome, staged: StagedSubjectOverride | None) -> bool:
     if result.status is CheckRunStatus.FAILED:
         return True
-    return staged is not None and result.error == NO_PERSON_TO_RUN_AS
+    return staged is not None and result.unauthorized
 
 
 def _run_batch(inputs: RunCheckBatchInputs) -> BatchOutcome:

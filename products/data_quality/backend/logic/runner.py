@@ -22,11 +22,13 @@ from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import execute_hogql_query, names_a_missing_column
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions_capture import capture_exception
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -77,6 +79,7 @@ class CheckOutcome:
     error: str = ""
     referenced_subjects: list[dict[str, str]] | None | _ReferenceState = _ReferenceState.NOT_SUPPLIED
     audited_staged_refresh: bool = False
+    unauthorized: bool = False
 
 
 @tracer.start_as_current_span("data_quality.run_check")
@@ -142,7 +145,10 @@ SERVICE_AUTHORIZATION = _Authorization(run_as=None, bypass=True)
 
 
 def _authorize(
-    check: DataQualityCheck, suite_run: DataQualitySuiteRun, reads_only_its_subject: Callable[[], bool]
+    check: DataQualityCheck,
+    suite_run: DataQualitySuiteRun,
+    team: Team,
+    reads_only_its_subject: Callable[[], bool],
 ) -> _Authorization | None:
     """How a run's query must execute so HogQL enforces the right warehouse access control.
 
@@ -166,21 +172,23 @@ def _authorize(
     if not _needs_a_principal(check, reads_only_its_subject):
         return SERVICE_AUTHORIZATION
     author = check.definition_author
-    if author is None or not _can_still_query_the_project(author, check.team_id):
+    if author is None or not _can_still_query_the_project(author, team):
         return None
     return _Authorization(run_as=author, bypass=False)
 
 
-def _can_still_query_the_project(author: User, team_id: int) -> bool:
+def _can_still_query_the_project(author: User, team: Team) -> bool:
     if not author.is_active:
+        return False
+    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(author, team.organization):
         return False
     subject = Subject(user_id=author.id)
     return all(
         authorization.check(
             [
-                CheckRequest(resource=Resource.project(team_id), action=Action.VIEW, subject=subject),
+                CheckRequest(resource=Resource.project(team.id), action=Action.VIEW, subject=subject),
                 CheckRequest(
-                    resource=Resource(type=ResourceType.QUERY, project_id=team_id), action=Action.VIEW, subject=subject
+                    resource=Resource(type=ResourceType.QUERY, project_id=team.id), action=Action.VIEW, subject=subject
                 ),
             ]
         )
@@ -287,6 +295,7 @@ def _execute(
     authorization = _authorize(
         check,
         suite_run,
+        team,
         lambda: _reads_only_its_subject(
             check, subject, team, _database(team, staged, SERVICE_AUTHORIZATION, database_cache)
         ),
@@ -295,6 +304,7 @@ def _execute(
         return CheckOutcome(
             status=CheckRunStatus.ERRORED,
             error=NO_PERSON_TO_RUN_AS,
+            unauthorized=True,
         )
 
     related = related_subject_ref(check.check_type, check.config)
@@ -317,6 +327,7 @@ def _execute(
             status=CheckRunStatus.ERRORED,
             error=str(err),
             compiled_query=compiled.printed_failing_rows_query,
+            unauthorized=isinstance(err, TableAccessDeniedError),
         )
     return replace(outcome, referenced_subjects=referenced_subjects)
 

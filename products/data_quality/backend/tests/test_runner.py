@@ -8,6 +8,7 @@ from parameterized import parameterized
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.clickhouse.query_tagging import Feature, Product, QueryTags, get_query_tags
@@ -491,6 +492,7 @@ class TestCheckRunner(BaseTest):
             ("removed_from_the_organization", "remove_from_organization", False),
             ("without_project_access", "lose_project_access", False),
             ("without_query_access", "lose_query_access", False),
+            ("outside_the_verified_domains", "enforce_verified_domains", False),
         ]
     )
     def test_an_automated_check_runs_only_as_an_author_who_can_still_access_the_project(
@@ -514,26 +516,34 @@ class TestCheckRunner(BaseTest):
             query.assert_not_called()
 
     @parameterized.expand(
-        [("error_severity_holds_it", CheckSeverity.ERROR, 1), ("warning_does_not", CheckSeverity.WARN, 0)]
+        [
+            ("no_author_holds_it", CheckSeverity.ERROR, False, None, 1),
+            ("no_author_on_a_warning_does_not", CheckSeverity.WARN, False, None, 0),
+            ("author_denied_a_table_holds_it", CheckSeverity.ERROR, True, TableAccessDeniedError("customers"), 1),
+            ("query_error_does_not", CheckSeverity.ERROR, True, RuntimeError("ClickHouse unavailable"), 0),
+        ]
     )
-    def test_a_staged_audit_counts_a_check_no_author_may_run_as_blocking_the_publish(
-        self, _name: str, severity: CheckSeverity, blocking: int
+    def test_a_staged_audit_counts_a_check_nobody_may_run_as_blocking_the_publish(
+        self, _name: str, severity: CheckSeverity, has_author: bool, query_error: Exception | None, blocking: int
     ) -> None:
         self._materialize_view()
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION
         )
-        check = self._referencing_check(CheckType.CUSTOM_SQL, author=None, severity=severity)
-
-        outcome = _run_batch(
-            RunCheckBatchInputs(
-                team_id=self.team.id,
-                suite_run_id=str(suite_run.id),
-                check_ids=[str(check.id)],
-                staged_queryable_folder=STAGED_FOLDER,
-                staged_saved_query_id=str(self.view.id),
-            )
+        check = self._referencing_check(
+            CheckType.CUSTOM_SQL, author=self.user if has_author else None, severity=severity
         )
+
+        with patch(RUNNER_QUERY, side_effect=query_error):
+            outcome = _run_batch(
+                RunCheckBatchInputs(
+                    team_id=self.team.id,
+                    suite_run_id=str(suite_run.id),
+                    check_ids=[str(check.id)],
+                    staged_queryable_folder=STAGED_FOLDER,
+                    staged_saved_query_id=str(self.view.id),
+                )
+            )
 
         assert (outcome.errored, outcome.failed_blocking) == (1, blocking)
 
@@ -544,6 +554,9 @@ class TestCheckRunner(BaseTest):
             User.objects.filter(id=author.id).update(is_active=False)
         elif change == "remove_from_organization":
             OrganizationMembership.objects.filter(organization=self.organization, user=author).delete()
+        elif change == "enforce_verified_domains":
+            self.organization.enforce_verified_domains = True
+            self.organization.save(update_fields=["enforce_verified_domains"])
         elif change in ("lose_project_access", "lose_query_access"):
             self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
             self.organization.save(update_fields=["available_product_features"])
