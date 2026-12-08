@@ -87,7 +87,9 @@ def workload_trust_policy_version(policy: WorkloadTrustPolicy) -> str:
 
 
 def workload_trust_policy_active_cache_key(policy_id: str) -> str:
-    return f"workload_trust_policy_active:{policy_id}"
+    # The entry holds the version and the service account together. A new prefix keeps workers that cached the
+    # version alone from reading an entry in the new shape during a deploy.
+    return f"workload_trust_policy_identity:{policy_id}"
 
 
 # Callable so a new provider in the registry needs no migration.

@@ -218,6 +218,18 @@ class TestWorkloadTokenExchange(APIBaseTest):
         assert refused.status_code == status.HTTP_403_FORBIDDEN
         assert refused.json()["error_code"] == "workload_service_account_unavailable"
 
+    def test_a_token_acting_as_an_owner_is_refused_once_the_policy_names_a_service_account(self) -> None:
+        self.policy.service_account = service_account_operations.create_service_account(
+            self.organization, name="Deploys"
+        ).user
+        self.policy.save()
+
+        # A server deployed before service accounts minted an owner's token with the policy's current version.
+        with patch("posthog.workload_identity.token_exchange._principal", return_value=self.user):
+            token = self._access_token()
+
+        assert self._call("get", f"/api/projects/{self.team.id}/annotations/", token).status_code == 401
+
     @parameterized.expand(
         [
             ("unknown_issuer", {"iss": "https://token.ci.example.org"}, {}, "workload_issuer_not_allowed"),
