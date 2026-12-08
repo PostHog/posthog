@@ -112,6 +112,15 @@ describe('scannerStepErrors', () => {
             budget: ['Sampling rate must be between 0% and 100%'],
         })
     })
+
+    it('sends a scope error to the step that renders the scope field', () => {
+        const errors = { scope: { experiment_id: 'Pick the experiment to watch, or choose all sessions' } }
+        expect(scannerStepErrors(errors).triggers).toEqual(['Pick the experiment to watch, or choose all sessions'])
+        expect(scannerStepErrors(errors).configure).toEqual([])
+        // Next must not leave the step while the field it renders is unanswered.
+        expect(advancesWithoutSubmit('triggers', errors)).toBe(false)
+        expect(firstErroredScannerStep(errors)).toBe('triggers')
+    })
 })
 
 describe('scannerEditorSceneLogic', () => {

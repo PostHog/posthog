@@ -92,9 +92,11 @@ export function scannerStepErrors(errors: ScannerFieldErrors): Record<ScannerEdi
         goal: [],
         overview: [],
         details: [],
-        // The scope field renders beside the config, so its errors send the user to the same step.
-        configure: [...fieldErrorMessages(errors.scanner_config), ...fieldErrorMessages(errors.scope)],
-        triggers: fieldErrorMessages(errors.duration),
+        configure: fieldErrorMessages(errors.scanner_config),
+        // Scope renders on the targeting step, so its errors have to land there. Routed to the
+        // config step instead, the jump lands on a step that no longer draws the scope picker and
+        // the user is told to fix a field they cannot see.
+        triggers: [...fieldErrorMessages(errors.scope), ...fieldErrorMessages(errors.duration)],
         budget: [...fieldErrorMessages(errors.sampling_rate), ...fieldErrorMessages(errors.credit_limit)],
     }
 }

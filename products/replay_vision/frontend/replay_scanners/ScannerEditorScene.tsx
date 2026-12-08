@@ -48,7 +48,6 @@ import { ScannerBudget } from './components/ScannerBudget'
 import { ScannerDraftStatus } from './components/ScannerDraftStatus'
 import { ScannerGoalFlow } from './components/ScannerGoalFlow'
 import { ScannerGoalOverview } from './components/ScannerGoalOverview'
-import { ScannerScopeField } from './components/ScannerScopeField'
 import { ScannerTriggers } from './components/ScannerTriggers'
 import { ScannerTypeConfigEditor } from './components/ScannerTypeConfigEditor'
 import { leaveScannerEditor, replayScannerLogic } from './replayScannerLogic'
@@ -360,8 +359,6 @@ function ConfigureStep(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
-            {scannerScope && scanner.scanner_type !== 'experiment' ? <ScannerScopeField scannerId={scannerId} /> : null}
-
             {isNew && goalDraft?.rationale ? (
                 <div
                     className="flex items-start gap-2 rounded border border-[var(--color-ai)] p-3 text-sm"

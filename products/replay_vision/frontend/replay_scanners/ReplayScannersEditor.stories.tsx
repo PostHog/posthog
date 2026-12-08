@@ -62,7 +62,7 @@ export const ScannerEditorTriggersExperiment: StoryObj = {
 // has — a summarizer whose experiment lives in `scope`, not in the type's config.
 export const ScannerEditorScopeOnAnyType: StoryObj = {
     parameters: {
-        pageUrl: urls.replayVisionScannerConfigure(scopedSummarizerScanner.id),
+        pageUrl: urls.replayVisionScannerTriggers(scopedSummarizerScanner.id),
         featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
     },
     decorators: [variantsDecorator(variantsReadout(), scopedSummarizerScanner)],
@@ -72,7 +72,7 @@ export const ScannerEditorScopeOnAnyType: StoryObj = {
 // starts empty, so a scanner watches every session its filters match until an experiment is picked.
 export const ScannerEditorScopeOnCreate: StoryObj = {
     parameters: {
-        pageUrl: urls.replayVisionScannerConfigure('new'),
+        pageUrl: urls.replayVisionScannerTriggers('new'),
         featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
     },
 }
