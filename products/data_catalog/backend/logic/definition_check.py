@@ -10,6 +10,8 @@ from dataclasses import field
 from enum import StrEnum
 from typing import cast
 
+from posthog.schema import InlineCohortCalculation
+
 from posthog.hogql import ast
 from posthog.hogql.compilation import CompilationBudget, bounded_compilation, compilation_budget
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
@@ -292,10 +294,14 @@ def check_definition(
         # A metric is plain SQL, so a definition that would run a query runner during resolution fails unresolved.
         if _expands_a_query_tag(query, database, tag_sources or QueryTagSources()):
             return DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryTag")
-        # The run applies the team's modifiers, which can inline a cohort, so the resolution applies them too. On-demand
-        # preaggregation is off, because it writes intermediate results with its own settings, outside the check's limits.
+        # The resolution and the run apply the same modifiers. Two of them would start ClickHouse work outside the check's
+        # limits, so they are off. On-demand preaggregation writes intermediate results with its own settings. Cohort
+        # inlining can look up the earliest event of the team first, so a cohort reads its stored members instead.
         modifiers = create_default_modifiers_for_team(team).model_copy(
-            update={"usePreaggregatedIntermediateResults": False}
+            update={
+                "usePreaggregatedIntermediateResults": False,
+                "inlineCohortCalculation": InlineCohortCalculation.OFF,
+            }
         )
         # The resolution that saving a metric uses. It raises for an unknown table or column. It also expands the saved
         # views and the saved expressions that the definition reads, and their bodies can hold a call to a model.
