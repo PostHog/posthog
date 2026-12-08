@@ -60,9 +60,8 @@ teams:
             flaky_report: '#team-warehouse'
             mcp_tool_health: '#team-warehouse'
     team-warehouse-sources:
+        slack: '#team-warehouse-pipelines'
         notifications:
-            flaky_report: '#team-warehouse-pipelines'
-            mcp_tool_health: '#team-warehouse-pipelines'
             stamphog: false
     team-wizard-docs:
         slack: '#team-wizard-and-docs'
