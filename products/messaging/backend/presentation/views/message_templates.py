@@ -2,6 +2,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from copy import deepcopy
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -1131,6 +1132,12 @@ def transactional_email_rejected(error: TransactionalEmailError) -> exceptions.A
     )
 
 
+class TemplateChangedDuringEdit(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "The template's email changed while this edit was rendering. Get the template again and retry."
+    default_code = "conflict"
+
+
 class TransactionalEmailUnavailable(exceptions.APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_detail = "The email pipeline is unavailable. Try again shortly."
@@ -1773,6 +1780,13 @@ class MessageTemplatesViewSet(
 
         # Authorize + team-scope via the normal lookup, then re-read FOR UPDATE inside the transaction.
         template = self.get_object()
+        unlocked_email = template.content.get("email") if isinstance(template.content, dict) else None
+        # Rendering a document starts a node process, so it runs before the row lock is taken.
+        edited = (
+            edit_document_email(deepcopy(unlocked_email), operations, team_id=self.team_id)
+            if isinstance(unlocked_email, dict) and isinstance(unlocked_email.get("design"), dict)
+            else None
+        )
 
         def apply_operations(content: dict[str, Any]) -> dict[str, Any]:
             email = content.get("email") or {}
@@ -1786,8 +1800,9 @@ class MessageTemplatesViewSet(
                 )
 
             # The rendered html matches the document, so the serializer keeps both as they are.
-            edited = edit_document_email(email, operations, team_id=self.team_id)
             if edited is not None:
+                if email != unlocked_email:
+                    raise TemplateChangedDuringEdit()
                 email.update(html=edited.html, text=edited.text, design=edited.design)
             else:
                 new_design = apply_design_operations(design, operations)

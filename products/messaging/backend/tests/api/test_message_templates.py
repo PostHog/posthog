@@ -946,6 +946,32 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert (email["html"], email["text"], email["design"]) == (edited.html, edited.text, edited.design)
 
     @patch("products.messaging.backend.presentation.views.message_templates.publish_resource_edited")
+    def test_design_patch_conflicts_when_the_email_changes_while_the_document_renders(self, _emit):
+        rendered = fake_render_email_document(AGENT_DOC)
+        self.message_template.content = {
+            "email": {"subject": "Hi", "html": rendered.html, "text": rendered.text, "design": rendered.design}
+        }
+        self.message_template.save()
+
+        def render_while_someone_saves(doc, **kwargs):
+            MessageTemplate.objects.filter(pk=self.message_template.pk).update(
+                content={"email": {**self.message_template.content["email"], "subject": "Saved meanwhile"}}
+            )
+            return fake_render_email_document(doc)
+
+        with patch(EMAIL_DOCUMENT_RENDERER, side_effect=render_while_someone_saves):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/design/",
+                data={"operations": [{"op": "remove_node", "path": [1]}]},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+        self.message_template.refresh_from_db()
+        email = self.message_template.content["email"]
+        assert (email["subject"], email["html"]) == ("Saved meanwhile", rendered.html)
+
+    @patch("products.messaging.backend.presentation.views.message_templates.publish_resource_edited")
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
     def test_design_patch_unknown_id_leaves_template_untouched(self, mock_render, mock_emit):
         mock_render.return_value = "<html>x</html>"
