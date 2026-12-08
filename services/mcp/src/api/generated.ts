@@ -3014,9 +3014,26 @@ export namespace Schemas {
      */
     export type AccessControlMemberAccessResources = {[key: string]: SubjectAccessEntry};
 
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface AccessControlMemberUser {
       /** The user's UUID. */
       uuid: string;
+      /** Whether this is a human or service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      type: UserTypeEnum;
       /** The user's first name. */
       first_name: string;
       /** The user's last name. */
@@ -3268,7 +3285,7 @@ export namespace Schemas {
       available_resource_levels: string[];
       /** Whether the caller may change access rules in this project. */
       can_edit: boolean;
-      /** One entry per organization member. */
+      /** One entry per member, including service accounts. */
       results: AccessControlMemberAccess[];
     }
 
@@ -4621,18 +4638,6 @@ export namespace Schemas {
       /** Plain-text email content. */
       readonly content: string;
     }
-
-    /**
-     * * `human` - Human
-     * * `service_account` - Service account
-     */
-    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
-
-
-    export const UserTypeEnum = {
-      Human: 'human',
-      ServiceAccount: 'service_account',
-    } as const;
 
     /**
      * * `engineering` - Engineering
@@ -74802,7 +74807,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -80427,6 +80432,58 @@ export namespace Schemas {
       direct_people: number;
       /** Direct runs by scouts (scheduled agents), kept apart because one scout can run a metric many times a day. */
       scout_runs: number;
+    }
+
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
+    export interface ProposedMetric {
+      /** Proposed metric name. */
+      name: string;
+      /** What the proposed metric counts. */
+      description: string;
+      /** Proposed HogQL definition. */
+      definition: string;
+      /** Recurring measures that this proposal merges. */
+      measures: number;
+      /** Distinct people across the measures, without scouts. */
+      people: number;
+      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+      views: number;
+      /** Times a person or an agent wrote the most-built measure in the proposal, plus one per chart, notebook query or canvas query. */
+      built: number;
+      /** The saved charts with the most people. */
+      charts: ChartSource[];
+      /** Saved charts that are not listed in charts. */
+      other_charts: number;
+      /** Web app areas that ran it outside a saved chart. */
+      surfaces: SurfaceSource[];
+      /** Agent use, or null when no agent ran it. */
+      agents: AgentSource | null;
+      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+      complexity: number;
+      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. */
+      priority: number;
+    }
+
+    export interface MetricSuggestion {
+      /** ID of the suggestion. */
+      id: string;
+      /** The proposed metric and the places where people use it. */
+      proposal: ProposedMetric;
+    }
+
+    export interface MetricSuggestionList {
+      /** Whether proposed metrics are on for you. When false, results is empty and the refresh endpoint returns 404. */
+      enabled: boolean;
+      /** The project's proposed metrics from the latest run, best first. A proposal is left out when it may read a table or view you can't access. */
+      results: MetricSuggestion[];
     }
 
     /**
@@ -101311,7 +101368,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval?: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -132276,15 +132333,6 @@ export namespace Schemas {
       delivery_config?: DeliveryConfig;
     }
 
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
-    }
-
     export interface SuggestedMetric {
       /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
       key: string;
@@ -146449,10 +146497,22 @@ export namespace Schemas {
 
     export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
     /**
-     * Narrow the list to one organization membership id.
+     * Filter by organization membership ID.
      */
     member_id?: string;
+    /**
+     * Filter by account type. Omit to include humans and service accounts.
+     */
+    user_type?: OrganizationsProjectsAccessControlMembersRetrieveUserType;
     };
+
+    export type OrganizationsProjectsAccessControlMembersRetrieveUserType = typeof OrganizationsProjectsAccessControlMembersRetrieveUserType[keyof typeof OrganizationsProjectsAccessControlMembersRetrieveUserType];
+
+
+    export const OrganizationsProjectsAccessControlMembersRetrieveUserType = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
 
     export type OrganizationsProjectsAccessControlRoleObjectsRetrieveParams = {
     /**
