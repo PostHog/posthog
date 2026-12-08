@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
+import { defaultConfig } from '~/common/config/config'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 
 import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_INPUTS_EXAMPLES } from '../_tests/examples'
@@ -133,6 +134,37 @@ describe('Invocation utils', () => {
                 expect(matched.metrics).toHaveLength(0)
             }
         )
+
+        it('compares all sampled filters of one event in one Rust call', async () => {
+            const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
+            const shadowCount = async (metricName: string): Promise<number> => {
+                const metric = await register.getSingleMetric(metricName)?.get()
+                return (metric?.values ?? [])
+                    .filter(
+                        (value) =>
+                            value.labels.call_site === 'function_filter' &&
+                            (!('metricName' in value) || String(value.metricName).endsWith('_count'))
+                    )
+                    .reduce((sum, { value }) => sum + value, 0)
+            }
+            const callsBefore = await shadowCount('cdp_hog_filter_rust_shadow_batch_duration_ms')
+            const comparisonsBefore = await shadowCount('cdp_hog_filter_rust_shadow_total')
+
+            try {
+                const fns = [
+                    HOG_FILTERS_EXAMPLES.test_account_filter,
+                    HOG_FILTERS_EXAMPLES.broken_filters,
+                    HOG_FILTERS_EXAMPLES.filters_bad_regex,
+                ].map((filters) => createHogFunction({ ...HOG_EXAMPLES.simple_fetch, ...filters }))
+                await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())
+            } finally {
+                defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
+            }
+
+            expect(await shadowCount('cdp_hog_filter_rust_shadow_total')).toBe(comparisonsBefore + 3)
+            expect(await shadowCount('cdp_hog_filter_rust_shadow_batch_duration_ms')).toBe(callsBefore + 1)
+        })
 
         describe('mappings', () => {
             const mappingFunction = () =>

@@ -1,6 +1,10 @@
 import { register } from 'prom-client'
 
+import { defaultConfig } from '~/common/config/config'
+
 import { ClickHouseTimestamp, ProjectId, RawClickHouseEvent } from '../../types'
+import { HOG_FILTERS_EXAMPLES } from '../_tests/examples'
+import { createHogExecutionGlobals } from '../_tests/fixtures'
 import { HogFunctionFilterGlobals, HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import {
     convertClickhouseRawEventToFilterGlobals,
@@ -468,6 +472,132 @@ describe('hog-function-filtering', () => {
                 })
 
                 expect(result.match).toBe(expectedMatch)
+            })
+        })
+    })
+
+    describe('Rust shadow', () => {
+        const shadowOutcomes = async (): Promise<Record<string, number>> => {
+            const metric = await register.getSingleMetric('cdp_hog_filter_rust_shadow_total')?.get()
+            const outcomes: Record<string, number> = {}
+            for (const { labels, value } of metric?.values ?? []) {
+                const key = `${labels.outcome}/${labels.error_class}`
+                outcomes[key] = (outcomes[key] ?? 0) + value
+            }
+            return outcomes
+        }
+
+        const outcomesSince = (before: Record<string, number>, after: Record<string, number>) =>
+            Object.fromEntries(
+                Object.entries(after)
+                    .map(([key, value]) => [key, value - (before[key] ?? 0)])
+                    .filter(([, delta]) => delta !== 0)
+            )
+
+        const events: Record<string, HogFunctionFilterGlobals> = {
+            pageview: convertToHogFunctionFilterGlobal(
+                createHogExecutionGlobals({
+                    event: {
+                        uuid: 'uuid',
+                        event: '$pageview',
+                        elements_chain: '',
+                        distinct_id: 'distinct_id',
+                        url: 'http://localhost:8000/events/1',
+                        properties: { $current_url: 'https://example.com/docs', $browser: 'Chrome' },
+                        timestamp: '2025-01-01T00:00:00.000Z',
+                    },
+                })
+            ),
+            autocapture: convertToHogFunctionFilterGlobal(
+                createHogExecutionGlobals({
+                    event: {
+                        uuid: 'uuid',
+                        event: '$autocapture',
+                        elements_chain:
+                            'a.btn:href="/docs"nth-child="1"text="Read the docs"attr_id="cta";div:attr_id="root"',
+                        distinct_id: 'distinct_id',
+                        url: 'http://localhost:8000/events/1',
+                        properties: {},
+                        timestamp: '2025-01-01T00:00:00.000Z',
+                    },
+                    person: {
+                        id: 'uuid',
+                        name: 'test',
+                        url: 'http://localhost:8000/persons/1',
+                        properties: { email: 'someone@example.com' },
+                    },
+                })
+            ),
+            custom: convertToHogFunctionFilterGlobal(
+                createHogExecutionGlobals({
+                    event: {
+                        uuid: 'uuid',
+                        event: 'signed_up',
+                        elements_chain: '',
+                        distinct_id: 'distinct_id',
+                        url: 'http://localhost:8000/events/1',
+                        properties: { payload: '{"not json' },
+                        timestamp: '2025-01-01T00:00:00.000Z',
+                    },
+                })
+            ),
+        }
+
+        // filters_never_finish runs into the 5 second timeout on both VMs; the Rust deadline has its own test.
+        const corpus = Object.entries(HOG_FILTERS_EXAMPLES).filter(
+            ([name, { filters }]) => Array.isArray(filters?.bytecode) && name !== 'filters_never_finish'
+        )
+
+        const legacyHeader = new Set([
+            'no_filters',
+            'no_filters_data_warehouse_table',
+            'pageview_or_autocapture_filter',
+        ])
+        const expectedOutcome = (name: string, eventName: string, nodeFailed: boolean): unknown => {
+            if (legacyHeader.has(name)) {
+                // The Rust VM refuses bytecode with the legacy `_h` header.
+                return 'rust_unsupported/legacy'
+            }
+            if (name === 'filters_bad_event_json' && eventName !== 'custom') {
+                // jsonParse(null) is null on the Node VM and an error on the Rust VM.
+                return 'rust_error/data'
+            }
+            return nodeFailed ? 'excluded/none' : 'agree/none'
+        }
+
+        let sampleRate: number
+        beforeEach(() => {
+            sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
+        })
+        afterEach(() => {
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
+        })
+
+        describe.each(Object.keys(events))('on a %s event', (eventName) => {
+            it.each(corpus)('counts how the Rust VM compares on %s', async (name, { filters }) => {
+                const before = await shadowOutcomes()
+
+                const result = await filterFunctionInstrumented({
+                    caller: 'build_hog_function_invocations',
+                    fn: {
+                        id: 'test-function',
+                        team_id: 1,
+                        name: 'Test Function',
+                        type: 'destination',
+                    } as HogFunctionType,
+                    // filter_test_accounts makes the VM run: without it the bytecode-only and event-name shortcuts skip it.
+                    filters: {
+                        bytecode: filters!.bytecode,
+                        bytecode_contract: filters!.bytecode_contract,
+                        filter_test_accounts: true,
+                    },
+                    filterGlobals: events[eventName],
+                })
+
+                const outcomes = outcomesSince(before, await shadowOutcomes())
+                expect(Object.values(outcomes)).toEqual([1])
+                expect(Object.keys(outcomes)).toEqual([expectedOutcome(name, eventName, result.error !== undefined)])
             })
         })
     })

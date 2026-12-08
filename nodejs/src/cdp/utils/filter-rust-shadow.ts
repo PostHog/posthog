@@ -1,0 +1,272 @@
+import { LRUCache } from 'lru-cache'
+import { Counter, Histogram } from 'prom-client'
+
+import { DEFAULT_TIMEOUT_MS } from '@posthog/hogvm'
+
+import { defaultConfig } from '~/common/config/config'
+import { logger } from '~/common/utils/logger'
+
+import {
+    HogvmNodeModule,
+    RustExecResult,
+    isUnsupportedByRustVm,
+    programKey,
+    requireHogvmNodeModule,
+    rustErrorAsHogVMException,
+} from '../hog-transformations/rust-vm'
+import { HogFunctionFilterGlobals } from '../types'
+import { currentRuntimeContractHash } from './filter-runtime'
+import { HogErrorClass, classifyHogError } from './hog-error-classification'
+import type { FilterCaller } from './hog-function-filtering'
+
+export type FilterShadowCaller = FilterCaller | 'hogflow_bytecode_filter'
+
+type FilterCallSite =
+    | 'function_filter'
+    | 'workflow_trigger'
+    | 'workflow_conversion'
+    | 'workflow_step'
+    | 'transformation_filter'
+
+const CALL_SITES: Record<FilterShadowCaller, FilterCallSite> = {
+    build_hog_function_invocations: 'function_filter',
+    execute_hog_function: 'function_filter',
+    build_hogflow_invocations: 'workflow_trigger',
+    hogflow_trigger_action: 'workflow_trigger',
+    hogflow_conversion: 'workflow_conversion',
+    hogflow_conditional_branch: 'workflow_step',
+    hogflow_exit_condition: 'workflow_step',
+    hogflow_skip_action: 'workflow_step',
+    hogflow_bytecode_filter: 'workflow_step',
+    transformation: 'transformation_filter',
+}
+
+/**
+ * `excluded`: the Node VM errored, so there is no answer to compare with. `rust_unsupported`: the
+ * Rust VM cannot run a program that the Node VM ran. `rust_unavailable`: the addon is missing.
+ */
+export type FilterShadowOutcome =
+    | 'agree'
+    | 'mismatch'
+    | 'rust_error'
+    | 'rust_unsupported'
+    | 'excluded'
+    | 'rust_unavailable'
+
+export type FilterShadowBudget = 'deadline' | 'memory'
+
+export type NodeFilterOutcome = { match: boolean } | { error: unknown }
+
+export interface FilterShadowEntry {
+    bytecode: unknown[]
+    bytecodeContract?: string
+    node: NodeFilterOutcome
+    nodeDurationMs: number
+    source: { id: string; teamId?: number }
+}
+
+const shadowOutcomes = new Counter({
+    name: 'cdp_hog_filter_rust_shadow_total',
+    help: 'Filter evaluations the Rust HogVM ran beside the Node VM, by whether the two agreed',
+    labelNames: ['call_site', 'outcome', 'error_class'],
+})
+
+const shadowBudgetsExceeded = new Counter({
+    name: 'cdp_hog_filter_rust_shadow_budget_exceeded_total',
+    help: 'Filters the Rust HogVM stopped at its deadline or its memory limit',
+    labelNames: ['call_site', 'budget'],
+})
+
+const DURATION_BUCKETS_MS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100]
+
+const shadowBatchDuration = new Histogram({
+    name: 'cdp_hog_filter_rust_shadow_batch_duration_ms',
+    help: "Time of the one Rust call that evaluates an event's sampled filters, napi crossing included",
+    labelNames: ['call_site'],
+    buckets: DURATION_BUCKETS_MS,
+})
+
+const shadowFilterDuration = new Histogram({
+    name: 'cdp_hog_filter_rust_shadow_filter_duration_ms',
+    help: 'Cost per sampled filter on each VM. For Rust, the batch time over the filters in the batch.',
+    labelNames: ['call_site', 'vm'],
+    buckets: DURATION_BUCKETS_MS,
+})
+
+const shadowFiltersPerEvent = new Histogram({
+    name: 'cdp_hog_filter_rust_shadow_filters_per_event',
+    help: 'Filters that one Rust call evaluates for one sampled event',
+    labelNames: ['call_site'],
+    buckets: [1, 2, 5, 10, 20, 50, 100, 200, 500],
+})
+
+const MAX_REGISTERED_FILTER_PROGRAMS = 5000
+
+type FilterBindings = Required<Pick<HogvmNodeModule, 'registerProgram' | 'releaseProgram' | 'executeFilters'>>
+
+const handles = new LRUCache<string, number>({
+    max: MAX_REGISTERED_FILTER_PROGRAMS,
+    dispose: (handle) => requireHogvmNodeModule()?.releaseProgram?.(handle),
+})
+
+// One log line per function and outcome an hour, so one popular filter cannot flood the logs.
+const loggedDisagreements = new LRUCache<string, true>({ max: 10_000, ttl: 60 * 60 * 1000 })
+
+export class FilterRustShadow {
+    private entries: FilterShadowEntry[] = []
+    private readonly callSite: FilterCallSite
+
+    private constructor(
+        private readonly filterGlobals: HogFunctionFilterGlobals | undefined,
+        caller: FilterShadowCaller
+    ) {
+        this.callSite = CALL_SITES[caller]
+    }
+
+    /** A shadow for one event's filters. It records nothing when the event is not sampled. */
+    static forEvent(filterGlobals: HogFunctionFilterGlobals, caller: FilterShadowCaller): FilterRustShadow {
+        const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
+        const sampled = sampleRate > 0 && Math.random() < sampleRate
+        return new FilterRustShadow(sampled ? filterGlobals : undefined, caller)
+    }
+
+    record(entry: FilterShadowEntry): void {
+        if (this.filterGlobals && Array.isArray(entry.bytecode)) {
+            this.entries.push(entry)
+        }
+    }
+
+    flush(): void {
+        const entries = this.entries
+        this.entries = []
+        if (!this.filterGlobals || entries.length === 0) {
+            return
+        }
+        try {
+            this.compare(this.filterGlobals, entries)
+        } catch (error) {
+            logger.warn('🦀', 'Rust HogVM filter shadow failed', { callSite: this.callSite, error: String(error) })
+        }
+    }
+
+    private compare(filterGlobals: HogFunctionFilterGlobals, entries: FilterShadowEntry[]): void {
+        const bindings = filterBindings()
+        if (!bindings) {
+            shadowOutcomes.inc(
+                { call_site: this.callSite, outcome: 'rust_unavailable', error_class: 'none' },
+                entries.length
+            )
+            return
+        }
+
+        // A batch larger than the handle cache would evict handles that the same call still uses.
+        const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
+        const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
+
+        const start = performance.now()
+        let results: RustExecResult[]
+        try {
+            results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS })
+        } catch (error) {
+            const thrown: RustExecResult = { error: String(error), durationUs: 0 }
+            compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
+            return
+        }
+        const batchMs = performance.now() - start
+
+        shadowBatchDuration.observe({ call_site: this.callSite }, batchMs)
+        shadowFiltersPerEvent.observe({ call_site: this.callSite }, compared.length)
+        compared.forEach((entry, index) => {
+            shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, batchMs / compared.length)
+            shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
+            this.count(entry, results[index], compareFilterOutcomes(entry, results[index]))
+        })
+    }
+
+    private count(entry: FilterShadowEntry, rust: RustExecResult, comparison: FilterShadowComparison): void {
+        const { outcome, errorClass, budget } = comparison
+        shadowOutcomes.inc({ call_site: this.callSite, outcome, error_class: errorClass })
+        if (budget) {
+            shadowBudgetsExceeded.inc({ call_site: this.callSite, budget })
+        }
+        if (outcome === 'agree' || outcome === 'excluded') {
+            return
+        }
+        const logKey = `${entry.source.id}:${outcome}`
+        if (loggedDisagreements.has(logKey)) {
+            return
+        }
+        loggedDisagreements.set(logKey, true)
+        // Both answers, never the globals: they carry the event and the person.
+        logger.warn('🦀', 'Rust HogVM filter result differs from the Node VM', {
+            callSite: this.callSite,
+            outcome,
+            errorClass,
+            teamId: entry.source.teamId,
+            functionId: entry.source.id,
+            node: 'match' in entry.node ? { match: entry.node.match } : undefined,
+            rust: rust.error !== undefined ? { error: rust.error.slice(0, 200) } : { result: rust.result },
+        })
+    }
+}
+
+function filterBindings(): FilterBindings | null {
+    const module_ = requireHogvmNodeModule()
+    const { registerProgram, releaseProgram, executeFilters } = module_ ?? {}
+    if (!registerProgram || !releaseProgram || !executeFilters) {
+        return null
+    }
+    return { registerProgram, releaseProgram, executeFilters }
+}
+
+function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {
+    const key = programKey(bytecode)
+    let handle = handles.get(key)
+    if (handle === undefined) {
+        handle = bindings.registerProgram(bytecode)
+        handles.set(key, handle)
+    }
+    return handle
+}
+
+export function isFilterMatch(result: unknown): boolean {
+    return typeof result === 'boolean' && result
+}
+
+export interface FilterShadowComparison {
+    outcome: FilterShadowOutcome
+    errorClass: HogErrorClass | 'none'
+    budget?: FilterShadowBudget
+}
+
+export function compareFilterOutcomes(
+    entry: Pick<FilterShadowEntry, 'node' | 'bytecodeContract'>,
+    rust: RustExecResult
+): FilterShadowComparison {
+    if ('error' in entry.node) {
+        return { outcome: 'excluded', errorClass: 'none' }
+    }
+    const rustError = rust.error ?? undefined
+    if (rustError === undefined) {
+        return { outcome: isFilterMatch(rust.result) === entry.node.match ? 'agree' : 'mismatch', errorClass: 'none' }
+    }
+    const errorClass = classifyHogError(rustErrorAsHogVMException(rustError), {
+        bytecodeContract: entry.bytecodeContract,
+        runtimeContract: currentRuntimeContractHash(),
+    })
+    // `invalid program` is bytecode that the Rust VM refuses to load, such as the legacy `_h` header.
+    if (isUnsupportedByRustVm(rustError) || rustError.startsWith('invalid program')) {
+        return { outcome: 'rust_unsupported', errorClass }
+    }
+    return { outcome: 'rust_error', errorClass, budget: budgetOf(rustError) }
+}
+
+function budgetOf(rustError: string): FilterShadowBudget | undefined {
+    if (rustError.startsWith('Execution timed out')) {
+        return 'deadline'
+    }
+    if (rustError.startsWith('Memory limit of') || rustError === 'Out of resource: Heap Memory') {
+        return 'memory'
+    }
+    return undefined
+}

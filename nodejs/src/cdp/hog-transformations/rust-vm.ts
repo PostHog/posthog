@@ -1,5 +1,7 @@
 import { createHash } from 'crypto'
 
+import { HogVMErrorKind, HogVMException } from '@posthog/hogvm'
+
 import { MmdbSource } from '~/common/utils/geoip'
 import { logger } from '~/common/utils/logger'
 
@@ -37,6 +39,32 @@ export const MARSHAL_ERROR_PREFIX = 'marshal_error:'
  * uses this to hand the invocation to the Node VM. Real execution errors must never match — the
  * caller would otherwise run the program twice.
  */
+// Rust error texts whose TypeScript counterparts carry the `limit` or `contract` kind. Every other
+// Rust error is a `data` error, as in the TypeScript VM.
+const LIMIT_ERROR_PREFIXES = ['Execution timed out', 'Memory limit of', 'Out of resource', 'Stack overflow']
+const CONTRACT_ERROR_PREFIXES = [
+    UNKNOWN_FUNCTION_ERROR_PREFIX,
+    UNKNOWN_GLOBAL_ERROR_PREFIX,
+    NOT_IMPLEMENTED_ERROR_PREFIX,
+    'invalid program',
+    'Invalid bytecode',
+    'Invalid operation',
+    'Expected operation',
+    'Unexpected end of program',
+    'Stack underflow',
+    'Unknown symbol',
+    'unknown program handle',
+]
+
+export function rustErrorAsHogVMException(error: string): HogVMException {
+    const kind: HogVMErrorKind = LIMIT_ERROR_PREFIXES.some((prefix) => error.startsWith(prefix))
+        ? 'limit'
+        : CONTRACT_ERROR_PREFIXES.some((prefix) => error.startsWith(prefix))
+          ? 'contract'
+          : 'data'
+    return new HogVMException(error, kind)
+}
+
 export function isUnsupportedByRustVm(error: string): boolean {
     return (
         error.includes(UNSUPPORTED_EXT_FN_ERROR) ||
@@ -93,9 +121,27 @@ export interface HogvmNodeModule {
         events: unknown[],
         options?: { parallel?: boolean; maxSteps?: number }
     ): Promise<RustExecResult[]>
+    executeFilters?(handles: number[], globals: unknown, options?: { timeoutMs?: number }): RustExecResult[]
 }
 
+let requiredModule: HogvmNodeModule | null | undefined = undefined
 let cachedModule: HogvmNodeModule | null | undefined = undefined
+
+/**
+ * The addon without `init`, for callers that use no host functions, such as filters. `init` takes
+ * effect only once per process, so such a caller must not be the one that runs it.
+ */
+export function requireHogvmNodeModule(): HogvmNodeModule | null {
+    if (requiredModule === undefined) {
+        try {
+            requiredModule = require('@posthog/hogvm-node') as HogvmNodeModule
+        } catch (error) {
+            requiredModule = null
+            logger.warn('🦀', 'Rust HogVM native module unavailable', { error: String(error) })
+        }
+    }
+    return requiredModule
+}
 
 /**
  * Load and initialize the native addon once per process (`init` is idempotent on the Rust side).
@@ -106,8 +152,12 @@ export function loadHogvmNodeModule(options: { mmdb: MmdbSource }): HogvmNodeMod
     if (cachedModule !== undefined) {
         return cachedModule
     }
+    const module_ = requireHogvmNodeModule()
+    if (!module_) {
+        cachedModule = null
+        return cachedModule
+    }
     try {
-        const module_: HogvmNodeModule = require('@posthog/hogvm-node')
         module_.init({
             mmdbPath: options.mmdb.kind === 'file' ? options.mmdb.path : undefined,
             knownBotUaList: KNOWN_BOT_UA_LIST,
@@ -122,5 +172,6 @@ export function loadHogvmNodeModule(options: { mmdb: MmdbSource }): HogvmNodeMod
 }
 
 export function resetHogvmNodeModuleCacheForTests(): void {
+    requiredModule = undefined
     cachedModule = undefined
 }

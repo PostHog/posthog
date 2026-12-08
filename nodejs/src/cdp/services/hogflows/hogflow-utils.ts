@@ -3,6 +3,7 @@ import { Counter, Summary } from 'prom-client'
 
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, HogFunctionFilterGlobals } from '~/cdp/types'
+import { FilterRustShadow, isFilterMatch } from '~/cdp/utils/filter-rust-shadow'
 import { execHog } from '~/cdp/utils/hog-exec'
 import { filterFunctionInstrumented } from '~/cdp/utils/hog-function-filtering'
 import { logger } from '~/common/utils/logger'
@@ -190,8 +191,16 @@ export async function runFilterBytecode(
     if (!Array.isArray(bytecode) || bytecode.length === 0) {
         return false
     }
+    const rustShadow = FilterRustShadow.forEvent(filterGlobals, 'hogflow_bytecode_filter')
     try {
         const result = await execHog(bytecode, { globals: filterGlobals })
+        const nodeError = result.error ?? result.execResult?.error
+        rustShadow.record({
+            bytecode,
+            node: nodeError === undefined ? { match: isFilterMatch(result.execResult?.result) } : { error: nodeError },
+            nodeDurationMs: result.durationMs,
+            source: { id: context.hogFlowId },
+        })
         return result.execResult?.result === true
     } catch (err) {
         // A broken filter silently never matches and the workflow falls through to its
@@ -200,6 +209,8 @@ export async function runFilterBytecode(
         captureException(err, { extra: { ...context } })
         counterHogflowFilterBytecodeError.inc()
         return false
+    } finally {
+        rustShadow.flush()
     }
 }
 

@@ -18,6 +18,7 @@ import {
     MinimalAppMetric,
 } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { FilterRustShadow, isFilterMatch } from './filter-rust-shadow'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
 import { execHog } from './hog-exec'
 
@@ -402,8 +403,11 @@ export async function filterFunctionInstrumented(options: {
     /** Optional filters to use instead of those on the function */
     filters: HogFunctionType['filters']
     caller: FilterCaller
+    /** A caller that filters many functions for one event passes one shadow for all of them, and flushes it. */
+    rustShadow?: FilterRustShadow
 }): Promise<HogFilterResult> {
     const { fn, filters, filterGlobals, caller } = options
+    const rustShadow = options.rustShadow ?? FilterRustShadow.forEvent(filterGlobals, caller)
     const type = 'type' in fn ? fn.type : 'hogflow'
     const fnKind = 'type' in fn ? 'HogFunction' : 'HogFlow'
     const logs: LogEntry[] = []
@@ -462,17 +466,30 @@ export async function filterFunctionInstrumented(options: {
 
         execResult = execHogOutcome.execResult
 
-        if (!execHogOutcome.execResult || execHogOutcome.error || execHogOutcome.execResult.error) {
-            throw execHogOutcome.error ?? execHogOutcome.execResult?.error ?? new Error('Unknown error')
+        const nodeResult = execHogOutcome.execResult?.result
+        const nodeError =
+            !execHogOutcome.execResult || execHogOutcome.error || execHogOutcome.execResult.error
+                ? (execHogOutcome.error ?? execHogOutcome.execResult?.error ?? new Error('Unknown error'))
+                : undefined
+        rustShadow.record({
+            bytecode: filters.bytecode,
+            bytecodeContract: filters.bytecode_contract,
+            node: nodeError === undefined ? { match: isFilterMatch(nodeResult) } : { error: nodeError },
+            nodeDurationMs: execHogOutcome.durationMs,
+            source: { id: fn.id, teamId: fn.team_id },
+        })
+
+        if (nodeError !== undefined) {
+            throw nodeError
         }
 
         // Metric the actual result of the filter to investigate if we get anything other than booleans
         hogFunctionFilterOutcomes.inc({
-            result: JSON.stringify(execHogOutcome.execResult.result),
-            result_type: typeof execHogOutcome.execResult.result,
+            result: JSON.stringify(nodeResult),
+            result_type: typeof nodeResult,
         })
 
-        result.match = typeof execHogOutcome.execResult.result === 'boolean' && execHogOutcome.execResult.result
+        result.match = isFilterMatch(nodeResult)
 
         if (!result.match) {
             metrics.push(filteredMetric(fn))
@@ -508,6 +525,10 @@ export async function filterFunctionInstrumented(options: {
         })
         result.error = error.message
         result.errorClass = errorClass
+    } finally {
+        if (!options.rustShadow) {
+            rustShadow.flush()
+        }
     }
     return result
 }

@@ -23,6 +23,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod exec;
 mod ext_fns;
+mod filters;
 mod geoip;
 mod logs;
 mod user_agent;
@@ -308,6 +309,26 @@ pub fn execute_registered_batch(
     })
 }
 
+#[napi(object)]
+pub struct ExecuteFiltersOptions {
+    pub timeout_ms: Option<f64>,
+}
+
+#[napi]
+pub fn execute_filters(
+    handles: Vec<u32>,
+    globals: Value,
+    options: Option<ExecuteFiltersOptions>,
+) -> NapiResult<Vec<HogExecResult>> {
+    let timeout_ms = options
+        .and_then(|o| o.timeout_ms)
+        .unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
+    catching_panics(|| {
+        let programs = handles.into_iter().map(get_registered).collect();
+        filters::run_filters(programs, globals, timeout_ms)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -334,6 +355,28 @@ mod tests {
         let error = catching_panics::<()>(|| panic!("boom {}", 1)).unwrap_err();
         assert_eq!(error.reason, "rust panic: boom 1");
         assert_eq!(catching_panics(|| 7).expect("no panic"), 7);
+    }
+
+    #[test]
+    fn execute_filters_returns_one_result_per_handle_in_order() {
+        let _guard = registry_guard();
+        let one = register_program(program(1));
+        let released = register_program(program(2));
+        let three = register_program(program(3));
+        release_program(released);
+
+        let results =
+            execute_filters(vec![three, released, one], json!({}), None).expect("no panic");
+
+        assert_eq!(results[0].result, Some(json!(3)));
+        assert!(results[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("unknown program handle"));
+        assert_eq!(results[2].result, Some(json!(1)));
+        release_program(one);
+        release_program(three);
     }
 
     #[test]

@@ -22,6 +22,7 @@ import {
     WarehouseWebhookPayload,
     isEmailQueue,
 } from '../../types'
+import { FilterRustShadow } from '../../utils/filter-rust-shadow'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../../utils/hog-function-filtering'
 import { createInvocationResult } from '../../utils/invocation-utils'
 import {
@@ -270,6 +271,7 @@ export class HogFlowExecutorService {
 
         // TRICKY: The frontend generates filters matching the Clickhouse event type so we are converting back
         const filterGlobals = convertToHogFunctionFilterGlobal(triggerGlobals)
+        const rustShadow = FilterRustShadow.forEvent(filterGlobals, 'build_hogflow_invocations')
 
         // Trigger-source compatibility is decided by the pipeline's eligibilityFn (see
         // HogFlowInvocationPipeline). Flows that reach this loop are assumed to be source-compatible
@@ -297,6 +299,7 @@ export class HogFlowExecutorService {
                 filters: trigger.filters,
                 filterGlobals,
                 caller: 'build_hogflow_invocations',
+                rustShadow,
             })
 
             // Add any generated metrics and logs to our collections. These are queued straight by the
@@ -329,6 +332,7 @@ export class HogFlowExecutorService {
             const invocation = createHogFlowInvocation(triggerGlobals, hogFlow, filterGlobals)
             invocations.push(invocation)
         }
+        rustShadow.flush()
 
         return {
             invocations,
