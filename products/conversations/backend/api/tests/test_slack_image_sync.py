@@ -61,6 +61,7 @@ class TestSlackImageIngest(SimpleTestCase):
             ("other_host", "https://example.com/a.png"),
             ("slack_web_api", "https://slack.com/api/conversations.history"),
             ("dot_segment_after_empty_segment", "https://slack.com/files-pri//../api/conversations.history"),
+            ("escaped_upper_case_after_params", "https://slack.com/;/%41pi;%/conversations.history"),
         ]
     )
     @patch("products.conversations.backend.slack.build_opener")

@@ -91,7 +91,7 @@ def _is_slack_web_api_path(path: str) -> bool:
     raw_segments = [segment for segment in lowered.split("/") if segment]
     if raw_segments and "%" in raw_segments[0]:
         return True
-    names = [name for name in (unquote(segment).split(";")[0] for segment in raw_segments) if name]
+    names = [name for name in (unquote(segment).split(";")[0].lower() for segment in raw_segments) if name]
     if any(name in (".", "..") for name in names):
         return True
     return bool(names) and names[0] == "api"
