@@ -55,7 +55,11 @@ from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import Feature, monitor
 from posthog.api.openapi_parameters import make_filters_override_param, make_variables_override_param
-from posthog.api.query import add_query_response_identity_headers, get_query_request_analytics_properties
+from posthog.api.query import (
+    add_query_response_identity_headers,
+    get_query_request_analytics_properties,
+    required_scopes_for_query_payload,
+)
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
@@ -82,7 +86,7 @@ from posthog.constants import INSIGHT
 from posthog.dataclasses import frozen
 from posthog.errors import CHQueryErrorQueryWasCancelled, ExposedCHQueryError, QueryErrorCategory, classify_query_error
 from posthog.event_usage import EventSource, get_event_source, report_user_action
-from posthog.exceptions import ClickHouseAtCapacity
+from posthog.exceptions import ClickHouseAtCapacity, InsufficientScope
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.feature_flag_usage_insights import feature_flag_generated_insight_q
 from posthog.helpers.impersonation import is_impersonated
@@ -130,6 +134,7 @@ from posthog.permissions import (
     TeamMemberStrictManagementPermission,
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
+    scopes_caller_lacks,
 )
 from posthog.query_cache import QueryCache
 from posthog.query_scan.serve import hydrate_scan_summary
@@ -1470,6 +1475,8 @@ class InsightSerializer(InsightBasicSerializer):
         if self.context.get("omit_insight_results"):
             return InsightResult(result=None, last_refresh=None, cache_key=None, is_cached=False, timezone=None)
 
+        self._enforce_replay_scopes(insight)
+
         dashboard: Any = self.context.get("dashboard")
 
         # Check if we have an expected cache key from the image exporter
@@ -1512,6 +1519,17 @@ class InsightSerializer(InsightBasicSerializer):
 
         with upgrade_insight(insight):
             return self._calculated_insight_result(insight, dashboard, planned=None)
+
+    def _enforce_replay_scopes(self, insight: Insight) -> None:
+        # The query API checks these per query kind; an insight's result would otherwise skip that check.
+        source = insight.query.get("source", insight.query) if isinstance(insight.query, dict) else None
+        if not isinstance(source, dict) or source.get("kind") != "RecordingsQuery":
+            return
+        request = self.context.get("request")
+        needed = [scope for scope in required_scopes_for_query_payload(source) or [] if scope != "query:read"]
+        missing = scopes_caller_lacks(request, needed) if request else []
+        if missing:
+            raise InsufficientScope(missing, detail=f"Replay query results also need: {', '.join(missing)}.")
 
     def _calculation_inputs(self, insight: Insight, dashboard: Any) -> _InsightCalculationInputs:
         """The request inputs an insight's result is calculated or planned with."""

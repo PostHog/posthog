@@ -5083,3 +5083,28 @@ class TestParsePropertyNamesParam(SimpleTestCase):
     def test_rejects_anything_but_a_json_list(self, _name: str, raw: str) -> None:
         with self.assertRaises(ValidationError):
             parse_property_names_param(raw)
+
+
+class TestRecordingsQueryInsightScopes(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("without_replay_scope", ["insight:read"], 403),
+            ("with_replay_scope", ["insight:read", "session_recording:read"], 200),
+        ]
+    )
+    def test_a_recordings_insight_needs_the_replay_scope(self, _name: str, scopes: list[str], expected: int) -> None:
+        from posthog.models.personal_api_key import PersonalAPIKey
+        from posthog.models.utils import generate_random_token_personal, hash_key_value
+
+        insight = Insight.objects.create(
+            team=self.team,
+            query={"kind": "RecordingsQuery"},
+        )
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="replay", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
+        self.client.logout()
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/insights/{insight.id}/?refresh=force_blocking",
+            HTTP_AUTHORIZATION=f"Bearer {value}",
+        )
+        assert response.status_code == expected, response.json()
