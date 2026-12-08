@@ -34,6 +34,8 @@ _END = r"(?![A-Za-z0-9])"
 _POSTHOG_SECRET = (
     _START + "(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + ")[A-Za-z0-9]{16,}" + _END
 )
+# An AI gateway token holds URL-safe characters after its prefix.
+_AI_GATEWAY_TOKEN = _START + r"phe_[A-Za-z0-9_-]{16,}"
 # A GitHub installation token can hold a JWT, so its pattern takes dots and dashes too.
 _GITHUB_INSTALLATION_TOKEN = _START + r"ghs_[A-Za-z0-9._-]{20,}"
 _GITHUB_TOKEN = _START + r"gh[pour]_[A-Za-z0-9]{20,}" + _END
@@ -66,6 +68,7 @@ _CREDENTIAL = re.compile(
     "|".join(
         (
             _POSTHOG_SECRET,
+            _AI_GATEWAY_TOKEN,
             _GITHUB_INSTALLATION_TOKEN,
             _GITHUB_TOKEN,
             _GITHUB_FINE_GRAINED_TOKEN,
@@ -84,10 +87,11 @@ _CREDENTIAL = re.compile(
 )
 # The password in a URL, such as `https://user:password@example.com/` or `redis://:password@example.com/`.
 # A query can hold the URL in a string literal or in a comment, so a quote does not end the user or the password. The
-# password runs to the next `@` and can hold `/` and `#`. A `?` ends it, because `?` starts the query part of a URL
-# that has a port, as in `https://example.com:443?to=ann@example.com`. The scan starts again at each `://`, so the user
+# password runs to the last `@` before a white space or a `?`, as RFC 3986 reads the user part up to the last `@`, so
+# it can hold `@`, `/` and `#`. A `?` ends it, because `?` starts the query part of a URL that has a port, as in
+# `https://example.com:443?to=ann@example.com`. The scan starts again at each `://`, so the user
 # and the password have a length limit, and a long text with many `://` and no `@` stays fast.
-_URL_PASSWORD = re.compile(r"(://(?:[^/\s:@?#\\]|\\.){0,256}:)(?:[^\s@?\\]|\\.){1,256}(?=@)")
+_URL_PASSWORD = re.compile(r"(://(?:[^/\s:@?#\\]|\\.){0,256}:)(?:[^\s?\\]|\\.){1,256}(?=@)")
 
 
 def redact_credentials(text: str) -> str:

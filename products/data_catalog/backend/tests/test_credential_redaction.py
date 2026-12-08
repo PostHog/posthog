@@ -14,6 +14,7 @@ class TestRedactCredentials(SimpleTestCase):
             ("posthog_personal_key", "phx_" + _LETTERS, REDACTED),
             ("posthog_project_secret", "phs_" + _LETTERS, REDACTED),
             ("posthog_heatmap_secret", "phh_" + _LETTERS, REDACTED),
+            ("ai_gateway_token", "phe_" + _LETTERS + "-_x", REDACTED),
             ("posthog_key_after_an_underscore", "my_phx_" + _LETTERS, f"my_{REDACTED}"),
             ("posthog_key_before_an_underscore", "phx_" + _LETTERS + "_prod", f"{REDACTED}_prod"),
             ("posthog_key_after_an_escaped_newline", "label:\\nphx_" + _LETTERS, f"label:\\n{REDACTED}"),
@@ -53,6 +54,11 @@ class TestRedactCredentials(SimpleTestCase):
                 "url_password_with_a_slash_and_a_hash",
                 "redis://app:pa/ss#22@example.com:6379",
                 f"redis://app:{REDACTED}@example.com:6379",
+            ),
+            (
+                "url_password_with_an_at_sign",
+                "postgres://ann:p@ssw0rd@example.com/db",
+                f"postgres://ann:{REDACTED}@example.com/db",
             ),
             (
                 "url_password_with_an_apostrophe_in_a_comment",
