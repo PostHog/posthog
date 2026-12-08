@@ -29,7 +29,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     DELTA_MAX_BATCHES_PER_ROW_GROUP,
     DELTA_MISSING_RETRY_DELAYS_SECONDS,
     DELTA_SAMPLE_BUFFER_BYTES,
+    DELTA_SAMPLE_MIN_BUFFER_BYTES,
     DELTA_SAMPLE_ROWS,
+    DELTA_SAMPLE_TOTAL_BUFFER_BYTES,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 
@@ -151,11 +153,16 @@ def _sampled_row_bytes(fragment: ds.ParquetFileFragment, leaves: list[int]) -> f
     """
     if not leaves:
         return 0.0
+    # The reader gives each leaf its own input buffer, so the leaves share one total budget, and a file
+    # with too many kept leaves for a useful buffer each is sized from its footer alone.
+    buffer_size = min(DELTA_SAMPLE_BUFFER_BYTES, DELTA_SAMPLE_TOTAL_BUFFER_BYTES // len(leaves))
+    if buffer_size < DELTA_SAMPLE_MIN_BUFFER_BYTES:
+        return 0.0
     # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
     # It is opened bare because ParquetFile also indexes every nested path prefix, which this read by
     # leaf index doesn't use. Pre-buffering would load whole column chunks, so it is off.
     reader = pq.ParquetReader()
-    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES, pre_buffer=False)
+    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=buffer_size, pre_buffer=False)
     # The reader copies the row group list once per leaf, so it gets only the groups the sample can reach.
     row_groups: list[int] = []
     reachable_rows = 0

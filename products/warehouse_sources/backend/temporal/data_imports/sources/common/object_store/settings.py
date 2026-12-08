@@ -47,6 +47,9 @@ DELTA_SAMPLE_ROWS = 100
 # The width sample reads its pages through a buffer of this size, so it fetches the start of each
 # column chunk and not the whole chunk.
 DELTA_SAMPLE_BUFFER_BYTES = 1024 * 1024
+# The width sample's input buffers across all kept leaves, and the smallest buffer worth sampling with.
+DELTA_SAMPLE_TOTAL_BUFFER_BYTES = 64 * 1024 * 1024
+DELTA_SAMPLE_MIN_BUFFER_BYTES = 64 * 1024
 DELTA_MISSING_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0)
 
 # Arrow batches from wide files can be large, so the pipeline's batcher flushes before this many bytes.
