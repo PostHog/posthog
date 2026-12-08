@@ -126,6 +126,25 @@ describe('surveyNotificationModalLogic', () => {
         expect(copied).toEqual('First: ')
     })
 
+    it.each([
+        ['one source id starts with another', ['q1', 'q10'], ['x', 'y']],
+        ['the target ids are the source ids in another order', ['a', 'b'], ['b', 'a']],
+        ['a target id holds a replacement pattern', ['a', 'b'], ['x$&y', 'z']],
+    ])('binds each copied response to the target question in the same position when %s', (_, sourceIds, targetIds) => {
+        const messageFor = (ids: string[]): string =>
+            ids.map((id, index) => `${index}: {event.properties['$survey_response_${id}']}`).join(' ')
+
+        expect(
+            remapSurveyResponseProperties(messageFor(sourceIds), {
+                id: 'target-survey',
+                name: 'Target survey',
+                type: SurveyType.Popover,
+                enable_partial_responses: true,
+                questions: targetIds.map((id) => ({ id, question: 'Question?', type: SurveyQuestionType.Open })),
+            })
+        ).toEqual(messageFor(targetIds))
+    })
+
     it('remaps copied survey response properties to the target survey questions by order', () => {
         const copiedInputs = {
             text: {
