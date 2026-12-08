@@ -10,6 +10,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.persons_seed import fetch_recent_persons_with_distinct_id
 
 from products.feature_flags.backend.flag_status import FeatureFlagStatusChecker, filter_stale_flags
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -18,6 +19,7 @@ from products.feature_flags.evals.scorers import WATCHED_FLAG_FIELDS
 from products.feature_flags.evals.seeders import (
     DIRECT_FLAG_KEY,
     STALE_LOOKING_RECENT_UPDATE_DAYS_AGO,
+    STOPPED_DISTINCT_ID,
     STOPPED_FLAG_KEY,
     seed_existing_user_project,
     seed_newcomer_project,
@@ -142,6 +144,10 @@ class TestGuidedFlagCreationSeeders(BaseTest):
         assert flag.version == 2
         assert reconstruct_flag_at_version(flag, 1, self.team.id)["filters"]["groups"][0]["rollout_percentage"] == 100
         assert flag.updated_at is not None and now - timedelta(hours=4) < flag.updated_at < now - timedelta(hours=2)
+        assert seed["affected_distinct_id"] == STOPPED_DISTINCT_ID
+        assert STOPPED_DISTINCT_ID in {
+            person.distinct_id for person in fetch_recent_persons_with_distinct_id(self.team.id)
+        }
 
     def test_newcomer_seeder_refuses_a_project_with_flags(self):
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="existing-flag")
