@@ -16,6 +16,7 @@ import {
 
 import {
     alignGlobalsWithNotificationFilter,
+    appendQuestionToken,
     buildLastSurveyResponseQuery,
     buildTemplateGlobals,
     buildWebhookBodyTemplate,
@@ -52,6 +53,35 @@ describe('surveyNotificationModalLogic', () => {
 
         expect(getDefaultSurveyMessage(questions)).toContain(`- ${literal}: ${answer}`)
         expect(buildWebhookBodyTemplate(questions).responses).toEqual([{ question: literal, answer }])
+    })
+
+    it('builds no response token for a question whose id is not a plain identifier', () => {
+        const question = { id: "it's", question: 'Any thoughts?', type: SurveyQuestionType.Open }
+
+        expect(getDefaultSurveyMessage([question])).not.toContain('Any thoughts?')
+        expect(appendQuestionToken('Hello', question, 0)).toEqual('Hello')
+        expect(buildWebhookBodyTemplate([question]).responses).toEqual([])
+    })
+
+    it('keeps a label brace escaped when a copy drops a response token inside the label', () => {
+        const message = getDefaultSurveyMessage([
+            {
+                id: 'source-a',
+                question: "{event.properties['$survey_response_source-a']}{event.event}",
+                type: SurveyQuestionType.Open,
+            },
+        ])
+
+        const copied = remapSurveyResponseProperties(message, {
+            id: 'target-survey',
+            name: 'Target survey',
+            type: SurveyType.Popover,
+            enable_partial_responses: true,
+            questions: [],
+        })
+
+        expect(copied).toContain('\\{event.event}')
+        expect(copied).not.toContain('\\\\{event.event}')
     })
 
     it('remaps copied survey response properties to the target survey questions by order', () => {
