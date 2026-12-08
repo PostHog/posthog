@@ -1,5 +1,5 @@
 /**
- * Actionable recovery hints appended to non-recoverable tool errors (5xx).
+ * Actionable recovery hints appended to tool errors that a plain retry will not fix (409, 5xx).
  *
  * `handleToolError` returns the raw PostHog API error verbatim. For a 5xx that
  * body is usually an opaque "Internal Server Error" that gives an agent nothing
@@ -78,6 +78,12 @@ const SURVEY_WRITE_RECOVERY_HINT = [
  */
 const SURVEY_WRITE_URL_RE = /\/surveys\/(?:[^/]+\/)?$/
 
+const CONFLICT_RECOVERY_HINT = [
+    'This request conflicts with the current state in PostHog. Sending it again unchanged will fail the same way.',
+    '',
+    'Read the reason and any current state below (such as `current_version` or `updated_at`), or read the item again. Then change the request to match it, or stop and tell the user.',
+].join('\n')
+
 interface RecoveryHintInput {
     /** The failed request URL (from `PostHogApiError.url`), if the error was an HTTP failure. */
     url?: string | undefined
@@ -90,16 +96,20 @@ interface RecoveryHintInput {
  * Returns an actionable recovery hint for a failed tool call, or `undefined`
  * when none applies.
  *
- * Only fires for server-side failures (5xx) or non-HTTP errors with no status —
- * 4xx responses already carry an actionable validation detail and must not be
- * buried under a generic hint.
+ * Fires for conflicts (409), server-side failures (5xx), and non-HTTP errors
+ * with no status. Other 4xx responses already carry an actionable validation
+ * detail and must not be buried under a generic hint.
  */
 export function getToolRecoveryHint({ url, status, retryAfterSeconds }: RecoveryHintInput): string | undefined {
     if (status === 503 && retryAfterSeconds != null) {
         return `The PostHog API is temporarily unavailable. Wait at least ${retryAfterSeconds} seconds before retrying this request.`
     }
 
-    // 4xx is recoverable agent input, already surfaced verbatim upstream.
+    if (status === 409) {
+        return CONFLICT_RECOVERY_HINT
+    }
+
+    // Other 4xx responses are recoverable agent input, already surfaced verbatim upstream.
     if (status !== undefined && status < 500) {
         return undefined
     }

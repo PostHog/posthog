@@ -672,7 +672,7 @@ export function serverDetailOf(error: unknown): string | undefined {
             return current.detail
         }
         if (current instanceof PostHogApiError) {
-            return drfDetail(current.body)
+            return drfDetail(current.body, current.status)
         }
         seen.add(current)
         current = current instanceof Error ? (current as Error & { cause?: unknown }).cause : undefined
@@ -684,6 +684,54 @@ export function serverDetailOf(error: unknown): string | undefined {
 // free text that can hold caller input, so it never reaches analytics.
 const API_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/
 const API_ERROR_ATTR_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ISO_DATETIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
+
+export interface ConflictState {
+    code?: string
+    current_version?: number
+    current_item_id?: string
+    updated_at?: string | null
+}
+
+/**
+ * The stored state a 409 reports, so an agent can retry from it instead of resending the same request.
+ * Only identifier-shaped values are kept, never free text. `updated_at: null` means no entry exists.
+ */
+export function conflictStateOf(error: unknown): ConflictState | undefined {
+    const apiError = findRecoverableApiError(error)
+    if (!(apiError instanceof PostHogApiError) || apiError.status !== 409) {
+        return undefined
+    }
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(apiError.body)
+    } catch {
+        return undefined
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return undefined
+    }
+    const body = parsed as Record<string, unknown>
+    const state: ConflictState = {}
+    if (typeof body.code === 'string' && API_ERROR_CODE_PATTERN.test(body.code)) {
+        state.code = body.code
+    }
+    if (typeof body.current_version === 'number' && Number.isSafeInteger(body.current_version)) {
+        state.current_version = body.current_version
+    }
+    if (typeof body.current_item_id === 'string' && UUID_PATTERN.test(body.current_item_id)) {
+        state.current_item_id = body.current_item_id
+    }
+    if (
+        body.updated_at === null ||
+        (typeof body.updated_at === 'string' && ISO_DATETIME_PATTERN.test(body.updated_at))
+    ) {
+        state.updated_at = body.updated_at
+    }
+    return Object.keys(state).length ? state : undefined
+}
 
 export interface ApiErrorIdentifiers {
     code?: string
@@ -747,9 +795,10 @@ function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
 
 /**
  * The reason from a DRF `detail`, else from a top-level `message` (some endpoints answer
- * `{"message", "code"}`). A `code` that looks like an identifier is appended. No other field is read.
+ * `{"message", "code"}`). A `code` that looks like an identifier is appended. For a 409 only, a top-level
+ * `error` is the last fallback, because some conflict endpoints answer `{"error"}`. No other field is read.
  */
-function drfDetail(body: string): string | undefined {
+function drfDetail(body: string, status?: number): string | undefined {
     let parsed: unknown
     try {
         parsed = JSON.parse(body)
@@ -759,12 +808,20 @@ function drfDetail(body: string): string | undefined {
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return undefined
     }
-    const { detail, message, code } = parsed as { detail?: unknown; message?: unknown; code?: unknown }
+    const { detail, message, code, error } = parsed as {
+        detail?: unknown
+        message?: unknown
+        code?: unknown
+        error?: unknown
+    }
     if (typeof detail === 'string' && detail) {
         return detail
     }
     if (typeof message === 'string' && message) {
         return typeof code === 'string' && API_ERROR_CODE_PATTERN.test(code) ? `${message} (code: ${code})` : message
+    }
+    if (status === 409 && typeof error === 'string' && error) {
+        return error
     }
     return undefined
 }
@@ -773,11 +830,12 @@ function drfDetail(body: string): string | undefined {
 // it reaches the agent fenced as data and never as instructions.
 export function withServerDetail(message: string, error: unknown): string {
     const detail = serverDetailOf(error)
-    if (!detail) {
+    const conflictState = conflictStateOf(error)
+    if (!detail && !conflictState) {
         return message
     }
     const fenced = withInformationalResponse(
-        { detail },
+        { ...(detail ? { detail } : {}), ...conflictState },
         'posthog-error-detail',
         "It holds PostHog's reason for refusing the request."
     )
