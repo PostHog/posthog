@@ -159,7 +159,7 @@ async def test_azure_blob_check_container_uses_validated_ip_without_resolving_ag
         )
     ]
     assert result.status == Status.FAILED
-    assert result.message == "The test step failed with an unknown error: Socket connection intercepted."
+    assert result.message == "Could not complete the connection test. Try again."
 
 
 @pytest.mark.parametrize("step", [AzureBlobContainerTestStep()])

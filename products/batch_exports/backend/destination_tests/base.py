@@ -3,9 +3,12 @@ import enum
 import typing
 import collections.abc
 
+import structlog
 from asgiref.sync import async_to_sync
 
 from posthog.dataclasses import frozen
+
+logger = structlog.get_logger(__name__)
 
 
 class IntegrationValues(typing.TypedDict):
@@ -80,9 +83,12 @@ class DestinationTestStep:
         try:
             result = await self._run_step()
         except Exception as err:
+            logger.warning(
+                "batch_exports.destination_test_step_failed", step=self.name, exception_type=type(err).__name__
+            )
             return DestinationTestStepResult(
                 status=Status.FAILED,
-                message=f"The test step failed with an unknown error: {err}.",
+                message="Could not complete the connection test. Try again.",
             )
         return result
 

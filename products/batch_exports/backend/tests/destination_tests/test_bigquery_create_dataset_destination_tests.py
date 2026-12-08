@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import requests
 import google.auth.exceptions
-from google.api_core.exceptions import NotFound
+from google.api_core.exceptions import NotFound, ResourceExhausted
 
 from posthog.models.integration import GoogleCloudServiceAccountIntegration
 
@@ -226,6 +226,26 @@ def make_integration(has_key: bool) -> GoogleCloudServiceAccountIntegration:
             config={"project_id": "my-project", "service_account_email": SERVICE_ACCOUNT_INFO["client_email"]},
             sensitive_config=SERVICE_ACCOUNT_INFO if has_key else {},
         )
+    )
+
+
+@pytest.mark.asyncio
+async def test_project_step_hides_unexpected_iam_error() -> None:
+    step = BigQueryProjectTestStep(project_id="my-project", integration=make_integration(has_key=False))
+    with (
+        patch(f"{BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials"),
+        patch(
+            f"{BATCH_EXPORT_MODULE}.Team.objects.aget",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(organization_id="org-id"),
+        ),
+        patch(f"{BATCH_EXPORT_MODULE}.iam_admin_v1.IAMAsyncClient") as iam,
+    ):
+        iam.return_value.get_service_account = AsyncMock(side_effect=ResourceExhausted("provider diagnostic: example"))
+        result = await step.run()
+
+    assert result == DestinationTestStepResult(
+        status=Status.FAILED, message="Could not complete the connection test. Try again."
     )
 
 
