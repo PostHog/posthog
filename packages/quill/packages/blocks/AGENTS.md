@@ -10,7 +10,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
 
 ## PageHeader
 
-Use it once per page, at the top, on a page built with quill behind `today-rail-nav`. Not on a LemonUI scene: that scene's header is `SceneTitleSection`. Not for a section inside a page, a card or a dialog: use `Heading`, `CardHeader` or `DialogHeader`.
+Use it once per page, at the top, on a page built with quill behind `today-rail-nav`. Not on a LemonUI scene: that scene's header is `SceneTitleSection`. Not for a section inside a page or a step of a flow, such as onboarding: use `Heading`. Not for a card or a dialog: use `CardHeader` or `DialogHeader`.
 
 ```tsx
 <PageHeader>
@@ -74,7 +74,7 @@ Rules:
 - Put the primary action last in `PageHeaderActions`, and at most one.
 - The header measures its own width, not the viewport's, so it folds the same way beside a side panel. Each part reads the fold from the header, with no CSS reaching into it:
   - Below 768px, a crumb marked `collapsible` keeps only its icon, and the menus fold into one "Menu". Mark the parent crumbs, not the page name.
-  - Below 576px, "Menu" keeps only its icon and moves beside the last action, which is the only one the title row keeps. Put every other action in the menus too, so it stays reachable.
+  - Below 576px, "Menu" keeps only its icon and moves beside the last action, which is the only one the title row keeps. Put every action in the menus too, the primary included: the menus are the page's complete list, and menu search finds any action.
   - Below 576px, the `PageHeaderAction` children of `PageHeaderTabActions` move into a ⋮ menu. Other children of it hide at that width.
 - The tabs scroll sideways when the row runs out of room. They only pick a value: render the selected tab's content below the header, or route to it.
 - Give `PageHeaderTabs` an `aria-label` that names the set of tabs, such as "Dashboard sections". `PageHeaderTabs` passes `aria-label`, `activateOnFocus` and `loopFocus` to the tab list.

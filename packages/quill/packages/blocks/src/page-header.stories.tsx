@@ -142,6 +142,7 @@ function DashboardHeader({
                             <SearchableMenubarItem variant="destructive">Delete dashboard</SearchableMenubarItem>
                         </SearchableMenubarMenu>
                         <SearchableMenubarMenu label="Edit">
+                            <SearchableMenubarItem>Edit layout</SearchableMenubarItem>
                             <SearchableMenubarItem>Share</SearchableMenubarItem>
                             <SearchableMenubarCheckboxItem checked={pinned} onCheckedChange={setPinned}>
                                 Pinned
