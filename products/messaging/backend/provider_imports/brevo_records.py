@@ -4,7 +4,7 @@ Brevo's transactional blocklist names an address once per sender and reason. Eac
 and every one of them blocks transactional email, as it does in Brevo.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import field
 from datetime import UTC, datetime
 from typing import Any
@@ -17,7 +17,7 @@ from products.messaging.backend.models.message_suppression import SuppressionSou
 from products.messaging.backend.provider_imports.base import ImportTooLarge
 from products.messaging.backend.provider_imports.brevo_templates import property_name
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
-from products.messaging.backend.services.brevo_client import BrevoClient
+from products.messaging.backend.services.brevo_client import BrevoAPIError, BrevoClient
 from products.messaging.backend.services.imported_data import ImportedSuppression
 
 BLOCKED_PAGE_SIZE = 100
@@ -74,14 +74,55 @@ class BlockedList:
     invalid: int
 
 
+# A blocked contact Brevo deletes mid-read moves every later one back a place, so a read that sees that starts over.
+MAX_BLOCKED_READ_RESTARTS = 3
+
+
+class _BlocklistMoved(Exception):
+    pass
+
+
+def _blocked_pages(client: BrevoClient) -> Iterator[list[dict[str, Any]]]:
+    """Each page of the blocklist, oldest first. Each page after the first starts at the last entry already read, to
+    check it's still in place."""
+    offset = 0
+    previous: dict[str, Any] | None = None
+    while True:
+        start = offset - 1 if previous is not None else offset
+        body = client.get("/smtp/blockedContacts", {"sort": "asc", "limit": BLOCKED_PAGE_SIZE, "offset": start})
+        entries = body.get("contacts") or []
+        if not isinstance(entries, list):
+            raise BrevoAPIError("Brevo sent an unexpected response for /smtp/blockedContacts.")
+        fresh = entries
+        if previous is not None:
+            if not entries or entries[0] != previous:
+                raise _BlocklistMoved()
+            fresh = entries[1:]
+        if fresh:
+            yield [entry for entry in fresh if isinstance(entry, dict)]
+            offset += len(fresh)
+            previous = fresh[-1]
+        if len(entries) < BLOCKED_PAGE_SIZE:
+            return
+
+
 def read_blocked_contacts(client: BrevoClient) -> BlockedList:
+    for _ in range(MAX_BLOCKED_READ_RESTARTS + 1):
+        try:
+            return _read_blocked_contacts(client)
+        except _BlocklistMoved:
+            continue
+    raise BrevoAPIError("Brevo's blocked contacts kept changing while PostHog read them. Import again later.")
+
+
+def _read_blocked_contacts(client: BrevoClient) -> BlockedList:
     by_address: dict[str, BlockedAddress] = {}
     read = invalid = 0
-    for page in client.pages("/smtp/blockedContacts", "contacts", limit=BLOCKED_PAGE_SIZE):
-        read += len(page.items)
+    for page in _blocked_pages(client):
+        read += len(page)
         if read > MAX_BLOCKED_ENTRIES:
             raise ImportTooLarge(TOO_MANY_BLOCKED_MESSAGE)
-        for entry in page.items:
+        for entry in page:
             reason = entry.get("reason")
             code = str(reason.get("code") or "") if isinstance(reason, dict) else ""
             email = normalized_email(entry.get("email"))
