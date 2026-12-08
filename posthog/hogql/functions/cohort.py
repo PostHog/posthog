@@ -1,5 +1,6 @@
 import datetime
 from collections.abc import Collection, Mapping
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Optional
 
 from django.utils import timezone
@@ -12,11 +13,12 @@ from posthog.hogql.cohort_access import (
     cohort_lookups_fail_closed,
     mark_cohort_reference_reads,
     readable_cohorts,
+    reads_hidden_cohort,
 )
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_clickhouse_string
-from posthog.hogql.parser import parse_expr
+from posthog.hogql.parser import parse_expr, parse_select
 
 from posthog.dataclasses import frozen
 from posthog.schema_enums import InlineCohortCalculation
@@ -27,6 +29,10 @@ if TYPE_CHECKING:
     from products.cohorts.backend.facade.api import InlineCohortReads
 
 INLINE_COHORT_THRESHOLD_SECONDS = 10
+
+# The cohorts whose definitions an enclosing compile is scanning. A HogQL event filter that names its own cohort
+# would otherwise scan that cohort again without end.
+_COHORTS_UNDER_SCAN: ContextVar[frozenset[int]] = ContextVar("cohorts_under_scan", default=frozenset())
 
 
 def _inlining_allowed(mode: InlineCohortCalculation | None, team: "Team") -> bool:
@@ -135,7 +141,8 @@ def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "Inlin
     from products.actions.backend.facade.api import get_actions
     from products.cohorts.backend.facade.api import InlineCohortReads, cohort_ids_read_inline
 
-    if not readable_cohorts(context).restricts:
+    under_scan = _COHORTS_UNDER_SCAN.get()
+    if not readable_cohorts(context).restricts or cohort_id in under_scan:
         return InlineCohortReads(expanded=frozenset(), stored=frozenset())
 
     def action_step_filters(action_ids: Collection[int]) -> list[list[Mapping[str, object]]]:
@@ -145,14 +152,46 @@ def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "Inlin
             for step in action.steps
         ]
 
-    reads = cohort_ids_read_inline(
-        project_id=context.project_id, cohort_id=cohort_id, action_step_filters=action_step_filters
-    )
+    token = _COHORTS_UNDER_SCAN.set(under_scan | {cohort_id})
+    try:
+        reads = cohort_ids_read_inline(
+            project_id=context.project_id,
+            cohort_id=cohort_id,
+            action_step_filters=action_step_filters,
+            hogql_filter_may_read=lambda expression: _event_filter_may_read_hidden_cohort(expression, context),
+        )
+    finally:
+        _COHORTS_UNDER_SCAN.reset(token)
     return InlineCohortReads(
         expanded=frozenset(i for i in reads.expanded if not can_read_cohort(context, i)),
         stored=frozenset(i for i in reads.stored if not can_read_cohort(context, i)),
         hogql_may_read_membership=reads.hogql_may_read_membership,
     )
+
+
+def _event_filter_may_read_hidden_cohort(expression: str, context: HogQLContext) -> bool:
+    """Whether a HogQL event filter reads the members of a cohort the user can't read. The filter compiles against
+    `events` as the user, so saved expressions, lazy joins and views expand as they do in the materialization run.
+    A filter that doesn't compile counts, because its reads can't be shown."""
+    # Deferred: the printer imports the resolver, which imports this module.
+    from posthog.hogql.printer import prepare_ast_for_printing  # noqa: PLC0415
+
+    scratch = HogQLContext(
+        team_id=context.team_id,
+        team=context.team,
+        user=context.user,
+        user_access_control=context.user_access_control,
+        database=context.database,
+        modifiers=context.modifiers,
+        enable_select_queries=True,
+        readable_cohorts=context.readable_cohorts,
+    )
+    try:
+        query = parse_select("SELECT 1 FROM events WHERE {filter}", {"filter": parse_expr(expression)})
+        prepare_ast_for_printing(query, context=scratch, dialect="clickhouse")
+    except Exception:
+        return True
+    return reads_hidden_cohort(scratch)
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:

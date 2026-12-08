@@ -1733,6 +1733,43 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
 
+    def test_changing_a_materialized_endpoint_query_to_read_a_hidden_cohort_does_not_materialize_it(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=str(hidden.pk), access_level="none")
+        self.client.post(
+            f"/api/environments/{self.team.id}/endpoints/",
+            {"name": "cohort-members", "query": {"kind": "HogQLQuery", "query": "SELECT person_id FROM events"}},
+            format="json",
+        )
+        materialized = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"is_materialized": True}, format="json"
+        )
+        assert materialized.status_code == status.HTTP_200_OK, materialized.json()
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/",
+            {
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": f"SELECT person_id FROM static_cohort_people WHERE cohort_id = {hidden.pk}",
+                }
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["materialization_error"] == (
+            "This query reads the members of a cohort that you don't have access to."
+        )
+        new_version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=2)
+        assert new_version.saved_query is None
+
     def test_create_does_not_auto_materialize(self):
         endpoint_data = self._create_endpoint_with_variables("no-auto-mat")
 

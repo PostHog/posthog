@@ -657,14 +657,24 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         view.refresh_from_db()
         assert (view.query or {}).get("query") != sql
 
-    def test_query_edit_reading_a_hidden_cohort_is_denied_on_a_view_a_materialized_view_reads(self):
+    @parameterized.expand(
+        [
+            ("materialized", True, False, status.HTTP_403_FORBIDDEN),
+            ("not_materialized", False, False, status.HTTP_200_OK),
+            ("deleted_materialized", True, True, status.HTTP_200_OK),
+        ]
+    )
+    def test_query_edit_reading_a_hidden_cohort_on_a_view_another_view_reads(
+        self, _name, downstream_materialized, downstream_deleted, expected_status
+    ):
         upstream = self._view("SELECT 1 AS person_id")
         downstream = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="downstream_view",
             query={"kind": "HogQLQuery", "query": "SELECT person_id FROM cohort_view"},
             created_by=self.user,
-            is_materialized=True,
+            is_materialized=downstream_materialized,
+            deleted=downstream_deleted,
         )
         dag = DAG.objects.create(team=self.team, name="Default")
         Edge.objects.create(
@@ -689,9 +699,9 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
             format="json",
         )
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert response.status_code == expected_status, response.content
         upstream.refresh_from_db()
-        assert (upstream.query or {}).get("query") != sql
+        assert ((upstream.query or {}).get("query") == sql) == (expected_status == status.HTTP_200_OK)
 
     @parameterized.expand([("no_cohort_is_hidden",), ("reads_a_readable_cohort_while_another_is_hidden",)])
     @patch.object(DataWarehouseSavedQuery, "schedule_materialization")

@@ -1,5 +1,7 @@
+from datetime import timedelta
 from typing import Any
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest import mock
 
@@ -170,3 +172,33 @@ class TestInsightEndpointMaterializationCohortAccess(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+
+    def test_metadata_edit_on_a_materialized_insight_endpoint_is_allowed_on_a_later_day(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        cohort = Cohort.objects.create(team=self.team, name="Members", is_static=True)
+        endpoint_url = f"/api/environments/{self.team.id}/endpoints/cohort-pageviews/"
+        with time_machine.travel("2026-11-20T12:00:00Z", tick=False) as traveller:
+            created = self.client.post(
+                f"/api/environments/{self.team.id}/endpoints/",
+                {
+                    "name": "cohort-pageviews",
+                    "query": _pageviews(properties=[{"type": "cohort", "key": "id", "value": cohort.pk}]),
+                },
+                format="json",
+            )
+            assert created.status_code == status.HTTP_201_CREATED, created.json()
+            enabled = self.client.patch(endpoint_url, {"is_materialized": True}, format="json")
+            assert enabled.status_code == status.HTTP_200_OK, enabled.json()
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
+            )
+            traveller.shift(timedelta(days=2))
+
+            response = self.client.patch(endpoint_url, {"description": "Updated"}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()

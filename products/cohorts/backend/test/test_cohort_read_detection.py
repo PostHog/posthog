@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -9,11 +10,13 @@ from parameterized import parameterized
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
+from posthog.models.scoping import team_scope
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 
 
 def _hogql(sql: str, **modifiers: str) -> dict[str, Any]:
@@ -107,10 +110,41 @@ class TestCohortReadDetection(APIBaseTest):
         )
         if shape == "listed":
             return self._slow_cohort_with_event_filters([leaf])
+        if shape == "json_string":
+            return self._slow_cohort_with_event_filters(json.dumps([leaf]))
         group = {"type": "AND", "values": [leaf]}
         if shape == "nested_group":
             group = {"type": "OR", "values": [group]}
         return self._slow_cohort_with_event_filters(group, value="performed_event_multiple")
+
+    def _event_field_reading_hidden(self, via: str) -> str:
+        if via == "saved_expression":
+            with team_scope(self.team.pk):
+                DataWarehouseExpression.objects.create(
+                    team=self.team,
+                    table_name="events",
+                    field_name="in_audience",
+                    expression=f"person_id IN COHORT {self.hidden.pk}",
+                )
+            return "in_audience"
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="audience_view",
+            query={
+                "kind": "HogQLQuery",
+                "query": f"SELECT person_id FROM static_cohort_people WHERE cohort_id = {self.hidden.pk}",
+            },
+            columns={"person_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="person_id",
+            joining_table_name="audience_view",
+            joining_table_key="person_id",
+            field_name="audience",
+        )
+        return "audience.person_id IS NOT NULL"
 
     def _action(self, step_properties: list[dict[str, Any]]) -> Any:
         return create_action(
@@ -262,8 +296,26 @@ class TestCohortReadDetection(APIBaseTest):
                     ["cohort"],
                 )
                 for leaf in ("hogql_read", "cohort_filter")
-                for shape in ("listed", "grouped", "nested_group")
+                for shape in ("listed", "json_string", "grouped", "nested_group")
             ],
+            *[
+                (
+                    f"too_slow_to_inline_with_a_{via}_in_an_event_filter",
+                    lambda t, via=via: t._slow_cohort_with_event_filter(t._event_field_reading_hidden(via)),
+                    ["cohort"],
+                )
+                for via in ("saved_expression", "lazy_join")
+            ],
+            (
+                "missing_cohort",
+                lambda t: _hogql("SELECT id FROM persons WHERE id IN COHORT 99999999"),
+                [],
+            ),
+            (
+                "too_slow_to_inline_with_readable_read_in_an_event_filter",
+                lambda t: t._slow_cohort_with_event_filter(f"person_id IN COHORT {t.visible.pk}"),
+                [],
+            ),
             (
                 "too_slow_to_inline_with_hidden_exclusion_in_an_event_filter",
                 lambda t: t._slow_cohort_with_event_filter(f"person_id NOT IN COHORT {t.hidden.pk}"),
@@ -277,11 +329,6 @@ class TestCohortReadDetection(APIBaseTest):
             (
                 "too_slow_to_inline_with_an_unparseable_event_filter_fails_closed",
                 lambda t: t._slow_cohort_with_event_filter("person_id IN ("),
-                ["cohort"],
-            ),
-            (
-                "too_slow_to_inline_with_a_readable_cohort_in_an_event_filter_fails_closed",
-                lambda t: t._slow_cohort_with_event_filter(f"person_id IN COHORT {t.visible.pk}"),
                 ["cohort"],
             ),
             (

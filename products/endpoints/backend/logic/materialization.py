@@ -303,14 +303,21 @@ class EndpointMaterializationService:
             # immediate first run; a retained enable (e.g. a metadata-only endpoint update
             # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
-            query_before = saved_query.query
             # A reverted materialization keeps its saved query row, so the row alone doesn't say it still runs.
             was_materialized = not newly_materialized and bool(saved_query.is_materialized)
             freshness_before = version.data_freshness_seconds if was_materialized else None
+            buckets_before = version.bucket_overrides
             self._configure_saved_query(saved_query, version, bucket_overrides)
-            # An enable that keeps a running materialization's query and cadence writes no materialization config.
+            # An enable that keeps a running materialization's buckets and cadence writes no materialization config.
             # A metadata-only endpoint update makes such an enable when it re-reconciles materialization.
-            if not was_materialized or saved_query.query != query_before or data_freshness_seconds != freshness_before:
+            # A query change creates a new version, which reaches the check through `not was_materialized`.
+            # The printed query text is not compared, because insight HogQL embeds the resolved date range
+            # as absolute dates and so changes from one day to the next without any config change.
+            if (
+                not was_materialized
+                or (bucket_overrides or None) != (buckets_before or None)
+                or data_freshness_seconds != freshness_before
+            ):
                 # Raising here unwinds the saved query written above.
                 self._assert_user_can_materialize(saved_query, version)
             version.enable_materialization(saved_query, bucket_overrides)
