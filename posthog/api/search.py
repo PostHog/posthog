@@ -38,6 +38,7 @@ from posthog.oauth_provenance import is_sandbox_oauth_request
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, model_to_resource
 from products.actions.backend.facade.api import search_actions
+from products.authorization.backend.presentation.access_levels import object_access_levels
 from products.canvas.backend.facade.contracts import CanvasViewer
 from products.canvas.backend.facade.search import search_canvases
 from products.cohorts.backend.models.cohort import Cohort
@@ -204,7 +205,12 @@ def _search_canvases(
         )
     found = search_canvases(project_id=project_id, viewer=viewer, query=query, limit=limit, include_count=include_count)
     access_levels = (
-        access_control.bulk_object_access_levels("canvas", [(str(hit.id), hit.created_by_id) for hit in found.hits])
+        object_access_levels(
+            resource="canvas",
+            team_id=viewer.team_id,
+            objects=[(str(hit.id), hit.created_by_id) for hit in found.hits],
+            access_control=access_control,
+        )
         if with_access_levels
         else {}
     )
