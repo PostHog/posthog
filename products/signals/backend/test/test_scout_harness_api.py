@@ -594,6 +594,34 @@ class TestScoutHarnessEmissionReportsAPI(APIBaseTest):
         # A finding whose signal never grouped into a report links to null, not an error.
         assert body["f-b"]["report"] is None
 
+    @parameterized.expand([("per_run",), ("batch",)])
+    def test_caller_without_report_access_gets_findings_without_reports(self, endpoint: str) -> None:
+        run = _make_run(self.team, emitted_finding_ids=["f-a"])
+        linked = _make_emission(self.team, run, finding_id="f-a")
+        report = SignalReport.objects.create(team=self.team, title="Checkout 500s", status=SignalReport.Status.READY)
+        real_check = UserAccessControl.check_access_level_for_resource
+
+        def deny_reports(
+            access: UserAccessControl, resource: APIScopeObject, required_level: AccessControlLevel
+        ) -> bool:
+            return resource != "task" and real_check(access, resource, required_level)
+
+        with (
+            patch(_FETCH_REPORT_IDS, return_value={linked.source_id: str(report.id)}),
+            patch.object(UserAccessControl, "check_access_level_for_resource", autospec=True, side_effect=deny_reports),
+        ):
+            if endpoint == "per_run":
+                response = self.client.get(self._url(str(run.id)))
+            else:
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/signals/scout/runs/emissions/reports/batch/",
+                    data={"run_ids": [str(run.id)]},
+                    format="json",
+                )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == [{"finding_id": "f-a", "source_id": linked.source_id, "report": None}]
+
     def test_deleted_report_is_treated_as_no_link(self) -> None:
         # ClickHouse soft-delete and Postgres status can drift, so the reverse lookup can resolve a
         # report id that's since been deleted — surface that as "no link", not a dangling chip.
@@ -4745,6 +4773,82 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
         assert config.output_destinations == (destination if expected_status == status.HTTP_200_OK else {})
         if expected_missing_scope is not None:
             assert expected_missing_scope in response.json()["detail"]
+
+    _OLD_CHANNEL = {"slack": {"channel": "COLD|#old"}}
+    _ROUTE = {"key": "urgent", "when": "Checkout breaks.", "to": [{"type": "slack_dm", "user": "U0123ABC456"}]}
+    _SLACK_WRITE_CASES = [
+        ("create_sets_channel", "create", None, {"slack": {"channel": "CNEW|#new"}}, False),
+        ("upsert_sets_channel", "create", {}, {"slack": {"channel": "CNEW|#new"}}, False),
+        ("patch_sets_channel", "patch", {}, {"slack": {"channel": "CNEW|#new"}}, False),
+        ("patch_sets_dm", "patch", {}, {"slack": {"users": ["U0123ABC456"]}}, False),
+        ("patch_changes_channel", "patch", _OLD_CHANNEL, {"slack": {"channel": "CNEW|#new"}}, False),
+        ("patch_adds_route", "patch", _OLD_CHANNEL, {**_OLD_CHANNEL, "messages": [_ROUTE]}, False),
+        ("patch_keeps_channel", "patch", _OLD_CHANNEL, _OLD_CHANNEL, True),
+        ("upsert_keeps_channel", "create", _OLD_CHANNEL, _OLD_CHANNEL, True),
+        ("patch_clears_slack", "patch", _OLD_CHANNEL, {"slack": None}, True),
+        ("patch_clears_slack_keeping_routes", "patch", {**_OLD_CHANNEL, "messages": [_ROUTE]}, {"slack": None}, True),
+    ]
+
+    @parameterized.expand(
+        [
+            (f"{name}_{'with' if may_read else 'without'}_report_access", surface, stored, sent, may_read, allowed)
+            for name, surface, stored, sent, allowed in _SLACK_WRITE_CASES
+            for may_read in (True, False)
+        ]
+    )
+    def test_slack_destination_write_needs_report_access_unless_it_adds_no_recipient(
+        self, _name: str, surface: str, stored: dict | None, sent: dict, may_read: bool, allowed_without_access: bool
+    ) -> None:
+        integration = Integration.objects.create(team=self.team, kind=Integration.IntegrationKind.SLACK)
+
+        def bind(destinations: dict) -> dict:
+            slack = destinations.get("slack")
+            return {**destinations, "slack": {**slack, "integration_id": integration.id}} if slack else destinations
+
+        self._make_skill("signals-scout-fresh")
+        config = (
+            None
+            if stored is None
+            else SignalScoutConfig.objects.create(
+                team=self.team, skill_name="signals-scout-fresh", output_destinations=bind(stored)
+            )
+        )
+        real_check = UserAccessControl.check_access_level_for_resource
+
+        def resource_access(
+            access: UserAccessControl, resource: APIScopeObject, required_level: AccessControlLevel
+        ) -> bool:
+            return (may_read or resource != "task") and real_check(access, resource, required_level)
+
+        with patch.object(
+            UserAccessControl, "check_access_level_for_resource", autospec=True, side_effect=resource_access
+        ):
+            if surface == "create":
+                response = self.client.post(
+                    self._list_url(),
+                    data={"skill_name": "signals-scout-fresh", "output_destinations": bind(sent)},
+                    format="json",
+                )
+            else:
+                assert config is not None
+                response = self.client.patch(
+                    self._detail_url(str(config.id)),
+                    data={"run_interval_minutes": 120, "output_destinations": bind(sent)},
+                    format="json",
+                )
+
+        if may_read or allowed_without_access:
+            assert response.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), response.json()
+            return
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        stored_rows = SignalScoutConfig.objects.filter(team=self.team, skill_name="signals-scout-fresh")
+        if config is None:
+            assert not stored_rows.exists()
+        else:
+            assert stored_rows.values_list("output_destinations", "run_interval_minutes").get() == (
+                config.output_destinations,
+                config.run_interval_minutes,
+            )
 
     def test_child_scoped_api_key_cannot_update_parent_config(self) -> None:
         # Config rows canonicalize to the parent team, so a key scoped only to a child

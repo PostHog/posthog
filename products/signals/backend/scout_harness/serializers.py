@@ -23,7 +23,7 @@ import posthoganalytics
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from pydantic import ValidationError as PydanticValidationError
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 from rest_framework.fields import empty
 
 from posthog.api.shared import UserBasicSerializer
@@ -59,6 +59,7 @@ from products.signals.backend.models import (
     scout_lists_reports_in_inbox,
 )
 from products.signals.backend.presentation.scout_suggestion_serializers import ScoutOrigin
+from products.signals.backend.report_access import may_read_reports
 from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH, MAX_REPORT_BRIEF_REQUEST_LENGTH
 from products.signals.backend.report_charts import MAX_REPORT_CHARTS
 from products.signals.backend.report_check_final_agents import MonitoringScoutResult
@@ -3774,7 +3775,38 @@ class SignalScoutOutputDestinationsUpdateSerializer(SignalScoutRoutedOutputDesti
     )
 
 
-def _validate_output_destinations(value: dict, context: dict) -> dict:
+def _slack_recipients(destinations: Any) -> set[tuple[int, str]]:
+    """Every Slack channel or member a destinations value posts to, keyed on the posting integration:
+    the report channel or members, and each message route target."""
+    if not isinstance(destinations, dict) or not isinstance(destinations.get("slack"), dict):
+        return set()
+    slack = destinations["slack"]
+    integration_id = slack.get("integration_id")
+    targets = [slack.get("channel"), *(slack.get("users") or [])]
+    for route in destinations.get("messages") or []:
+        targets.extend(target.get("user") or target.get("channel") for target in route.get("to") or [])
+    return {(integration_id, channel_id_from_target(target)) for target in targets if target}
+
+
+def _assert_may_add_slack_recipients(value: dict, stored: Any, context: dict) -> None:
+    """Delivery posts report titles and summaries, and a message describes a report, so a caller failing
+    the `task` read bar on the canonical team must not add a Slack recipient. Keeping, narrowing or clearing
+    the stored recipients stays open, so that member can still edit the scout's other fields."""
+    if not _slack_recipients(value) - _slack_recipients(stored):
+        return
+    request = context.get("request")
+    user = getattr(request, "user", None)
+    get_team = context.get("get_team")
+    team = get_team() if callable(get_team) else context.get("team")
+    if (
+        not isinstance(user, User)
+        or not isinstance(team, Team)
+        or not may_read_reports(user=user, team=team.parent_team or team)
+    ):
+        raise exceptions.PermissionDenied("Sending scout output to Slack needs access to inbox reports.")
+
+
+def _validate_output_destinations(value: dict, context: dict, *, stored: Any) -> dict:
     # The webhook reference is a pointer the owning product manages, not a channel Signals delivers
     # to, so it carries none of the Slack checks below and survives a write that clears Slack.
     webhook = value.get("webhook") or None
@@ -3817,7 +3849,9 @@ def _validate_output_destinations(value: dict, context: dict) -> dict:
         if scopes_missing_after_legacy_fallback(request, context.get("view"), key_scopes, ["inbox:read"]):
             raise InsufficientScope(["inbox:read"])
 
-    return {"slack": slack, **({"webhook": webhook} if webhook else {}), **inbox, **messages}
+    validated = {"slack": slack, **({"webhook": webhook} if webhook else {}), **inbox, **messages}
+    _assert_may_add_slack_recipients(validated, stored, context)
+    return validated
 
 
 _SCOUT_TAGS_HELP_TEXT = (
@@ -5164,7 +5198,7 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
             stored_slack = stored.get("slack")
             if value.get("slack") is None and isinstance(stored_slack, dict) and "integration_id" in stored_slack:
                 value["slack"] = {"integration_id": stored_slack["integration_id"]}
-        return _validate_output_destinations(value, self.context)
+        return _validate_output_destinations(value, self.context, stored=stored)
 
     def update(self, instance: SignalScoutConfig, validated_data: dict) -> SignalScoutConfig:
         if "auto_pause_exempt" in validated_data:
@@ -5347,7 +5381,10 @@ class SignalScoutConfigOptionsSerializer(_ScoutConfigCapabilityFieldsMixin, seri
         if not isinstance(context.get("project_id"), int):
             team = context.get("team")
             context = {**context, "project_id": getattr(team, "project_id", None)}
-        return _validate_output_destinations(value, context)
+        return _validate_output_destinations(value, context, stored=self._stored_output_destinations())
+
+    def _stored_output_destinations(self) -> dict | None:
+        return None
 
 
 class SignalScoutConfigCreateSerializer(SignalScoutConfigOptionsSerializer):
@@ -5382,6 +5419,22 @@ class SignalScoutConfigCreateSerializer(SignalScoutConfigOptionsSerializer):
         if error := reserved_scout_name_error(value):
             raise serializers.ValidationError(error)
         return value
+
+    def _stored_output_destinations(self) -> dict | None:
+        # This endpoint upserts, so a body that resends an existing scout's destinations adds no recipient.
+        # The update pass in the view checks again against the locked row.
+        skill_name = self.initial_data.get("skill_name") if isinstance(self.initial_data, dict) else None
+        get_team = self.context.get("get_team")
+        team = get_team() if callable(get_team) else None
+        if not isinstance(skill_name, str) or not isinstance(team, Team):
+            return None
+        canonical_team = team.parent_team or team
+        return (
+            SignalScoutConfig.objects.for_team(canonical_team.id)
+            .filter(skill_name=skill_name)
+            .values_list("output_destinations", flat=True)
+            .first()
+        )
 
 
 class ScoutPrecheckReason(models.TextChoices):

@@ -685,7 +685,12 @@ def emit_report_response_data(result: EmitReportResult) -> dict[str, Any]:
 
 
 def _resolve_emission_report_links(
-    team_id: int, canonical_team: Team, emissions: list[SignalScoutEmission], *, log_context: dict
+    team_id: int,
+    canonical_team: Team,
+    emissions: list[SignalScoutEmission],
+    *,
+    may_read_reports: bool,
+    log_context: dict,
 ) -> list[dict]:
     """Map each emitted finding to the inbox report (if any) its signal grouped into.
 
@@ -700,9 +705,12 @@ def _resolve_emission_report_links(
     default retrieve/list flow, so a chip linking to either would deep-link to a page that can't load
     it. Treat that as "no link" rather than a dangling chip.
 
+    A caller failing the reports read gate (`_may_read_reports`) gets every finding with a null
+    `report`, as the notes list withholds derived notes, so the run page still lists the findings.
+
     Shared by the per-run and batched report endpoints so the link shape stays identical.
     """
-    source_ids = [e.source_id for e in emissions if e.source_id]
+    source_ids = [e.source_id for e in emissions if e.source_id] if may_read_reports else []
     source_id_to_report_id: dict[str, str] = {}
     if source_ids:
         try:
@@ -1159,7 +1167,13 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ]
         )
         canonical_team = self.team.parent_team or self.team
-        links = _resolve_emission_report_links(team_id, canonical_team, emissions, log_context={"run_id": str(run_id)})
+        links = _resolve_emission_report_links(
+            team_id,
+            canonical_team,
+            emissions,
+            may_read_reports=_may_read_reports(request, self, canonical_team),
+            log_context={"run_id": str(run_id)},
+        )
         return Response(ScoutEmissionReportLinkSerializer(links, many=True).data)
 
     @validated_request(
@@ -1236,7 +1250,11 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         )
         canonical_team = self.team.parent_team or self.team
         links = _resolve_emission_report_links(
-            team_id, canonical_team, emissions, log_context={"run_count": len(run_ids)}
+            team_id,
+            canonical_team,
+            emissions,
+            may_read_reports=_may_read_reports(request, self, canonical_team),
+            log_context={"run_count": len(run_ids)},
         )
         return Response(ScoutEmissionReportLinkSerializer(links, many=True).data)
 
