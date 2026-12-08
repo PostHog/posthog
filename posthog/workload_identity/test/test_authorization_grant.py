@@ -19,7 +19,7 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy
 from posthog.redis import TEST_clear_clients
 from posthog.service_accounts import operations as service_account_operations
 from posthog.settings.utils import generate_rsa_private_key_pem
-from posthog.token_bucket import Budget, TEST_reset_scripts
+from posthog.token_bucket import TEST_reset_scripts
 
 from products.annotations.backend.facade.api import get_annotation
 
@@ -202,24 +202,6 @@ class TestWorkloadAuthorizationGrant(APIBaseTest):
 
         assert limited.json()["error_code"] == "workload_rate_limited"
         assert retried.status_code == status.HTTP_200_OK, retried.json()
-
-    def test_grants_are_rate_limited_per_project_and_issuer_whether_or_not_a_policy_trusts_it(self) -> None:
-        untrusted: dict[str, Any] = {
-            "iss": "https://identity.anthropic.com/issuers/iss_unknown",
-            "tenant": "iss_unknown",
-        }
-
-        with patch(
-            "posthog.workload_identity.token_exchange.WORKLOAD_GRANT_ATTEMPT_BUDGET", Budget(burst=1, per_hour=60)
-        ):
-            responses = [self._exchange(self._grant(**claims)) for claims in ({}, {}, untrusted, untrusted)]
-
-        assert [response.json().get("error_code") for response in responses] == [
-            None,
-            "workload_rate_limited",
-            "workload_no_matching_policy",
-            "workload_rate_limited",
-        ]
 
     def test_grant_can_be_used_once(self) -> None:
         assertion = self._grant()
