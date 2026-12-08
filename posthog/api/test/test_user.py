@@ -1936,6 +1936,17 @@ class TestUserAPI(APIBaseTest):
         mock_is_email_available.assert_not_called()
         mock_send_email_change_emails.assert_not_called()
 
+    def test_profile_save_preserves_an_independent_edit(self) -> None:
+        serializer = UserSerializer(self.user, data={"first_name": "Alex"}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        User.objects.filter(pk=self.user.pk).update(last_name="Morgan")
+
+        serializer.save()
+
+        self.user.refresh_from_db()
+        assert self.user.first_name == "Alex"
+        assert self.user.last_name == "Morgan"
+
     def test_cannot_upgrade_yourself_to_staff_user(self):
         response = self.client.patch("/api/users/@me/", {"is_staff": True})
 

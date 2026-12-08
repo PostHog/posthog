@@ -836,6 +836,15 @@ class UserSerializer(serializers.ModelSerializer):
                 )
         return value
 
+    @staticmethod
+    def _save_profile_fields(instance: User, values: dict[str, object]) -> list[str]:
+        for field, value in values.items():
+            setattr(instance, field, value)
+        fields = list(values)
+        if fields:
+            instance.save(update_fields=fields)
+        return fields
+
     def update(self, instance: "User", validated_data: Any) -> Any:
         # Update current_organization and current_team
         current_organization = validated_data.pop("set_current_organization", None)
@@ -920,13 +929,12 @@ class UserSerializer(serializers.ModelSerializer):
         )
 
         old_passkeys_enabled_for_2fa = instance.passkeys_enabled_for_2fa
-        updated_attrs = list(validated_data.keys())
-        instance = cast(User, super().update(instance, validated_data))
+        updated_attrs = self._save_profile_fields(instance, validated_data)
 
         if password:
             # nosemgrep: python.django.security.audit.unvalidated-password.unvalidated-password (validated in validate_password_change above)
             instance.set_password(password)
-            instance.save()
+            instance.save(update_fields=["password"])
             update_session_auth_hash(self.context["request"], instance)
             updated_attrs.append("password")
             send_password_changed_email.delay(instance.id)
