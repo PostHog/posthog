@@ -335,7 +335,7 @@ class TestExtractionMetricsSmoke:
 
 def _sweeper_adapter(*, lag_bytes=0, retention_cap_mb=None):
     adapter = MagicMock()
-    adapter.parse_cdc_config.side_effect = lambda source: PostgresCDCConfig.from_source(source)
+    adapter.parse_cdc_settings.side_effect = PostgresCDCConfig.from_dict
 
     @contextmanager
     def _conn(source, connect_timeout=15):

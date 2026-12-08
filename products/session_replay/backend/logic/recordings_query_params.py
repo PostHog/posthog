@@ -16,18 +16,6 @@ def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
     return bool(query.events) or bool(query.actions) or has_event_properties
 
 
-def clean_prompt_whitespace(prompt: str) -> str:
-    """
-    Cleans unnecessary whitespace from prompts while preserving single spaces between words.
-    Args:
-        prompt: The input string to clean
-    Returns:
-        String with normalized whitespace - single spaces between words, no leading/trailing whitespace
-    """
-    # Replace multiple spaces with single space and strip leading/trailing whitespace
-    return " ".join(prompt.split())
-
-
 def query_as_params_to_dict(params_dict: dict) -> dict:
     """
     before (if ever) we convert this to a query runner that takes a post

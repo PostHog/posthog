@@ -93,11 +93,23 @@ def get_rows(
         else SinglePagePaginator()
     )
 
+    params: dict[str, Any] = {}
+    if config.is_count:
+        # Count endpoints reject a call without both dates. Ascending order keeps the day buckets in
+        # one ordered series, so the watermark can advance as pages land.
+        params = {
+            "interval": "day",
+            "sort": "pubdateasc",
+            "to_date": datetime.now(UTC).date().isoformat(),
+        }
+        if not should_use_incremental_field:
+            params["from_date"] = _to_from_date(_initial_from_date(config))
+
     endpoint_config: Endpoint = {
         "path": config.path,
         # `size` is intentionally omitted — the page size is plan-capped and passing an over-cap value
         # 4xxs, so we let the API apply its own default.
-        "params": {},
+        "params": params,
         # A missing `results` key reads as an empty page (matching the API's "no data" signal).
         "data_selector": "results",
         "paginator": paginator,
@@ -114,12 +126,12 @@ def get_rows(
         ],
     }
 
-    # Only date-filter endpoints (archive, crypto, market) accept from_date; on the first incremental sync
-    # the lookback floor seeds it, on later syncs the stored watermark advances it.
+    # Only date-filter endpoints (archive, crypto, market, counts) accept from_date; on the first incremental
+    # sync the lookback floor seeds it, on later syncs the stored watermark advances it.
     if config.supports_date_filter and should_use_incremental_field:
         incremental: IncrementalConfig = {
             "start_param": "from_date",
-            "cursor_path": "pubDate",
+            "cursor_path": config.partition_key or "pubDate",
             "initial_value": _to_from_date(_initial_from_date(config)),
             "convert": _to_from_date,
         }

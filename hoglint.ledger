@@ -6282,6 +6282,8 @@ removed:public-surface	dashboards	products.session_replay.backend.api.session_re
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.run_recordings_list_query	1
 removed:public-surface	dashboards	products.session_replay.backend.logic.recording_listing.RecordingsListingResult	1
 removed:public-surface	dashboards	products.session_replay.backend.logic.recording_listing.list_recordings_from_query	1
+removed:public-surface	dashboards	products.session_replay.backend.logic.recordings_query_params.filter_from_params_to_query	1
+removed:public-surface	dashboards	products.session_replay.backend.logic.recordings_query_params.recordings_query_has_event_filters	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist_item.SessionRecordingPlaylistItem	1
@@ -6302,6 +6304,7 @@ removed:public-surface	error_tracking	products.session_replay.backend.facade.tes
 removed:public-surface	experiments	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	experiments	products.session_replay.backend.logic.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.SessionReplayEvents	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
@@ -6316,6 +6319,7 @@ removed:public-surface	product_tours	products.feature_flags.backend.models.featu
 removed:public-surface	product_tours	products.surveys.backend.models.Survey	1
 removed:public-surface	replay_vision	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	replay_vision	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	replay_vision	products.session_replay.backend.logic.playlist_filters.convert_filters_to_recordings_query	1
 removed:public-surface	replay_vision	products.session_replay.backend.models.metadata.RecordingMetadata	1
 removed:public-surface	replay_vision	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	replay_vision	products.session_replay.backend.playlist_filters.convert_filters_to_recordings_query	1

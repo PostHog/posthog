@@ -253,7 +253,7 @@ class TestGetCDCAdapter:
 
         adapter = PostgresCDCAdapter()
         source = _make_source()
-        reader = adapter.create_reader(source)
+        reader = adapter.create_reader(adapter.resolve_target(source))
         assert isinstance(reader, PgCDCStreamReader)
 
         assert reader._params.host == "localhost"
@@ -275,7 +275,7 @@ class TestGetCDCAdapter:
         source = _make_source(
             job_inputs={"host": "localhost", "port": 5432, "database": "db", "user": "u", "password": "p"}
         )
-        reader = adapter.create_reader(source)
+        reader = adapter.create_reader(adapter.resolve_target(source))
         assert isinstance(reader, PgCDCStreamReader)
 
         assert reader._params.port == 5432
@@ -293,7 +293,7 @@ class TestGetCDCAdapter:
         adapter = PostgresCDCAdapter()
         source = _make_source()
         source.created_at = datetime(2026, 3, 1, tzinfo=UTC)  # after the SSL cutoff
-        reader = adapter.create_reader(source)
+        reader = adapter.create_reader(adapter.resolve_target(source))
         assert isinstance(reader, PgCDCStreamReader)
         assert reader._params.require_ssl is True
 
@@ -317,7 +317,7 @@ class TestGetCDCAdapter:
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.parse_config",
             return_value=opted_out_config,
         ):
-            reader = adapter.create_reader(source)
+            reader = adapter.create_reader(adapter.resolve_target(source))
         assert isinstance(reader, PgCDCStreamReader)
         assert reader._params.require_ssl is False
 
@@ -859,7 +859,7 @@ class TestErrorClassification:
         mock_adapter = MagicMock()
         mock_adapter.create_reader.return_value = mock_reader
         mock_adapter.is_slot_invalidation_error.return_value = False
-        mock_adapter.parse_cdc_config = PostgresCDCAdapter().parse_cdc_config  # reads the empty slot name
+        mock_adapter.parse_cdc_settings = PostgresCDCAdapter().parse_cdc_settings  # reads the empty slot name
         mock_get_adapter.return_value = mock_adapter
 
         mock_activity.heartbeat = MagicMock()
@@ -1133,7 +1133,9 @@ class TestSlotInvalidationRecovery:
             # Recovery handles the error — the activity must not raise (no pointless Temporal retries).
             capture.extract()
 
-        capture.adapter.recreate_stream.assert_called_once_with(source, tables=["public.users"])
+        capture.adapter.recreate_stream.assert_called_once_with(
+            capture.adapter.resolve_target.return_value, tables=["public.users"]
+        )
         assert source.job_inputs["cdc_consistent_point"] == "0/AA"
         source.save.assert_called()
         capture.clear_markers.assert_called_once_with(source)
@@ -1159,7 +1161,9 @@ class TestSlotInvalidationRecovery:
         with self._invalidated_slot(source, schema) as capture:
             capture.extract()
 
-        capture.adapter.recreate_stream.assert_called_once_with(source, tables=["tll.students"])
+        capture.adapter.recreate_stream.assert_called_once_with(
+            capture.adapter.resolve_target.return_value, tables=["tll.students"]
+        )
         assert source.job_inputs["cdc_consistent_point"] == "0/AA"
         source.save.assert_called()
 
@@ -1237,7 +1241,7 @@ class TestCleanupOrphanSlotsRetentionCap:
         cdc_config.lag_critical_threshold_mb = 10240
 
         mock_adapter = MagicMock()
-        mock_adapter.parse_cdc_config.return_value = cdc_config
+        mock_adapter.parse_cdc_settings.return_value = cdc_config
         mock_adapter.get_lag.return_value = CDCLag(behind_bytes=lag_mb * 1024 * 1024, retention_cap_mb=cap_mb)
         mock_adapter.stream_exists.return_value = False
         mock_get_adapter.return_value = mock_adapter

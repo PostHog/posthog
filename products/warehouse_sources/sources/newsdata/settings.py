@@ -29,6 +29,23 @@ class NewsDataEndpointConfig:
     # completes — safe for a newest-first API).
     sort_mode: Literal["asc", "desc"] = "asc"
     should_sync_default: bool = True
+    # Count endpoints return daily `{dateTime, count}` buckets instead of articles. They require both
+    # `from_date` and `to_date` on every call, also on a full refresh.
+    is_count: bool = False
+    # A day bucket is re-read with a higher count while the day is still open, so appending it again
+    # would duplicate the day. Count tables therefore merge only.
+    supports_append: bool = True
+
+
+def _date_time_incremental_fields() -> list[IncrementalField]:
+    return [
+        {
+            "label": "dateTime",
+            "type": IncrementalFieldType.DateTime,
+            "field": "dateTime",
+            "field_type": IncrementalFieldType.DateTime,
+        },
+    ]
 
 
 def _pub_date_incremental_fields() -> list[IncrementalField]:
@@ -79,6 +96,33 @@ NEWSDATA_ENDPOINTS: dict[str, NewsDataEndpointConfig] = {
         default_lookback_days=30,
         sort_mode="desc",
         incremental_fields=_pub_date_incremental_fields(),
+    ),
+    # Daily article counts over the crypto and market corpora (paid plans only, 50 credits per call).
+    # The generic /count endpoint is not included: it also needs a content filter such as `q` or
+    # `language`, and this source has no filter inputs.
+    "crypto_count": NewsDataEndpointConfig(
+        name="crypto_count",
+        path="/crypto/count",
+        primary_keys=["dateTime"],
+        partition_key="dateTime",
+        supports_date_filter=True,
+        default_lookback_days=30,
+        is_count=True,
+        supports_append=False,
+        should_sync_default=False,
+        incremental_fields=_date_time_incremental_fields(),
+    ),
+    "market_count": NewsDataEndpointConfig(
+        name="market_count",
+        path="/market/count",
+        primary_keys=["dateTime"],
+        partition_key="dateTime",
+        supports_date_filter=True,
+        default_lookback_days=30,
+        is_count=True,
+        supports_append=False,
+        should_sync_default=False,
+        incremental_fields=_date_time_incremental_fields(),
     ),
     # Catalog of available news sources. Single-response, no pagination or date filter.
     "sources": NewsDataEndpointConfig(

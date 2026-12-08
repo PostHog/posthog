@@ -57,10 +57,10 @@ def _mock_adapter(*, lag_bytes=0, retention_cap_mb=None, slot_survives_drop=Fals
     """Adapter mock that decodes config for real (proving the encrypted-job_inputs path)
     but stubs every database connection."""
     adapter = MagicMock()
-    adapter.parse_cdc_config.side_effect = lambda source: PostgresCDCConfig.from_source(source)
+    adapter.parse_cdc_settings.side_effect = PostgresCDCConfig.from_dict
 
     @contextmanager
-    def _conn(source, connect_timeout=15):
+    def _conn(target, connect_timeout=15):
         yield MagicMock()
 
     adapter.management_connection.side_effect = _conn
