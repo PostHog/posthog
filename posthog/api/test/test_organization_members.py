@@ -114,16 +114,15 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
     ) -> None:
         project_mate, outsider, admin = self._restrict_member_list_visibility()
         User.objects.filter(id__in=[project_mate.id, outsider.id]).update(type=user_type)
-        params = {}
 
         # Restricted members see themselves and their project mates — not org admins or other members
-        response = self.client.get("/api/organizations/@current/members/", params)
+        response = self.client.get("/api/organizations/@current/members/")
         assert {m["user"]["email"] for m in response.json()["results"]} == {self.user.email, project_mate.email}
 
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        response = self.client.get("/api/organizations/@current/members/", params)
+        response = self.client.get("/api/organizations/@current/members/")
         assert {m["user"]["email"] for m in response.json()["results"]} == {
             self.user.email,
             project_mate.email,
