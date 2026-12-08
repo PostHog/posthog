@@ -55,11 +55,13 @@ _ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);", re.IGNORECASE)
 _LOOP_DATA = {"@index": "forloop.index0", "@first": "forloop.first", "@last": "forloop.last"}
 # Each provider adds its own helpers to Handlebars:
 # https://www.twilio.com/docs/sendgrid/for-developers/sending-email/using-handlebars and
-# https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-templates.
-Dialect = Literal["sendgrid", "mailgun"]
+# https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-templates. Mailtrap adds none:
+# https://docs.mailtrap.io/general/email-templates/handlebars.
+Dialect = Literal["sendgrid", "mailgun", "mailtrap"]
 _COMPARISONS: dict[Dialect, dict[str, str]] = {
     "sendgrid": {"equals": "==", "notEquals": "!=", "greaterThan": ">", "lessThan": "<"},
     "mailgun": {"equal": "=="},
+    "mailtrap": {},
 }
 # SendGrid's formatDate takes Moment-style tokens. Each maps to the strftime code Liquid's `date` filter takes.
 _DATE_TOKENS = {
@@ -704,6 +706,10 @@ class HandlebarsToLiquid:
         if path.startswith("forloop."):
             return path
         zero = "" if include_zero else f" and {path} != 0"
+        if self._dialect == "mailtrap":
+            # Mailtrap's Handlebars also treats an empty map as false, which `empty` matches too:
+            # https://docs.mailtrap.io/general/email-templates/handlebars.
+            return f"{path} != nil and {path} != false{zero} and {path} != empty"
         return f"{path} != nil and {path} != false{zero} and {path}.length != 0 or {path} != empty"
 
     def _falsy(self, param: object, frames: tuple[_Frame, ...], setup: list[str], *, include_zero: bool) -> str:
@@ -715,6 +721,8 @@ class HandlebarsToLiquid:
         if path.startswith("forloop."):
             return f"{path} == false"
         zero = "" if include_zero else f" or {path} == 0"
+        if self._dialect == "mailtrap":
+            return f"{path} == nil or {path} == false{zero} or {path} == empty"
         return f"{path} == nil or {path} == false{zero} or {path}.length == 0 and {path} == empty"
 
     def _free_name(self, name: str) -> bool:
