@@ -44,6 +44,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
 from posthog.rate_limit import ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle
+from posthog.rbac.query_access import assert_reads_no_hidden_cohort
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.data_modeling.backend.facade import api as modeling_api
@@ -1025,6 +1026,7 @@ class DataWarehouseSavedQuerySerializer(
                 # We don't want to accidentally expose too much data via errors
                 raise exceptions.ValidationError(detail=f"Unexpected {err.__class__.__name__}")
 
+        self._compiled_query_context = context
         return query
 
     def is_valid(self, *, raise_exception: bool = False) -> bool:
@@ -1049,6 +1051,11 @@ class DataWarehouseSavedQuerySerializer(
         if config is None and self.instance is not None:
             config = self.instance.incremental_config
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
+
+        compiled = getattr(self, "_compiled_query_context", None)
+        if compiled is not None and self._changes_what_materializes(attrs, incremental):
+            # A materialization run compiles the query with no user, so its table holds every cohort's members.
+            assert_reads_no_hidden_cohort(compiled)
 
         query_changed = "query" in attrs or self.instance is None
         output_columns = self._pending_output_columns(query_changed)

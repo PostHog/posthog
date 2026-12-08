@@ -119,6 +119,10 @@ This counts even when the publisher's own compile reads the cohort's stored rows
 Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
 A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
 A dashboard's filters and tile overrides apply to every tile, so the dashboard save and share gates also deny `cohort` for a cohort property filter or a cohort breakdown in them that reads a hidden cohort (`table_blocking_property_filters` with `check_cohorts`).
+A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
+So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
+The saved query serializer applies the same check to a query edit on a view that is materialized or that the edit makes materialize.
+The check runs when the request is made, and the scheduled runs that follow do not repeat it.
 A static cohort filled from a query runs that query as the cohort's creator. A static cohort filled from a feature flag needs view access to each cohort that the flag or its prerequisite flags name.
 Another member may save that query only when no access rule changes what it reads for them: it reads no hidden cohort by the rules above, no other access rule drops rows, and no system table is read.
 

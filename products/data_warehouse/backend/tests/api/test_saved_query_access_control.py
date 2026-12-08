@@ -14,6 +14,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.cohorts.backend.models.cohort import Cohort
 from products.data_modeling.backend.facade.api import mark_node_suspended, set_declared_target, suspension_state
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
@@ -538,6 +539,79 @@ class TestDataWarehouseSavedQueryFolderAccessControl(WarehouseAccessControlTestM
         ids = [f["id"] for f in response.json()]
         self.assertIn(str(self.folder.id), ids)
         self.assertNotIn(str(other_folder.id), ids)
+
+
+@pytest.mark.ee
+@patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))
+class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
+    resource = "warehouse_objects"
+
+    def setUp(self):
+        super().setUp()
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        AccessControl.objects.create(
+            team=self.team, resource="cohort", resource_id=str(self.hidden.pk), access_level="none"
+        )
+        self._create_access_control(self.editor_user, access_level="editor")
+        self.client.force_login(self.editor_user)
+
+    def _view(self, sql: str, *, is_materialized: bool = False) -> DataWarehouseSavedQuery:
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="cohort_view",
+            query={"kind": "HogQLQuery", "query": sql},
+            created_by=self.user,
+            is_materialized=is_materialized,
+        )
+
+    def _url(self, view: DataWarehouseSavedQuery) -> str:
+        return f"/api/environments/{self.team.pk}/warehouse_saved_queries/{view.id}"
+
+    def _hidden_read(self, via: str) -> str:
+        if via == "membership_table":
+            return f"SELECT person_id FROM cohort_people WHERE cohort_id = {self.hidden.pk}"
+        return f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk}"
+
+    @parameterized.expand([("membership_table",), ("in_cohort",)])
+    def test_materialize_is_denied_when_the_query_reads_a_hidden_cohort(self, via):
+        view = self._view(self._hidden_read(via))
+
+        response = self.client.post(f"{self._url(view)}/materialize/")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        view.refresh_from_db()
+        assert not view.is_materialized
+
+    @parameterized.expand(
+        [("materialized", True, status.HTTP_403_FORBIDDEN), ("not_materialized", False, status.HTTP_200_OK)]
+    )
+    def test_query_edit_reading_a_hidden_cohort_is_denied_only_on_a_materialized_view(
+        self, _name, is_materialized, expected_status
+    ):
+        view = self._view("SELECT 1 AS one", is_materialized=is_materialized)
+        sql = self._hidden_read("membership_table")
+
+        response = self.client.patch(
+            f"{self._url(view)}/",
+            {
+                "query": {"kind": "HogQLQuery", "query": sql},
+                "types": [["person_id", "UUID"]],
+                "edited_history_id": str(view.query_revision),
+            },
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.content
+        view.refresh_from_db()
+        assert (view.query["query"] == sql) == (expected_status == status.HTTP_200_OK)
+
+    def test_materialize_is_allowed_when_no_cohort_is_hidden(self):
+        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        view = self._view(self._hidden_read("membership_table"))
+
+        response = self.client.post(f"{self._url(view)}/materialize/")
+
+        assert response.status_code != status.HTTP_403_FORBIDDEN, response.content
 
 
 @pytest.mark.ee

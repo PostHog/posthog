@@ -8,6 +8,7 @@ those, so resolution is the only faithful definition of "what this query reads".
 
 from rest_framework import exceptions
 
+from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
@@ -38,3 +39,13 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
         # A query that no longer resolves, such as one reading a renamed column, can't be safely
         # published either, but the user is not denied anything, so it is a bad request.
         raise exceptions.ValidationError(str(err))
+    assert_reads_no_hidden_cohort(context)
+
+
+def assert_reads_no_hidden_cohort(context: HogQLContext) -> None:
+    """Raise PermissionDenied when the compiled query reads the members of a cohort that the user can't read.
+
+    Cohort membership has no row filter outside a user's own compile, so a table built from the query would
+    store every member."""
+    if reads_hidden_cohort(context):
+        raise exceptions.PermissionDenied("This query reads the members of a cohort that you don't have access to.")
