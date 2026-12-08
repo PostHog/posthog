@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
 from itertools import combinations, groupby
+from math import comb
 from typing import Literal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -2862,6 +2863,11 @@ class _CampaignNegatives:
             else:
                 self.broad.add(frozenset(blocking))
         self.broad_size = max((len(words) for words in self.broad), default=0)
+        # A broad negative blocks only a search that holds all its words, so filing it under its rarest word is enough.
+        frequency = Counter(word for negative in self.broad for word in negative)
+        self.broad_by_rarest_word: dict[str, list[frozenset[str]]] = defaultdict(list)
+        for negative in self.broad:
+            self.broad_by_rarest_word[min(negative, key=lambda word: (frequency[word], word))].append(negative)
 
     def blocks(self, words: tuple[str, ...]) -> bool:
         if words in self.exact:
@@ -2873,10 +2879,13 @@ class _CampaignNegatives:
             for i in range(len(words) - length + 1)
         ):
             return True
-        # A broad negative blocks when its words are a subset of the search, so the search's own word subsets are
-        # looked up. Searches fit a keyword, so there are at most 1,023 of them.
+        # Negatives sharing common words can fill a word's list, and a search has up to 1,023 word subsets, as
+        # searches fit a keyword. Either way finds the same negatives, so the cheaper one runs.
         distinct = set(words)
+        candidates = [self.broad_by_rarest_word.get(word, ()) for word in distinct]
         sizes = range(1, min(self.broad_size, len(distinct)) + 1)
+        if sum(len(negatives) for negatives in candidates) <= sum(comb(len(distinct), size) for size in sizes):
+            return any(negative <= distinct for negatives in candidates for negative in negatives)
         return any(frozenset(subset) in self.broad for size in sizes for subset in combinations(distinct, size))
 
 

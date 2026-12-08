@@ -1,3 +1,4 @@
+import random
 from dataclasses import replace
 
 from django.test import SimpleTestCase
@@ -29,6 +30,8 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     RecommendationInputs,
     SearchTermStats,
     TermKeywordStats,
+    _CampaignNegatives,
+    _negative_blocks,
     apply_resolutions,
     brands_from_site_urls,
     dedupe_account_agnostic_rules,
@@ -1092,6 +1095,20 @@ class TestMarketingRecommendations(SimpleTestCase):
         recs = recommend(replace(_inputs((_campaign(),), terms, organic), negative_keywords=negatives))
 
         assert any(rec.rule == "keyword_gap" for rec in recs) == expected
+
+    def test_campaign_negatives_block_what_checking_each_negative_blocks(self) -> None:
+        rng = random.Random(0)
+        words = ["tool", "funnel", "tracking", "pricing", "free"]
+        for _ in range(500):
+            negatives = [
+                (tuple(rng.sample(words, rng.randint(1, 4))), rng.choice(["BROAD", "PHRASE", "EXACT"]))
+                for _ in range(rng.randint(0, 30))
+            ]
+            search = tuple(rng.choices(words, k=rng.randint(1, 5)))
+
+            assert _CampaignNegatives(negatives).blocks(search) == any(
+                _negative_blocks(blocking, match_type, search) for blocking, match_type in negatives
+            ), (negatives, search)
 
     @parameterized.expand(
         [
