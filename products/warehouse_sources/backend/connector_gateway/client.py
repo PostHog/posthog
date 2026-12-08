@@ -12,6 +12,7 @@ customer data, so this module never logs them.
 import os
 import time
 import threading
+from typing import Any, cast
 
 from django.conf import settings
 
@@ -122,7 +123,8 @@ class ConnectorGatewayClient:
         # router answers a call that runs out of budget before the channel gives up on it.
         options = flight.FlightCallOptions(
             timeout=ACTIONS[request.action].max_timeout_seconds,
-            headers=[(name.encode(), value.encode()) for name, value in headers.items()],
+            # pyarrow reads header names and values as bytes, though its type stubs say str.
+            headers=cast(Any, [(name.encode(), value.encode()) for name, value in headers.items()]),
         )
         try:
             results = list(self._client.do_action(flight.Action(str(request.action), body), options=options))

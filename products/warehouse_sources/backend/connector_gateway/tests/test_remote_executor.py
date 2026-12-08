@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from posthog.test.base import BaseTest
@@ -82,6 +82,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
     WebhookDeletionResult,
     WebhookSyncResult,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
     IntegrationAccountListingError,
@@ -133,6 +134,11 @@ class _ScriptedSource:
 
     source_type = SOURCE_TYPE
     oauth_pointer_paths: frozenset[tuple[str, ...]] = frozenset()
+    # `resolve_config` reads the OAuth fields of the source. The scripted source has none.
+    get_source_config = SimpleNamespace(fields=[])
+
+    def in_use_oauth_pointer(self, job_inputs: Any) -> None:
+        return None
 
     def __init__(self, script: dict[str, Any]) -> None:
         self.script = script
@@ -229,7 +235,7 @@ def _target(team_id: int) -> CDCTarget:
         source_id="source-1",
         source_type=SOURCE_TYPE,
         team_id=team_id,
-        config=_Config(host="db.example.com"),
+        config=CONFIG,
         require_ssl=True,
         cdc_settings={"cdc_slot_name": "posthog_slot"},
         default_schema="public",
@@ -373,7 +379,7 @@ def _schema(name: str) -> SourceSchema:
     )
 
 
-CONFIG = _Config(host="db.example.com")
+CONFIG = cast(Config, _Config(host="db.example.com"))
 
 # Each case: the executor method, the call on an executor, what the scripted source returns, and what it raises.
 _CALLS: list[tuple[str, Callable[[Any, int], Any], Any]] = [
