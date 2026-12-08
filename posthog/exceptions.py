@@ -28,6 +28,10 @@ class UnspecifiedCompressionFallbackParsingError(Exception):
     pass
 
 
+class ApprovedChangeNotApplied(Exception):
+    """An approved change request failed to apply. The request is marked failed and never applies again."""
+
+
 class QuotaLimitExceeded(APIException):
     status_code = status.HTTP_402_PAYMENT_REQUIRED
     default_code = "quota_limit_exceeded"

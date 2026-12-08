@@ -1,12 +1,15 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
+import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 
-import { HumanizedActivityLogItem } from './humanizeActivity'
+import { HumanizedActivityLogItem, serviceAccountActorUser } from './humanizeActivity'
 
-/** The avatar of whoever made a change, with their email on hover when the row may reveal it. */
+/** The avatar of whoever made a change, with their email or account type on hover when the row may reveal it. */
 export function QuillActivityLogActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Element {
-    const avatar = (
+    const avatar = logItem.isServiceAccount ? (
+        <ProfilePicture user={serviceAccountActorUser(logItem)} size="md" />
+    ) : (
         <QuillPersonAvatar
             name={logItem.name ?? ''}
             email={logItem.email ?? undefined}
@@ -14,7 +17,7 @@ export function QuillActivityLogActor({ logItem }: { logItem: HumanizedActivityL
         />
     )
 
-    if (!logItem.emailToReveal) {
+    if (!logItem.actorHint) {
         return <span className="flex shrink-0 self-start">{avatar}</span>
     }
     return (
@@ -22,7 +25,7 @@ export function QuillActivityLogActor({ logItem }: { logItem: HumanizedActivityL
             <TooltipTrigger delay={200} render={<span className="flex shrink-0 self-start" />}>
                 {avatar}
             </TooltipTrigger>
-            <TooltipContent className="ph-no-capture">{logItem.emailToReveal}</TooltipContent>
+            <TooltipContent className="ph-no-capture">{logItem.actorHint}</TooltipContent>
         </Tooltip>
     )
 }

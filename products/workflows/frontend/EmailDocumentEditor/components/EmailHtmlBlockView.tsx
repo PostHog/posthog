@@ -1,7 +1,7 @@
 import { NodeSelection } from '@tiptap/pm/state'
 import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { LemonButton } from '@posthog/lemon-ui'
 
@@ -10,6 +10,7 @@ import { CodeEditor } from 'lib/monaco/CodeEditor'
 
 import { EmailBlockStyle, emailFontUrls, resolvePageStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
+import { htmlBlockPreviewDocument, uploadedImageDataUrls, uploadedImagePaths } from '../htmlBlockPreview'
 import { isFullHtmlDocument, lineHeightCss, oldEditorCss } from '../renderEmailHtml'
 
 // Past the usual 600px and 640px phone breakpoints, so the desktop layout shows even in a narrow editor.
@@ -39,6 +40,7 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
     const [draft, setDraft] = useState<string>(node.attrs.html)
     const [height, setHeight] = useState(MIN_HEIGHT)
     const iframeRef = useRef<HTMLIFrameElement>(null)
+    const probeRef = useRef<HTMLIFrameElement>(null)
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle
     const padding = style.padding
 
@@ -56,34 +58,60 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         }
     }, [editing, node.attrs.html])
 
-    const srcDoc = previewDocument(node.attrs.html, editor, sentAsWritten)
-
-    const measure = (): void => {
-        const iframe = iframeRef.current
-        const root = iframe?.contentDocument?.documentElement
-        if (!iframe || !root) {
+    const editorHtml = previewDocument(node.attrs.html, editor, sentAsWritten)
+    const [uploadedImages, setUploadedImages] = useState<Record<string, string>>({})
+    const srcDoc = useMemo(
+        () => htmlBlockPreviewDocument(editorHtml, window.location.origin, uploadedImages),
+        [editorHtml, uploadedImages]
+    )
+    const imagePaths = uploadedImagePaths(editorHtml, window.location.origin).join(' ')
+    const uploadedImagesRef = useRef(uploadedImages)
+    uploadedImagesRef.current = uploadedImages
+    useEffect(() => {
+        if (!imagePaths) {
             return
         }
-        const holder = iframe.parentElement
+        let cancelled = false
+        void uploadedImageDataUrls(imagePaths.split(' '), window.location.origin, uploadedImagesRef.current).then(
+            (images) => {
+                if (!cancelled) {
+                    setUploadedImages(images)
+                }
+            }
+        )
+        return () => {
+            cancelled = true
+        }
+    }, [imagePaths])
+
+    // The shown frame has no origin, so its size is read from a hidden copy that shares the app's origin. The copy runs
+    // no script either, and its policy keeps it from requesting anything from PostHog.
+    const measure = (): void => {
+        const iframe = iframeRef.current
+        const probe = probeRef.current
+        const root = probe?.contentDocument?.documentElement
+        if (!iframe || !probe || !root) {
+            return
+        }
         const scroller = iframe.closest('.EmailDocumentEditor__scroll')
         const scrollLeft = scroller?.scrollLeft ?? 0
-        // Keeps the canvas's scroll position and scrollbar while the frame is small.
-        holder?.style.setProperty('min-height', `${iframe.offsetHeight}px`)
+        // The copy takes the canvas's width, which a wide email's frame would otherwise keep stretched.
+        iframe.style.minWidth = ''
         // A document never reports less than the frame's own size, so it's measured in a small frame first. Otherwise the
         // frame couldn't shrink again, and an email as tall as its window would grow with every measurement.
-        iframe.style.height = `${MIN_HEIGHT}px`
-        iframe.style.minWidth = ''
+        probe.style.height = `${MIN_HEIGHT}px`
+        probe.style.minWidth = ''
         if (sentAsWritten) {
             // Both, because the app caps the width at the canvas and only the min width gets past that.
-            iframe.style.width = `${MIN_DESKTOP_WIDTH}px`
-            iframe.style.minWidth = `${MIN_DESKTOP_WIDTH}px`
+            probe.style.width = `${MIN_DESKTOP_WIDTH}px`
+            probe.style.minWidth = `${MIN_DESKTOP_WIDTH}px`
             const fitEmail = (): void => {
-                iframe.style.minWidth = `${Math.min(MAX_WIDTH, Math.max(MIN_DESKTOP_WIDTH, root.scrollWidth))}px`
+                probe.style.minWidth = `${Math.min(MAX_WIDTH, Math.max(MIN_DESKTOP_WIDTH, root.scrollWidth))}px`
             }
             fitEmail()
-            iframe.style.width = ''
+            probe.style.width = ''
             // The room the canvas gives can switch the email to a wider layout.
-            if (root.scrollWidth > iframe.clientWidth) {
+            if (root.scrollWidth > probe.clientWidth) {
                 fitEmail()
             }
         }
@@ -92,8 +120,9 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         if (sentAsWritten && root.scrollHeight > MIN_HEIGHT) {
             measured = Math.max(measured, root.scrollHeight)
         }
+        probe.style.height = `${measured}px`
+        iframe.style.minWidth = probe.style.minWidth
         iframe.style.height = `${measured}px`
-        holder?.style.removeProperty('min-height')
         if (scroller) {
             scroller.scrollLeft = scrollLeft
         }
@@ -139,18 +168,29 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         >
             <div contentEditable={false} className="relative group" onDoubleClick={() => setEditing(true)}>
                 {hasHtml ? (
-                    // allow-same-origin only lets the height be read. Without allow-scripts nothing in it can run.
-                    <iframe
-                        ref={iframeRef}
-                        title="Custom HTML block"
-                        sandbox="allow-same-origin"
-                        // Its scrollbar would take width while the frame is measured small.
-                        scrolling="no"
-                        srcDoc={srcDoc}
-                        onLoad={measure}
-                        className="w-full border-0 pointer-events-none block"
-                        style={{ height }}
-                    />
+                    <>
+                        <iframe
+                            ref={iframeRef}
+                            title="Custom HTML block"
+                            sandbox=""
+                            scrolling="no"
+                            srcDoc={srcDoc}
+                            className="w-full border-0 pointer-events-none block"
+                            style={{ height }}
+                        />
+                        <iframe
+                            ref={probeRef}
+                            aria-hidden
+                            tabIndex={-1}
+                            // allow-same-origin only lets the height be read. Without allow-scripts nothing in it can run.
+                            sandbox="allow-same-origin"
+                            // Its scrollbar would take width while the frame is measured small.
+                            scrolling="no"
+                            srcDoc={srcDoc}
+                            onLoad={measure}
+                            className="absolute top-0 left-0 w-full border-0 pointer-events-none invisible"
+                        />
+                    </>
                 ) : (
                     <div className="email-canvas-image-empty">Empty HTML block</div>
                 )}

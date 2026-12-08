@@ -334,7 +334,7 @@ def list_user_installations(user_access_token: str) -> list[dict[str, str]]:
     for page in range(1, _MAX_PAGES + 1):
         response = github_request(
             "GET",
-            "https://api.github.com/user/installations",
+            "/user/installations",
             source=_SOURCE,
             headers={"Authorization": f"Bearer {user_access_token}"},
             endpoint="/user/installations",
@@ -393,7 +393,7 @@ def list_user_accessible_repositories(installation_id: str, user_access_token: s
     for page in range(1, _MAX_PAGES + 1):
         response = github_request(
             "GET",
-            f"https://api.github.com/user/installations/{installation_id}/repositories",
+            f"/user/installations/{installation_id}/repositories",
             source=_SOURCE,
             headers={"Authorization": f"Bearer {user_access_token}"},
             endpoint="/user/installations/{installation_id}/repositories",
@@ -484,7 +484,7 @@ class StamphogGitHubClient:
         """Mint a fresh installation token via the App JWT. Returns ``(token, expires_at_epoch)``."""
         response = github_request(
             "POST",
-            f"https://api.github.com/app/installations/{self.installation_id}/access_tokens",
+            f"/app/installations/{self.installation_id}/access_tokens",
             source=_SOURCE,
             headers={"Authorization": f"Bearer {_build_app_jwt()}"},
             endpoint="/app/installations/{installation_id}/access_tokens",
@@ -566,13 +566,12 @@ class StamphogGitHubClient:
         """
         if not path.startswith("/"):
             raise ValueError(f"path must start with '/', got {path!r}")
-        url = f"https://api.github.com{path}"
 
         for attempt in range(2):
             token = self._get_installation_token(force_refresh=attempt == 1)
             response = github_request(
                 method,
-                url,
+                path,
                 source=_SOURCE,
                 headers={**(headers or {}), "Authorization": f"Bearer {token}"},
                 installation_id=self.installation_id,

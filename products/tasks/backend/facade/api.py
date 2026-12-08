@@ -143,7 +143,6 @@ from products.tasks.backend.feature_flags import (
     get_model_access_error,
     gitlab_tasks_enabled,
     own_subscription_cloud_enabled as own_subscription_cloud_enabled,
-    pi_cloud_runtime_enabled,
     run_stream_presence_gated,
 )
 from products.tasks.backend.github_repository_access import (
@@ -167,7 +166,11 @@ from products.tasks.backend.logic.model_access import InvalidModelAccess, resolv
 from products.tasks.backend.logic.services import storage_deletion
 from products.tasks.backend.logic.services.agent_command import send_set_config_option
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
-from products.tasks.backend.logic.services.gateway_model_pin import GATEWAY_PRODUCT_STATE_KEY, pinned_run_allows_model
+from products.tasks.backend.logic.services.gateway_model_pin import (
+    GATEWAY_FAMILY_MODELS_STATE_KEY,
+    GATEWAY_PRODUCT_STATE_KEY,
+    pinned_run_allows_model,
+)
 from products.tasks.backend.logic.services.gateway_usage import refresh_task_run_cost
 from products.tasks.backend.logic.services.image_builder import (
     ensure_image_builder_task,
@@ -227,6 +230,7 @@ from products.tasks.backend.models import (
     TaskClient,
     TaskClientProvenance,
     TaskCommentActivity,
+    TaskGitHubApiResumeError,
     TaskOwnershipChangedError,
     TaskPin,
     TaskRun,
@@ -493,7 +497,6 @@ __all__ = [
     "list_task_runs",
     "list_tasks",
     "list_workflow_last_runs",
-    "pi_cloud_runtime_enabled",
     "gitlab_repository_error",
     "gitlab_tasks_enabled",
     "prepare_task_run_artifact_uploads",
@@ -3536,6 +3539,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "sandbox_jwt_kid",
         "agent_egress_probe",
         "agent_egress_git_reads",
+        "github_api_read_access",
         DEV_STACK_PREVIEW_STATE_KEY,
         "sandbox_cpu_cores",
         "sandbox_memory_gb",
@@ -3610,6 +3614,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "billing_product",
         # A removed stamp lets a model change leave the token's pin, and the gateway denies every turn.
         GATEWAY_PRODUCT_STATE_KEY,
+        GATEWAY_FAMILY_MODELS_STATE_KEY,
         # Names the agent (scout, custom agent, workflow) the run executes, lifted onto its
         # $ai_generation events. A PATCHable value would bill a caller's spend to another agent.
         "ai_agent_name",
@@ -3694,6 +3699,7 @@ TASK_RUN_FAILURE_ERROR_TYPES = (
     "turn_ended_without_response",
     "subscription_usage_limit",
     "task_spend_limit",
+    "gateway_usage_limit",
     "agent_error",
     "ActiveSessionCapError",
 )
@@ -7893,7 +7899,7 @@ def get_conversation_task_dtos(
 
 
 def task_analysis_enabled(team: Team, user: User) -> bool:
-    """Rollout gate for the PostHog-funded analysis endpoint, fail-closed like the Pi gates."""
+    """Rollout gate for the PostHog-funded analysis endpoint; fail-closed when evaluation fails."""
     distinct_id = user.distinct_id or f"user_{user.id}"
     organization_id = str(team.organization_id)
     try:
@@ -10855,6 +10861,15 @@ def run_task(
             return contracts.TaskRunResult(
                 error=contracts.TaskValidationError(kind="detail", detail="Invalid resume_from_run_id")
             )
+        if not previous_run.supports_github_api_resume():
+            return contracts.TaskRunResult(
+                error=contracts.TaskValidationError(
+                    kind="validation_error",
+                    code="invalid_input",
+                    detail=str(TaskGitHubApiResumeError()),
+                    attr="resume_from_run_id",
+                )
+            )
         previous_is_import_run = "imported_from" in (previous_run.state or {})
         if not previous_run.matches_task_ownership(task):
             return contracts.TaskRunResult(
@@ -11416,6 +11431,12 @@ def run_task(
         return contracts.TaskRunResult(
             error=contracts.TaskValidationError(
                 kind="validation_error", code="run_in_progress", detail=str(error), attr="status"
+            )
+        )
+    except TaskGitHubApiResumeError as error:
+        return contracts.TaskRunResult(
+            error=contracts.TaskValidationError(
+                kind="validation_error", code="invalid_input", detail=str(error), attr="resume_from_run_id"
             )
         )
     except TaskOwnershipChangedError:
