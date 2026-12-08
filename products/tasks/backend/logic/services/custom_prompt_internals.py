@@ -76,6 +76,7 @@ AGENT_ERROR_METHOD = "_posthog/error"
 TRANSIENT_SIDE_CHANNEL_METHODS = frozenset(
     {
         "_posthog/console",
+        "_posthog/event_stream_loss",
         "_posthog/progress",
         "_posthog/sandbox_output",
         "_posthog/session_log_gap",
@@ -174,6 +175,7 @@ class CustomPromptSandboxContext:
     ``contents: read``, so a run that pins repositories still clones them and just cannot push.
     Best-effort: if no team GitHub integration exists or the mint fails, the sandbox starts
     without a token."""
+    github_read_repositories: tuple[str, ...] = ()
     github_token_scope: Literal["read", "push"] | None = None
     github_access: GithubAccess | None = None
     """Lower the GitHub access the profile allows for this run. ``GithubAccess.NONE`` attaches no GitHub credential,
@@ -278,6 +280,13 @@ class AgentTurnFailed(RuntimeError):
         return self.category in UPSTREAM_RETRYABLE_ERROR_CATEGORIES
 
 
+class AgentTurnRefused(AgentTurnFailed):
+    def __init__(self, message: str, *, total_lines: int, printed_lines: int) -> None:
+        super().__init__(message, category="upstream_request_rejected", agent_message=message)
+        self.total_lines = total_lines
+        self.printed_lines = printed_lines
+
+
 class RepositoryContextUnavailable(SandboxRunFailed):
     def __init__(self, error_type: str, message: str | None = None) -> None:
         super().__init__(message or error_type, error_type=error_type)
@@ -356,6 +365,8 @@ async def _create_task_and_trigger(
         github_access=context.github_access,
     )
     extra_run_state: dict[str, Any] = {}
+    if (context.github_read_access or context.github_access == GithubAccess.READ) and context.github_read_repositories:
+        extra_run_state["github_access_repositories"] = list(context.github_read_repositories)
     if context.system_prompt is not None:
         extra_run_state["systemPrompt"] = context.system_prompt
     if context.mcp_exclude_tools:
@@ -614,18 +625,15 @@ async def poll_for_turn(
             )
         # Detect how many lines were printed in this poll
         printed_lines = _stream_new_lines(log_state.full_log, printed_lines, verbose=verbose, output_fn=output_fn)
-        # Fail the turn immediately on a provider refusal — the EmptyAgentTurnError channel gives
-        # it the in-session nudge retry, then the caller's activity retry, instead of a dead poll.
         if log_state.refused:
             logger.warning(
-                "custom_prompt - poll_for_turn: agent refused the turn (stopReason=refusal), run=%s total_lines=%d",
+                "custom_prompt - poll_for_turn: agent refused the turn (stopReason=refusal), run=%s total_lines=%d category=%s",
                 task_run.id,
                 log_state.total_lines,
+                log_state.refusal_category,
             )
-            raise EmptyAgentTurnError(
-                f"Agent refused the turn (stopReason=refusal) for run={task_run.id}",
-                total_lines=log_state.total_lines,
-                printed_lines=printed_lines,
+            raise _refused_turn_error(
+                f"Agent refused the turn (stopReason=refusal) for run={task_run.id}", log_state, printed_lines
             )
         if log_state.last_message:
             latest_assistant_text = log_state.last_message
@@ -954,6 +962,12 @@ async def _drain_final_log(
                 category=agent_error.category,
                 agent_message=agent_error.message,
             )
+        if final_state.refusal_category == "upstream_request_rejected":
+            raise AgentTurnRefused(
+                f"custom_prompt - drain_final_log: agent refused the turn (stopReason=refusal) for run={task_run.id}",
+                total_lines=final_state.total_lines,
+                printed_lines=printed_lines,
+            )
     reason = "end_turn with empty response" if final_state.empty_end_turn else "no agent message"
     cause = f" (cause: {error_message})" if error_message else ""
     message = f"custom_prompt - drain_final_log: TaskRun reached terminal status={refreshed_status}{cause} — {reason}"
@@ -1067,6 +1081,28 @@ class TurnLogState:
     total_lines: int
     empty_end_turn: bool
     refused: bool
+    refusal_category: str | None = None
+
+
+_ERROR_CATEGORY_PATTERN = re.compile(r"[a-z_]{1,64}")
+
+
+def _meta_error_category(result: object) -> str | None:
+    meta = result.get("_meta") if isinstance(result, dict) else None
+    category = meta.get("errorCategory") if isinstance(meta, dict) else None
+    if isinstance(category, str) and _ERROR_CATEGORY_PATTERN.fullmatch(category):
+        return category
+    return None
+
+
+def _refused_turn_error(
+    message: str, log_state: TurnLogState, printed_lines: int
+) -> AgentTurnRefused | EmptyAgentTurnError:
+    # A content refusal draws the same refusal on a resend. Other refusals get the
+    # in-session nudge retry, then the caller's activity retry.
+    if log_state.refusal_category == "upstream_request_rejected":
+        return AgentTurnRefused(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
+    return EmptyAgentTurnError(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
 
 
 def _is_subagent_update(update: dict[str, object]) -> bool:
@@ -1166,6 +1202,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
     agent_finished = False
     pi_turn_ended = False
     refused = False
+    refusal_category: str | None = None
     # Collect all parsed session updates so we can walk backwards at the end.
     parsed_updates: list[dict] = []
     for line in lines_to_parse:
@@ -1200,6 +1237,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
             refused = False
         elif stop_reason == "refusal" and not agent_finished:
             refused = True
+            refusal_category = _meta_error_category(result)
         if notification.get("method") != "session/update":
             continue
         params = notification.get("params")
@@ -1242,6 +1280,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
             total_lines=total_lines,
             empty_end_turn=False,
             refused=True,
+            refusal_category=refusal_category,
         )
     # If we found end_turn but no agent message in the new lines, flag it as an empty turn.
     if agent_finished and latest_text is None:

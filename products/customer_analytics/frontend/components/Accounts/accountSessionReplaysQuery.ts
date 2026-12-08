@@ -4,7 +4,7 @@ import { toParams } from 'lib/utils/url'
 import { NodeKind, type RecordingsQuery, type RecordingsQueryResponse } from '~/queries/schema/schema-general'
 import { PropertyFilterType, PropertyOperator } from '~/types'
 
-import { getSessionRecordingsListUrl } from 'products/replay/frontend/generated/api'
+import { getSessionRecordingsListUrl } from 'products/session_replay/frontend/generated/api'
 
 import { getTileRecord, type AccountViewTileConfig } from './accountViewTileConfig'
 

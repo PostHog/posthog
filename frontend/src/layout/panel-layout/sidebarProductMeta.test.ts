@@ -15,6 +15,11 @@ describe('sidebarProductMeta', () => {
         }
     )
 
+    it('links a row that shares a scene to its own docs page', () => {
+        const scouts = { path: 'Scouts', href: '/inbox/scouts', sceneKey: 'Inbox' }
+        expect(sidebarProductMeta(scouts).docsHref).toBe('https://posthog.com/docs/self-driving/scouts')
+    })
+
     it('only exempts products that are still missing a docs page', () => {
         const stale = [...SIDEBAR_PRODUCTS_WITHOUT_DOCS].filter((path) => {
             const product = products.find((candidate) => candidate.path === path)

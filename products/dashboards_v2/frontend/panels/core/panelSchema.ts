@@ -1,5 +1,14 @@
 import { z } from 'zod'
 
+import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR } from './accentColors'
+
+/**
+ * A saved theme's number or a built-in theme's name. Any name is accepted, so a board that picked a theme this client
+ * does not know still opens, and its charts keep the theme from above.
+ */
+export const colorThemeIdSchema = z.union([z.int().positive(), z.string().min(1)])
+export type ColorThemeId = z.infer<typeof colorThemeIdSchema>
+
 /** Which parts of a content tile show. A part that is missing shows. */
 export const contentPanelPartsSchema = z.object({
     header: z.boolean().optional(),
@@ -13,8 +22,20 @@ export const tileAppearanceSchema = z.object({
     border: z.boolean().optional(),
     /** Where a tile shows its description. Missing means `icon`, which an image of the tile shows as `below`. */
     description: z.enum(TILE_DESCRIPTION_MODES).optional(),
-    /** Any CSS color. The tile mixes it into its background as a tint, and `transparent` removes the background. */
-    backgroundColor: z.string().min(1).optional(),
+    /**
+     * What the Background menu saves: an accent color's name or its theme color, a hex code, or `transparent`, which removes the
+     * background. Nothing else, because the value goes into a style.
+     */
+    backgroundColor: z
+        .union([
+            z.enum(ACCENT_COLOR_KEYS),
+            z.enum(ACCENT_COLOR_KEYS.map((key) => ACCENT_COLORS[key].css) as [string, ...string[]]),
+            z.string().regex(HEX_COLOR),
+            z.literal('transparent'),
+        ])
+        .optional(),
+    /** The saved color theme the tile's charts draw with, over the dashboard's. */
+    colorTheme: colorThemeIdSchema.optional(),
 })
 
 /**

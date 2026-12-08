@@ -39,6 +39,7 @@ import {
 } from '~/types'
 
 import {
+    billingOrganizationCouponsOverviewRetrieve,
     billingOrganizationCreditsOverviewRetrieve,
     billingOrganizationCreditsPurchaseCreate,
     billingOrganizationDeactivateCreate,
@@ -49,6 +50,7 @@ import {
     billingOrganizationSubscriptionSwitchPlanCreate,
 } from 'products/billing/frontend/generated/api'
 import type {
+    BillingClaimedCouponApi,
     BillingCreditsOverviewResponseApi,
     BillingOverviewResponseApi,
 } from 'products/billing/frontend/generated/api.schemas'
@@ -62,6 +64,7 @@ import {
 } from './billingAccess'
 import { isCompanionProduct } from './companionProducts'
 import { eventsRetentionMonths } from './eventsRetentionMonths'
+import { buildLennyScaleExpiryNotice, canSeeLennyScaleExpiry, getLennyScaleExpiry } from './lennyScaleExpiry'
 import {
     buildUsageLimitApproachingMessage,
     buildUsageLimitReachedMessage,
@@ -100,12 +103,16 @@ const getFirstProductFromProductsParam = (productsParam: unknown): ProductKey | 
 }
 
 export interface BillingAlertConfig {
-    kind?: 'trial' | 'usage_limit' | 'unpaid_invoice'
+    kind?: 'trial' | 'usage_limit' | 'unpaid_invoice' | 'lenny_scale_expiry'
     status: 'info' | 'warning' | 'error'
     title: string
     message?: string
     contactSupport?: boolean
     buttonCTA?: string
+    /** A muted line under the message. Only the stacked layout shows it. */
+    detail?: string
+    /** Puts the title, message, detail and action on separate rows, so long copy gets the full banner width. */
+    layout?: 'stacked'
     dismissKey?: string
     productKey?: ProductKey
     action?: LemonBannerAction
@@ -384,6 +391,8 @@ export interface billingLogicValues {
     isProductAtOrOverUsageLimit: (productKey: ProductKey) => boolean
     isPurchaseCreditsModalOpen: boolean
     isUnlicensedDebug: boolean
+    lennyScaleCoupons: BillingClaimedCouponApi[] | null
+    lennyScaleCouponsLoading: boolean
     minimumBillingAccessLevel: OrganizationMembershipLevel
     minimumUsageSpendReadAccessLevel: OrganizationMembershipLevel
     openInvoices: OpenInvoices | null
@@ -510,6 +519,21 @@ export interface billingLogicActions {
         payload?: any
     ) => {
         openInvoices: OpenInvoices | null
+        payload?: any
+    }
+    loadLennyScaleCoupons: () => any
+    loadLennyScaleCouponsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadLennyScaleCouponsSuccess: (
+        lennyScaleCoupons: BillingClaimedCouponApi[] | null,
+        payload?: any
+    ) => {
+        lennyScaleCoupons: BillingClaimedCouponApi[] | null
         payload?: any
     }
     loadUncollectibleInvoices: () => any
@@ -1180,6 +1204,24 @@ export const billingLogic = kea<billingLogicType>([
                 },
             },
         ],
+        lennyScaleCoupons: [
+            null as BillingClaimedCouponApi[] | null,
+            {
+                loadLennyScaleCoupons: async (): Promise<BillingClaimedCouponApi[] | null> => {
+                    const organizationId = values.currentOrganization?.id
+                    if (!organizationId) {
+                        return values.lennyScaleCoupons
+                    }
+                    // The expiry notice is optional, so a failed read shows no notice rather than an error.
+                    try {
+                        const response = await billingOrganizationCouponsOverviewRetrieve(organizationId)
+                        return response?.claimed_coupons ?? []
+                    } catch {
+                        return []
+                    }
+                },
+            },
+        ],
         creditOverview: [
             NO_CREDIT_OVERVIEW,
             {
@@ -1806,6 +1848,9 @@ export const billingLogic = kea<billingLogicType>([
         loadUncollectibleInvoicesSuccess: () => {
             actions.determineBillingAlert()
         },
+        loadLennyScaleCouponsSuccess: () => {
+            actions.determineBillingAlert()
+        },
         loadBillingSuccess: async ({ payload }, breakpoint) => {
             actions.registerInstrumentationProps()
             actions.determineBillingAlert()
@@ -1979,6 +2024,46 @@ export const billingLogic = kea<billingLogicType>([
                     onClose: () => {
                         actions.reportBillingAlertDismissed(alert)
                         actions.dismissUnpaidInvoiceAlert()
+                        actions.setBillingAlert(null)
+                    },
+                })
+                return
+            }
+
+            // Reading the lazy value starts its only load, so read it only for organizations that can see the notice.
+            const lennyScaleCoupons = canSeeLennyScaleExpiry(
+                values.billing,
+                values.canAccessBilling,
+                values.currentOrganization?.membership_level
+            )
+                ? values.lennyScaleCoupons
+                : null
+            const lennyScaleExpiry = getLennyScaleExpiry(lennyScaleCoupons, dayjs())
+            if (
+                lennyScaleExpiry &&
+                !isBillingAlertDismissed(
+                    values.currentOrganizationId,
+                    'lenny_scale_expiry',
+                    lennyScaleExpiry.expiresAt,
+                    `-${lennyScaleExpiry.window}`
+                )
+            ) {
+                const alert: BillingAlertConfig = {
+                    kind: 'lenny_scale_expiry',
+                    layout: 'stacked',
+                    ...buildLennyScaleExpiryNotice(lennyScaleExpiry),
+                    productKey: ProductKey.PLATFORM_AND_SUPPORT,
+                }
+                actions.setBillingAlert({
+                    ...alert,
+                    onClose: () => {
+                        actions.reportBillingAlertDismissed(alert)
+                        storeBillingAlertDismissal(
+                            values.currentOrganizationId,
+                            'lenny_scale_expiry',
+                            lennyScaleExpiry.expiresAt,
+                            `-${lennyScaleExpiry.window}`
+                        )
                         actions.setBillingAlert(null)
                     },
                 })

@@ -34,9 +34,11 @@ import { AutomationEmptyState } from '../setupGuide/AutomationEmptyState'
 import { AutomationSuggestionBanner } from '../setupGuide/AutomationSuggestionBanner'
 import { MessagingSetupReminderBanner } from '../setupGuide/MessagingSetupReminderBanner'
 import { confirmWorkflowStatusChange } from './confirmWorkflowStatusChange'
+import { listedABTestExperimentId } from './hogflows/steps/abTestSummary'
 import { getHogFlowStep } from './hogflows/steps/HogFlowSteps'
 import { HogFlow } from './hogflows/types'
 import { workflowSuggestionsAvailabilityLogic } from './suggestions/workflowSuggestionsAvailabilityLogic'
+import { WorkflowABTestTag } from './WorkflowABTestTag'
 import { workflowLogic } from './workflowLogic'
 import { findMatchingWorkflowSteps } from './workflowSearchMatches'
 import {
@@ -48,7 +50,7 @@ import {
 } from './workflowsLogic'
 import { WorkflowStepMatches } from './WorkflowStepMatches'
 import { WorkflowTagsCell } from './WorkflowTagsCell'
-import { hasMessagingAction } from './workflowTypeFilters'
+import { workflowListTag } from './workflowTypeFilters'
 
 const STATUS_CONFIG: Record<string, { label: string; type: 'success' | 'default' | 'muted' }> = {
     active: { label: 'Active', type: 'success' },
@@ -57,16 +59,15 @@ const STATUS_CONFIG: Record<string, { label: string; type: 'success' | 'default'
 }
 
 function WorkflowTypeTag({ workflow }: { workflow: HogFlow }): JSX.Element {
-    const isMessaging = useMemo(() => hasMessagingAction(workflow.actions), [workflow.actions])
-
-    if (workflow.origin_product === 'loops') {
+    const tag = workflowListTag(workflow)
+    if (tag === 'loop') {
         return (
             <Link to={urls.codeLoopLink(workflow.id)}>
                 <LemonTag type="highlight">Loop</LemonTag>
             </Link>
         )
     }
-    if (isMessaging) {
+    if (tag === 'messaging') {
         return <LemonTag type="completion">Messaging</LemonTag>
     }
     return <LemonTag type="default">Automation</LemonTag>
@@ -208,6 +209,7 @@ export function WorkflowsTable(): JSX.Element {
             sorter: (a, b) => (a.name || '').localeCompare(b.name || ''),
             render: (_, item) => {
                 const stepMatches = findMatchingWorkflowSteps(item, filters.search)
+                const abTestExperimentId = listedABTestExperimentId(item)
                 return (
                     <div className="min-w-48">
                         {item.status === 'archived' ? (
@@ -223,6 +225,9 @@ export function WorkflowsTable(): JSX.Element {
                                 title={
                                     <span className="flex items-center gap-2 flex-wrap">
                                         {item.name}
+                                        {abTestExperimentId !== null && (
+                                            <WorkflowABTestTag experimentId={abTestExperimentId} />
+                                        )}
                                         {suggestionsAvailable &&
                                             item.status === 'active' &&
                                             item.suggestions_enabled && (

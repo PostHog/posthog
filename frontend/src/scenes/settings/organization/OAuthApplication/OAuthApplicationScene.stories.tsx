@@ -117,7 +117,7 @@ function scene(application: object): Partial<Meta> {
                         results: [application],
                     },
                     '/api/organizations/:id/oauth_applications/:appId/': application,
-                    '/api/projects/:id/wizard/scans/detected_sources/': [],
+                    '/api/projects/:id/wizard/discovery/detected_sources/': [],
                     '/api/projects/:id/notifications/': { results: [] },
                     '/api/projects/:id/notifications/unread_count/': { count: 0 },
                     '/api/projects/:id/wizard/runs/': { count: 0, results: [] },

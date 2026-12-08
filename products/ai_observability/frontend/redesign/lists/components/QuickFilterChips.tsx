@@ -14,6 +14,7 @@ export interface QuickFilterChip {
     /** A count read apart from the list passes its status. A count the list carries is always ready. */
     countStatus?: TraceCellStatus
     tone?: 'danger' | 'default'
+    tooltip?: string
 }
 
 function ChipCount({
@@ -55,6 +56,7 @@ export function QuickFilterChips({
                     type="secondary"
                     size="small"
                     active={chip.id === active}
+                    tooltip={chip.tooltip}
                     aria-pressed={chip.id === active}
                     icon={chip.tone === 'danger' ? <span className="size-2 rounded-full bg-danger" /> : undefined}
                     onClick={() => onToggle(chip.id)}

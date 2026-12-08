@@ -107,13 +107,33 @@ class PlanningCenterEndpointConfig:
         return "updated_at" if self.incremental else None
 
 
-# Plans are only listed per service type.
+# Plans and team positions are only listed per service type.
 PLANS_FANOUT = DependentEndpointConfig(
     parent_name="service_types",
     resolve_param="service_type_id",
     resolve_field="id",
     include_from_parent=["id"],
     parent_field_renames={"id": "service_type_id"},
+)
+
+ATTENDANCE_TYPES_FANOUT = DependentEndpointConfig(
+    parent_name="check_in_events",
+    resolve_param="event_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "event_id"},
+)
+
+ARRANGEMENTS_FANOUT = DependentEndpointConfig(
+    parent_name="songs",
+    resolve_param="song_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "song_id"},
+    # A stable parent order, so a run that resumes from a saved parent offset skips no song.
+    parent_params={"order": "created_at"},
+    # A song deleted between the songs page and this fetch must not fail the run.
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
 )
 
 # Workflow steps and cards are only listed per workflow. Cards are also listed per person, but that
@@ -263,6 +283,16 @@ _ENDPOINTS: list[PlanningCenterEndpointConfig] = [
     _endpoint("event_times", "check-ins", "event_times", incremental=True, full_refresh_order=None),
     _endpoint("headcounts", "check-ins", "headcounts", incremental=True, orders_by_updated_at=True),
     _endpoint("stations", "check-ins", "stations", full_refresh_order=None),
+    # Labels and attendance types accept no `updated_at` filter and no stable sort.
+    _endpoint("check_in_labels", "check-ins", "labels", full_refresh_order=None),
+    PlanningCenterEndpointConfig(
+        name="attendance_types",
+        product="check-ins",
+        path="/check-ins/v2/events/{event_id}/attendance_types",
+        full_refresh_order=None,
+        primary_keys=["event_id", "id"],
+        fanout=ATTENDANCE_TYPES_FANOUT,
+    ),
     # Services
     _endpoint("service_types", "services", "service_types", full_refresh_order=None),
     PlanningCenterEndpointConfig(
@@ -284,6 +314,25 @@ _ENDPOINTS: list[PlanningCenterEndpointConfig] = [
         chained_fanout=PLAN_ITEMS_FANOUT,
     ),
     _endpoint("songs", "services", "songs"),
+    # Arrangements and team positions accept no `updated_at` filter and sort only on `name`.
+    PlanningCenterEndpointConfig(
+        name="arrangements",
+        product="services",
+        path="/services/v2/songs/{song_id}/arrangements",
+        full_refresh_order=None,
+        primary_keys=["song_id", "id"],
+        fanout=ARRANGEMENTS_FANOUT,
+        resume_parent_pagination=True,
+    ),
+    PlanningCenterEndpointConfig(
+        name="team_positions",
+        product="services",
+        path="/services/v2/service_types/{service_type_id}/team_positions",
+        full_refresh_order=None,
+        partition_key=None,
+        primary_keys=["service_type_id", "id"],
+        fanout=PLANS_FANOUT,
+    ),
     _endpoint("teams", "services", "teams"),
     _endpoint("series", "services", "series"),
     PlanningCenterEndpointConfig(

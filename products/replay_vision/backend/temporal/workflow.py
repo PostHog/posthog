@@ -15,12 +15,10 @@ from temporalio.workflow import ParentClosePolicy
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.errors import MAX_ERROR_MESSAGE_CHARS, truncate_for_temporal_payload, unwrap_temporal_cause
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    BumpStuckCounterInput,
-    bump_stuck_counter_activity,
-)
-from posthog.temporal.session_replay.rasterize_recording.types import (
+
+from products.session_replay.backend.facade.contracts import (
     RASTERIZE_WORKFLOW_SINGLE_ATTEMPT_TIMEOUT,
+    BumpStuckCounterInput,
     RasterizeRecordingInputs,
 )
 
@@ -28,17 +26,23 @@ with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW_NAME
+from products.replay_vision.backend.error_kinds import encode_error_reason
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.activities import (
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import bump_stuck_counter_activity
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
     call_scanner_provider_activity,
-    cleanup_gemini_file_activity,
-    create_observation_activity,
-    finalize_observation_activity,
+)
+from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
+from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
+from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
-    prepare_observation_activity,
-    upload_video_to_gemini_activity,
 )
+from products.replay_vision.backend.temporal.activities.observation_steps import (
+    finalize_observation_activity,
+    prepare_observation_activity,
+)
+from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
 from products.replay_vision.backend.temporal.constants import (
     CREATE_OBSERVATION_TIMEOUT,
     FINALIZE_OBSERVATION_SCHEDULE_TO_CLOSE,
@@ -149,15 +153,15 @@ _RASTERIZER_INFRA_TRANSIENT_TYPES = frozenset(
 )
 
 
-def _activity_timeout_kind(e: BaseException) -> str | None:
+def _activity_timeout_kind(e: BaseException) -> FailureKind | None:
     """Map an activity start-to-close/heartbeat timeout onto whichever side ran out of time."""
     if not isinstance(e, ActivityError) or not isinstance(e.cause, TemporalTimeoutError):
         return None
     if e.activity_type in _PROVIDER_TIMEOUT_ACTIVITY_TYPES:
-        return FailureKind.PROVIDER_TRANSIENT.value
+        return FailureKind.PROVIDER_TRANSIENT
     # Every other activity here talks to our own dependencies (ClickHouse, Postgres, Redis, object storage). A
     # timeout against those is capacity, so it recovers on a retry; `internal_error` would send the user to support.
-    return FailureKind.INFRA_TRANSIENT.value
+    return FailureKind.INFRA_TRANSIENT
 
 
 def _failure_type(e: BaseException) -> str | None:
@@ -196,11 +200,6 @@ def _normalized_rasterizer_infra_message(code: str) -> str:
     the message on the code collapses those variants back into a single issue.
     """
     return f"rasterizer could not reach a PostHog dependency ({code})"
-
-
-def _encode_reason(kind: str, message: str) -> str:
-    """`kind:message` — the frontend splits on the first colon to render the kind as a badge."""
-    return f"{kind}:{message}"
 
 
 def _rasterizer_workflow_id(inputs: ApplyScannerInputs) -> str:
@@ -256,11 +255,12 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
             retry_policy=_CREATE_OBSERVATION_RETRY,
         )
-        if not create_result.was_created or create_result.observation_id is None:
-            return  # Either an existing observation owns this (scanner, session_id), or the org's monthly quota is exhausted.
+        if create_result.observation_id is None or create_result.attempt_created_at is None:
+            return  # This run owns no row; see `CreateObservationOutput.attempt_created_at`.
 
         observation_id = create_result.observation_id
         scanner_type = create_result.scanner_type
+        attempt = create_result.attempt_created_at
         # None means the create activity's recorded output predates this field, so this run started
         # gated on the scanner type. Keep gating it that way rather than changing a run mid-flight.
         watches_experiment = (
@@ -283,6 +283,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                     # same answer. Gated on the scope, so a scan whose scanner is narrowed only
                     # by the `scope` column still gets its variant attributed.
                     resolve_experiment=watches_experiment,
+                    attempt_created_at=attempt,
                 ),
                 start_to_close_timeout=dt.timedelta(minutes=2),
                 schedule_to_close_timeout=dt.timedelta(minutes=5),
@@ -335,6 +336,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                     session_id=inputs.session_id,
                     scanner_id=inputs.scanner_id,
                     observation_id=observation_id,
+                    attempt_created_at=attempt,
                     scanner_type=scanner_type,
                     exported_asset_id=asset_result.asset_id,
                     call_output=call_output,
@@ -351,14 +353,16 @@ class ApplyScannerWorkflow(PostHogWorkflow):
         except Exception as e:
             ineligible_kind = _extract_kind_for_type(e, INELIGIBLE_SESSION_ERROR_TYPE)
             if ineligible_kind is not None:
-                await self._mark_ineligible(observation_id, scanner_type, ineligible_kind, _root_cause_message(e))
+                await self._mark_ineligible(
+                    observation_id, scanner_type, ineligible_kind, _root_cause_message(e), attempt
+                )
             else:
                 failure_kind = (
                     _extract_kind_for_type(e, SCANNER_FAILURE_ERROR_TYPE)
                     or _activity_timeout_kind(e)
-                    or FailureKind.INTERNAL_ERROR.value
+                    or FailureKind.INTERNAL_ERROR
                 )
-                await self._mark_failed(observation_id, scanner_type, failure_kind, _root_cause_message(e))
+                await self._mark_failed(observation_id, scanner_type, failure_kind, _root_cause_message(e), attempt)
             raise
         finally:
             if uploaded is not None:
@@ -412,7 +416,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # drops the volatile cause so error tracking groups the outage by the stable message alone
                 # instead of minting a fresh issue per errno and pod address.
                 # Interpolate the code and detail into the message text, not `extra={...}`: the worker's
-                # stdlib formatter chain has no `ExtraAdder`, so record attributes never reach the rendered
+                # stdlib formatter chain keeps only allow-listed `extra=` fields, so these never reach the rendered
                 # line, and the promised on-call copy would carry neither field.
                 wf.logger.warning(
                     "replay_vision.rasterizer_infra_transient code=%s detail=%s",
@@ -430,8 +434,11 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # quarantine threshold. Bump from here instead; the child's own bump covers every
                 # failure that surfaces as an exception.
                 try:
+                    # Histories from before the move scheduled session_replay's activity under its own name.
                     await wf.execute_activity(
-                        bump_stuck_counter_activity,
+                        bump_stuck_counter_activity
+                        if wf.patched("replay-vision-own-stuck-counter-activity-2026-12")
+                        else "bump_stuck_counter_activity",
                         BumpStuckCounterInput(team_id=inputs.team_id, session_id=inputs.session_id),
                         start_to_close_timeout=dt.timedelta(seconds=10),
                         retry_policy=common.RetryPolicy(maximum_attempts=2),
@@ -476,26 +483,42 @@ class ApplyScannerWorkflow(PostHogWorkflow):
         except Exception:
             wf.logger.exception("Media rendering could not be started for observation %s", observation_id)
 
-    async def _mark_failed(self, observation_id: UUID, scanner_type: ScannerType, kind: str, message: str) -> None:
+    async def _mark_failed(
+        self,
+        observation_id: UUID,
+        scanner_type: ScannerType,
+        kind: str,
+        message: str,
+        attempt_created_at: dt.datetime | None,
+    ) -> None:
         await wf.execute_activity(
             mark_observation_failed_activity,
             MarkObservationFailedInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
-                error_reason=_encode_reason(kind, message),
+                error_reason=encode_error_reason(kind, message),
+                attempt_created_at=attempt_created_at,
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
             retry_policy=STATE_ACTIVITY_RETRY,
         )
 
-    async def _mark_ineligible(self, observation_id: UUID, scanner_type: ScannerType, kind: str, message: str) -> None:
+    async def _mark_ineligible(
+        self,
+        observation_id: UUID,
+        scanner_type: ScannerType,
+        kind: str,
+        message: str,
+        attempt_created_at: dt.datetime | None,
+    ) -> None:
         await wf.execute_activity(
             mark_observation_ineligible_activity,
             MarkObservationIneligibleInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
-                error_reason=_encode_reason(kind, message),
+                error_reason=encode_error_reason(kind, message),
+                attempt_created_at=attempt_created_at,
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,

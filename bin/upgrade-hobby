@@ -181,10 +181,13 @@ fi
 # Secrets that each get their own random value. A leak of a service-to-service secret from one
 # container cannot yield POSTHOG_SECRET (Django's SECRET_KEY). The object storage keys sign
 # requests that Caddy forwards from the internet to objectstorage, so every install needs keys of
-# its own. Installs from before a secret existed have none, so add it. Keep this list in step with
-# dedicatedSecretKeys in bin/hobby-installer.
+# its own, and the replay and cymbal services get narrower keys of their own. Installs from before
+# a secret existed have none, so add it. Keep this list in step with dedicatedSecretKeys in
+# bin/hobby-installer.
 for key in INTERNAL_REQUEST_TOKEN BROWSERLESS_SECRET RECORDING_API_JWT_SECRET \
-    OBJECT_STORAGE_ACCESS_KEY_ID OBJECT_STORAGE_SECRET_ACCESS_KEY; do
+    OBJECT_STORAGE_ACCESS_KEY_ID OBJECT_STORAGE_SECRET_ACCESS_KEY \
+    OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY \
+    OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY; do
     if ! grep -qE "^$key=.+" .env; then
         echo "$key=$(openssl rand -hex 32)" >> .env
         echo "Added missing $key to .env file"
@@ -234,6 +237,57 @@ if ! grep -qE "^BATCH_EXPORTS_ENABLED=" .env; then
     if [[ "$EXISTING_BATCH_EXPORTS" != "0" ]]; then
         echo "BATCH_EXPORTS_ENABLED=true" >> .env
         echo "Added BATCH_EXPORTS_ENABLED=true to .env file, to keep batch exports running"
+    fi
+fi
+
+# These settings moved from the instance settings page to env vars. Copy any value the old stack stored.
+MOVED_SETTINGS="EMAIL_ENABLED EMAIL_HOST EMAIL_PORT EMAIL_HOST_USER EMAIL_HOST_PASSWORD EMAIL_USE_TLS EMAIL_USE_SSL EMAIL_DEFAULT_FROM EMAIL_REPLY_TO EMAIL_TIMEOUT GITHUB_APP_SLUG GITHUB_WEBHOOK_SECRET SLACK_APP_CLIENT_ID SLACK_APP_CLIENT_SECRET SLACK_APP_SIGNING_SECRET SUPPORT_SLACK_APP_CLIENT_ID SUPPORT_SLACK_APP_CLIENT_SECRET SUPPORT_SLACK_SIGNING_SECRET SUPPORT_TEAMS_APP_ID SUPPORT_TEAMS_APP_SECRET SUPPORT_TEAMS_APP_TENANT_ID SUPPORT_TEAMS_CATALOG_APP_ID CONVERSATIONS_EMAIL_INBOUND_DOMAIN CONVERSATIONS_HMAC_SIGNING_SECRET CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY CONVERSATIONS_EMAIL_MAILGUN_API_KEY GROWTH_RESCORE_WEBHOOK_SECRET REDIRECT_APP_TO_US"
+MOVED_SECRETS=" EMAIL_HOST_PASSWORD GITHUB_WEBHOOK_SECRET SLACK_APP_CLIENT_SECRET SLACK_APP_SIGNING_SECRET SUPPORT_SLACK_APP_CLIENT_SECRET SUPPORT_SLACK_SIGNING_SECRET SUPPORT_TEAMS_APP_SECRET CONVERSATIONS_HMAC_SIGNING_SECRET CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY CONVERSATIONS_EMAIL_MAILGUN_API_KEY GROWTH_RESCORE_WEBHOOK_SECRET "
+unset $MOVED_SETTINGS
+if ! docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT 1" >/dev/null 2>&1; then
+    echo ""
+    echo "❌ Could not read the database to copy settings saved on the instance settings page to .env."
+    echo "   Start the database with 'docker-compose up -d db' and run the upgrade again."
+    exit 1
+else
+    UNMOVED=""
+    for KEY in $MOVED_SETTINGS; do
+        if ! VALUE=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT raw_value FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" 2>/dev/null); then
+            UNMOVED="$UNMOVED $KEY"
+            continue
+        fi
+        [[ -z "$VALUE" ]] && continue
+        if [[ "$VALUE" == "null" || ( "$MOVED_SECRETS" == *" $KEY "* && "$VALUE" =~ ^(true|false|0)$ ) ]]; then
+            VALUE=""
+        elif [[ "$VALUE" == \"*\" ]]; then
+            VALUE="${VALUE:1:${#VALUE}-2}"
+        fi
+        if grep -qE "^$KEY=" .env; then
+            ASSIGNED=$(grep -E "^$KEY=" .env | tail -1 | cut -d= -f2-)
+            CURRENT="$ASSIGNED"
+            if [[ ${#ASSIGNED} -ge 2 && ( "$ASSIGNED" == \"*\" || "$ASSIGNED" == \'*\' ) ]]; then
+                CURRENT="${ASSIGNED:1:${#ASSIGNED}-2}"
+            fi
+            if [[ "$CURRENT" != "$VALUE" || ( "$VALUE" =~ [\$\\] && "$ASSIGNED" != \'*\' ) ]]; then
+                UNMOVED="$UNMOVED $KEY"
+            fi
+            continue
+        fi
+        [[ -z "$VALUE" ]] && continue
+        if [[ "$VALUE" == *"'"* || "$VALUE" == *$'\n'* || "$VALUE" == *\\* ]]; then
+            UNMOVED="$UNMOVED $KEY"
+            continue
+        fi
+        echo "$KEY='$VALUE'" >> .env
+        echo "Copied $KEY from the instance settings page to .env"
+    done
+    if [[ -n "$UNMOVED" ]]; then
+        echo ""
+        echo "❌ These settings are saved on the instance settings page, but could not be read, .env has a"
+        echo "   different value or needs it in single quotes, or the value has a quote, backslash or newline:$UNMOVED"
+        echo "   Put the value you want in .env, delete the setting's row from posthog_instancesetting"
+        echo "   if it differs, then run the upgrade again."
+        exit 1
     fi
 fi
 
@@ -288,6 +342,17 @@ if ! grep -q "OBJECT_STORAGE_MINIO_REMOVED" .env; then
   fi
   echo "OBJECT_STORAGE_MINIO_REMOVED=acknowledged" >> .env
   source .env
+fi
+
+# bin/merge-objectstorage-hobby records `failed` when a merge could not finish. The objects on the
+# old volume stay unavailable until a run finishes, and this upgrade runs it again.
+if [ "$(read_env_value OBJECTSTORAGE_MERGED)" = "failed" ]; then
+  echo ""
+  echo "⚠️  The last upgrade could not finish moving data off the old objectstorage-data volume."
+  echo "   Exports, uploaded media, source maps and AI blobs from before that upgrade are"
+  echo "   unavailable until it finishes. This upgrade runs it again. To run it by hand:"
+  echo "     ./posthog/bin/merge-objectstorage-hobby"
+  echo ""
 fi
 
 export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"
@@ -395,16 +460,50 @@ if docker volume ls -q | grep -q '^redis-data$'; then
     echo ""
 fi
 
-# Download GeoLite2-City.mmdb if it doesn't exist
+# feature-flags exits when it cannot open GeoLite2-City.mmdb. An earlier failed download can
+# leave an empty or cut-off file, so the file counts only when it ends with the MaxMind DB
+# metadata marker, which the format keeps in the last 128 KiB of the file. grep -c reads all
+# of its input, so tail cannot fail on a closed pipe.
+geoip_db_complete() {
+    [ -f "$1" ] && [ "$(tail -c 131072 "$1" | LC_ALL=C grep -ca 'MaxMind\.com')" -gt 0 ]
+}
+
+# NOTE: copied from bin/deploy-hobby, so change both together.
+# The caller runs this in an if condition, which turns off set -e, so each step checks its own
+# status. The download and decompression use a temporary directory, and the file moves into
+# ./share by rename, so ./share never holds a partial file. The retries follow bin/download-mmdb,
+# except --retry-all-errors: it needs curl 7.71, and Ubuntu 20.04 ships curl 7.68.
+download_geoip_db() {
+    local tmp
+    if ! command -v curl > /dev/null || ! command -v brotli > /dev/null; then
+        apt-get update || return 1
+        apt-get install -y --no-install-recommends curl ca-certificates brotli || return 1
+    fi
+    mkdir -p ./share || return 1
+    tmp=$(mktemp -d) || return 1
+    if curl -L 'https://mmdbcdn.posthog.net/' --http1.1 --fail --retry 10 --retry-max-time 300 \
+        --retry-connrefused --connect-timeout 10 --speed-limit 10240 --speed-time 30 \
+        --output "$tmp/GeoLite2-City.mmdb.br" &&
+        brotli --decompress --output="$tmp/GeoLite2-City.mmdb" "$tmp/GeoLite2-City.mmdb.br" &&
+        geoip_db_complete "$tmp/GeoLite2-City.mmdb" &&
+        install -m 644 "$tmp/GeoLite2-City.mmdb" ./share/GeoLite2-City.mmdb.tmp &&
+        mv -f ./share/GeoLite2-City.mmdb.tmp ./share/GeoLite2-City.mmdb; then
+        rm -rf "$tmp"
+    else
+        rm -rf "$tmp"
+        rm -f ./share/GeoLite2-City.mmdb.tmp
+        return 1
+    fi
+    echo '{"date": "'"$(date +%Y-%m-%d)"'"}' > ./share/GeoLite2-City.json &&
+        chmod 644 ./share/GeoLite2-City.json
+}
+
+# A failure only warns, because the Postgres 12 migration can stop the stack before this step and
+# restore the data after it. Exiting here would skip that restore.
 echo "Downloading GeoIP database file"
-apt-get update && 
-apt-get install -y --no-install-recommends curl ca-certificates brotli && 
-mkdir -p ./share && 
-if [ ! -f ./share/GeoLite2-City.mmdb ]; then 
-    curl -L 'https://mmdbcdn.posthog.net/' --http1.1 | brotli --decompress --output=./share/GeoLite2-City.mmdb && 
-    echo '{\"date\": \"'$(date +%Y-%m-%d)'\"}' > ./share/GeoLite2-City.json && 
-    chmod 644 ./share/GeoLite2-City.mmdb &&
-    chmod 644 ./share/GeoLite2-City.json
+if ! geoip_db_complete ./share/GeoLite2-City.mmdb && ! download_geoip_db; then
+    echo "⚠️  Could not download the GeoIP database from https://mmdbcdn.posthog.net/"
+    echo "   PostHog's feature-flags service cannot start without it. Run this script again once this machine can reach that address."
 fi
 
 # Upgrade Docker Compose to version 2.33.1
@@ -453,9 +552,16 @@ read -r -p "Do you want to restart the PostHog stack now ? (docker-compose up) [
 if [[ "$response" =~ ^([yY][eE][sS]|[yY])+$ ]]
 then
     echo "OK, Restarting the stack!"
+    # The merge copies while only objectstorage runs, so it goes before the rest of the stack
+    # starts. A new install, or one that already merged, returns at once.
+    if ! sudo -E ./posthog/bin/merge-objectstorage-hobby; then
+        echo "⚠️  Could not finish moving the old objectstorage data. It is still on disk."
+        echo "   Run ./posthog/bin/merge-objectstorage-hobby again. It stops PostHog while it copies."
+    fi
     sudo -E docker-compose up -d --remove-orphans
 else
-    echo "OK, we are leaving the stack OFFLINE. Run 'sudo -E docker-compose up -d --remove-orphans' when you are ready to start it."
+    echo "OK, we are leaving the stack OFFLINE. When you are ready, run ./posthog/bin/merge-objectstorage-hobby"
+    echo "to move the old objectstorage data, then 'sudo -E docker-compose up -d --remove-orphans' to start the stack."
     exit
 fi
 

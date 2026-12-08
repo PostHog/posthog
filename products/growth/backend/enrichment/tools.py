@@ -5,7 +5,7 @@ import re
 import time
 import threading
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from requests import RequestException
@@ -20,9 +20,9 @@ from posthog.egress.firecrawl import (
     search,
 )
 from posthog.egress.firecrawl.client import MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS
-from posthog.egress.firecrawl.limiter import firecrawl_account_key
-from posthog.egress.limiter.outbound import get_outbound_rate_limiter
+from posthog.egress.firecrawl.limiter import admission_interval_firecrawl, pace_seconds_firecrawl
 from posthog.egress.limiter.policies import Priority
+from posthog.egress.transport import BudgetWaits, PatiencePolicy, PatientCaller
 
 EGRESS_SOURCE = "growth_ai_enrichment"
 DEFAULT_SEARCH_RESULTS = 5
@@ -116,10 +116,8 @@ class FirecrawlPacer:
         self._next_admission_at = 0.0
 
     def _wait_for_admission(self, cost: int) -> None:
-        limiter = get_outbound_rate_limiter()
-        key = firecrawl_account_key()
-        pace = limiter.pace_seconds(key, priority=Priority.BATCH)
-        interval = limiter.admission_interval_seconds(key, priority=Priority.BATCH) / PACED_BUDGET_FRACTION
+        pace = pace_seconds_firecrawl(Priority.BATCH)
+        interval = admission_interval_firecrawl(Priority.BATCH) / PACED_BUDGET_FRACTION
         # Each worker reserves its slot under the lock and sleeps outside it, so a slow limiter
         # call or one worker's wait does not hold up the other workers.
         with self._lock:
@@ -138,15 +136,13 @@ class FirecrawlPacer:
             time.sleep(wait)
 
     def call[T](self, call: Callable[[], T], *, cost: int) -> T:
-        attempt = 1
-        while True:
-            self._wait_for_admission(cost)
-            try:
-                return call()
-            except FirecrawlEgressBudgetExhausted:
-                if attempt >= MAX_PACED_ATTEMPTS:
-                    raise
-                attempt += 1
+        # The pacing before each attempt already waits for the budget, so a shed retries at once.
+        caller = PatientCaller(
+            PatiencePolicy(budget=BudgetWaits(max_waits=MAX_PACED_ATTEMPTS - 1)),
+            sleep=time.sleep,
+            before_send=lambda: self._wait_for_admission(cost),
+        )
+        return cast(T, caller.admit(call))
 
 
 def _call_firecrawl[T](call: Callable[[], T], *, cost: int, pacer: FirecrawlPacer | None) -> T:

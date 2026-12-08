@@ -40,6 +40,6 @@ async def create_heatmap_page_history_schedule(client: Client) -> None:
         policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP),
     )
     if await a_schedule_exists(client, TICK_SCHEDULE_ID):
-        await a_update_schedule(client, TICK_SCHEDULE_ID, schedule)
+        await a_update_schedule(client, TICK_SCHEDULE_ID, schedule, keep_paused=True)
     else:
         await a_create_schedule(client, TICK_SCHEDULE_ID, schedule, trigger_immediately=False)

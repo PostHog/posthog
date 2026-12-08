@@ -5,9 +5,10 @@ import { IconFlask } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonTextArea } from '@posthog/lemon-ui'
 
 import { ExperimentRuleSelect } from 'scenes/experiments/ExperimentRuleSelect'
-import { experimentRuleError, getFlagExperimentRule } from 'scenes/experiments/utils'
 
 import type { FeatureFlagType } from '~/types'
+
+import { experimentRuleError, getFlagExperimentRule } from 'products/experiments/frontend/utils'
 
 import { createDraftExperimentFromFlagLogic } from './createDraftExperimentFromFlagLogic'
 

@@ -5,7 +5,9 @@ import { useInterval } from 'lib/hooks/useInterval'
 import { userLogic } from 'scenes/userLogic'
 
 import { wizardRunIsActive } from '../../lib/wizardRunDisplay'
+import { wizardRunDetailsLogic } from '../../logics/wizardRunDetailsLogic'
 import { wizardRunSyncLogic } from '../../logics/wizardRunSyncLogic'
+import { WizardRunSceneSyncDetailsDialog } from '../run-details/WizardRunSceneSyncDetailsDialog'
 import { onboardingWizardRunLogic } from './onboardingWizardRunLogic'
 import { WizardInstallSyncView } from './WizardInstallSyncView'
 
@@ -24,6 +26,7 @@ export function WizardInstallSync({
     const syncLogic = wizardRunSyncLogic({ projectId: scopedProjectId })
     const { tasksByRunId, artifactsByRunId, runDataErrors, runDataLoading } = useValues(syncLogic)
     const { loadRunData } = useActions(syncLogic)
+    const { selectRun } = useActions(wizardRunDetailsLogic)
     const [now, setNow] = useState(Date.now)
     useInterval(() => setNow(Date.now()), run && wizardRunIsActive(run) ? 1000 : null)
 
@@ -46,8 +49,10 @@ export function WizardInstallSync({
                         error={runDataErrors[run.id] ?? null}
                         onRetry={() => loadRunData(run, { force: true })}
                         onArtifactClick={clickArtifact}
+                        onChooseApp={() => selectRun(run, 'onboarding')}
                         now={now}
                     />
+                    <WizardRunSceneSyncDetailsDialog projectId={scopedProjectId} />
                 </div>
             </div>
         </div>

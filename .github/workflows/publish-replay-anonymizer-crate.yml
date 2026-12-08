@@ -30,7 +30,7 @@ jobs:
             pull-requests: write
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
@@ -102,7 +102,7 @@ jobs:
                 working-directory: rust
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -164,7 +164,7 @@ jobs:
             - name: Cache Rust dependencies
               if: steps.version.outputs.publish-needed == 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: swatinem/rust-cache@v2.9.1
+              uses: swatinem/rust-cache@v2.9.3
               with:
                   shared-key: 'v2-rust-nodejs'
                   workspaces: rust
@@ -174,7 +174,7 @@ jobs:
               if: steps.version.outputs.publish-needed == 'true'
               id: auth
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: rust-lang/crates-io-auth-action@v1.0.4
+              uses: rust-lang/crates-io-auth-action@v1.0.6
 
             - name: Publish to crates.io
               if: steps.version.outputs.publish-needed == 'true'

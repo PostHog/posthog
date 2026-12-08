@@ -45,6 +45,8 @@ class BlueshiftEndpointConfig:
     partition_key: Optional[str] = None
     params: dict[str, str] = field(default_factory=dict)
     passes: tuple[dict[str, str], ...] = ({},)
+    # Fields left out of every row, such as credentials the API returns in plain text.
+    dropped_fields: frozenset[str] = frozenset()
 
 
 BLUESHIFT_ENDPOINTS: dict[str, BlueshiftEndpointConfig] = {
@@ -97,6 +99,32 @@ BLUESHIFT_ENDPOINTS: dict[str, BlueshiftEndpointConfig] = {
         data_selector="subscription_groups",
         primary_keys=["uuid"],
         pagination="single",
+    ),
+    "catalogs": BlueshiftEndpointConfig(
+        name="catalogs",
+        path="/api/v1/catalogs",
+        data_selector="catalogs",
+        primary_keys=["uuid"],
+        pagination="single",
+        # The list returns the passwords and keys Blueshift uses to fetch each catalog feed.
+        dropped_fields=frozenset(
+            {"password", "sftp_password", "secret_access_key", "s3_access_key", "access_key", "error_access_key"}
+        ),
+    ),
+    # The template list returns archived and active templates together when `archived` is left out.
+    "cloud_app_templates": BlueshiftEndpointConfig(
+        name="cloud_app_templates",
+        path="/api/v1/webhook_templates.json",
+        data_selector="results",
+        primary_keys=["uuid"],
+    ),
+    # The scheme list returns active schemes only unless `archived=1` is sent, so it reads both.
+    "recommendation_schemes": BlueshiftEndpointConfig(
+        name="recommendation_schemes",
+        path="/api/v1/account_algorithms.json",
+        data_selector="results",
+        primary_keys=["uuid"],
+        passes=({"archived": "0"}, {"archived": "1"}),
     ),
     "tags": BlueshiftEndpointConfig(
         name="tags",

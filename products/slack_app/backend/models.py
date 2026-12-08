@@ -437,8 +437,8 @@ class SlackChannel(UUIDModel):
 
 
 class SlackChannelSettings(UUIDModel):
-    """Settings that one PostHog organization sets for one Slack channel: the default project, repository and
-    untagged question mode.
+    """Settings that one PostHog organization sets for one Slack channel: the default project, repository,
+    untagged question mode and task instructions.
 
     A Slack workspace can connect to projects in several organizations, so each organization keeps its own row
     and reads and writes only that row. Routing uses a row only for a project the author can open, and the
@@ -466,13 +466,19 @@ class SlackChannelSettings(UUIDModel):
         blank=True,
         help_text="The repository, as owner/name, that tasks started in this channel use.",
     )
-    # Only ``ask`` or ``never``: a channel makes untagged pickups stricter and never opts a person in.
+    # Replaces each author's own mode and the workspace default. Only project admins change it, because it
+    # overrides the choice of everyone who posts in the channel.
     untagged_question_mode = models.CharField(
         max_length=16,
         null=True,
         blank=True,
         choices=UntaggedFollowupMode.choices,
         help_text="What PostHog does with top-level questions in this channel that do not tag the app.",
+    )
+    task_instructions = models.TextField(
+        null=True,
+        blank=True,
+        help_text="Instructions that the agent gets with every task started in this channel.",
     )
     # db_constraint=False: a foreign key constraint to posthog_user locks that hot table when the table is created.
     updated_by = models.ForeignKey(
@@ -486,6 +492,9 @@ class SlackChannelSettings(UUIDModel):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # Add every new setting here, or a row that holds only that setting is deleted as empty.
+    SETTING_FIELDS = ("default_integration_id", "default_repository", "untagged_question_mode", "task_instructions")
 
     class Meta:
         constraints = [

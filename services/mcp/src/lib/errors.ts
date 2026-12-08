@@ -340,6 +340,45 @@ export class PostHogRateLimitError extends PostHogApiError {
     }
 }
 
+export interface PostHogRefusalErrorOptions {
+    code: string
+    body: string
+    url: string
+    method: string
+}
+
+/** A 429 whose `code` names a limit that a retry does not clear. See `getApiRefusalCode`. */
+export class PostHogRefusalError extends PostHogApiError {
+    public readonly code: string
+
+    constructor(options: PostHogRefusalErrorOptions) {
+        super({
+            status: 429,
+            statusText: 'Too Many Requests',
+            body: options.body,
+            url: options.url,
+            method: options.method,
+            message: `PostHog refused ${options.method} ${formatSafeRequestTarget(options.url)} (429, code: ${options.code}). This is a limit on the account or project, not an API rate limit, so sending the same request again does not help. The reason below says what to change.`,
+        })
+        this.name = 'PostHogRefusalError'
+        this.code = options.code
+    }
+}
+
+// The scout run gates in `products/signals/backend/scout_harness/run_gates.py` whose limit a short wait does not clear.
+// A 429 code that is not listed here stays a rate limit, because other endpoints send a code with a limit that
+// refills, for example `agent_run_rate_limited` and `workflow_cooldown`, and a retry is correct for those.
+const REFUSAL_CODES = new Set(['scout_spend_limit_reached', 'daily_run_budget', 'daily_report_limit', 'quota_limited'])
+
+/** A refusal sends no Retry-After, because waiting does not clear a spent budget. A 429 with one stays a rate limit. */
+export function getApiRefusalCode(status: number, body: string, retryAfterSeconds: number | null): string | undefined {
+    if (status !== 429 || retryAfterSeconds !== null) {
+        return undefined
+    }
+    const { code } = parseApiErrorIdentifiers(body)
+    return code && REFUSAL_CODES.has(code) ? code : undefined
+}
+
 /** True for an error raised by a request deadline, as opposed to a cancellation or a network fault. */
 export function isTimeoutError(error: unknown): boolean {
     return error instanceof Error && error.name === 'TimeoutError'
@@ -617,8 +656,8 @@ export function findRecoverableApiError(error: unknown): PostHogApiError | PostH
 }
 
 /**
- * PostHog's own reason for refusing a request: the DRF `detail`, with the field for a validation
- * error, and never a raw body. The reason can repeat values from the request, so error messages
+ * PostHog's own reason for refusing a request: the DRF `detail` or a top-level `message`, with the field
+ * for a validation error, and never a raw body. The reason can repeat values from the request, so error messages
  * leave it out. The hosted server returns it to the agent that sent the request. The CLI prints it
  * only outside CI, because CI logs are often public.
  */
@@ -675,7 +714,7 @@ export function parseApiErrorIdentifiers(body: string): ApiErrorIdentifiers {
 }
 
 export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | 'memory_limit' | undefined {
-    if (error.status === 429) {
+    if (error.status === 429 && getApiRefusalCode(error.status, error.body, error.retryAfterSeconds) === undefined) {
         return 'rate_limited'
     }
     if (error.status === 503) {
@@ -693,18 +732,41 @@ export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | '
 export function isExpectedApiError(error: unknown): boolean {
     const apiError = findRecoverableApiError(error)
     if (apiError instanceof PostHogApiError) {
-        return (apiError.status >= 400 && apiError.status < 500) || getApiLimitErrorType(apiError) !== undefined
+        return (
+            (apiError.status >= 400 && apiError.status < 500) ||
+            getApiLimitErrorType(apiError) !== undefined ||
+            isClickHouseQueryTimeout(apiError)
+        )
     }
     return apiError instanceof PostHogValidationError || findPostHogPermissionError(error) !== undefined
 }
 
+function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
+    return error.status === 504 && parseApiErrorIdentifiers(error.body).code === 'query_timeout'
+}
+
+/**
+ * The reason from a DRF `detail`, else from a top-level `message` (some endpoints answer
+ * `{"message", "code"}`). A `code` that looks like an identifier is appended. No other field is read.
+ */
 function drfDetail(body: string): string | undefined {
+    let parsed: unknown
     try {
-        const detail = (JSON.parse(body) as { detail?: unknown } | null)?.detail
-        return typeof detail === 'string' && detail ? detail : undefined
+        parsed = JSON.parse(body)
     } catch {
         return undefined
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return undefined
+    }
+    const { detail, message, code } = parsed as { detail?: unknown; message?: unknown; code?: unknown }
+    if (typeof detail === 'string' && detail) {
+        return detail
+    }
+    if (typeof message === 'string' && message) {
+        return typeof code === 'string' && API_ERROR_CODE_PATTERN.test(code) ? `${message} (code: ${code})` : message
+    }
+    return undefined
 }
 
 // The reason can quote text that someone other than the caller wrote, such as notebook content, so
@@ -786,9 +848,14 @@ export function handleToolError(
 
     const apiError = findRecoverableApiError(error)
     if (apiError && isExpectedApiError(apiError)) {
+        // A transient limit clears by rerunning the same request, so it skips the endpoint's narrow-the-query hint.
         const retryHint =
             apiError instanceof PostHogApiError
-                ? getToolRecoveryHint({ status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds })
+                ? getToolRecoveryHint(
+                      getApiLimitErrorType(apiError) === 'rate_limited'
+                          ? { status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds }
+                          : apiError
+                  )
                 : undefined
         const message = retryHint ? `${apiError.message}\n\n${retryHint}` : apiError.message
         return {

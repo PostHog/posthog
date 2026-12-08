@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -58,6 +59,7 @@ from products.signals.backend.models import (
     scout_lists_reports_in_inbox,
 )
 from products.signals.backend.presentation.scout_suggestion_serializers import ScoutOrigin
+from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH, MAX_REPORT_BRIEF_REQUEST_LENGTH
 from products.signals.backend.report_charts import MAX_REPORT_CHARTS
 from products.signals.backend.report_check_final_agents import MonitoringScoutResult
 from products.signals.backend.report_discussions import (
@@ -111,6 +113,12 @@ from products.signals.backend.scout_harness.skill_loader import reserved_scout_n
 from products.signals.backend.scout_harness.slack_delivery import (
     MAX_SCOUT_SLACK_DM_TARGETS,
     find_project_slack_integration,
+)
+from products.signals.backend.scout_harness.spend_limits import (
+    ScoutSpendLimitState,
+    has_spend_limit,
+    scout_spend_limit_enabled,
+    spend_limit_states,
 )
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.team_limits import team_config_layers_for_team
@@ -174,6 +182,7 @@ from products.signals.backend.serializers import (
     SignalReportCheckWriteSerializer,
 )
 from products.signals.backend.source_issues import parse_source_issue_url
+from products.signals.backend.spend_billing import scout_skill_spend_exempt
 from products.skills.backend.api.skill_serializers import (
     MAX_SKILL_FILE_COUNT,
     SPEC_DESCRIPTION_MAX_LENGTH,
@@ -2273,6 +2282,29 @@ class EmitReportRequestSerializer(serializers.Serializer):
         return attrs
 
 
+_BRIEF_HELP = (
+    "One or two plain sentences that say what you found and, when the report needs a person, what you need "
+    "from them. A reader should know from the brief alone whether to open the report. A Slack post of the "
+    "report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks "
+    "are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. "
+    f"The report stores at most {MAX_REPORT_BRIEF_LENGTH} characters. A longer brief is left out, not cut, "
+    "the rest of the report is stored, and `quality_hints` says so."
+)
+
+
+class ScoutEmitReportRequestSerializer(EmitReportRequestSerializer):
+    """Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox
+    report `create` action takes the base body without it."""
+
+    brief = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        max_length=MAX_REPORT_BRIEF_REQUEST_LENGTH,
+        help_text="Optional. " + _BRIEF_HELP,
+    )
+
+
 class ReportQualityHintSerializer(serializers.Serializer):
     check_id = serializers.CharField(help_text="Stable id of the quality check, e.g. `literal_newline_escapes`.")
     severity = serializers.ChoiceField(
@@ -2284,9 +2316,9 @@ class ReportQualityHintSerializer(serializers.Serializer):
 
 
 QUALITY_HINTS_HELP_TEXT = (
-    "Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored "
-    "differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within "
-    "their bounds. A `hint` means the text was stored as sent: "
+    "Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was "
+    "stored differs from what you sent: escape the JSON one time only next time, and keep the brief and "
+    "suggested prompts within their bounds. A `hint` means the text was stored as sent: "
     "correct it with edit_report if the hint applies. Empty when no check matched."
 )
 
@@ -2373,6 +2405,17 @@ class EditReportRequestSerializer(ReviewerProposalSerializer):
             "A heading, or a bold label on a line of its own with a blank line above it, marks a section "
             "that a threaded Slack delivery splits into its own reply. The pipeline may later re-research "
             "and overwrite it."
+        ),
+    )
+    brief = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        max_length=MAX_REPORT_BRIEF_REQUEST_LENGTH,
+        help_text=(
+            "Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to "
+            "clear it. When you rewrite the summary of a report that has a brief, check that the brief still "
+            "matches and send a new one if it does not. " + _BRIEF_HELP
         ),
     )
     append_note = serializers.CharField(
@@ -2598,7 +2641,9 @@ class EditReportResponseSerializer(serializers.Serializer):
     report_id = serializers.CharField(help_text="Id of the edited report.")
     updated_fields = serializers.ListField(
         child=serializers.CharField(),
-        help_text="Which presentation fields changed (e.g. `title`, `summary`); empty if only a note was appended.",
+        help_text=(
+            "Which presentation fields changed (`title`, `summary`, `brief`); empty if only a note was appended."
+        ),
     )
     note_appended = serializers.BooleanField(
         help_text=(
@@ -4120,8 +4165,8 @@ _WRITE_SCOPES_HELP = (
     f"{', '.join(f'`{scope}`' for scope in GRANTABLE_WRITE_SCOPES)}. A new scout starts with "
     f"{', '.join(f'`{scope}`' for scope in sorted(SCOUT_DEFAULT_WRITE_SCOPES))} when this field is "
     "omitted. Empty means the scout reads the project and writes only its findings and its own "
-    "memory. Each scope is project-wide and object-level, so a scout holding "
-    "`dashboard:write` can update or delete any dashboard in the project, not only ones it made. "
+    "memory. Each scope is project-wide, so a scout holding "
+    "`dashboard:write` can change any dashboard in the project, not only ones it made. "
     "`ticket:write` lets the scout update tickets, manage saved views, and add private notes. "
     "Scouts cannot send public replies, compose emails, change existing notes, or change customer "
     "identity fields. Ticket changes can start workflows that message customers. "
@@ -4215,6 +4260,44 @@ _MAX_MESSAGES_PER_DAY_HELP = (
     "Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. "
     "At most the project ceiling. Changing it needs skill editor access."
 )
+_COMBINE_MESSAGES_HELP = (
+    "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages "
+    "a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+)
+
+
+_SPEND_LIMIT_USD_HELP = (
+    "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is "
+    "checked before each run starts and never during a run, so the scout can go over it by the cost of one "
+    "run. Set it together with `spend_limit_window`, or set both to null."
+)
+_SPEND_LIMIT_WINDOW_HELP = (
+    "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or "
+    "`month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null."
+)
+
+
+def _spend_limit_usd_field(*, read_only: bool = False) -> serializers.DecimalField:
+    return serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        coerce_to_string=False,
+        allow_null=True,
+        required=False,
+        read_only=read_only,
+        help_text=_SPEND_LIMIT_USD_HELP,
+    )
+
+
+def _spend_limit_window_field(*, read_only: bool = False) -> serializers.ChoiceField:
+    return serializers.ChoiceField(
+        choices=SignalScoutConfig.SpendLimitWindow.choices,
+        allow_null=True,
+        required=False,
+        read_only=read_only,
+        help_text=_SPEND_LIMIT_WINDOW_HELP,
+    )
 
 
 def _message_cap_layers(context: dict[str, Any], team_id: int) -> list[dict]:
@@ -4260,6 +4343,11 @@ def validate_allowed_mcp_tools(value: list[str] | None) -> list[str] | None:
 class ScoutRole(models.TextChoices):
     SPECIALIST = "specialist", "specialist"
     OPERATIONAL = "operational", "operational"
+
+
+class ScoutRunBilling(models.TextChoices):
+    INCLUDED = "included", "included"
+    BILLED = "billed", "billed"
 
 
 class ScoutPrecheckQuerySource(models.TextChoices):
@@ -4330,6 +4418,15 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "itself. An operational scout is exempt from the inactivity sweep and from the "
             "enabled-scout cap, and is not a scout a project should delete. Always `specialist` "
             "for a custom scout."
+        ),
+    )
+    run_billing = serializers.SerializerMethodField(
+        help_text=(
+            "Whether this scout's runs cost the project credits: `included` for a scout PostHog runs "
+            "at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is "
+            "a PostHog system scout, such as an operational one, and the project has not edited it. "
+            "Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` "
+            "scout saves the project nothing, so do not pause one to cut cost."
         ),
     )
     deprecation = serializers.SerializerMethodField(
@@ -4556,6 +4653,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     max_messages_per_day = serializers.IntegerField(
         read_only=True, allow_null=True, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(read_only=True, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     message_cap = serializers.SerializerMethodField(
         help_text=(
             "The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project "
@@ -4567,6 +4665,28 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     )
     message_cap_ceiling = serializers.SerializerMethodField(
         help_text="The highest `max_messages_per_day` this project allows."
+    )
+    spend_limit_usd = _spend_limit_usd_field(read_only=True)
+    spend_limit_window = _spend_limit_window_field(read_only=True)
+    spend_in_window_usd = serializers.SerializerMethodField(
+        help_text=(
+            "What this scout spent in its current spend limit window, in USD. Null when no limit is set, "
+            "or when spend limits are not available on this project."
+        )
+    )
+    spend_limit_reached = serializers.SerializerMethodField(
+        help_text=(
+            "Whether this scout is at or over its spend limit. While it is, no new run starts, whether "
+            "scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when "
+            "earlier spend leaves the window, or when the limit is raised or removed."
+        )
+    )
+    spend_limit_resumes_at = serializers.SerializerMethodField(
+        help_text=(
+            "The earliest time this scout's spend in its window drops below its limit if it spends nothing "
+            "more, so runs can start again. An estimate, because a run in progress can still add cost. Null "
+            "when the scout is under its limit, has none, or spend limits are not available on this project."
+        )
     )
     lifecycle_locked = serializers.BooleanField(read_only=True, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field(read_only=True)
@@ -4596,6 +4716,13 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
         info = (self.context.get("skill_info") or {}).get(obj.skill_name)
         return info.role if info else "specialist"
 
+    @extend_schema_field(serializers.ChoiceField(choices=ScoutRunBilling.choices))
+    def get_run_billing(self, obj: SignalScoutConfig) -> str:
+        # The runner's own check, so the label cannot disagree with the charge. Only system scout
+        # names reach the database, so a list costs a few queries at most.
+        exempt = scout_skill_spend_exempt(obj.team_id, obj.skill_name, None)
+        return ScoutRunBilling.INCLUDED.value if exempt else ScoutRunBilling.BILLED.value
+
     def _message_cap(self, obj: SignalScoutConfig) -> ScoutMessageCap:
         return resolve_scout_message_cap(obj.max_messages_per_day, _message_cap_layers(self.context, obj.team_id))
 
@@ -4610,6 +4737,35 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     @extend_schema_field(OpenApiTypes.INT)
     def get_message_cap_ceiling(self, obj: SignalScoutConfig) -> int:
         return self._message_cap(obj).ceiling
+
+    def _spend_limit_state(self, obj: SignalScoutConfig) -> ScoutSpendLimitState | None:
+        if not has_spend_limit(obj):
+            return None
+        # A list reads the spend of every row with a limit in one query, on the first row that needs it.
+        # A row with no state is cached too. With the flag off no row has one, and the batch must not be read again per row.
+        cache: dict[Any, ScoutSpendLimitState | None] = self.context.setdefault("_spend_limit_states", {})
+        if obj.pk not in cache:
+            batch = [obj]
+            if isinstance(self.parent, serializers.ListSerializer) and self.parent.instance is not None:
+                batch += [row for row in self.parent.instance if row.pk != obj.pk and row.pk not in cache]
+            states = spend_limit_states(batch, include_resumes_at=True)
+            cache.update({row.pk: states.get(row.pk) for row in batch})
+        return cache.get(obj.pk)
+
+    @extend_schema_field(serializers.FloatField(allow_null=True))
+    def get_spend_in_window_usd(self, obj: SignalScoutConfig) -> float | None:
+        state = self._spend_limit_state(obj)
+        return round(float(state.spend_in_window_usd), 4) if state else None
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_spend_limit_reached(self, obj: SignalScoutConfig) -> bool:
+        state = self._spend_limit_state(obj)
+        return state.reached if state else False
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_spend_limit_resumes_at(self, obj: SignalScoutConfig) -> datetime | None:
+        state = self._spend_limit_state(obj)
+        return state.resumes_at if state else None
 
     def _effective_precheck(self, obj: SignalScoutConfig) -> EffectivePrecheck:
         # Two fields read it, and the skill default reads the flag payload, so resolve it once per row.
@@ -4663,6 +4819,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "display_name",
             "scout_origin",
             "scout_role",
+            "run_billing",
             "deprecation",
             "owners",
             "enabled",
@@ -4683,9 +4840,15 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "message_cap",
             "message_cap_default",
             "message_cap_ceiling",
+            "spend_limit_usd",
+            "spend_limit_window",
+            "spend_in_window_usd",
+            "spend_limit_reached",
+            "spend_limit_resumes_at",
             "lifecycle_locked",
             "allowed_mcp_tools",
             "tool_preset",
@@ -4784,6 +4947,7 @@ class _ScoutConfigCapabilityFieldsMixin(serializers.Serializer):
     max_messages_per_day = serializers.IntegerField(
         required=False, allow_null=True, min_value=0, max_value=32767, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(required=False, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     lifecycle_locked = serializers.BooleanField(required=False, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field()
     tool_preset = serializers.ChoiceField(
@@ -4949,6 +5113,9 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
         ),
     )
 
+    spend_limit_usd = _spend_limit_usd_field()
+    spend_limit_window = _spend_limit_window_field()
+
     suggestion_id = serializers.CharField(
         required=False,
         write_only=True,
@@ -4958,6 +5125,35 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
             "scout came from that suggestion. An id this project's batch does not hold is ignored."
         ),
     )
+
+    def validate(self, attrs: dict) -> dict:
+        attrs = super().validate(attrs)
+        if "spend_limit_usd" in attrs or "spend_limit_window" in attrs:
+            stored = self.instance if isinstance(self.instance, SignalScoutConfig) else None
+            limit = attrs.get("spend_limit_usd", stored.spend_limit_usd if stored else None)
+            window = attrs.get("spend_limit_window", stored.spend_limit_window if stored else None)
+            if (limit is None) != (window is None):
+                raise serializers.ValidationError(
+                    {
+                        "spend_limit_usd" if limit is None else "spend_limit_window": (
+                            "Set spend_limit_usd and spend_limit_window together, or set both to null."
+                        )
+                    }
+                )
+            # Clearing the limit and resending the stored pair stay open with the flag off, so a
+            # project that leaves the preview can still remove a limit and edit other fields.
+            changed = (limit, window) != (
+                stored.spend_limit_usd if stored else None,
+                stored.spend_limit_window if stored else None,
+            )
+            if limit is not None and changed:
+                get_team = self.context.get("get_team")
+                team = get_team() if callable(get_team) else self.context.get("team")
+                if not isinstance(team, Team) or not scout_spend_limit_enabled(team):
+                    raise serializers.ValidationError(
+                        {"spend_limit_usd": "Scout spend limits are not available on this project yet."}
+                    )
+        return attrs
 
     def validate_output_destinations(self, value: dict) -> dict:
         stored = self.instance.output_destinations if isinstance(self.instance, SignalScoutConfig) else None
@@ -5081,6 +5277,9 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
+            "spend_limit_usd",
+            "spend_limit_window",
             "precheck_query",
             "precheck_disabled",
             "suggestion_id",

@@ -13,7 +13,7 @@ import http.client
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from io import TextIOWrapper
-from typing import IO, Any
+from typing import IO, Any, cast
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -200,7 +200,9 @@ def _save_file(client: CustomerIOClient, url: str, file: IO[bytes]) -> None:
                     raise ExportGone(UNREADABLE_MESSAGE)
                 # The bytes as sent, because requests doesn't notice a body that ends before its stated length, and
                 # read1 returns what has arrived, so a server that trickles bytes still meets the deadline.
-                while chunk := response.raw._original_response.read1(DOWNLOAD_CHUNK_BYTES):
+                while chunk := cast(http.client.HTTPResponse, response.raw._original_response).read1(
+                    DOWNLOAD_CHUNK_BYTES
+                ):
                     size += len(chunk)
                     if size > MAX_DOWNLOAD_BYTES:
                         raise ExportTooLarge("Customer.io's people export is larger than one import takes.")

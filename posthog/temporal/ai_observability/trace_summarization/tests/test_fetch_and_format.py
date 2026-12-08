@@ -368,7 +368,9 @@ class TestFetchAndFormatActivity:
             patch(
                 "posthog.temporal.ai_observability.trace_summarization.fetch_and_format.llm_trace_to_formatter_format"
             ) as mock_to_format,
-            patch("posthog.temporal.ai_observability.trace_summarization.fetch_and_format.MAX_RAW_TRACE_SIZE", 10),
+            patch(
+                "posthog.temporal.ai_observability.trace_summarization.fetch_and_format.MAX_TRACE_PROPERTIES_SIZE", 10
+            ),
         ):
             mock_person = LLMTracePerson(
                 uuid=str(uuid.uuid4()), distinct_id="test", created_at=datetime.now(UTC).isoformat(), properties={}

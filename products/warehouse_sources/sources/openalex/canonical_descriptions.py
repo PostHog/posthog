@@ -524,4 +524,28 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "ingested_at": "When OpenAlex fetched this copy. Null on many older copies.",
         },
     },
+    "collections": {
+        "description": "Named lists of OpenAlex entities of one type: the public collections OpenAlex keeps, such as country groups, plus the collections the API key's owner made.",
+        "docs_url": "https://help.openalex.org/api/collections",
+        "columns": {
+            "id": "OpenAlex URL of the collection, for example https://openalex.org/collections/col_8yWKmRNyEr. Primary key.",
+            "display_name": "Name of the collection, unique per owner.",
+            "description": "Free-text description of the collection. Empty when not set.",
+            "entity_type": "Entity type every member has, such as works, authors, sources or countries. Fixed when the collection is created.",
+            "member_count": "Number of members in the collection.",
+            "access": "Who can see the collection: private, shared_by_link or public.",
+            "can_edit": "True when the API key's owner owns the collection.",
+            "created_date": "Date the collection was created, as YYYY-MM-DD (UTC).",
+            "updated_date": "When the collection or its members last changed (UTC).",
+        },
+    },
+    "collection_members": {
+        "description": "One row per member of each collection in the collections table.",
+        "docs_url": "https://help.openalex.org/api/collections",
+        "columns": {
+            "collection_id": "OpenAlex URL of the collection that holds the member. Joins to collections.id.",
+            "id": "Short OpenAlex ID of the member, such as W2755968057, or a location ID for a locations collection.",
+            "added_at": "When the member was added to the collection (UTC).",
+        },
+    },
 }

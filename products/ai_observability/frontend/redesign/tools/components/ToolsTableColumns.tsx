@@ -5,9 +5,9 @@ import { percentage } from 'lib/utils/numbers'
 import { AiObservabilityToolsListOrder, type ToolListItemApi } from '../../../generated/api.schemas'
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
 import { CountCell } from '../../diagnostics/components/CountCell'
-import { sortableColumn } from '../../diagnostics/components/sortableColumn'
 import { TrendSparkline } from '../../diagnostics/components/TrendSparkline'
 import { VolumeCell } from '../../diagnostics/components/VolumeCell'
+import { sortableColumn } from '../../lists/components/sortableColumn'
 import type { CellLoads } from '../../shared/cellLoads'
 import { TraceCellValue } from '../../traces/components/TraceCellValue'
 import { FailureRateCell } from './FailureRateCell'
@@ -19,6 +19,8 @@ export interface ToolsTableColumnsOptions {
     order: AiObservabilityToolsListOrder | null
     onOrder: (order: AiObservabilityToolsListOrder) => void
     onOpen: (item: ToolListItemApi) => void
+    /** Whether the last bucket of every trend is still filling. */
+    lastBucketPartial: boolean
     traceShares: CellLoads<number>
     'data-attr': string
 }
@@ -28,6 +30,7 @@ export function toolsTableColumns({
     order,
     onOrder,
     onOpen,
+    lastBucketPartial,
     traceShares,
     'data-attr': dataAttr,
 }: ToolsTableColumnsOptions): LemonTableColumns<ToolListItemApi> {
@@ -71,7 +74,7 @@ export function toolsTableColumns({
         {
             title: 'Trend',
             key: 'trend',
-            render: (_, { series }) => <TrendSparkline series={series} />,
+            render: (_, { series }) => <TrendSparkline series={series} lastBucketPartial={lastBucketPartial} />,
         },
         {
             ...sortable('Traces', AiObservabilityToolsListOrder.Traces),

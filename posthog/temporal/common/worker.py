@@ -40,6 +40,7 @@ from posthog.temporal.common.combined_metrics_server import CombinedMetricsServe
 from posthog.temporal.common.interceptor import is_task_queue_supported
 from posthog.temporal.common.liveness_tracker import LivenessInterceptor
 from posthog.temporal.common.logger import get_write_only_logger
+from posthog.temporal.common.organization_admission import OrganizationAdmissionInterceptor
 from posthog.temporal.common.posthog_client import PostHogClientInterceptor
 from posthog.temporal.common.registration import combined_registration
 from posthog.temporal.common.shutdown import DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT
@@ -49,11 +50,6 @@ from posthog.temporal.mcp_analytics.intent_clustering.metrics import (
     MCPA_CLUSTERING_LATENCY_HISTOGRAM_BUCKETS,
     MCPA_CLUSTERING_LATENCY_HISTOGRAM_METRICS,
     MCPAClusteringMetricsInterceptor,
-)
-from posthog.temporal.session_replay.delete_recordings.metrics import (
-    DELETE_RECORDINGS_LATENCY_HISTOGRAM_BUCKETS,
-    DELETE_RECORDINGS_LATENCY_HISTOGRAM_METRICS,
-    DeleteRecordingsMetricsInterceptor,
 )
 from posthog.temporal.usage_report.metrics import (
     USAGE_REPORTS_LATENCY_HISTOGRAM_BUCKETS,
@@ -142,8 +138,8 @@ SUMMARIZATION_LATENCY_HISTOGRAM_BUCKETS = [
 ALL_INTERCEPTOR_CLASSES = [
     LivenessInterceptor,
     PostHogClientInterceptor,
+    OrganizationAdmissionInterceptor,
     SloInterceptor,
-    DeleteRecordingsMetricsInterceptor,
     EvalsMetricsInterceptor,
     SummarizationMetricsInterceptor,
     ClusteringMetricsInterceptor,
@@ -193,12 +189,6 @@ def histogram_buckets_for_queue(task_queue: str) -> dict[str, list[float]]:
             zip(
                 EVAL_REPORTS_LATENCY_HISTOGRAM_METRICS,
                 itertools.repeat(EVAL_REPORTS_LATENCY_HISTOGRAM_BUCKETS),
-            )
-        )
-        | dict(
-            zip(
-                DELETE_RECORDINGS_LATENCY_HISTOGRAM_METRICS,
-                itertools.repeat(DELETE_RECORDINGS_LATENCY_HISTOGRAM_BUCKETS),
             )
         )
         | dict(zip(USAGE_REPORTS_LATENCY_HISTOGRAM_METRICS, itertools.repeat(USAGE_REPORTS_LATENCY_HISTOGRAM_BUCKETS)))

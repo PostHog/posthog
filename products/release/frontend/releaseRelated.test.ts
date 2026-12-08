@@ -1,4 +1,11 @@
-import { RankInput, RelatedInsight, RelatedSurvey, flagKeysPattern, rankRelatedSuggestions } from './releaseRelated'
+import {
+    RankInput,
+    RelatedInsight,
+    RelatedSurvey,
+    flagKeysPattern,
+    impressionProperties,
+    rankRelatedSuggestions,
+} from './releaseRelated'
 
 const survey = (id: string, name: string, extra: Partial<RelatedSurvey> = {}): RelatedSurvey => ({
     id,
@@ -73,5 +80,33 @@ describe('releaseRelated', () => {
             ['insight:2', 'Name matches this release'],
             ['survey:theme', 'Name matches this release'],
         ])
+    })
+})
+
+describe('impressionProperties', () => {
+    it.each([
+        [
+            'counts the suggestions the card shows',
+            null,
+            true,
+            1,
+            2,
+            { release_id: 'r1', found_count: 1, maybe_count: 2 },
+        ],
+        ['counts nothing again when a dismissal changes the counts', 'r1', true, 1, 1, null],
+        [
+            'counts the next release the card shows',
+            'r1',
+            true,
+            0,
+            3,
+            { release_id: 'r2', found_count: 0, maybe_count: 3 },
+        ],
+        ['waits for both suggestion loaders', null, false, 1, 2, null],
+        ['counts nothing when there is nothing to show', null, true, 0, 0, null],
+    ] as const)('%s', (_name, reportedFor, ready, found, maybe, expected) => {
+        const releaseId = expected?.release_id ?? 'r1'
+
+        expect(impressionProperties(reportedFor, releaseId, ready, { found, maybe })).toEqual(expected)
     })
 })

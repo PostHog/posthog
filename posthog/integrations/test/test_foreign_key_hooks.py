@@ -52,10 +52,10 @@ def _report(team: Team) -> models.Model:
 
 # (model label, foreign key field) -> (the `on_delete` rule of the field, the other fields of a row).
 FOREIGN_KEYS: dict[tuple[str, str], tuple[Any, Fields]] = {
-    ("posthog.SessionRecordingExternalReference", "integration"): (
+    ("replay.SessionRecordingExternalReference", "integration"): (
         models.CASCADE,
         lambda team, user: {
-            "session_recording": _create("posthog.SessionRecording", team=team, session_id=str(uuid.uuid4()))
+            "session_recording": _create("replay.SessionRecording", team=team, session_id=str(uuid.uuid4()))
         },
     ),
     ("posthog.CommentSlackThread", "integration"): (

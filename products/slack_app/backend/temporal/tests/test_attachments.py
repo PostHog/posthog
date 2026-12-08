@@ -93,7 +93,7 @@ class TestSlackAttachments(SimpleTestCase):
         response.headers = {"Content-Type": "text/html; charset=utf-8"}
         response.iter_content.return_value = [body]
         file = _slack_file(name=name, mimetype=mimetype, filetype=filetype)
-        with patch("products.slack_app.backend.temporal.attachments.slack_request", return_value=response):
+        with patch("products.slack_app.backend.temporal.attachments.slack_file_request", return_value=response):
             prepared = prepare_slack_file_artifacts([file], "xoxb-token", can_read_files=True)
 
         if accepted:
@@ -281,4 +281,29 @@ class TestSlackAttachments(SimpleTestCase):
             "Slack attachment(s) available to the agent as task files: debug.log.\n\n"
             "Slack attachment(s) skipped:\n"
             "- deploy.sh was skipped because it could not be downloaded from Slack."
+        )
+
+    @parameterized.expand(
+        [
+            ("Audio clip (2026-12-01 10:19:49).m4a", "audio/mp4"),
+            # Slack falls back to octet-stream for some uploads, so the extension alone must be enough.
+            ("memo.ogg", "application/octet-stream"),
+            ("voice message", "audio/webm"),
+        ]
+    )
+    def test_build_prompt_names_transcription_skill_for_audio(self, name: str, content_type: str) -> None:
+        prompt = build_slack_attachment_prompt_text(
+            "what does this say?",
+            uploaded_artifacts=[
+                {"name": "debug.log", "content_type": "text/plain"},
+                {"name": name, "content_type": content_type},
+            ],
+            skipped_messages=[],
+        )
+
+        assert prompt is not None
+        assert prompt.endswith(
+            "One or more Slack attachments are audio. To hear them, use the `transcribing-slack-audio` skill. "
+            "Load it with `learn posthog:transcribing-slack-audio` when `learn` is available, "
+            "or read it from your installed PostHog skills."
         )

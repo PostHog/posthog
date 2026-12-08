@@ -105,12 +105,12 @@ from posthog.models.group_type_mapping import (
     get_group_type_mapping_dashboard_ids,
 )
 from posthog.models.quick_filter import QuickFilter
+from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
-from posthog.session_recordings.session_recording_api import get_replay_listing_throttle_error
 from posthog.sync import database_sync_to_async
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import (
@@ -236,12 +236,12 @@ from products.dashboards.backend.presentation.widget_openapi_serializers import 
     BreakdownColorConfigSerializer,
     DashboardTileGroupSerializer,
     DashboardWidgetConfigField,
-    DashboardWidgetType,
     PatchedDashboardOpenApiSerializer,
     UpdateDashboardWidgetRequestOpenApi,
     WidgetCatalogResponseSerializer,
 )
 from products.dashboards.backend.presentation.widget_query_throttle import get_dashboard_widget_query_throttle_error
+from products.dashboards.backend.presentation.widget_rate_limits import get_widget_rate_limit_error
 from products.dashboards.backend.presentation.widgets import get_widget_api_scope_error, parse_widget_type_filter
 from products.mcp_analytics.backend.facade import api as mcp_analytics_api
 from products.notifications.backend.facade.api import (
@@ -3253,6 +3253,23 @@ class DashboardActivitySummarySerializer(serializers.Serializer):
     )
 
 
+def _parse_tags_filter(values: list[str]) -> list[str]:
+    # Other list endpoints take `?tags=["a","b"]`, so accept that here too. Repeated `?tags=a&tags=b`
+    # and a bare `?tags=a` stay supported for existing callers.
+    tags: list[str] = []
+    for value in values:
+        if value.lstrip().startswith("["):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, RecursionError):
+                decoded = None
+            if isinstance(decoded, list):
+                tags.extend(tag for tag in decoded if isinstance(tag, str))
+                continue
+        tags.append(value)
+    return tags
+
+
 def _sql_tile_bucket(data: Any) -> str:
     """Bucket the board's SQL-backed tile count so it can label a metric without unbounded cardinality."""
 
@@ -3283,6 +3300,14 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
 @extend_schema_view(
     list=extend_schema(
         parameters=[
+            OpenApiParameter(
+                "tags",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    'Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.'
+                ),
+            ),
             OpenApiParameter(
                 "search",
                 OpenApiTypes.STR,
@@ -3439,9 +3464,9 @@ class DashboardsViewSet(
                 )
             queryset = self._apply_search(queryset, search)
 
-        tags = self.request.query_params.getlist("tags")
+        tags = _parse_tags_filter(self.request.query_params.getlist("tags"))
         if tags:
-            queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+            queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
 
         folder = self.request.query_params.get("folder")
         if folder is not None:
@@ -4661,11 +4686,7 @@ class DashboardsViewSet(
                 widget_product_access_error(widget_type=plan.widget_type, user_access_control=user_access_control)
                 or get_widget_api_scope_error(plan.required_scopes, request)
                 or get_dashboard_widget_query_throttle_error(request, self)
-                or (
-                    get_replay_listing_throttle_error(request, self)
-                    if plan.widget_type == DashboardWidgetType.SESSION_REPLAY_LIST
-                    else None
-                )
+                or get_widget_rate_limit_error(plan.widget_type, request, self)
             )
             if error:
                 results_by_id[plan.tile_id] = _widget_run_error(plan.tile_id, plan.widget_type, error)

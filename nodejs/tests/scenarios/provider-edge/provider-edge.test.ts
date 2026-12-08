@@ -108,6 +108,16 @@ describe('provider edge', () => {
         ])
     })
 
+    it('records a send it reads and drops before answering as unanswered, with the fault that dropped it', async () => {
+        await addFault({ name: 'ses.ambiguous', params: { accepted: false }, dose: { count: 1 } })
+
+        expect(await send(ALICE)).toBe('Error')
+
+        expect((await truth()).records).toEqual([
+            expect.objectContaining({ kind: 'ses.send', status: 0, fault: 'ses.ambiguous', unitId: 'run-1-1' }),
+        ])
+    })
+
     it('leaves tracking unknown when the edge has no configuration sets', async () => {
         expect(await send(ALICE)).toBe('sent')
 

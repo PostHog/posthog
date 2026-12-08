@@ -17,19 +17,22 @@ from products.warehouse_sources.sources.streamelements.source import StreamEleme
 from products.warehouse_sources.sources.streamelements.streamelements import StreamElementsResumeConfig, _to_epoch_ms
 
 CHANNEL_ID = "5b2e2007760aeb7729487dab"
+CHANNEL_USERNAME = "examplestreamer"
 
 
 def _response(payload: Any, status_code: int = 200) -> ScriptedResponse:
     return ScriptedResponse(status=status_code, json=payload)
 
 
-def _script(*answers: ScriptedResponse) -> Callable[[RecordedRequest], ScriptedResponse]:
+def _script(
+    *answers: ScriptedResponse, channel: dict[str, Any] | None = None
+) -> Callable[[RecordedRequest], ScriptedResponse]:
     """Answer the channel lookup every run starts with, and give the pipeline's requests in order."""
     queue = list(answers)
 
     def respond(request: RecordedRequest) -> ScriptedResponse:
         if request.path.endswith("/channels/me"):
-            return _response({"_id": CHANNEL_ID})
+            return _response(channel or {"_id": CHANNEL_ID, "username": CHANNEL_USERNAME})
         if not queue:
             raise UnexpectedRequest(f"the script has no answer left for {request.method} {request.url}")
         return queue.pop(0)
@@ -47,6 +50,10 @@ def _tip(i: int, created_at: str = "2024-01-01T00:00:00.000Z") -> dict[str, Any]
 
 def _song(i: int) -> dict[str, Any]:
     return {"_id": f"song{i}", "song": {"videoId": f"v{i}"}, "createdAt": "2024-01-01T00:00:00.000Z"}
+
+
+def _contest(i: int) -> dict[str, Any]:
+    return {"_id": f"contest{i}", "state": "completed", "createdAt": "2024-01-01T00:00:00.000Z"}
 
 
 def _activity(i: int, created_at: str) -> dict[str, Any]:
@@ -113,23 +120,48 @@ class TestActivities:
 
 
 class TestOffsetEndpoints:
-    def test_song_request_history_walks_pages_to_total(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "song_request_history",
+                f"/songrequest/{CHANNEL_ID}/history",
+                100,
+                lambda offset, rows: {"limit": 100, "offset": offset, "total": 101, "history": rows},
+                _song,
+            ),
+            (
+                "contest_history",
+                f"/contests/{CHANNEL_ID}/history",
+                50,
+                lambda offset, rows: {"_total": 51, "docs": rows},
+                _contest,
+            ),
+        ]
+    )
+    def test_history_walks_pages_to_total(
+        self,
+        endpoint: str,
+        path: str,
+        page_size: int,
+        page: Callable[[int, list[dict[str, Any]]], dict[str, Any]],
+        row: Callable[[int], dict[str, Any]],
+    ) -> None:
         result = _driver().run(
-            "song_request_history",
+            endpoint,
             _script(
-                _response({"limit": 100, "offset": 0, "total": 101, "history": [_song(i) for i in range(100)]}),
-                _response({"limit": 100, "offset": 100, "total": 101, "history": [_song(100)]}),
+                _response(page(0, [row(i) for i in range(page_size)])),
+                _response(page(page_size, [row(page_size)])),
             ),
             api_version="v2",
         )
 
         history_requests = [request for request in result.requests if "/history" in request.path]
-        assert {request.path for request in history_requests} == {f"/kappa/v2/songrequest/{CHANNEL_ID}/history"}
+        assert {request.path for request in history_requests} == {f"/kappa/v2{path}"}
         assert [(request.param("limit"), request.param("offset")) for request in history_requests] == [
-            ("100", "0"),
-            ("100", "100"),
+            (str(page_size), "0"),
+            (str(page_size), str(page_size)),
         ]
-        assert len(result.rows) == 101
+        assert len(result.rows) == page_size + 1
 
     @parameterized.expand(
         [
@@ -157,3 +189,44 @@ class TestSinglePageEndpoints:
 
         assert result.paths == ["/kappa/v2/channels/me", f"/kappa/v2{path}"]
         assert [row["_id"] for row in result.rows] == ["c1"]
+
+
+class TestChatStats:
+    @parameterized.expand(
+        [
+            (
+                "stats",
+                _response({"channel": CHANNEL_USERNAME, "totalMessages": 12, "chatters": [{"name": "a", "amount": 3}]}),
+                [CHANNEL_USERNAME],
+            ),
+            # A channel without chat stats: nothing to sync, not a failed job.
+            (
+                "channel_without_stats",
+                _response({"statusCode": 404, "error": "Not Found", "message": "No channel was found"}, 404),
+                [],
+            ),
+        ]
+    )
+    def test_reads_stats_by_username(self, _name: str, answer: ScriptedResponse, expected: list[str]) -> None:
+        result = _driver().run("chat_stats", _script(answer), api_version="v2")
+
+        assert result.raised is None
+        assert result.paths[-1] == f"/kappa/v2/chatstats/{CHANNEL_USERNAME}/stats"
+        assert result.requests[-1].param("limit") == "100"
+        assert [row["channel"] for row in result.rows] == expected
+
+    @parameterized.expand(
+        [
+            (
+                "unknown_route",
+                _script(_response({"statusCode": 404, "error": "Not Found", "message": "Not found"}, 404)),
+                "404",
+            ),
+            ("no_username", _script(channel={"_id": CHANNEL_ID}), "username"),
+        ]
+    )
+    def test_fails_loud(self, _name: str, script: Callable[[RecordedRequest], ScriptedResponse], message: str) -> None:
+        result = _driver().run("chat_stats", script, api_version="v2")
+
+        assert result.raised is not None
+        assert message in str(result.raised)

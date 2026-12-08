@@ -67,6 +67,20 @@ describe('MemoryCachedKeyStore', () => {
             expect(result).toEqual(mockSessionKey)
         })
 
+        it('generates a key even when a cleartext answer for the session is cached', async () => {
+            mockDelegate.getKey.mockResolvedValueOnce({
+                plaintextKey: Buffer.alloc(0),
+                encryptedKey: Buffer.alloc(0),
+                sessionState: 'cleartext',
+            })
+            await cachedKeyStore.getKey('session-123', 1)
+
+            const result = await cachedKeyStore.generateKey('session-123', 1, 30)
+
+            expect(result).toEqual(mockSessionKey)
+            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
+        })
+
         it('should propagate delegate generateKey error', async () => {
             mockDelegate.generateKey.mockRejectedValue(new Error('Generate failed'))
 
@@ -92,6 +106,31 @@ describe('MemoryCachedKeyStore', () => {
 
             expect(mockDelegate.getKey).not.toHaveBeenCalled()
             expect(result).toEqual(mockSessionKey)
+        })
+
+        it('keeps a cleartext answer only for the short cleartext TTL, so a key written later is used', async () => {
+            const cleartext: SessionKey = {
+                plaintextKey: Buffer.alloc(0),
+                encryptedKey: Buffer.alloc(0),
+                sessionState: 'cleartext',
+            }
+            mockDelegate.getKey.mockResolvedValueOnce(cleartext)
+            let now = performance.now()
+            const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now)
+
+            try {
+                const store = new MemoryCachedKeyStore(mockDelegate, { cleartextTtlMs: 50 })
+
+                expect(await store.getKey('session-123', 1)).toEqual(cleartext)
+                expect(await store.getKey('session-123', 1)).toEqual(cleartext)
+
+                now += 60
+                await new Promise((resolve) => setTimeout(resolve, 5))
+
+                expect(await store.getKey('session-123', 1)).toEqual(mockSessionKey)
+            } finally {
+                nowSpy.mockRestore()
+            }
         })
 
         it('should propagate delegate getKey error', async () => {
@@ -131,6 +170,32 @@ describe('MemoryCachedKeyStore', () => {
             expect(cachedResult2.plaintextKey).toEqual(Buffer.from([2, 2, 2]))
             expect(mockDelegate.getKey).not.toHaveBeenCalled()
         })
+    })
+
+    describe('retained memory', () => {
+        it.each([
+            ['generateKey', (store: MemoryCachedKeyStore) => store.generateKey('session-123', 1, 30)],
+            ['getKey', (store: MemoryCachedKeyStore) => store.getKey('session-123', 1)],
+        ])(
+            'should cache a %s result in buffers that do not share memory with the delegate key',
+            async (_method, fetchKey) => {
+                const slab = new ArrayBuffer(64 * 1024)
+                const delegateKey: SessionKey = {
+                    plaintextKey: Buffer.from(slab, 0, 32).fill(7),
+                    encryptedKey: Buffer.from(slab, 32, 184).fill(9),
+                    sessionState: 'ciphertext',
+                }
+                mockDelegate.generateKey.mockResolvedValue(delegateKey)
+                mockDelegate.getKey.mockResolvedValue(delegateKey)
+
+                await fetchKey(cachedKeyStore)
+                const cached = await fetchKey(cachedKeyStore)
+
+                expect(cached).toEqual(delegateKey)
+                expect(cached.plaintextKey.buffer.byteLength).toBe(32)
+                expect(cached.encryptedKey.buffer.byteLength).toBe(184)
+            }
+        )
     })
 
     describe('deleteKey', () => {

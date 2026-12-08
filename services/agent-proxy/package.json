@@ -18,7 +18,7 @@
     },
     "dependencies": {
         "@hono/node-server": "^2.1.5",
-        "esbuild": "^0.25.11",
+        "esbuild": "^0.28.2",
         "hono": "^4.13.14",
         "ioredis": "^4.31.0",
         "jose": "^6.0.10",
@@ -33,6 +33,6 @@
         "tsx": "^4.23.15",
         "typescript": "catalog:",
         "vite-tsconfig-paths": "^5.1.4",
-        "vitest": "^3.2.4"
+        "vitest": "catalog:"
     }
 }

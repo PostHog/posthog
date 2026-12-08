@@ -75,21 +75,29 @@ class TestPagination:
         assert result.params("page") == ["2"]
         assert [row["id"] for row in result.rows] == [3]
 
-    def test_incremental_endpoint_attaches_x_filter_with_watermark(self) -> None:
+    @parameterized.expand(
+        [
+            ("events", "id", 4, 4),
+            ("support_tickets", "updated", datetime(2026, 3, 4, 2, 58, 14, tzinfo=UTC), "2026-03-04T02:58:14"),
+        ]
+    )
+    def test_incremental_endpoint_attaches_x_filter_with_watermark(
+        self, endpoint: str, field: str, watermark: Any, expected_bound: Any
+    ) -> None:
         # A regression that stops threading the watermark into the X-Filter would silently revert
-        # incremental events to a full refresh; assert the id `+gte` bound is present on the request.
+        # an incremental endpoint to a full refresh; assert the `+gte` bound is present on the request.
         result = _driver().run(
-            "events",
+            endpoint,
             [_page([{"id": 5}])],
-            incremental_field="id",
-            db_incremental_field_last_value=4,
+            incremental_field=field,
+            db_incremental_field_last_value=watermark,
         )
 
         assert result.raised is None
         assert json.loads(result.requests[0].headers["x-filter"]) == {
-            "+order_by": "id",
+            "+order_by": field,
             "+order": "asc",
-            "id": {"+gte": 4},
+            field: {"+gte": expected_bound},
         }
 
     def test_sync_session_registers_token_for_redaction(self) -> None:
@@ -119,9 +127,18 @@ class TestPagination:
         assert result.saved_states == [LinodeResumeConfig(next_page=2), LinodeResumeConfig(next_page=3)]
         assert result.committed_states == [LinodeResumeConfig(next_page=2), LinodeResumeConfig(next_page=3)]
 
-    def test_lke_node_pools_fan_out_per_cluster_and_carry_the_cluster_id(self) -> None:
+    @parameterized.expand(
+        [
+            ("lke_node_pools", "/v4/lke/clusters", "/v4/lke/clusters/{}/pools", "cluster_id"),
+            ("nodebalancer_configs", "/v4/nodebalancers", "/v4/nodebalancers/{}/configs", "nodebalancer_id"),
+            ("support_ticket_replies", "/v4/support/tickets", "/v4/support/tickets/{}/replies", "ticket_id"),
+        ]
+    )
+    def test_fan_out_per_parent_and_carry_the_parent_id(
+        self, endpoint: str, parent_path: str, child_path: str, parent_key: str
+    ) -> None:
         result = _driver().run(
-            "lke_node_pools",
+            endpoint,
             [
                 _page([{"id": 7, "label": "prod"}, {"id": 8, "label": "staging"}]),
                 _page([{"id": 70, "count": 3}]),
@@ -130,12 +147,25 @@ class TestPagination:
         )
 
         assert result.raised is None
-        assert result.paths == ["/v4/lke/clusters", "/v4/lke/clusters/7/pools", "/v4/lke/clusters/8/pools"]
-        assert [(row["cluster_id"], row["id"], row["count"]) for row in result.rows] == [
+        assert result.paths == [parent_path, child_path.format(7), child_path.format(8)]
+        assert [(row[parent_key], row["id"], row["count"]) for row in result.rows] == [
             (7, 70, 3),
             (8, 80, 1),
             (8, 81, 2),
         ]
+
+    def test_nodebalancer_configs_skip_a_nodebalancer_deleted_after_the_listing(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v4/nodebalancers":
+                return _page([{"id": 7}, {"id": 8}])
+            if request.path == "/v4/nodebalancers/7/configs":
+                return ScriptedResponse(status=404, json={"errors": [{"reason": "Not found"}]})
+            return _page([{"id": 80, "port": 443}])
+
+        result = _driver().run("nodebalancer_configs", respond)
+
+        assert result.raised is None
+        assert [(row["nodebalancer_id"], row["id"]) for row in result.rows] == [(8, 80)]
 
     def test_invoice_items_fan_out_per_invoice_and_carry_invoice_fields(self) -> None:
         result = _driver().run(
@@ -181,9 +211,16 @@ class TestPagination:
         assert result.requests[1].param("page_size") is None
         assert result.rows == [{"quota_id": "vol-capacity-us-east", "quota_limit": 51200, "usage": 12800}]
 
-    def test_account_transfer_yields_the_bare_object_as_one_row(self) -> None:
-        transfer = {"quota": 4000, "used": 120, "billable": 0, "region_transfers": []}
-        result = _driver().run("account_transfer", [ScriptedResponse(json=transfer)])
+    @parameterized.expand(
+        [
+            ("account_transfer", {"quota": 4000, "used": 120, "billable": 0, "region_transfers": []}),
+            ("object_storage_transfer", {"used": 12956600198, "region_transfers": []}),
+        ]
+    )
+    def test_single_object_endpoint_yields_the_bare_object_as_one_row(
+        self, endpoint: str, transfer: dict[str, Any]
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=transfer)])
 
         assert result.raised is None
         assert result.rows == [transfer]
@@ -280,6 +317,54 @@ class TestMonthlyTransfer:
             _monthly_transfer_vendor(missing_linode_id=1, missing_status=403),
             incremental_field="month_start",
             db_incremental_field_last_value=datetime(2026, 3, 1, tzinfo=UTC),
+        )
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert "403" in str(result.raised)
+
+
+def _nodebalancer_nodes_vendor(missing_path: str | None = None, missing_status: int = 404):
+    pages: dict[str, list[dict[str, Any]]] = {
+        "/v4/nodebalancers": [{"id": 1}, {"id": 2}],
+        "/v4/nodebalancers/1/configs": [{"id": 10}, {"id": 11}],
+        "/v4/nodebalancers/2/configs": [{"id": 20}],
+        "/v4/nodebalancers/1/configs/10/nodes": [{"id": 100, "address": "192.168.0.10:80"}],
+        "/v4/nodebalancers/1/configs/11/nodes": [],
+        "/v4/nodebalancers/2/configs/20/nodes": [
+            {"id": 200, "address": "192.168.0.20:443"},
+            {"id": 201, "address": "192.168.0.21:443"},
+        ],
+    }
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == missing_path:
+            return ScriptedResponse(status=missing_status, json={"errors": [{"reason": "Not found"}]})
+        return _page(pages[request.path])
+
+    return respond
+
+
+class TestNodeBalancerNodes:
+    @parameterized.expand(
+        [
+            ("all_present", None, [(1, 10, 100), (2, 20, 200), (2, 20, 201)]),
+            ("nodebalancer_deleted", "/v4/nodebalancers/1/configs", [(2, 20, 200), (2, 20, 201)]),
+            ("config_deleted", "/v4/nodebalancers/2/configs/20/nodes", [(1, 10, 100)]),
+        ]
+    )
+    def test_walks_nodebalancers_configs_and_nodes(
+        self, _name: str, missing_path: str | None, expected: list[tuple[int, int, int]]
+    ) -> None:
+        result = _driver().run("nodebalancer_nodes", _nodebalancer_nodes_vendor(missing_path))
+
+        assert result.raised is None
+        assert [(row["nodebalancer_id"], row["config_id"], row["id"]) for row in result.rows] == expected
+        assert all(request.param("page_size") == "500" for request in result.requests)
+
+    def test_other_client_errors_fail_the_sync(self) -> None:
+        result = _driver().run(
+            "nodebalancer_nodes",
+            _nodebalancer_nodes_vendor("/v4/nodebalancers/2/configs/20/nodes", missing_status=403),
         )
 
         assert isinstance(result.raised, requests.HTTPError)

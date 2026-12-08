@@ -451,6 +451,11 @@ export interface SandboxQuestionApi {
     question: string
 }
 
+export interface ErrorResponseApi {
+    /** Error message */
+    error: string
+}
+
 export interface RepositoryConnectApi {
     /** Id of a GitHub integration on this environment. */
     integration_id: number
@@ -657,6 +662,7 @@ export const EmbeddingStatusEnumApi = {
  * * `sitemap` - Sitemap
  * * `same_origin` - Same origin crawl
  * * `github_repo` - GitHub repository
+ * * `notion` - Notion workspace
  */
 export type CrawlModeEnumApi = (typeof CrawlModeEnumApi)[keyof typeof CrawlModeEnumApi]
 
@@ -665,6 +671,7 @@ export const CrawlModeEnumApi = {
     Sitemap: 'sitemap',
     SameOrigin: 'same_origin',
     GithubRepo: 'github_repo',
+    Notion: 'notion',
 } as const
 
 export interface KnowledgeSourceApi {

@@ -4,6 +4,7 @@ A source decides whether its data breached; everything about what that means for
 and every write to these rows, stays here. A source never holds one of these models.
 """
 
+import zlib
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -33,7 +34,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
     source_condition,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind, PlatformAlertOwner, PlatformAlertState
 from products.alerts_platform.backend.facade.lifecycle import NotificationAction
 from products.alerts_platform.backend.facade.platform_metrics import (
     increment_groups_over_cap,
@@ -237,18 +238,27 @@ def suppressed() -> Q:
 RULE_METADATA_FIELDS: Final = ("labels", "annotations")
 
 
-def _due(team_id: int, source_kind: str, cutoff: datetime) -> QuerySet[PlatformAlertConfiguration]:
+def _due(
+    team_id: int, source_kind: str, cutoff: datetime, alert_kind: PlatformAlertKind
+) -> QuerySet[PlatformAlertConfiguration]:
     return (
         PlatformAlertConfiguration.objects.for_team(team_id)
         .defer(*RULE_METADATA_FIELDS)
-        .filter(enabled=True, source_kind=source_kind)
+        .filter(enabled=True, source_kind=source_kind, alert_kind=alert_kind)
         .filter(due_q(cutoff))
         .exclude(suppressed())
     )
 
 
 def due_check_ids(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, exclude: Collection[str] = (), limit: int
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    exclude: Collection[str] = (),
+    limit: int,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
 ) -> tuple[str, ...]:
     """The first `limit` due ids of one batch key, in id order, without reading their runtime rows.
 
@@ -256,7 +266,7 @@ def due_check_ids(
     reload every configuration and its alert row each time a check finishes.
     """
     rows = (
-        _due(team_id, source_kind, cutoff)
+        _due(team_id, source_kind, cutoff, alert_kind)
         .exclude(id__in=list(exclude))
         .order_by("id")
         .values_list("id", "next_check_at")
@@ -272,16 +282,34 @@ def due_check_ids(
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every configuration in one batch key, with its runtime state, ready to evaluate.
 
     `configuration_ids` narrows the batch to those rows, for a source that evaluates one check at
     a time and must still read nothing the batch would not.
     """
-    due = _due(team_id, source_kind, cutoff)
+    due = _due(team_id, source_kind, cutoff, alert_kind)
     if configuration_ids is not None:
         due = due.filter(id__in=list(configuration_ids))
+    if chunks > 1:
+        # Membership from two columns first, so each chunk of a split key loads full rows for its
+        # own configurations only, instead of every chunk loading the team's whole due set.
+        due = due.filter(
+            id__in=[
+                id_
+                for id_, next_check_at in due.values_list("id", "next_check_at")
+                if slot_of(next_check_at, cutoff) == slot and chunk_of(id_, chunks) == chunk
+            ]
+        )
     # Ordered so a retried attempt keeps the same alerts under any downstream cap.
     configurations = list(due.order_by("id"))
     configurations = [c for c in configurations if slot_of(c.next_check_at, cutoff) == slot]
@@ -317,6 +345,8 @@ def _check(
         owner_changed_at=c.owner_changed_at,
         recurrence_unit=c.recurrence_unit,
         anchor_time=c.anchor_time,
+        created_at=c.created_at,
+        evaluated_until=c.evaluated_until,
         created_by_id=c.created_by_id,
         routed_label_names=label_names,
     )
@@ -333,6 +363,17 @@ def _composed(configuration: PlatformAlertConfiguration, alert: PlatformAlert | 
         firing_started_at=alert.firing_started_at if alert else None,
         last_seen_at=alert.last_seen_at if alert else None,
     )
+
+
+def chunk_of(configuration_id: UUID | str, chunks: int) -> int:
+    """Which of a batch key's `chunks` a configuration belongs to.
+
+    The single definition, like `slot_of`: discovery splits a key with it and the batch filters its
+    rows back down with it. A CRC rather than `hash()`, which is salted per process.
+    """
+    if chunks <= 1:
+        return 0
+    return zlib.crc32(str(configuration_id).encode()) % chunks
 
 
 def slot_of(next_check_at: datetime | None, cutoff: datetime) -> str:
@@ -562,6 +603,7 @@ def _without_stale_groups(
 
 _HELD_BY_MUTE: Final = {
     AlertEventKind.FIRING: NotificationAction.FIRE.value,
+    AlertEventKind.APPEARED: NotificationAction.FIRE.value,
     AlertEventKind.RESOLVED: NotificationAction.RESOLVE.value,
 }
 
@@ -580,6 +622,20 @@ def _held_by_mute(
     if held is None or snooze_until is None or snooze_until <= now:
         return group
     return replace(group, kind=AlertEventKind.CHECK, notified=False, muted_notification=held)
+
+
+def _without_resolve_message(configuration: PlatformAlertConfiguration, group: GroupOutcome) -> GroupOutcome:
+    """The verdict, or the verdict without its resolve message when the alert sends none.
+
+    Stored the way a policy that never notifies a resolve stores it, whatever policy the source ran.
+    Only the message goes: the state and the firing still move, and a delivery still closes an incident,
+    because it decides that from the states rather than from the row's kind.
+    """
+    if configuration.send_resolved:
+        return group
+    if group.kind != AlertEventKind.RESOLVED and group.muted_notification != NotificationAction.RESOLVE.value:
+        return group
+    return replace(group, kind=AlertEventKind.CHECK, notified=False, muted_notification="")
 
 
 def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now: datetime) -> int:
@@ -665,7 +721,7 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                     # `max_instances` fell after the source admitted this group, so it overflowed here instead.
                     turned_away += 1
                     continue
-                group = _held_by_mute(configuration, alert, reported, now)
+                group = _without_resolve_message(configuration, _held_by_mute(configuration, alert, reported, now))
                 touched.append(alert)
                 alert.last_seen_at = now
                 # A hashed key's group that a check did not return arrives without labels, and its
@@ -730,6 +786,8 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                 configuration.overflow_is_lower_bound = outcome.overflow_is_lower_bound
             if outcome.disable:
                 configuration.enabled = False
+            if outcome.evaluated_until is not None:
+                configuration.evaluated_until = outcome.evaluated_until
             configuration.next_check_at = advance_schedule(
                 current_next_check_at=configuration.next_check_at,
                 check_interval_minutes=configuration.check_interval_minutes,
@@ -756,6 +814,7 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                 "next_check_at",
                 "overflowed_groups",
                 "overflow_is_lower_bound",
+                "evaluated_until",
             ],
         )
         # In this transaction, because a recorded firing whose hold was lost would never be sent. A
@@ -869,7 +928,11 @@ def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -
         configuration, created = PlatformAlertConfiguration.objects.unscoped().update_or_create(
             legacy_configuration_id=upsert.legacy_configuration_id,
             defaults=defaults,
-            create_defaults={**defaults, "grouping": upsert.grouping.to_stored()},
+            create_defaults={
+                **defaults,
+                "grouping": upsert.grouping.to_stored(),
+                "send_resolved": upsert.send_resolved,
+            },
         )
         # `update()`, because `auto_now_add` replaces any value a create passes.
         if upsert.created_at is not None and configuration.created_at != upsert.created_at:
@@ -923,6 +986,7 @@ def write_edit(
         "evaluation_periods",
         "datapoints_to_alarm",
         "cooldown_minutes",
+        "send_resolved",
         "labels",
         "annotations",
         "updated_at",
@@ -953,6 +1017,7 @@ def create_native_configuration(
     recurrence_unit: str | None,
     created_by_id: int | None,
     now: datetime,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
 ) -> PlatformAlertConfiguration:
     """Creates an alert the platform owns from the start, for a kind whose source keeps no row for it."""
     if recurrence_unit is not None:
@@ -960,6 +1025,7 @@ def create_native_configuration(
     configuration = PlatformAlertConfiguration(
         team_id=team_id,
         source_kind=source_kind.value,
+        alert_kind=alert_kind.value,
         check_interval_minutes=check_interval_minutes,
         recurrence_unit=recurrence_unit,
         next_check_at=now,
@@ -982,6 +1048,7 @@ def _assign_edit(configuration: PlatformAlertConfiguration, edit: PlatformAlertC
     configuration.evaluation_periods = edit.evaluation_periods
     configuration.datapoints_to_alarm = edit.datapoints_to_alarm
     configuration.cooldown_minutes = edit.cooldown_minutes
+    configuration.send_resolved = edit.send_resolved
     configuration.labels = edit.labels
     configuration.annotations = edit.annotations
 

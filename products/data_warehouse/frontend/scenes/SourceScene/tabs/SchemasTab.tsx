@@ -58,6 +58,10 @@ import { isFileUploadSource } from 'products/data_warehouse/frontend/shared/file
 import { destinationLookupLogic } from 'products/data_warehouse/frontend/shared/logics/destinationLookupLogic'
 import { sourceManagementLogic } from 'products/data_warehouse/frontend/shared/logics/sourceManagementLogic'
 import {
+    confirmResyncHistoryLimit,
+    resyncHistoryLimitNote,
+} from 'products/data_warehouse/frontend/shared/resyncHistoryLimit'
+import {
     IncrementalSyncBlockedMessageMap,
     SYNC_FREQUENCY_ORDER,
     StatusTagSetting,
@@ -793,7 +797,8 @@ function ManagedSchemaTable({
                             <div className="flex flex-col">
                                 {lastSynced}
                                 <span className="text-xs text-muted">
-                                    Checked <TZLabel time={lastChecked} />, no new rows
+                                    {/* TZLabel's align-middle drops the time below the rest of the line */}
+                                    Checked <TZLabel time={lastChecked} className="align-baseline" />, no new rows
                                 </span>
                             </div>
                         )
@@ -1128,8 +1133,12 @@ function SchemaBulkActions({
                             onClick={() =>
                                 LemonDialog.open({
                                     title: `Delete tables and resync ${pluralize(count, 'schema', 'schemas')}?`,
-                                    description:
+                                    description: [
                                         'Existing data for the selected tables is deleted and re-imported from scratch. Only recommended if there is a data-quality issue with previously imported data.',
+                                        resyncHistoryLimitNote(selected),
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' '),
                                     primaryButton: {
                                         children: 'Delete and resync',
                                         status: 'danger',
@@ -1304,7 +1313,7 @@ export function SchemaRowMore({
                                 size="xsmall"
                                 fullWidth
                                 status="danger"
-                                onClick={() => resyncSchema(schema)}
+                                onClick={() => confirmResyncHistoryLimit(schema, () => resyncSchema(schema))}
                             >
                                 Delete table and resync
                             </LemonButton>

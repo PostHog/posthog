@@ -24,6 +24,7 @@ from rest_framework.test import APIRequestFactory
 
 from posthog.schema import EventsNode, ExperimentMetric
 
+from posthog.api.file_system.deletion import undo_delete
 from posthog.constants import AvailableFeature
 from posthog.event_usage import EventSource
 from posthog.exceptions import (
@@ -78,6 +79,7 @@ from products.experiments.backend.test.utils import (
 )
 from products.experiments.backend.timeseries_backfill import backfill_experiment_timeseries
 from products.feature_flags.backend.facade.api import set_flag_active, update_flag
+from products.feature_flags.backend.models.evaluation_context import EvaluationContext, FeatureFlagEvaluationContext
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import (
@@ -3092,6 +3094,35 @@ class TestExperimentService(APIBaseTest):
         assert calculation_config is not None
         assert launch_fingerprint == calculation_config.calculation_key()
 
+    @parameterized.expand(
+        [
+            ("launch", lambda service, experiment, request: service.launch_experiment(experiment, request=request)),
+            (
+                "resume",
+                lambda service, experiment, request: (
+                    service.launch_experiment(experiment),
+                    service.pause_experiment(experiment),
+                    service.resume_experiment(experiment, request=request),
+                ),
+            ),
+        ]
+    )
+    def test_turning_flag_on_with_post_request_when_team_requires_evaluation_contexts(self, _name, action):
+        # Launch and resume flip the flag with the real POST request; that must not read as a flag create.
+        experiment = self._create_launchable_experiment(feature_flag_key=f"contexts-required-{_name}-flag")
+        ctx = EvaluationContext.objects.create(name="production", team=self.team)
+        FeatureFlagEvaluationContext.objects.create(feature_flag=experiment.feature_flag, evaluation_context=ctx)
+        self.team.require_evaluation_contexts = True
+        self.team.save()
+
+        with patch(
+            "products.feature_flags.backend.api.feature_flag.EvaluationTagsChecker.is_enabled", return_value=True
+        ):
+            action(self._service(), experiment, self._make_request())
+
+        experiment.feature_flag.refresh_from_db()
+        assert experiment.feature_flag.active is True
+
     def test_launch_experiment_already_running_raises(self):
         experiment = self._create_launchable_experiment(name="Already Running", feature_flag_key="already-running-flag")
         service = self._service()
@@ -3635,6 +3666,103 @@ class TestExperimentService(APIBaseTest):
             self._service().unarchive_experiment(experiment)
 
         assert "not archived" in str(ctx.exception)
+
+    @parameterized.expand(
+        [
+            ("unarchive", "unarchive", "metric", False, True),
+            ("unarchive_by_patch_with_id_as_text", "unarchive_by_patch", "exposure_criteria", True, True),
+            ("restore_by_patch", "restore_by_patch", "shared_metric", False, True),
+            ("restore_from_file_system", "restore_from_file_system", "metric", False, True),
+            ("restore_archived_from_file_system", "restore_archived_from_file_system", "metric", False, True),
+            ("unarchive_by_patch_adding_the_cohort_to_a_metric", "unarchive_by_patch", "patched_metric", False, True),
+            ("unarchive_by_patch_linking_a_shared_metric", "unarchive_by_patch", "patched_shared_metric", False, True),
+            ("launch", "launch", "metric", False, True),
+            ("launch_by_patch", "launch_by_patch", "secondary_metric", False, True),
+            ("live_cohort", "unarchive", "metric", False, False),
+        ]
+    )
+    def test_refuses_to_bring_back_or_launch_an_experiment_on_a_deleted_cohort(
+        self, _name: str, path: str, place: str, id_as_text: bool, cohort_deleted: bool
+    ) -> None:
+        cohort = Cohort.objects.create(team=self.team, name="Retired cohort")
+        cohort_filter = {"key": "id", "type": "cohort", "value": str(cohort.id) if id_as_text else cohort.id}
+        metric = {
+            **self._DEFAULT_METRIC,
+            "source": {"kind": "EventsNode", "event": "$pageview", "properties": [cohort_filter]},
+        }
+        kwargs_by_place: dict[str, dict[str, Any]] = {
+            "metric": {"metrics": [metric]},
+            "secondary_metric": {"metrics_secondary": [{**metric, "uuid": "m2"}]},
+            "exposure_criteria": {
+                "exposure_criteria": {
+                    "exposure_config": {
+                        "kind": "ExperimentEventExposureConfig",
+                        "event": "$pageview",
+                        "properties": [cohort_filter],
+                    }
+                }
+            },
+            "shared_metric": {},
+            "patched_metric": {},
+            "patched_shared_metric": {},
+        }
+        kwargs = kwargs_by_place[place]
+        create = self._create_launchable_experiment if path.startswith("launch") else self._create_ended_experiment
+        experiment = create(name="Retired cohort test", feature_flag_key="retired-cohort-flag", **kwargs)
+        patch_by_place: dict[str, dict[str, Any]] = {"patched_metric": {"metrics": [metric]}}
+        if place.endswith("shared_metric"):
+            saved_metric = ExperimentSavedMetric.objects.create(team=self.team, name="Shared", query=metric)
+            link = {"id": saved_metric.id, "metadata": {"type": "primary"}}
+            if place == "shared_metric":
+                ExperimentToSavedMetric.objects.create(
+                    experiment=experiment, saved_metric=saved_metric, metadata=link["metadata"]
+                )
+            patch_by_place["patched_shared_metric"] = {"saved_metrics_ids": [link]}
+        service = self._service()
+        if path.startswith("unarchive") or path == "restore_archived_from_file_system":
+            service.archive_experiment(experiment)
+        if path.startswith("restore"):
+            Experiment.objects.filter(pk=experiment.pk).update(deleted=True)
+            experiment.refresh_from_db()
+        Cohort.objects.filter(pk=cohort.pk).update(deleted=cohort_deleted)
+        before = (experiment.archived, experiment.deleted, experiment.start_date)
+
+        def restore_from_file_system() -> None:
+            undo_delete(
+                type_string="experiment",
+                ref=str(experiment.id),
+                user=self.user,
+                team=self.team,
+                organization=self.organization,
+            )
+
+        call = {
+            "unarchive": lambda: service.unarchive_experiment(experiment),
+            "unarchive_by_patch": lambda: service.update_experiment(
+                experiment, {"archived": False, **patch_by_place.get(place, {})}
+            ),
+            "restore_by_patch": lambda: service.update_experiment(experiment, {"deleted": False}),
+            "restore_from_file_system": restore_from_file_system,
+            "restore_archived_from_file_system": restore_from_file_system,
+            "launch": lambda: service.launch_experiment(experiment),
+            "launch_by_patch": lambda: service.update_experiment(experiment, {"start_date": timezone.now()}),
+        }[path]
+
+        if not cohort_deleted or path == "restore_archived_from_file_system":
+            call()
+            experiment.refresh_from_db()
+            assert (experiment.archived, experiment.deleted) == (path == "restore_archived_from_file_system", False)
+            return
+        with self.assertRaises(ValidationError) as ctx:
+            call()
+
+        action = {"unarchive": "unarchiving", "restore": "restoring", "launch": "launching"}[path.split("_")[0]]
+        assert ctx.exception.detail == [
+            f"This experiment filters on deleted or missing cohorts: ID {cohort.id}. Restore them, or remove them from "
+            f"the exposure criteria and metrics, before {action} the experiment."
+        ]
+        experiment.refresh_from_db()
+        assert (experiment.archived, experiment.deleted, experiment.start_date) == before
 
     # ------------------------------------------------------------------
     # End

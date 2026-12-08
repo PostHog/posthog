@@ -124,14 +124,14 @@ describe('replayScannerLogic', () => {
     })
 
     describe('submit intent', () => {
-        it('advance intent routes to /triggers without calling the API', async () => {
+        it('advance intent routes to the next step without calling the API', async () => {
             router.actions.push('/replay-vision/new/configure')
             logic.actions.setScannerValues({
                 name: 'Test scanner',
                 scanner_config: { prompt: 'Q?' },
             })
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain('/replay-vision/new/triggers')
+            expect(router.values.location.pathname).toContain('/replay-vision/new/budget')
         })
 
         it('advance does not mark the draft as saved, so the unsaved-changes guard stays armed', async () => {
@@ -148,7 +148,7 @@ describe('replayScannerLogic', () => {
             logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
             expect(createSpy).not.toHaveBeenCalled()
-            expect(router.values.location.pathname).toContain('/replay-vision/new/triggers')
+            expect(router.values.location.pathname).toContain('/replay-vision/new/budget')
         })
 
         it('advances from the step the editor scene reports, even when the URL matches no step', async () => {
@@ -156,7 +156,7 @@ describe('replayScannerLogic', () => {
             scannerEditorSceneLogic.actions.setStep('configure')
             logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain('/replay-vision/new/triggers')
+            expect(router.values.location.pathname).toContain('/replay-vision/new/budget')
         })
 
         it('routes a rejected submit to the step that renders the errored fields', async () => {
@@ -205,18 +205,126 @@ describe('replayScannerLogic', () => {
         })
     })
 
-    describe('submit intent in the recordings-first arm', () => {
-        beforeEach(() => {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test',
+    describe('the scope the create request carries', () => {
+        const captureCreate = (): (() => Record<string, any>) => {
+            let body: Record<string, any> = {}
+            createSpy.mockImplementation(async ({ request }: { request: Request }) => {
+                body = await request.json()
+                return [201, { id: 'created-scanner' }]
             })
+            return () => body
+        }
+
+        const submitFromBudget = async (values: Record<string, any>): Promise<void> => {
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' }, ...values })
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+        }
+
+        beforeEach(() => {
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true })
         })
 
         afterEach(() => {
-            // Flags persist across kea resets, so the variant would leak into later tests.
             featureFlagLogic.actions.setFeatureFlags([], {})
         })
 
+        it('creates with the scope the editor holds, so a deep-linked scanner watches its experiment', async () => {
+            const body = captureCreate()
+            await submitFromBudget({ scope: { kind: 'experiment', experiment_id: 42, variants: ['control'] } })
+            // Otherwise the scanner saves scope-less and sweeps every session its filters match.
+            expect(body().scope).toMatchObject({ kind: 'experiment', experiment_id: 42, variants: ['control'] })
+        })
+
+        it('blocks the save when no pick and no loaded experiment can name the variants', async () => {
+            const body = captureCreate()
+            // An empty picker with no experiment loaded: nothing can expand "all variants", so
+            // saving would either 400 or silently drop the experiment.
+            await submitFromBudget({ scope: { kind: 'experiment', experiment_id: 42, variants: null } })
+            expect(createSpy).not.toHaveBeenCalled()
+            expect(body().scope).toBeUndefined()
+        })
+
+        it('creates with the scope a prefill loaded, so a scanner started from an experiment watches it', async () => {
+            // The experiment entry point prefills the scanner and loads it, so the prefilled scope
+            // is also the original. Comparing against it on a create drops the scope, and with the
+            // prefill's null experiment_targeting nothing targets the experiment in either store.
+            const body = captureCreate()
+            const prefilled = {
+                ...logic.values.scanner,
+                name: 'Test scanner',
+                scanner_config: { prompt: 'Q?' },
+                scope: { kind: 'experiment', experiment_id: 42, variants: ['control'] },
+                experiment_targeting: null,
+            }
+            logic.actions.loadScannerSuccess(prefilled as any)
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+
+            expect(body().scope).toMatchObject({ kind: 'experiment', experiment_id: 42, variants: ['control'] })
+        })
+
+        it('blocks the save when a prefilled scope cannot name its variants', async () => {
+            // The prefill becomes the original, so the unchanged-scope check has nothing to say.
+            const body = captureCreate()
+            const prefilled = {
+                ...logic.values.scanner,
+                name: 'Test scanner',
+                scanner_config: { prompt: 'Q?' },
+                scope: { kind: 'experiment', experiment_id: 42, variants: null },
+                experiment_targeting: null,
+            }
+            logic.actions.loadScannerSuccess(prefilled as any)
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+
+            expect(createSpy).not.toHaveBeenCalled()
+            expect(body().scope).toBeUndefined()
+        })
+
+        it('blocks the save when the experiment option is chosen but none is picked', async () => {
+            // The card shows its picker before an experiment is picked, so without this the scope
+            // stays null and the scanner saves watching every session the filters match.
+            const body = captureCreate()
+            // The choice is the last action before the submit, so it has to invalidate the form on
+            // its own. Relying on a later field edit to refresh validation would let this through.
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
+            logic.actions.setScopeWantsExperiment(true)
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+
+            expect(createSpy).not.toHaveBeenCalled()
+            expect(body().scope).toBeUndefined()
+        })
+
+        it('blocks a save when the experiment option is chosen after the form already validated', async () => {
+            // Kea caches validation against the form object, and the choice lives outside it. A
+            // user who fills the form, then switches to "An experiment" and saves must not slip
+            // past on the earlier valid result.
+            const body = captureCreate()
+            await submitFromBudget({})
+            createSpy.mockClear()
+
+            logic.actions.setScopeWantsExperiment(true)
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+
+            expect(createSpy).not.toHaveBeenCalled()
+            expect(body().scope).toBeUndefined()
+        })
+
+        it('sends no scope with the flag off', async () => {
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            const body = captureCreate()
+            await submitFromBudget({ scope: { kind: 'experiment', experiment_id: 42, variants: ['control'] } })
+            expect(body().scope).toBeUndefined()
+        })
+    })
+
+    describe('submit intent', () => {
         it('moves from the recordings step to the prompt step', async () => {
             router.actions.push('/replay-vision/new/triggers')
             logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
@@ -438,14 +546,14 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerDetails('new'))
             scannerEditorSceneLogic.actions.setStep('details')
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain(urls.replayVisionScannerConfigure('new'))
+            expect(router.values.location.pathname).toContain(urls.replayVisionScannerTriggers('new'))
         })
 
         it('Enter on an intermediate step advances instead of saving and leaving the wizard', async () => {
             await expectLogic(editLogic, () => editLogic.actions.loadScanner()).toFinishAllListeners()
             router.actions.push(urls.replayVisionScannerDetails('limited-1'))
             await expectLogic(editLogic, () => editLogic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain(urls.replayVisionScannerConfigure('limited-1'))
+            expect(router.values.location.pathname).toContain(urls.replayVisionScannerTriggers('limited-1'))
         })
 
         it('strips the form-only toggle from the update payload', async () => {

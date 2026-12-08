@@ -1,0 +1,12 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "rail_display": {
+            "description": "icons-labels shows names under the icons. icons shows icons only, in a narrower rail.\n\n* `icons-labels` - Icons and labels\n* `icons` - Icons only",
+            "enum": ["icons-labels", "icons"],
+            "type": "string"
+        }
+    },
+    "required": ["rail_display"],
+    "type": "object"
+}

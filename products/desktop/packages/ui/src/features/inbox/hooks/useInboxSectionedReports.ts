@@ -2,6 +2,7 @@ import {
   buildStatusFilterParam,
   INBOX_ACTIONABLE_ACTIONABILITY_FILTER,
   INBOX_ACTIONABLE_REPORT_STATUS_FILTER,
+  type InboxReportSortField,
   sortInboxReports,
 } from "@posthog/core/inbox/reportFiltering";
 import {
@@ -60,6 +61,8 @@ export interface InboxSectionedReports {
   searchQuery: string;
   sourceProductFilter: SourceProduct[];
   priorityFilter: SignalReportPriority[];
+  sortField: InboxReportSortField;
+  sortDirection: "asc" | "desc";
 }
 
 /** Returns true while another page is in flight or still to come. */
@@ -227,5 +230,7 @@ export function useInboxSectionedReports(options?: {
     searchQuery,
     sourceProductFilter,
     priorityFilter,
+    sortField,
+    sortDirection,
   };
 }
