@@ -185,11 +185,18 @@ class TestSyntheticPlaylists(APIBaseTest):
             export_context={"session_recording_id": []},
             created_by=self.user,
         )
+        ExportedAsset.objects.create(
+            team=self.team,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            export_context={"session_recording_id": 123},
+            created_by=self.user,
+        )
 
         playlist = self._get_synthetic_playlist("synthetic-exported")
 
-        assert playlist["recordings_counts"]["collection"]["count"] == 2
+        assert playlist["recordings_counts"]["collection"]["count"] == 3
         assert ExportedPlaylistSource().get_session_ids(self.team, self.user) == [
+            "123",
             "exported-session-2",
             "exported-session-1",
         ]

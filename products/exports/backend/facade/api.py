@@ -126,7 +126,8 @@ def exported_session_recording_ids(*, team_id: int) -> list[str]:
         .order_by("-created_at")
         .values_list("export_context__session_recording_id", flat=True)
     )
-    return list(dict.fromkeys(ids))
+    # Older exports stored numeric ids, and callers pass these on as recording ids, which are strings.
+    return list(dict.fromkeys(str(recording_id) for recording_id in ids))
 
 
 def count_exported_session_recordings(*, team_id: int) -> int:
