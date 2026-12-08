@@ -125,7 +125,6 @@ function resolveCustomApp(raw: Extract<UiAppConfig, { type: 'custom' }>): Resolv
         description: raw.description,
         ...(raw.resource_domains ? { resource_domains: raw.resource_domains } : {}),
         ...(raw.clipboard_write ? { clipboard_write: true } : {}),
-        ...(raw.preferred_display_mode ? { preferred_display_mode: raw.preferred_display_mode } : {}),
         ...(raw.render_ui ? { render_ui: raw.render_ui } : {}),
     }
 }
@@ -349,7 +348,6 @@ interface RegistryEntry {
     description: string
     resourceDomains?: string[]
     clipboardWrite?: boolean
-    preferredDisplayMode?: 'inline' | 'fullscreen'
 }
 
 const RENDER_UI_APP_KEY = 'render-ui'
@@ -383,7 +381,7 @@ function generateRegistry(entries: RegistryEntry[], dispatchableKeys: string[]):
     const appEntries = entries
         .map(
             (e) =>
-                `    {\n        name: '${e.name}',\n        uri: ${e.constName},\n        description: '${e.description}',\n        appDir: '${e.appDir}',${e.resourceDomains ? `\n        resourceDomains: ${JSON.stringify(e.resourceDomains)},` : ''}${e.clipboardWrite ? '\n        clipboardWrite: true,' : ''}${e.preferredDisplayMode ? `\n        preferredDisplayMode: '${e.preferredDisplayMode}',` : ''}\n    }`
+                `    {\n        name: '${e.name}',\n        uri: ${e.constName},\n        description: '${e.description}',\n        appDir: '${e.appDir}',${e.resourceDomains ? `\n        resourceDomains: ${JSON.stringify(e.resourceDomains)},` : ''}${e.clipboardWrite ? '\n        clipboardWrite: true,' : ''}\n    }`
         )
         .join(',\n')
 
@@ -416,7 +414,6 @@ export const UI_APPS: Array<{
     appDir: string
     resourceDomains?: string[]
     clipboardWrite?: boolean
-    preferredDisplayMode?: 'inline' | 'fullscreen'
 }> = [
 ${appEntries},
 ]
@@ -547,7 +544,6 @@ function main(): void {
                     description: appConfig.description,
                     resourceDomains: resolved.resource_domains,
                     clipboardWrite: resolved.clipboard_write,
-                    preferredDisplayMode: resolved.preferred_display_mode,
                 })
             }
         }

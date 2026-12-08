@@ -167,7 +167,6 @@ export const UI_APPS: Array<{
     appDir: string
     resourceDomains?: string[]
     clipboardWrite?: boolean
-    preferredDisplayMode?: 'inline' | 'fullscreen'
 }> = [
     {
         name: 'PostHog Action',
@@ -304,7 +303,6 @@ export const UI_APPS: Array<{
         description: 'One AI session as a conversation, turn by turn. Open a turn to see its span tree.',
         appDir: 'llm-session',
         clipboardWrite: true,
-        preferredDisplayMode: 'fullscreen',
     },
     {
         name: 'PostHog AI Trace',
@@ -312,7 +310,6 @@ export const UI_APPS: Array<{
         description: 'One AI trace as a span tree, with the input and output of the selected step.',
         appDir: 'llm-trace',
         clipboardWrite: true,
-        preferredDisplayMode: 'fullscreen',
     },
     {
         name: 'Query Results',

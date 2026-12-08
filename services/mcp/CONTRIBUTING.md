@@ -400,7 +400,6 @@ tools:
 ```
 
 Add `rendered_note` to a tool with an app to tell the agent what the person already sees when the app renders, so the agent does not repeat it.
-A custom app can set `preferred_display_mode` to ask the host to open it inline or in full screen.
 
 Then regenerate and build:
 

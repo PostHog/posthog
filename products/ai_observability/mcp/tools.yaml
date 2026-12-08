@@ -16,7 +16,6 @@ ui_apps:
         app_name: PostHog AI Trace
         description: One AI trace as a span tree, with the input and output of the selected step.
         clipboard_write: true
-        preferred_display_mode: fullscreen
         render_ui:
             component_import: products/ai_observability/mcp/apps
             view_component: LLMTraceView
@@ -29,7 +28,6 @@ ui_apps:
         app_name: PostHog AI Session
         description: One AI session as a conversation, turn by turn. Open a turn to see its span tree.
         clipboard_write: true
-        preferred_display_mode: fullscreen
         render_ui:
             component_import: products/ai_observability/mcp/apps
             view_component: LLMSessionView

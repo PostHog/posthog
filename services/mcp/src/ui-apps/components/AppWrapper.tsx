@@ -2,7 +2,7 @@ import type { App } from '@modelcontextprotocol/ext-apps'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { type ReactElement, type ReactNode, useCallback, useEffect } from 'react'
 
-import { Button, cn } from '@posthog/quill'
+import { Button } from '@posthog/quill'
 
 import { useToolResult, type UseToolResultOptions, type UseToolResultReturn } from '../hooks/useToolResult'
 import { setAppEventSink } from '../lib/appEvents'
@@ -11,8 +11,6 @@ import { PostHogLogo } from './PostHogLogo'
 
 export interface AppWrapperProps<T> extends UseToolResultOptions {
     children: (result: UseToolResultReturn<T>) => ReactNode
-    /** Lets the content use the full width in full screen, for apps such as a split view that need the room. */
-    fullWidthInFullscreen?: boolean
 }
 
 function ExpandButton({
@@ -50,15 +48,10 @@ function ExpandButton({
     )
 }
 
-export function AppWrapper<T>({
-    children,
-    fullWidthInFullscreen = false,
-    ...options
-}: AppWrapperProps<T>): ReactElement {
+export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): ReactElement {
     const toolResult = useToolResult<T>(options)
     const { data, isConnected, error, isCancelled, openLink, app, containerDimensions, refreshContainerDimensions } =
         toolResult
-    const { isFullscreen } = useHostDisplayMode(app)
 
     useEffect(() => {
         setAppEventSink(toolResult.capture)
@@ -110,10 +103,7 @@ export function AppWrapper<T>({
     }
 
     return (
-        <div
-            className={cn('mx-auto flex w-full flex-col', !(fullWidthInFullscreen && isFullscreen) && 'max-w-[960px]')}
-            style={rootStyle}
-        >
+        <div className="mx-auto flex w-full max-w-[960px] flex-col" style={rootStyle}>
             <div className="overflow-auto">{children(toolResult)}</div>
             <footer className="mt-auto flex items-center justify-between border-t px-3 py-1.5">
                 <ExpandButton app={app} onDisplayModeChanged={refreshContainerDimensions} />

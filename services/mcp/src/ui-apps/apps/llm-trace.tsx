@@ -8,7 +8,7 @@ import { AppWrapper } from '../components/AppWrapper'
 
 function LLMTraceApp(): JSX.Element {
     return (
-        <AppWrapper<LLMTraceData> appName="PostHog AI Trace" fullWidthInFullscreen>
+        <AppWrapper<LLMTraceData> appName="PostHog AI Trace">
             {({ data, openLink, app }) => <LLMTraceView data={data!} openLink={openLink} app={app} />}
         </AppWrapper>
     )

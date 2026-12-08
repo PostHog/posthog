@@ -8,7 +8,7 @@ import { AppWrapper } from '../components/AppWrapper'
 
 function LLMSessionApp(): JSX.Element {
     return (
-        <AppWrapper<LLMSessionData> appName="PostHog AI Session" fullWidthInFullscreen>
+        <AppWrapper<LLMSessionData> appName="PostHog AI Session">
             {({ data, openLink, app }) => <LLMSessionView data={data!} openLink={openLink} app={app} />}
         </AppWrapper>
     )
