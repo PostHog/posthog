@@ -14,8 +14,7 @@ from posthog.dataclasses import frozen
 
 from ...core.errors import ColumnTypeMappingError
 from ...core.json_type import JsonType
-from ...core.table import Table
-from ...facade.api import quote_identifier
+from ...core.table import Table, quote_identifier
 
 BigQueryTypeName = typing.Literal[
     "JSON",
@@ -220,7 +219,7 @@ class BigQueryField:
     def to_ddl_type(self) -> str:
         name = self.type.sql_name
         if name == "STRUCT":
-            children = ", ".join(f"{quote_identifier(f.name)} {f.to_ddl_type()}" for f in self.fields)
+            children = ", ".join(f"{quote_identifier(f.name, '`')} {f.to_ddl_type()}" for f in self.fields)
             declaration = f"STRUCT<{children}>"
         elif name in ("NUMERIC", "BIGNUMERIC") and self.type.precision is not None:
             parameters = f"{self.type.precision:d}"
