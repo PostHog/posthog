@@ -127,6 +127,45 @@ class TestIncrementalFromDate:
         assert result.raised is None
         assert result.params("from_date") == ["2026-05-16"]
 
+    @parameterized.expand(
+        [
+            (f"{endpoint}_{mode}", endpoint, path, incremental, watermark, expected_from)
+            for endpoint, path in (("crypto_count", "/api/1/crypto/count"), ("market_count", "/api/1/market/count"))
+            for mode, incremental, watermark, expected_from in (
+                ("incremental_watermark", True, datetime(2026, 6, 10, 0, 0, tzinfo=UTC), "2026-06-10"),
+                ("incremental_first_sync", True, None, "2026-05-16"),
+                # A stored watermark is ignored on a full refresh, but the floor is still sent, because
+                # the count endpoints reject a call without both dates.
+                ("full_refresh", False, datetime(2026, 6, 10, tzinfo=UTC), "2026-05-16"),
+            )
+        ]
+    )
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
+    def test_count_endpoints_send_daily_window(
+        self, _name: str, endpoint: str, path: str, incremental: bool, watermark: Any, expected_from: str
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _page([{"dateTime": "2026-06-10 00:00:00", "count": 12}], "p2"),
+                _page([{"dateTime": "2026-06-11 00:00:00", "count": 7}], None),
+            ],
+            should_use_incremental_field=incremental,
+            db_incremental_field_last_value=watermark,
+        )
+
+        assert result.raised is None
+        assert result.paths == [path, path]
+        assert [(row["dateTime"], row["count"]) for row in result.rows] == [
+            ("2026-06-10 00:00:00", 12),
+            ("2026-06-11 00:00:00", 7),
+        ]
+        assert result.params("from_date") == [expected_from, expected_from]
+        assert result.params("to_date") == ["2026-06-15", "2026-06-15"]
+        assert result.params("interval") == ["day", "day"]
+        assert result.params("sort") == ["pubdateasc", "pubdateasc"]
+        assert result.params("page") == [None, "p2"]
+
 
 class TestErrorBody:
     def test_status_error_body_raises(self) -> None:
@@ -173,6 +212,8 @@ class TestSourceResponseMetadata:
             ("archive", ["article_id"], "pubDate", "desc"),
             ("crypto", ["article_id"], "pubDate", "desc"),
             ("market", ["article_id"], "pubDate", "desc"),
+            ("crypto_count", ["dateTime"], "dateTime", "asc"),
+            ("market_count", ["dateTime"], "dateTime", "asc"),
         ]
     )
     def test_partitioned_endpoints(
