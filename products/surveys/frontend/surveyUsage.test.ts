@@ -35,6 +35,7 @@ describe('surveyUsage', () => {
             has_branching_logic: false,
             has_partial_responses: false,
             skipping_submit_button: false,
+            hiding_link_question_button: false,
         })
         capture.mockRestore()
     })
@@ -79,6 +80,7 @@ describe('surveyUsage', () => {
                 has_branching_logic: false,
                 has_partial_responses: false,
                 skipping_submit_button: false,
+                hiding_link_question_button: false,
             })
             capture.mockRestore()
         }

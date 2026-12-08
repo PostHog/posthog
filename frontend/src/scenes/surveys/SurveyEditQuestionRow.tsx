@@ -24,6 +24,7 @@ import {
 
 import { ValidationRulesEditor } from './components/ValidationRulesEditor'
 import {
+    HIDE_LINK_BUTTON_INFO,
     NewSurvey,
     SCALE_OPTIONS,
     SURVEY_RATING_SCALE,
@@ -33,7 +34,7 @@ import {
 import { HTMLEditor } from './SurveyAppearanceUtils'
 import { SurveyDragHandle } from './SurveyDragHandle'
 import { surveyLogic } from './surveyLogic'
-import { canQuestionSkipSubmitButton, isThumbQuestion, splitChoicesOnPaste } from './utils'
+import { canLinkQuestionHideButton, canQuestionSkipSubmitButton, isThumbQuestion, splitChoicesOnPaste } from './utils'
 
 type SurveyQuestionHeaderProps = {
     index: number
@@ -245,6 +246,8 @@ export function SurveyEditQuestionGroup({ index, question }: { index: number; qu
         : question
 
     const canSkipSubmitButton = canQuestionSkipSubmitButton(question)
+    const canHideLinkButton = canLinkQuestionHideButton(question, survey)
+    const hidesButton = (canSkipSubmitButton || canHideLinkButton) && !!question.skipSubmitButton
     const shouldShowNpsCheckbox =
         question.type === SurveyQuestionType.Rating && question.scale === SURVEY_RATING_SCALE.NPS_10_POINT
 
@@ -500,7 +503,7 @@ export function SurveyEditQuestionGroup({ index, question }: { index: number; qu
                         )}
                     </LemonField>
                 )}
-                {isLinkQuestion(question) && (
+                {isLinkQuestion(question) && !hidesButton && (
                     <LemonField
                         name={getFieldName('link')}
                         label={getFieldLabel('Link', 'link')}
@@ -845,7 +848,7 @@ export function SurveyEditQuestionGroup({ index, question }: { index: number; qu
                     }
                 >
                     <>
-                        {(!canSkipSubmitButton || (canSkipSubmitButton && !question.skipSubmitButton)) &&
+                        {!hidesButton &&
                             (() => {
                                 const fieldError = getFieldError('buttonText')
                                 return (
@@ -885,6 +888,24 @@ export function SurveyEditQuestionGroup({ index, question }: { index: number; qu
                                         label="Automatically submit on selection"
                                         checked={!!skipSubmitButtonValue}
                                         onChange={onSkipSubmitButtonChange}
+                                        disabled={!!editingLanguage}
+                                        disabledReason={
+                                            editingLanguage
+                                                ? 'Submit settings can only be changed in the original language'
+                                                : undefined
+                                        }
+                                    />
+                                )}
+                            </LemonField>
+                        )}
+                        {canHideLinkButton && (
+                            <LemonField name="skipSubmitButton">
+                                {({ value: hideButtonValue, onChange: onHideButtonChange }) => (
+                                    <LemonCheckbox
+                                        label="Hide button"
+                                        info={HIDE_LINK_BUTTON_INFO}
+                                        checked={!!hideButtonValue}
+                                        onChange={onHideButtonChange}
                                         disabled={!!editingLanguage}
                                         disabledReason={
                                             editingLanguage
