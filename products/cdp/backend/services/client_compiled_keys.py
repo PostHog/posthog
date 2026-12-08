@@ -1,3 +1,4 @@
+import time
 from typing import Literal
 
 import structlog
@@ -20,6 +21,24 @@ TEST_INVOCATIONS_WITH_CLIENT_COMPILED_KEYS = Counter(
     "removed them",
     labelnames=["route", "auth"],
 )
+
+LOG_INTERVAL_SECONDS = 60
+_MAX_TRACKED_CALLERS = 10_000
+# Per process, keyed by (route, user_id). Session requests skip the API throttles, so the counter carries the
+# volume and the log only names who sends these keys.
+_last_logged: dict[tuple[str, int | None], float] = {}
+
+
+def _should_log(route: str, user_id: int | None) -> bool:
+    now = time.monotonic()
+    key = (route, user_id)
+    last = _last_logged.get(key)
+    if last is not None and now - last < LOG_INTERVAL_SECONDS:
+        return False
+    if len(_last_logged) >= _MAX_TRACKED_CALLERS:
+        _last_logged.clear()
+    _last_logged[key] = now
+    return True
 
 
 def _input_stores(configuration: object, route: str) -> list[object]:
@@ -63,6 +82,8 @@ def report_client_compiled_keys(
     if not keys:
         return
     TEST_INVOCATIONS_WITH_CLIENT_COMPILED_KEYS.labels(route=route, auth=credential_type).inc()
+    if not _should_log(route, user_id):
+        return
     # Only the key names: the values are the caller's code.
     logger.info(
         "test_invocation_with_client_compiled_keys",

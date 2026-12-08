@@ -38,6 +38,7 @@ from products.cdp.backend.models.hog_functions.hog_function import (
     HogFunctionState,
 )
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
+from products.cdp.backend.services import client_compiled_keys
 from products.cdp.backend.services.hog_function_content import comparable_content
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.helpers import mock_transpile
@@ -4962,22 +4963,25 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         with (
             patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation,
+            patch.dict(client_compiled_keys._last_logged, clear=True),
             capture_logs() as logs,
         ):
             mock_invocation.return_value = MagicMock(status_code=200, json=lambda: {"status": "success", "logs": []})
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/hog_functions/new/invocations/",
-                data={"configuration": configuration},
-            )
+            # The second request from the same user is counted but not logged again.
+            for _ in range(2):
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/hog_functions/new/invocations/",
+                    data={"configuration": configuration},
+                )
+                assert response.status_code == status.HTTP_200_OK, response.json()
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
         after = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
         reported = [log for log in logs if log["event"] == "test_invocation_with_client_compiled_keys"]
         if expected_keys is None:
             assert after == before
             assert reported == []
             return
-        assert after == before + 1
+        assert after == before + 2
         assert [(log["keys"], log["impersonated"]) for log in reported] == [(expected_keys, False)]
         assert "caller-code" not in json.dumps(reported)
 
