@@ -24,6 +24,7 @@ from posthog.schema import HogQLQueryResponse
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.request_scope import invalidate_shared_databases
+from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import execute_hogql_query, names_a_missing_column
 
@@ -54,7 +55,7 @@ FAILING_STATUSES = (CheckRunStatus.FAILED, CheckRunStatus.ERRORED)
 STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was not audited."
 
 SUBJECT_NAME_TAKEN = (
-    "Another table or view has the same name as a table or view this check reads, so the check did not run. "
+    "Another table or view has the same name as a table or view this check runs on, so the check did not run. "
     "Rename one of them to run it."
 )
 
@@ -249,6 +250,17 @@ def staged_subject_is_reachable(
     return _database(team, staged, SERVICE_AUTHORIZATION, cache) is not None
 
 
+def staged_subject_name_is_taken(team: Team, staged: StagedSubjectOverride) -> bool:
+    view = resolve_subject(team.id, SubjectType.VIEW, staged.saved_query_id)
+    database = _build_database(team, None, SERVICE_AUTHORIZATION) if view.exists else None
+    if database is None:
+        return False
+    try:
+        return not subject_name_resolves_to_its_id(database, view)
+    except BaseHogQLError:
+        return False
+
+
 def _execute(
     check: DataQualityCheck,
     suite_run: DataQualitySuiteRun,
@@ -269,6 +281,10 @@ def _execute(
     check.subject_status = SubjectStatus.ACTIVE
     check.subject_name = subject.name
 
+    related = related_subject_ref(check.check_type, check.config)
+    related_subject = resolve_subject(team.id, *related) if related else None
+    named_subjects = [subject] if related_subject is None or not related_subject.exists else [subject, related_subject]
+
     authorization = _authorize(
         check,
         suite_run,
@@ -277,13 +293,14 @@ def _execute(
         ),
     )
     if authorization is None:
+        service_database = _database(team, staged, SERVICE_AUTHORIZATION, database_cache)
+        if service_database is not None and not _names_resolve_to_their_ids(service_database, named_subjects):
+            return _subject_name_taken()
         return CheckOutcome(
             status=CheckRunStatus.ERRORED,
             error="A check that reads another subject needs an initiator or author to authorize its warehouse access.",
         )
 
-    related = related_subject_ref(check.check_type, check.config)
-    related_subject = resolve_subject(team.id, *related) if related else None
     compiled = compile_check(
         check_type=check.check_type,
         subject=subject,
@@ -297,7 +314,6 @@ def _execute(
         compiled = _replayable_against_sources(compiled, team, staged)
     referenced_subjects = pin_referenced_subjects(team.id, check.check_type, check.config, subject=subject)
     try:
-        named_subjects = [subject] if related_subject is None else [subject, related_subject]
         outcome = _execute_compiled(
             check, subject, named_subjects, compiled, team, authorization, staged, database_cache
         )
@@ -352,10 +368,12 @@ def _execute_compiled(
             if database_cache is not None:
                 database_cache.pop(_cache_key(authorization), None)
             fresh = _database(team, staged, authorization, database_cache)
-            if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
+            if fresh is None:
                 raise
             if not _names_resolve_to_their_ids(fresh, named_subjects):
                 return _subject_name_taken()
+            if authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh):
+                raise
             response = _query(compiled, team, authorization, _query_context(team, authorization, fresh))
     return _interpret(compiled, check.config, response.results, response.columns or [])
 

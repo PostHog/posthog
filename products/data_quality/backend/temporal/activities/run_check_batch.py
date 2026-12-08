@@ -17,6 +17,7 @@ from ...logic.runner import (
     record_unrunnable_check,
     run_check,
     staged_subject_is_reachable,
+    staged_subject_name_is_taken,
 )
 from ...logic.staged_audit import StagedSubjectOverride
 from ...models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
@@ -35,14 +36,19 @@ def _record_unaudited_batch(
     checks: "QuerySet[DataQualityCheck]",
     suite_run: DataQualitySuiteRun,
     team: Team,
+    staged: StagedSubjectOverride,
 ) -> BatchOutcome:
-    """Error every check in the batch, leaving ``failed_blocking`` at zero so a gate publishes."""
+    """Error every check in the batch; only a taken view name counts error-severity checks as blocking."""
+    reason = SUBJECT_NAME_TAKEN if staged_subject_name_is_taken(team, staged) else STAGED_FILES_UNREADABLE
     errored = 0
+    failed_blocking = 0
     for check in checks:
-        record_unrunnable_check(check, suite_run, team, STAGED_FILES_UNREADABLE, audited_staged_refresh=True)
+        result = record_unrunnable_check(check, suite_run, team, reason, audited_staged_refresh=True)
         errored += 1
+        if check.severity == CheckSeverity.ERROR and _blocks_the_publish(result, staged):
+            failed_blocking += 1
     LOGGER.warning("Could not audit staged files", suite_run_id=str(suite_run.id), checks=errored)
-    return BatchOutcome(errored=errored)
+    return BatchOutcome(errored=errored, failed_blocking=failed_blocking)
 
 
 def _blocks_the_publish(result: CheckOutcome, staged: StagedSubjectOverride | None) -> bool:
@@ -72,7 +78,7 @@ def _run_batch(inputs: RunCheckBatchInputs) -> BatchOutcome:
             queryable_folder=inputs.staged_queryable_folder,
         )
         if not staged_subject_is_reachable(team, staged, database_cache):
-            return _record_unaudited_batch(checks, suite_run, team)
+            return _record_unaudited_batch(checks, suite_run, team, staged)
 
     counts: Counter[str] = Counter()
     failed_blocking = 0

@@ -23,6 +23,7 @@ from products.data_quality.backend.facade.enums import (
     SuiteRunStatus,
     SuiteRunTrigger,
 )
+from products.data_quality.backend.logic.runner import SUBJECT_NAME_TAKEN
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from products.data_quality.backend.temporal.activities.finalize_check_suite import _finalize
 from products.data_quality.backend.temporal.activities.notify_failing_checks import _notify_failing_checks
@@ -277,44 +278,100 @@ class TestCheckSuiteActivities(BaseTest):
 
         assert (outcome.passed, outcome.errored) == (2, 0)
 
-    @parameterized.expand([("error", CheckSeverity.ERROR, 1), ("warn", CheckSeverity.WARN, 0)])
-    def test_a_staged_check_whose_subject_name_is_taken_holds_the_publish_by_severity(
-        self, _name: str, severity: CheckSeverity, failed_blocking: int
-    ) -> None:
+    def _materialize(self, view: DataWarehouseSavedQuery) -> None:
         credential = DataWarehouseCredential.objects.create(team=self.team, access_key="_key", access_secret="_secret")
-        self.view.table = DataWarehouseTable.objects.create(
-            name="orders",
+        view.table = DataWarehouseTable.objects.create(
+            name=view.name,
             team=self.team,
             columns={"customer_id": "String"},
             credential=credential,
             format=DataWarehouseTable.TableFormat.DeltaS3Wrapper,
-            url_pattern="http://localhost:19000/bucket/team_1_model_x/modeling/orders",
+            url_pattern=f"http://localhost:19000/bucket/team_1_model_x/modeling/{view.name}",
             queryable_folder="query_1000000000000",
         )
-        self.view.save()
+        view.save()
+
+    def _sync_a_table_named(self, name: str) -> None:
         DataWarehouseTable.objects.create(
             team=self.team,
-            name="orders",
+            name=name,
             format=DataWarehouseTable.TableFormat.Parquet,
-            url_pattern="s3://bucket/synced_orders",
+            url_pattern=f"s3://bucket/synced_{name}",
             columns={"customer_id": "String"},
         )
-        check = self._check(severity=severity)
-        prepared = self._prepare()
 
+    def _run_staged_batch(self, suite_run_id: str, check: DataQualityCheck, view: DataWarehouseSavedQuery):
         with patch(RUNNER_QUERY) as query:
             outcome = _run_batch(
                 RunCheckBatchInputs(
                     team_id=self.team.id,
-                    suite_run_id=prepared.suite_run_id,
+                    suite_run_id=suite_run_id,
                     check_ids=[str(check.id)],
                     staged_queryable_folder="query_2000000000000",
-                    staged_saved_query_id=str(self.view.id),
+                    staged_saved_query_id=str(view.id),
+                )
+            )
+        query.assert_not_called()
+        return outcome
+
+    @parameterized.expand(
+        [
+            ("error", CheckSeverity.ERROR, True, 1),
+            ("warn", CheckSeverity.WARN, True, 0),
+            ("error_without_author", CheckSeverity.ERROR, False, 1),
+        ]
+    )
+    def test_a_staged_check_whose_subject_name_is_taken_holds_the_publish_by_severity(
+        self, _name: str, severity: CheckSeverity, authored: bool, failed_blocking: int
+    ) -> None:
+        self._materialize(self.view)
+        self._sync_a_table_named("orders")
+        check = self._check(severity=severity, created_by=self.user if authored else None)
+        prepared = self._prepare(trigger=SuiteRunTrigger.MANUAL if authored else SuiteRunTrigger.MATERIALIZATION)
+
+        outcome = self._run_staged_batch(prepared.suite_run_id, check, self.view)
+
+        assert (outcome.errored, outcome.failed_blocking) == (1, failed_blocking)
+        assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).error == SUBJECT_NAME_TAKEN
+
+    def test_a_staged_batch_whose_view_name_reaches_a_non_s3_table_holds_the_publish(self) -> None:
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="events", query={"kind": "HogQLQuery", "query": "SELECT 1 AS customer_id"}
+        )
+        self._materialize(view)
+        check = self._check(saved_query_id=view.id, subject_name="events")
+        prepared = self._prepare(saved_query_ids=[str(view.id)])
+
+        outcome = self._run_staged_batch(prepared.suite_run_id, check, view)
+
+        assert (outcome.errored, outcome.failed_blocking) == (1, 1)
+        assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).error == SUBJECT_NAME_TAKEN
+
+    def test_a_service_retry_that_finds_the_subject_name_taken_reports_the_taken_name(self) -> None:
+        self._materialize(self.view)
+        first = self._check()
+        second = self._check()
+        prepared = self._prepare(trigger=SuiteRunTrigger.MATERIALIZATION)
+        queries: list[bool] = []
+
+        def _query(**kwargs):
+            queries.append(kwargs["bypass_warehouse_access_control"])
+            if len(queries) == 2:
+                self._sync_a_table_named("orders")
+                raise QueryError(f"{UNRESOLVED_FIELD_MESSAGE}: customer_id")
+            return _Response(["failure_count", "observed_value"], [0, 0])
+
+        with patch(RUNNER_QUERY, side_effect=_query):
+            _run_batch(
+                RunCheckBatchInputs(
+                    team_id=self.team.id,
+                    suite_run_id=prepared.suite_run_id,
+                    check_ids=[str(first.id), str(second.id)],
                 )
             )
 
-        query.assert_not_called()
-        assert (outcome.errored, outcome.failed_blocking) == (1, failed_blocking)
+        assert queries == [True, True]
+        assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=second).error == SUBJECT_NAME_TAKEN
 
     def test_a_staged_audit_that_cannot_reach_the_staged_files_runs_no_check(self) -> None:
         check = self._check()
