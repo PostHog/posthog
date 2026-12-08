@@ -90,6 +90,31 @@ class ShadowComparison:
         return self.outcome in ("match", "mismatch", "partial")
 
 
+@frozen
+class _ComparedCheck:
+    alert_id: str
+    calculation_interval: str | None
+    alert_kind: str
+    insight_kind: str
+    live_cached: bool | None = None
+    live_duration_ms: int | None = None
+    not_served_reason: str | None = None
+    partly_served: bool = False
+
+    @classmethod
+    def of_request(cls, request: PrecomputeComparisonRequest) -> "_ComparedCheck":
+        return cls(
+            alert_id=request.alert_id,
+            calculation_interval=request.calculation_interval,
+            alert_kind=request.alert_kind,
+            insight_kind="trends",
+            live_cached=request.live_cached,
+            live_duration_ms=request.live_duration_ms,
+            not_served_reason=request.not_served_reason,
+            partly_served=request.partly_served,
+        )
+
+
 def effective_trends_runner(
     team: Team, query: TrendsQuery, filters_override: dict | None, user: User | None
 ) -> TrendsQueryRunner:
@@ -198,13 +223,14 @@ class RequestedComparison:
         self._record_without_query(ShadowComparison(outcome="unavailable", reason=reason), live_duration_ms)
 
     def _record_without_query(self, comparison: ShadowComparison, live_duration_ms: int | None) -> None:
-        _record(
-            self.alert.team,
-            str(self.alert.id),
-            self.alert.calculation_interval,
-            self.alert_kind,
-            "trends",
-            comparison,
+        _record(self.alert.team, self._compared_check(live_duration_ms), comparison)
+
+    def _compared_check(self, live_duration_ms: int | None) -> _ComparedCheck:
+        return _ComparedCheck(
+            alert_id=str(self.alert.id),
+            calculation_interval=self.alert.calculation_interval,
+            alert_kind=self.alert_kind,
+            insight_kind="trends",
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
@@ -217,19 +243,20 @@ class RequestedComparison:
         return reason.value if self.outcome.mode != "live" and reason is not None else None
 
     def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> PrecomputeComparisonRequest:
+        check = self._compared_check(live_duration_ms)
         return PrecomputeComparisonRequest(
-            alert_id=str(self.alert.id),
-            calculation_interval=self.alert.calculation_interval,
+            alert_id=check.alert_id,
+            calculation_interval=check.calculation_interval,
             created_by_id=self.alert.created_by_id,
-            alert_kind=self.alert_kind,
+            alert_kind=check.alert_kind,
             query=self.query.model_dump(mode="json"),
             filters_override=self.filters_override,
             live_days=tuple(str(day) for day in series.get("days") or ()),
             live_values=tuple(float(value) for value in series.get("data") or ()),
-            live_cached=self.calculation_result.is_cached,
-            live_duration_ms=live_duration_ms,
-            not_served_reason=self._not_served_reason,
-            partly_served=self.outcome.partly_served,
+            live_cached=check.live_cached,
+            live_duration_ms=check.live_duration_ms,
+            not_served_reason=check.not_served_reason,
+            partly_served=check.partly_served,
             threshold=self._threshold,
         )
 
@@ -273,16 +300,9 @@ def compare_after_check(
             comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
     _record(
         team,
-        request.alert_id,
-        request.calculation_interval,
-        request.alert_kind,
-        "trends",
+        _ComparedCheck.of_request(request),
         comparison,
         duration_ms=round((time.monotonic() - started) * 1000),
-        live_cached=request.live_cached,
-        live_duration_ms=request.live_duration_ms,
-        not_served_reason=request.not_served_reason,
-        partly_served=request.partly_served,
     )
 
 
@@ -464,28 +484,17 @@ def record_unsupported_insight_kind(alert: AlertConfiguration, insight_kind: str
         return
     _record(
         alert.team,
-        str(alert.id),
-        alert.calculation_interval,
-        "detector" if alert.detector_config else "threshold",
-        insight_kind,
+        _ComparedCheck(
+            alert_id=str(alert.id),
+            calculation_interval=alert.calculation_interval,
+            alert_kind="detector" if alert.detector_config else "threshold",
+            insight_kind=insight_kind,
+        ),
         ShadowComparison(outcome="unavailable", reason="unsupported_insight_kind"),
     )
 
 
-def _record(
-    team: Team,
-    alert_id: str,
-    calculation_interval: str | None,
-    alert_kind: str,
-    insight_kind: str,
-    comparison: ShadowComparison,
-    *,
-    duration_ms: int | None = None,
-    live_cached: bool | None = None,
-    live_duration_ms: int | None = None,
-    not_served_reason: str | None = None,
-    partly_served: bool = False,
-) -> None:
+def _record(team: Team, check: _ComparedCheck, comparison: ShadowComparison, *, duration_ms: int | None = None) -> None:
     try:
         posthoganalytics.capture(
             event=SHADOW_COMPARISON_EVENT,
@@ -501,16 +510,16 @@ def _record(
                 "max_rel_difference": comparison.max_rel_difference,
                 "newest_difference_hours_back": comparison.newest_difference_hours_back,
                 "features": list(comparison.features),
-                "alert_id": alert_id,
-                "calculation_interval": calculation_interval,
-                "alert_kind": alert_kind,
-                "insight_kind": insight_kind,
+                "alert_id": check.alert_id,
+                "calculation_interval": check.calculation_interval,
+                "alert_kind": check.alert_kind,
+                "insight_kind": check.insight_kind,
                 "duration_ms": duration_ms,
                 "freshly_built": comparison.freshly_built,
-                "live_cached": live_cached,
-                "live_duration_ms": live_duration_ms,
-                "not_served_reason": not_served_reason,
-                "partly_served": partly_served,
+                "live_cached": check.live_cached,
+                "live_duration_ms": check.live_duration_ms,
+                "not_served_reason": check.not_served_reason,
+                "partly_served": check.partly_served,
                 "decision_changed": comparison.decision_changed,
                 "decision_unknown": comparison.decision_unknown,
                 "as_served_buckets": comparison.as_served_buckets,
@@ -522,4 +531,4 @@ def _record(
     except _CANCELLATION:
         raise
     except Exception:
-        logger.exception("alert_series_values_shadow_record_failed", team_id=team.pk, alert_id=alert_id)
+        logger.exception("alert_series_values_shadow_record_failed", team_id=team.pk, alert_id=check.alert_id)

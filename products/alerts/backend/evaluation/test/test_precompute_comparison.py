@@ -884,6 +884,7 @@ class TestAsServedDecision(BaseTest):
             properties["decision_unknown"],
             properties["as_served_buckets"],
         ) == recorded
+        assert (properties["calculation_interval"], properties["live_cached"]) == ("daily", False)
 
 
 class TestComparePrecomputedValues(SimpleTestCase):
