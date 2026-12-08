@@ -1,8 +1,10 @@
 """The connector gateway worker's Arrow Flight server.
 
 Each call is a Flight DoAction. The action type is the `ConnectorAction`, the body is an encoded
-`ActionRequest`, and the one result is an encoded `ActionResponse`. Every failure, a refused call included,
-is an `ActionResponse` with a `GatewayError`, so the caller always gets a typed error.
+`ActionRequest`, and the one result is an encoded `ActionResponse`. A failure is an `ActionResponse` with a
+`GatewayError`, so the caller gets a typed error. The exception is a call that no process started (the worker is
+busy or draining): it fails with gRPC UNAVAILABLE and the status details `connector-gateway-refused:<kind>`, so
+the router retries it on another worker.
 
 Run it with `python -m worker.server`, with `services/connector-gateway` and the repo root on `PYTHONPATH`.
 
@@ -56,7 +58,7 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 
 from . import metrics
 from .actions import REGISTRY, Deadline
-from .dispatch import Dispatcher, InlineDispatcher, transport_error
+from .dispatch import CallBounced, Dispatcher, InlineDispatcher, transport_error
 from .probes import ProbeServer
 from .settings import WorkerSettings
 from .state import Admission, WorkerState
@@ -193,6 +195,10 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         labels = _CallLabels(action=_action_label(action.type))
         try:
             encoded = self._handle(context, action, started, labels)
+        except CallBounced as bounced:
+            self._record(labels, bounced.error.kind.value, started)
+            # pyarrow sends `extra_info` as the gRPC status details, where the router reads the marker.
+            raise flight.FlightUnavailableError(bounced.detail, bounced.marker)
         except _Rejected as rejection:
             encoded = self._encode(_refusal(action.type, labels, rejection.error, _elapsed_ms(started)))
         except Exception as error:
@@ -215,7 +221,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
                 f"the request is {action.body.size} bytes, the limit is {MAX_REQUEST_BYTES}",
             )
         if self._state.draining:
-            raise _Rejected(TransportErrorKind.DRAINING, "the worker is shutting down")
+            raise CallBounced(TransportErrorKind.DRAINING, "the worker is shutting down")
 
         body = action.body.to_pybytes()
         claims = self._authenticate(middleware.header(HEADER_AUTHORIZATION), body)
@@ -249,10 +255,10 @@ class ConnectorGatewayServer(flight.FlightServerBase):
     def _dispatch(self, request: ActionRequest, deadline: Deadline) -> _EncodedResponse:
         admission = self._state.try_acquire()
         if admission is Admission.DRAINING:
-            raise _Rejected(TransportErrorKind.DRAINING, "the worker is shutting down")
+            raise CallBounced(TransportErrorKind.DRAINING, "the worker is shutting down")
         if admission is Admission.BUSY:
             metrics.BUSY_TOTAL.inc()
-            raise _Rejected(TransportErrorKind.BUSY, "every call slot of the worker is in use")
+            raise CallBounced(TransportErrorKind.BUSY, "every call slot of the worker is in use")
         metrics.IN_FLIGHT.inc()
         try:
             # Encoding copies the result, so it stays inside the slot: the capacity also bounds that memory.

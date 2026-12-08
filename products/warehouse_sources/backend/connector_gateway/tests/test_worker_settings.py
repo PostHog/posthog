@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[5]
 # already runs it with the test settings. Every connection to a host other than this machine fails
 # and is recorded, so a source that connects at import time fails the test.
 _SCRIPT = """
+import os
 import json
 import socket
 
@@ -75,10 +76,13 @@ except ImproperlyConfigured as error:
 inherited = sorted(
     name for name in dir(settings) if name.isupper() and "inherited-store" in repr(getattr(settings, name))
 )
+# Raw clients read some store variables from the environment, not from settings.
+inherited_env = sorted(name for name, value in os.environ.items() if "inherited-store" in value)
 
 print(json.dumps({
     "attempts": attempts,
     "inherited": inherited,
+    "inherited_env": inherited_env,
     "worker": settings.CONNECTOR_GATEWAY_WORKER,
     "geoip_loads": len(geoip_loads),
     "orm_error": orm_error,
@@ -99,6 +103,10 @@ INHERITED_STORE_ENV = {
     "CLICKHOUSE_PASSWORD": "inherited-store-password",
     "TEMPORAL_HOST": "inherited-store-temporal",
     "PERSONHOG_ADDR": "inherited-store-personhog:50051",
+    "PERSONS_DB_WRITER_URL": "postgres://app:fake-password@inherited-store-persons:5432/persons",
+    "PRODUCT_DB_WAREHOUSE_SOURCES_QUEUE_WRITER_URL": "postgres://app:fake-password@inherited-store-queue:5432/queue",
+    "PGHOSTADDR": "inherited-store-pg-address",
+    "PGSERVICE": "inherited-store-pg-service",
 }
 
 
@@ -117,6 +125,7 @@ def test_worker_settings_load_every_source_without_network_or_database() -> None
     assert report == {
         "attempts": [],
         "inherited": [],
+        "inherited_env": [],
         "worker": True,
         "geoip_loads": 0,
         "orm_error": "ImproperlyConfigured",

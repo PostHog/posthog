@@ -14,10 +14,22 @@ import secrets
 _NO_HOST = "connector-gateway.invalid"
 
 # A variable whose name holds one of these parts configures a store, its address or its credentials.
-_STORE_NAME_PARTS = ("REDIS", "KAFKA", "CLICKHOUSE", "POSTGRES", "DATABASE_URL", "TEMPORAL", "PERSONHOG", "DYNAMODB")
-_STORE_NAMES = frozenset(
-    {"PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "POSTHOG_DB_NAME", "POSTHOG_DB_USER", "POSTHOG_DB_PASSWORD"}
+# `PERSONS_DB_*` and `PRODUCT_DB_*` hold connection URLs that raw clients open without Django's settings.
+_STORE_NAME_PARTS = (
+    "REDIS",
+    "KAFKA",
+    "CLICKHOUSE",
+    "POSTGRES",
+    "DATABASE_URL",
+    "TEMPORAL",
+    "PERSONHOG",
+    "DYNAMODB",
+    "PERSONS_DB",
+    "PRODUCT_DB",
 )
+_STORE_NAMES = frozenset({"POSTHOG_DB_NAME", "POSTHOG_DB_USER", "POSTHOG_DB_PASSWORD"})
+# libpq reads every `PG*` variable (PGHOST, PGHOSTADDR, PGSERVICE, PGPASSFILE and the rest) as a connection default.
+_LIBPQ_PREFIX = "PG"
 
 STORE_DEFAULTS = {
     "DATABASE_URL": f"postgres://none@db.{_NO_HOST}:1/none",
@@ -29,7 +41,7 @@ STORE_DEFAULTS = {
 
 
 def is_store_variable(name: str) -> bool:
-    return name in _STORE_NAMES or any(part in name for part in _STORE_NAME_PARTS)
+    return name in _STORE_NAMES or name.startswith(_LIBPQ_PREFIX) or any(part in name for part in _STORE_NAME_PARTS)
 
 
 def set_environment_defaults() -> None:
