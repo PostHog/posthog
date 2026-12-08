@@ -1,6 +1,6 @@
 import json
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -38,6 +38,7 @@ from products.tasks.backend.temporal.patches import ci_follow_up_actionable_gate
 from products.tasks.backend.temporal.process_task.activities.agent_egress import (
     AgentEgressProbeInput,
     await_agent_egress_git,
+    await_agent_egress_github_api,
 )
 from products.tasks.backend.temporal.process_task.activities.get_pr_babysit_snapshot import (
     GetPrBabysitSnapshotInput,
@@ -1309,7 +1310,13 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 if (
                     workflow.patched("tasks-agent-egress-observation")
                     and self.context.agent_egress_observation_config
-                    and (not self._git_egress_required() or self._agent_egress_observation_task is None)
+                    and (
+                        self._agent_egress_observation_task is None
+                        or (
+                            not self._git_egress_required()
+                            and not workflow.patched("agent-egress-independent-api-readiness")
+                        )
+                    )
                 ):
                     self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(sandbox_id))
                 if self._agent_shadow_launched:
@@ -2145,6 +2152,27 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
         return context
 
+    async def _await_egress_grant(
+        self, activity_fn: Callable[[AgentEgressProbeInput], Awaitable[None]], sandbox_id: str
+    ) -> None:
+        await workflow.execute_activity(
+            activity_fn,
+            AgentEgressProbeInput(
+                config_path=self.context.agent_egress_observation_config or "",
+                team_id=self.context.team_id,
+                run_id=self.context.run_id,
+                sandbox_id=sandbox_id,
+                enrollment=True,
+            ),
+            start_to_close_timeout=timedelta(seconds=10),
+            schedule_to_close_timeout=timedelta(minutes=6),
+            retry_policy=RetryPolicy(
+                initial_interval=timedelta(seconds=1),
+                maximum_interval=timedelta(seconds=5),
+                non_retryable_error_types=["ValueError"],
+            ),
+        )
+
     async def _get_sandbox_for_repository(self) -> GetSandboxForRepositoryOutput:
         prepared = await workflow.execute_activity(
             prepare_sandbox_for_repository,
@@ -2255,23 +2283,18 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             if used_snapshot:
                 raise ValueError("Git egress requires a fresh sandbox")
             self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(created.sandbox_id))
-            await workflow.execute_activity(
-                await_agent_egress_git,
-                AgentEgressProbeInput(
-                    config_path=self.context.agent_egress_observation_config or "",
-                    team_id=self.context.team_id,
-                    run_id=self.context.run_id,
-                    sandbox_id=created.sandbox_id,
-                    enrollment=True,
-                ),
-                start_to_close_timeout=timedelta(seconds=10),
-                schedule_to_close_timeout=timedelta(minutes=6),
-                retry_policy=RetryPolicy(
-                    initial_interval=timedelta(seconds=1),
-                    maximum_interval=timedelta(seconds=5),
-                    non_retryable_error_types=["ValueError"],
-                ),
-            )
+            await self._await_egress_grant(await_agent_egress_git, created.sandbox_id)
+
+        if (
+            self.context.agent_egress_enrollment_enabled
+            and self.context.github_api_read_access_requested
+            and workflow.patched("agent-egress-independent-api-readiness")
+        ):
+            if used_snapshot:
+                raise ValueError("GitHub API egress requires a fresh sandbox")
+            if self._agent_egress_observation_task is None:
+                self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(created.sandbox_id))
+            await self._await_egress_grant(await_agent_egress_github_api, created.sandbox_id)
 
         can_clone_without_integration = is_public_sandbox_repo(prepared.repository)
         has_clone_credentials = (

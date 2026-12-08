@@ -89,7 +89,7 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
             sandbox_id = prepared.sandbox_id
             renewal = asyncio.create_task(self._renew(execution, prepared.enrollment_expires_at))
             tasks = [renewal]
-            if prepared.publish_git_read_grant:
+            if prepared.publish_git_read_grant or prepared.publish_github_api_read_grant:
                 publication = workflow.start_activity(
                     initialize_agent_egress_git_grant,
                     execution,

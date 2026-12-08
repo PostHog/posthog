@@ -643,13 +643,15 @@ That binding survives mint failures and empty credential sets. Refresh requires 
 The first successful locked binding starts that ceiling. If access changes before it is stored, the attempt fails without minting; a later explicit initialization can use the current trusted declaration.
 Refresh can restore a withdrawn subset while the binding exists. An empty declaration fully withdraws the grant; a cleared grant requires a new execution.
 A changed ID or name, a new repository, broader operations or a replacement connection also requires a new execution.
-If the declaration narrows during minting, discard that batch and keep the original binding. Initial publication retries before marking the route ready; periodic refresh retries on its next tick.
+If the declaration narrows during minting, discard that batch and keep the original binding. Initial publication retries before marking API grant readiness; periodic refresh retries on its next tick.
 Repositories that clone without credentials still need an explicit API grant and installation access.
 The existing Git enrollment and credential refresh activities call it.
-When a run declares API access, a refused initial publication fails enrollment instead of reporting Git readiness. The enrollment activity retries initialization; ordinary refresh cannot create a missing binding. Repeating successful initialization is safe.
+When a run declares API access, a refused initial publication fails enrollment. Task startup requires usable API credentials for every requested repository and operation, separately from Git route setup. A nonempty declaration with no effective authority remains denied; an explicitly empty declaration needs no grant.
+Current API eligibility still requires the explicitly selected brokered Git mode. A publication marker alone does not establish readiness. Older executions without that marker can proceed if their current grants pass the same checks.
+The enrollment activity retries initialization; ordinary refresh cannot create a missing binding. Repeating successful initialization is safe.
 Tokens go into the encrypted API grant, never sandbox files or environment variables. Git tokens keep their existing permissions.
 A transient mint failure preserves an authorized grant until expiry; cleanup reloads the current binding under the run lock and clears withdrawn access, including an empty binding left by a failed first mint. Known unavailable repositories and confirmed renames of the granted ID are omitted independently and retried on refresh, including when the published set is empty. Malformed or broader identity responses fail the batch. An explicit clear stores a tombstone that refresh cannot revive.
-Retryable initial API publication failures are redacted and retried by the enrollment activity. Exhausted retries leave the Git route unready; periodic refresh remains best-effort and logs no token values.
+Retryable initial API publication failures are redacted and retried by the enrollment activity. Exhausted retries leave API grant readiness unavailable; periodic refresh remains best-effort and logs no token values.
 No product configuration enables API access in this change.
 
 Publication replaces the complete encrypted set, up to ten repositories, under a separate version.
