@@ -1984,6 +1984,19 @@ class TestCustomSourceCredentialsToReenter(SimpleTestCase):
             {"manifest_json": manifest(new)}, {"manifest_json": manifest(old), "auth_token": "tok"}
         ) == {"auth_token"}
 
+    def test_object_manifest_counts_as_a_change_even_when_equal(self):
+        # Storage stringifies the numbers inside an object manifest, so equal content can reload as other hosts.
+        manifest = {
+            "client": {"base_url": "https://api.example.com", "auth": {"type": "bearer"}},
+            "resources": [
+                {"name": "r", "endpoint": {"path": "https://api{shard:02}.example.com/x", "params": {"shard": 1}}}
+            ],
+        }
+
+        assert CustomSource().job_inputs_credentials_to_reenter(
+            {"manifest_json": manifest}, {"manifest_json": json.dumps(manifest), "auth_token": "tok"}
+        ) == {"auth_token"}
+
 
 class TestCustomSourceSyncRequestHosts(SimpleTestCase):
     @parameterized.expand(

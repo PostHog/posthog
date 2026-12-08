@@ -1072,9 +1072,12 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # Only the secrets the new auth type sends count: a secret the source no longer uses can't be re-entered.
         if "manifest_json" not in incoming_job_inputs:
             return frozenset()
-        new_manifest = _parsed_manifest(incoming_job_inputs.get("manifest_json"))
+        raw_new_manifest = incoming_job_inputs.get("manifest_json")
+        new_manifest = _parsed_manifest(raw_new_manifest)
         old_manifest = _parsed_manifest(existing_job_inputs.get("manifest_json"))
-        if _same_json(new_manifest, old_manifest):
+        # Storage turns the numbers inside an object manifest into text, which can change the URLs it
+        # resolves to, so only a text manifest can count as unchanged.
+        if isinstance(raw_new_manifest, str) and _same_json(new_manifest, old_manifest):
             return frozenset()
         fields = _secrets_to_reenter(new_manifest, old_manifest)
         if fields == {"auth_oauth2_client_secret"} and not existing_job_inputs.get("auth_oauth2_client_secret"):
