@@ -93,12 +93,12 @@ def _compute_harness_prompt_version() -> str:
     return hashlib.sha256(source + rendered_imports.encode()).hexdigest()[:12]
 
 
-def _experiment_variants(*sections: ScoutPromptSection) -> list[tuple[str, str, list[tuple[str, str]]]]:
+def _experiment_variants(*sections: ScoutPromptSection) -> list[str]:
     return [
-        (experiment.flag_key, section.value, sorted(experiment.prompt_sections[section].items()))
+        f"{experiment.flag_key}/{section.value}/{variant}={text}"
         for experiment in SCOUT_EXPERIMENTS
         for section in sections
-        if section in experiment.prompt_sections
+        for variant, text in sorted(experiment.prompt_sections.get(section, {}).items())
     ]
 
 
