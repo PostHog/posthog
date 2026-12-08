@@ -86,6 +86,7 @@ from products.data_tools.backend.models.datawarehouse_saved_query_folder import 
 from products.data_warehouse.backend.presentation.views.saved_query.editing import (
     BREAKING_COLUMN_CHANGE_CODE,
     INCREMENTAL_CONFIG_CHANGED_REFUSAL,
+    MAX_CLIENT_TYPE_COLUMNS,
     DataWarehouseSavedQuerySerializer,
     _capture_unless_user_error,
 )
@@ -499,6 +500,21 @@ class TestSavedQuery(APIBaseTest):
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
             response = self._save_view_on_connection(source, sql)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
+
+    def test_a_view_on_a_direct_connection_with_more_columns_than_a_postgres_table_holds_is_refused(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            response = self._save_view_on_connection(
+                source,
+                "SELECT 1 AS id",
+                columns=tuple(f"c{index}" for index in range(MAX_CLIENT_TYPE_COLUMNS + 1)),
+            )
 
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())

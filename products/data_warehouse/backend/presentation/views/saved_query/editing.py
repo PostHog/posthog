@@ -81,6 +81,7 @@ GENERIC_LINEAGE_SYNC_ERROR = (
 )
 BREAKING_COLUMN_CHANGE_CODE = "breaking_column_change"
 NAME_TAKEN_ERROR = "A table or view with this name already exists. Choose a different name."
+MAX_CLIENT_TYPE_COLUMNS = 1600
 MAX_NAMED_AFFECTED_VIEWS = 3
 
 
@@ -483,6 +484,8 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError('"types" must be a list of [column name, column type] string pairs.')
         if len(client_types) == 0:
             raise serializers.ValidationError("Run the query in the SQL editor before saving it as a view.")
+        if len(client_types) > MAX_CLIENT_TYPE_COLUMNS:
+            raise serializers.ValidationError(f"A view can have at most {MAX_CLIENT_TYPE_COLUMNS} columns.")
         return _columns_from_client_types(client_types)
 
     def _materialize(self, view: DataWarehouseSavedQuery, sync_frequency: str) -> None:
