@@ -105,9 +105,10 @@ Rules:
 
 - The text and its field share one box, so opening the field moves nothing. `size="default"` is 28px high and stops at 240px. `size="sm"` is 24px, muted, and stops at 640px.
 - Enter saves and Escape throws the change away. Leaving the field saves too, unless `saveOnBlur={false}`. The saved value is trimmed, and an unchanged value does not call `onSave`.
-- Leave out `onSave` for text nobody can change here. `disabledReason` keeps the field closed and says why on hover.
+- Enter and Escape close the field and put focus back on the text.
+- Leave out `onSave` for text nobody can change here. `disabledReason` keeps the field closed and says why in a tooltip on hover or focus.
 - `forceEdit` opens the field and keeps it open after Enter, for an object that has no name yet.
-- `render` sets the element the closed text renders in. A page name is `<h1 />`.
+- `render` sets the element the text renders in, and the field stays in it while open. A page name is `<h1 />`, so it stays the page's heading while it is edited.
 
 ## SearchableMenubar
 

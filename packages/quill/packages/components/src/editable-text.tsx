@@ -1,6 +1,6 @@
 import * as React from 'react'
 
-import { cn, Input, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill-primitives'
+import { Button, cn, Input } from '@posthog/quill-primitives'
 
 export interface EditableTextProps {
     value: string
@@ -21,7 +21,7 @@ export interface EditableTextProps {
 const BOX = 'rounded-md border px-1.5'
 const SIZE_CLASSES = {
     default: 'h-7 text-[length:var(--text-ui,0.8125rem)] leading-6.5 font-medium text-foreground',
-    sm: 'h-6 text-xs leading-5.5 text-muted-foreground',
+    sm: 'h-6 text-xs leading-5.5 font-normal text-muted-foreground',
 }
 const MAX_WIDTH = { default: 'max-w-60', sm: 'max-w-160' }
 
@@ -43,7 +43,17 @@ export function EditableText({
     const [draft, setDraft] = React.useState(value)
     // Enter and Escape settle the field before it loses focus, so the blur that follows must not save a second time.
     const settledRef = React.useRef(false)
+    // Enter and Escape close the field from the keyboard, so focus goes back to the text instead of the page body.
+    const refocusRef = React.useRef(false)
+    const buttonRef = React.useRef<HTMLButtonElement>(null)
     const fieldOpen = !!onSave && !disabledReason && (editing || forceEdit)
+
+    React.useLayoutEffect(() => {
+        if (!fieldOpen && refocusRef.current) {
+            refocusRef.current = false
+            buttonRef.current?.focus()
+        }
+    }, [fieldOpen])
 
     const open = (): void => {
         settledRef.current = false
@@ -63,39 +73,57 @@ export function EditableText({
     }
 
     if (fieldOpen) {
+        const field = (
+            <Input
+                size="sm"
+                aria-label={ariaLabel}
+                value={draft}
+                maxLength={maxLength}
+                placeholder={placeholder}
+                onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                    settledRef.current = false
+                    setDraft(event.target.value)
+                }}
+                onBlur={() => {
+                    if (!settledRef.current) {
+                        settle(saveOnBlur ? draft : null)
+                    }
+                }}
+                onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault()
+                        refocusRef.current = !forceEdit
+                        settle(event.currentTarget.value)
+                        if (!forceEdit) {
+                            event.currentTarget.blur()
+                        }
+                    } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        refocusRef.current = !forceEdit
+                        settle(null)
+                    }
+                }}
+                autoFocus={!forceEdit}
+                data-attr={dataAttr ? `${dataAttr}-input` : undefined}
+                className={cn(BOX, SIZE_CLASSES[size], MAX_WIDTH[size], 'w-auto min-w-35 [field-sizing:content]')}
+            />
+        )
+        // The field stays in the render element, so a page name is still the page's heading while it is edited.
+        const editingClasses = cn('m-0 flex min-w-0', MAX_WIDTH[size], className)
+        if (render) {
+            return React.cloneElement(
+                render,
+                {
+                    className: cn(editingClasses, render.props.className),
+                    'data-slot': 'editable-text',
+                    'data-editing': '',
+                } as object,
+                field
+            )
+        }
         return (
-            <span data-slot="editable-text" data-editing="" className={cn('flex min-w-0', MAX_WIDTH[size], className)}>
-                <Input
-                    size="sm"
-                    aria-label={ariaLabel}
-                    value={draft}
-                    maxLength={maxLength}
-                    placeholder={placeholder}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        settledRef.current = false
-                        setDraft(event.target.value)
-                    }}
-                    onBlur={() => {
-                        if (!settledRef.current) {
-                            settle(saveOnBlur ? draft : null)
-                        }
-                    }}
-                    onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
-                        if (event.key === 'Enter') {
-                            event.preventDefault()
-                            settle(event.currentTarget.value)
-                            if (!forceEdit) {
-                                event.currentTarget.blur()
-                            }
-                        } else if (event.key === 'Escape') {
-                            event.preventDefault()
-                            settle(null)
-                        }
-                    }}
-                    autoFocus={!forceEdit}
-                    data-attr={dataAttr ? `${dataAttr}-input` : undefined}
-                    className={cn(BOX, SIZE_CLASSES[size], MAX_WIDTH[size], 'w-auto min-w-35 [field-sizing:content]')}
-                />
+            <span data-slot="editable-text" data-editing="" className={editingClasses}>
+                {field}
             </span>
         )
     }
@@ -105,30 +133,25 @@ export function EditableText({
     let content: React.ReactNode = <span className={boxClasses}>{text}</span>
 
     if (onSave) {
-        const button = (
-            <button
-                type="button"
-                onClick={disabledReason ? undefined : open}
-                aria-disabled={disabledReason ? true : undefined}
+        content = (
+            <Button
+                ref={buttonRef}
+                size={size}
+                onClick={open}
+                disabledReason={disabledReason}
+                aria-description={`Edit ${ariaLabel}`}
                 data-attr={dataAttr}
                 className={cn(
                     boxClasses,
-                    // The wrapper clips anything outside the box, so the focus ring is drawn on the border and inside it.
-                    'cursor-text hover:bg-fill-hover focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset focus-visible:outline-none',
-                    disabledReason && 'cursor-not-allowed hover:bg-transparent',
+                    // The box keeps its transparent border so the text lines up with the field, and the wrapper clips
+                    // anything outside the box. So focus colors the border and draws Button's halo inside it. Pressing
+                    // does not dip the box, and a disabled name keeps full strength, because it is the page's title.
+                    'shrink cursor-text focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset active:translate-none aria-disabled:cursor-not-allowed aria-disabled:opacity-100',
                     !value && 'text-muted-foreground'
                 )}
             >
                 {text}
-            </button>
-        )
-        content = disabledReason ? (
-            <Tooltip>
-                <TooltipTrigger render={button} />
-                <TooltipContent>{disabledReason}</TooltipContent>
-            </Tooltip>
-        ) : (
-            button
+            </Button>
         )
     }
 
