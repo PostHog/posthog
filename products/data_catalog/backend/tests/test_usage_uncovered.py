@@ -154,6 +154,29 @@ class TestMeasureFolder(SimpleTestCase):
         assert evidence.agent_sessions == frozenset({"t"})
         assert evidence.agent_runs == 1
 
+    @parameterized.expand(
+        [
+            ("only_saved_insights", frozenset({"insight-7", "insight-9"}), False, frozenset({7, 9})),
+            ("an_insight_and_a_notebook", frozenset({"insight-7", "notebooks-3"}), False, frozenset({7})),
+            ("only_a_notebook", frozenset({"notebooks-3"}), False, frozenset()),
+            ("only_a_canvas", frozenset({"canvas-3"}), False, frozenset()),
+            ("an_insight_and_a_dashboard", frozenset({"insight-7", "dashboard-4"}), False, frozenset({7})),
+            ("no_saved_surface", frozenset(), False, None),
+            ("an_agent_query_first", frozenset({"insight-7"}), True, None),
+        ]
+    )
+    def test_a_sample_is_limited_to_insights_when_saved_surfaces_ran_it(
+        self, _name: str, charts: frozenset[str], agent_first: bool, expected: frozenset[int] | None
+    ) -> None:
+        folder = MeasureFolder()
+        if agent_first:
+            folder.add_agent(_agent(REVENUE, "bob"))
+        folder.add_human(
+            HumanShape(query_hash=1, sample_sql=REVENUE, user_ids=frozenset(), writes=1, charts=charts), {}
+        )
+
+        assert folder.sample_insights(extract_measures(REVENUE)[0].digest) == expected
+
 
 class TestBareMeasures(SimpleTestCase):
     @parameterized.expand(

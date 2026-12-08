@@ -241,6 +241,7 @@ class _Accumulator:
     agent_people: set[str] = dataclasses.field(default_factory=set)
     agent_sessions: set[str] = dataclasses.field(default_factory=set)
     agent_runs: int = 0
+    sample_charts: frozenset[str] = frozenset()
 
     @property
     def built(self) -> int:
@@ -326,7 +327,7 @@ class MeasureFolder:
         people.update(creator for chart in shape.charts if (creator := (chart_creators or {}).get(chart)))
         viewers = {distinct_ids[user_id] for user_id in shape.viewer_ids if user_id in distinct_ids}
         for measure in self._measures(shape.sample_sql, cache=False):
-            group = self._group(measure, shape.sample_sql)
+            group = self._group(measure, shape.sample_sql, shape.charts)
             group.people.update(people)
             group.viewers.update(viewers)
             group.writes += shape.writes
@@ -398,9 +399,23 @@ class MeasureFolder:
             self._measures_by_sql[key] = _extract(sql)
         return self._measures_by_sql[key]
 
-    def _group(self, measure: MeasureFingerprint, sql: str) -> _Accumulator:
+    def sample_insights(self, digest: str) -> frozenset[int] | None:
+        """The saved insights that ran the measure's example query, when only saved surfaces ran it. Else None.
+
+        A dashboard, a notebook or a canvas can be private, and only an insight id is checked against the reader's access.
+        So a saved surface that is not an insight counts as one that no reader can open, and a query that only such
+        surfaces ran gives an empty set, which denies every reader.
+        """
+        charts = self._groups[digest].sample_charts
+        if not charts:
+            return None
+        return frozenset(int(chart.removeprefix("insight-")) for chart in charts if chart.startswith("insight-"))
+
+    def _group(self, measure: MeasureFingerprint, sql: str, charts: frozenset[str] = frozenset()) -> _Accumulator:
         if measure.digest not in self._groups:
-            self._groups[measure.digest] = _Accumulator(fingerprint=measure, sample_sql=sql, people=set())
+            self._groups[measure.digest] = _Accumulator(
+                fingerprint=measure, sample_sql=sql, people=set(), sample_charts=charts
+            )
         return self._groups[measure.digest]
 
 

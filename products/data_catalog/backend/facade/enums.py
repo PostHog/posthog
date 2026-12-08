@@ -58,6 +58,9 @@ EFFECTIVENESS_FLAG_KEY = "data-catalog-effectiveness"
 # The compute gate of the proposed metrics flow. The flag releases to everyone, and its payload
 # `{"organization_ids": [...]}` lists the organizations that get the weekly run. It shows nothing to anyone.
 PROPOSED_METRICS_COMPUTE_FLAG_KEY = "data-catalog-proposed-metrics-compute"
+# The UI gate of the proposed metrics flow, checked for the person who reads the list. The page reads it from the
+# list response, so the page makes no flag call of its own.
+PROPOSED_METRICS_UI_FLAG_KEY = "data-catalog-proposed-metrics"
 
 # The `source` that scheduled agents (scouts) stamp on the run event and on `$ai_generation`.
 # A scout can run one metric many times a day, so usage counts keep scouts apart from every

@@ -18,3 +18,4 @@ class SuggestTeamInput:
     team_id: int
     window_start: datetime
     window_end: datetime
+    manual: bool = False

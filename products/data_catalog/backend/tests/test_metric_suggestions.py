@@ -5,33 +5,48 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from posthog.test.base import BaseTest
-from unittest.mock import patch
+from posthog.test.base import APIBaseTest, BaseTest
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.core.cache import cache
 from django.test import override_settings
 
 from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
+from rest_framework import status
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.constants import AvailableFeature
 from posthog.models import Organization, Team, User
 from posthog.models.oauth import OAuthApplication
+from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
-from products.data_catalog.backend.facade.contracts import AgentSource
+from products.access_control.backend.facade.testing import create_access_control
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.data_catalog.backend.facade.contracts import AgentSource, ChartSource, ProposedMetric
 from products.data_catalog.backend.logic import metric_suggestions, usage_uncovered
 from products.data_catalog.backend.logic.agent_query_log import AgentRun
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_suggestions import (
     DraftsUnavailable,
+    RunHolder,
+    StoredSample,
     SuggestionRun,
+    store_suggestions,
     suggest_metrics_for_team,
     suggested_metrics,
 )
 from products.data_catalog.backend.logic.usage_adjusted import AgentQuery
 from products.data_catalog.backend.logic.usage_snapshots import UsageWindow
-from products.data_catalog.backend.logic.usage_uncovered import DRAFT_MODEL, HumanShape
+from products.data_catalog.backend.logic.usage_uncovered import DRAFT_MODEL, HumanShape, ProposalDraft
 from products.data_catalog.backend.models import MetricSuggestion
+from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput
+from products.product_analytics.backend.facade.models import Insight
 
+_WEEKLY_RUN = RunHolder(step="weekly-run", attempt=1)
 REVENUE = "SELECT sum(properties.amount) FROM events WHERE event = 'purchase' AND properties.paid = true"
 ERRORS = "SELECT count() FROM events WHERE event = '$exception' AND properties.level = 'fatal'"
 DURATION = "SELECT avg(properties.duration) FROM events WHERE event = 'session_ended' AND properties.plan = 'pro'"
@@ -132,9 +147,12 @@ class TestSuggestMetricsForTeam(BaseTest):
         shapes: list[HumanShape],
         agent_runs: list[AgentRun] | None = None,
         during: Mapping[str, Callable[[], None]] | None = None,
+        holder: RunHolder = _WEEKLY_RUN,
     ) -> SuggestionRun:
         with self._week(drafter, shapes, agent_runs or [], during):
-            return async_to_sync(suggest_metrics_for_team)(team_id=self.team.id, window=WINDOW, heartbeat=lambda: None)
+            return async_to_sync(suggest_metrics_for_team)(
+                team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=holder, manual=False
+            )
 
     def test_a_later_run_drafts_only_new_measures_and_replaces_the_list(self) -> None:
         # A draft from an earlier model is drafted again.
@@ -167,12 +185,12 @@ class TestSuggestMetricsForTeam(BaseTest):
             lists.append(suggested_metrics(self.team.id))
 
         assert [len(drafter.prompts) for drafter in drafters] == [2, 1, 0]
-        assert [[proposal.name for proposal in proposals] for proposals in lists] == [
+        assert [[suggestion.proposal.name for suggestion in suggestions] for suggestions in lists] == [
             ["paidRevenue"],
             ["paidRevenue", "proSessionLength"],
             ["proSessionLength"],
         ]
-        assert lists[0][0].agents == AgentSource(people=1, sessions=1, runs=3)
+        assert lists[0][0].proposal.agents == AgentSource(people=1, sessions=1, runs=3)
         assert sorted(MetricSuggestion.objects.for_team(self.team.id).values_list("name", "noise", "draft_model")) == [
             ("", True, DRAFT_MODEL),
             ("paidRevenue", False, DRAFT_MODEL),
@@ -225,9 +243,9 @@ class TestSuggestMetricsForTeam(BaseTest):
             kept = suggested_metrics(self.team.id)
             partial = self._run(_Drafter(failing=frozenset({"$exception"})), [*shapes, self._shape(3, DURATION)])
 
-        assert [proposal.name for proposal in stored] == ["paidRevenue"]
+        assert [suggestion.proposal.name for suggestion in stored] == ["paidRevenue"]
         assert kept == stored
-        assert (partial.draft_failures, [proposal.name for proposal in suggested_metrics(self.team.id)]) == (
+        assert (partial.draft_failures, [item.proposal.name for item in suggested_metrics(self.team.id)]) == (
             1,
             ["paidRevenue", "proSessionLength"],
         )
@@ -261,3 +279,567 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert result == SuggestionRun(skipped=True)
         assert len(drafter.prompts) == expected_prompts
         assert not MetricSuggestion.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            ("another_run_skips_the_project", RunHolder(step="manual-run", attempt=1), False, True),
+            ("a_retry_of_the_holding_step_takes_it_over", RunHolder(step="weekly-run", attempt=2), True, False),
+        ]
+    )
+    def test_a_run_skips_a_project_while_another_run_holds_it(
+        self, _name: str, second_holder: RunHolder, first_skipped: bool, second_skipped: bool
+    ) -> None:
+        started = False
+        second: list[SuggestionRun] = []
+
+        def start_second_run() -> None:
+            # A second run that is not skipped reads the agent SQL too, so only the first read starts it.
+            nonlocal started
+            if started:
+                return
+            started = True
+            second.append(
+                async_to_sync(suggest_metrics_for_team)(
+                    team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=second_holder, manual=False
+                )
+            )
+
+        first = self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": start_second_run})
+        next_week = self._run(_Drafter(), [self._shape(1, REVENUE)], holder=RunHolder(step="next-week-run", attempt=1))
+
+        assert (first.skipped, second[0].skipped, next_week.skipped) == (first_skipped, second_skipped, False)
+
+    def test_a_refresh_while_the_weekly_run_holds_the_project_starts_nothing_and_keeps_no_cooldown(self) -> None:
+        self.client.force_login(self.user)
+        url = f"/api/projects/{self.team.id}/data_catalog/metric_suggestions/refresh/"
+        temporal = MagicMock(start_workflow=AsyncMock())
+        statuses: list[int] = []
+
+        def refresh() -> None:
+            statuses.append(self.client.post(url).status_code)
+
+        with (
+            patch(_UI_FLAG, return_value=True),
+            _compute_list({"organization_ids": [str(self.organization.id)]}),
+            patch(f"{_SUGGESTIONS}.sync_connect", return_value=temporal),
+        ):
+            self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": refresh})
+            refresh()
+
+        assert statuses == [status.HTTP_409_CONFLICT, status.HTTP_202_ACCEPTED]
+        assert temporal.start_workflow.await_count == 1
+
+    def test_an_attempt_whose_retry_took_over_writes_nothing_and_leaves_the_reservation_to_the_retry(self) -> None:
+        retry = RunHolder(step="weekly-run", attempt=2)
+        # A nested run through the public path would release before the first attempt ends, so the retry reserves
+        # directly and holds the project until the test ends.
+        self.addCleanup(metric_suggestions._release_run, self.team.id, retry)
+
+        def retry_takes_over() -> None:
+            # A retry after a heartbeat timeout reserves the project while the first attempt still runs.
+            metric_suggestions._reserve_run(self.team.id, retry)
+
+        first = self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": retry_takes_over})
+        manual = self._run(_Drafter(), [self._shape(1, REVENUE)], holder=RunHolder(step="manual-run", attempt=1))
+
+        assert (first.skipped, manual.skipped, suggested_metrics(self.team.id)) == (True, True, [])
+
+    def test_a_manual_run_that_finds_the_project_held_frees_the_refresh_hour(self) -> None:
+        self.client.force_login(self.user)
+        url = f"/api/projects/{self.team.id}/data_catalog/metric_suggestions/refresh/"
+        temporal = MagicMock(start_workflow=AsyncMock())
+        statuses: list[int] = []
+        manual: list[SuggestionRun] = []
+
+        def manual_run_meets_the_weekly_run() -> None:
+            manual.append(
+                async_to_sync(suggest_metrics_for_team)(
+                    team_id=self.team.id,
+                    window=WINDOW,
+                    heartbeat=lambda: None,
+                    holder=RunHolder(step="manual-run", attempt=1),
+                    manual=True,
+                )
+            )
+
+        with (
+            patch(_UI_FLAG, return_value=True),
+            _compute_list({"organization_ids": [str(self.organization.id)]}),
+            patch(f"{_SUGGESTIONS}.sync_connect", return_value=temporal),
+        ):
+            statuses.append(self.client.post(url).status_code)
+            self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": manual_run_meets_the_weekly_run})
+            statuses.append(self.client.post(url).status_code)
+
+        assert (statuses, manual[0].skipped) == ([status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED], True)
+
+
+_SUGGESTIONS = "products.data_catalog.backend.logic.metric_suggestions"
+_UI_FLAG = f"{_SUGGESTIONS}.posthoganalytics.feature_enabled"
+
+
+def _proposal(
+    name: str,
+    charts: list[ChartSource] | None = None,
+    digests: list[str] | None = None,
+    definition: str = "select count() from events",
+) -> ProposedMetric:
+    return ProposedMetric(
+        name=name,
+        description="d",
+        definition=definition,
+        measures=1,
+        people=2,
+        built=1,
+        charts=charts or [],
+        other_charts=0,
+        surfaces=[],
+        agents=None,
+        fingerprint_digests=digests or [f"digest-{name}"],
+    )
+
+
+@contextmanager
+def _compute_list(payload: object) -> Iterator[None]:
+    # Only cloud defines the compute flag, so the list is empty anywhere else.
+    with (
+        override_settings(CLOUD_DEPLOYMENT="US"),
+        patch(_REMOTE_CONFIG, return_value=payload),
+    ):
+        yield
+
+
+class TestMetricSuggestionAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.url = f"/api/projects/{self.team.id}/data_catalog/metric_suggestions/"
+        self.temporal = MagicMock()
+        self.temporal.start_workflow = AsyncMock()
+
+    def _store(self, *proposals: ProposedMetric, sample_sql: Mapping[str, str] | None = None) -> None:
+        drafts = {
+            proposal.fingerprint_digests[0]: ProposalDraft(
+                name=proposal.name, description="d", definition=proposal.definition, merge_key=proposal.name
+            )
+            for proposal in proposals
+        }
+        samples = {
+            digest: StoredSample(sql=(sample_sql or {}).get(digest, "select count() from events"), insight_ids=None)
+            for digest in drafts
+        }
+        store_suggestions(self.team.id, drafts, list(proposals), samples)
+
+    def _deny_query_access(self, resource: str = "query", team_id: int | None = None) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        create_access_control(
+            team_id=team_id or self.team.id,
+            resource=resource,
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        cache.clear()
+
+    def _flags(self, *, ui: bool = True, listed: bool = True, readable_list: bool = True) -> Any:
+        payload = {"organization_ids": [str(self.organization.id)] if listed else []} if readable_list else None
+        return (
+            patch(_UI_FLAG, return_value=ui),
+            _compute_list(payload),
+            patch(f"{_SUGGESTIONS}.sync_connect", return_value=self.temporal),
+        )
+
+    def test_with_the_flag_off_the_list_says_so_and_the_refresh_refuses(self) -> None:
+        self._store(_proposal("paidRevenue"))
+        [suggestion] = suggested_metrics(self.team.id)
+        ui_flag, compute_flags, temporal = self._flags(ui=False)
+
+        with ui_flag, compute_flags, temporal:
+            listed = self.client.get(self.url)
+            refreshed = self.client.post(f"{self.url}refresh/")
+
+        assert listed.json() == {"enabled": False, "results": []}
+        assert refreshed.status_code == status.HTTP_404_NOT_FOUND
+        assert self.temporal.start_workflow.await_count == 0
+        assert [item.id for item in suggested_metrics(self.team.id)] == [suggestion.id]
+
+    @parameterized.expand(
+        [
+            ("no_denied_table", set(), {"event_count": ["chart001"], "paidRevenue": ["chart001"]}),
+            # The draft of paidRevenue names no denied table, but the query of its measure reads one.
+            ("a_denied_table", {"billing"}, {"event_count": ["chart001"]}),
+        ]
+    )
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_the_list_shows_only_the_proposals_and_charts_the_reader_may_see(
+        self, _name: str, denied: set[str], expected: dict[str, list[str]], create_database: MagicMock
+    ) -> None:
+        create_database.return_value = MagicMock(_denied_tables=denied, get_view_names=MagicMock(return_value=[]))
+        Insight.objects.create(team=self.team, short_id="chart001", name="Revenue chart")
+        charts = [
+            ChartSource(
+                insight_short_id=short_id, insight_name=short_id, dashboard_id=None, dashboard_name=None, people=2
+            )
+            for short_id in ("chart001", "deleted1")
+        ]
+        self._store(
+            _proposal("paidRevenue", charts),
+            _proposal("event_count", charts),
+            sample_sql={"digest-paidRevenue": "select sum(amount) from billing"},
+        )
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["enabled"] is True
+        assert {
+            item["proposal"]["name"]: [chart["insight_short_id"] for chart in item["proposal"]["charts"]]
+            for item in response.json()["results"]
+        } == expected
+
+    @parameterized.expand(
+        [
+            (
+                "every_part_readable",
+                ["a"],
+                {"a": "select count() from events"},
+                "select count() from events",
+                True,
+                None,
+                True,
+            ),
+            ("an_empty_definition", ["a"], {"a": "select count() from events"}, "", True, None, True),
+            (
+                "a_later_measure_reads_a_denied_table",
+                ["a", "b"],
+                {"a": "select count() from events", "b": "select sum(amount) from billing"},
+                "select count() from events",
+                False,
+                None,
+                True,
+            ),
+            (
+                "a_long_sample_that_reads_a_denied_table_at_its_end",
+                ["a"],
+                {"a": "select count() from events where " + "x = 1 and " * 300 + "id in (select id from billing)"},
+                "select count() from events",
+                False,
+                None,
+                True,
+            ),
+            ("a_measure_with_no_stored_row", ["a", "b"], {"a": "select count() from events"}, "", False, None, True),
+            # The draft is reused, so it can still hold what the earlier query read.
+            (
+                "an_earlier_sample_read_a_denied_table",
+                ["a"],
+                {"a": "select count() from events"},
+                "select count() from events",
+                False,
+                {"a": "select sum(amount) from billing"},
+                True,
+            ),
+            (
+                "an_earlier_sample_off_the_list_read_a_denied_table",
+                ["a"],
+                {"a": "select count() from events"},
+                "select count() from events",
+                False,
+                {"a": "select sum(amount) from billing"},
+                False,
+            ),
+        ]
+    )
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_reader_with_a_denied_table_sees_a_proposal_only_when_each_measure_is_readable(
+        self,
+        _name: str,
+        digests: list[str],
+        samples: dict[str, str],
+        definition: str,
+        shown: bool,
+        earlier_samples: dict[str, str] | None,
+        listed_earlier: bool,
+        create_database: MagicMock,
+    ) -> None:
+        create_database.return_value = MagicMock(_denied_tables={"billing"}, get_view_names=MagicMock(return_value=[]))
+        proposal = _proposal("paidRevenue", digests=digests, definition=definition)
+        drafts = {
+            digest: ProposalDraft(name="paidRevenue", description="d", definition=definition, merge_key="paid revenue")
+            for digest in samples
+        }
+        if earlier_samples is not None:
+            earlier = {digest: StoredSample(sql=sql, insight_ids=None) for digest, sql in earlier_samples.items()}
+            store_suggestions(self.team.id, drafts, [proposal] if listed_earlier else [], earlier)
+        current = {digest: StoredSample(sql=sql, insight_ids=None) for digest, sql in samples.items()}
+        store_suggestions(self.team.id, {} if earlier_samples is not None else drafts, [proposal], current)
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_reused_draft_off_the_list_keeps_the_tables_of_its_new_sample(self, create_database: MagicMock) -> None:
+        create_database.return_value = MagicMock(_denied_tables={"billing"}, get_view_names=MagicMock(return_value=[]))
+        proposal = _proposal("paidRevenue", digests=["a"], definition="select count() from events")
+        draft = ProposalDraft(name="paidRevenue", description="d", definition=proposal.definition, merge_key="p")
+        events = {"a": StoredSample(sql="select count() from events", insight_ids=None)}
+        store_suggestions(self.team.id, {"a": draft}, [], events)
+        store_suggestions(
+            self.team.id, {}, [], {"a": StoredSample(sql="select sum(amount) from billing", insight_ids=None)}
+        )
+        store_suggestions(self.team.id, {}, [proposal], events)
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.json()["results"] == []
+
+    @parameterized.expand([("viewable", "none_for_another_member", True), ("private", "none", False)])
+    def test_a_query_that_only_saved_insights_ran_shows_only_to_a_reader_who_can_open_one(
+        self, _name: str, insight_rule: str, shown: bool
+    ) -> None:
+        insight = Insight.objects.create(team=self.team, short_id="private01", name="Private chart")
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        if insight_rule == "none":
+            create_access_control(
+                team_id=self.team.id,
+                resource="insight",
+                resource_id=str(insight.id),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        cache.clear()
+        proposal = _proposal("paidRevenue")
+        draft = ProposalDraft(name="paidRevenue", description="d", definition=proposal.definition, merge_key="p")
+        sample = StoredSample(sql="select count() from events", insight_ids=frozenset({insight.id}))
+        store_suggestions(self.team.id, {"digest-paidRevenue": draft}, [proposal], {"digest-paidRevenue": sample})
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_table_denied_in_another_environment_of_the_project_hides_the_proposal(
+        self, create_database: MagicMock
+    ) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+
+        def database(*, team: Team, **_: Any) -> MagicMock:
+            denied = {"billing"} if team.id == environment.id else set()
+            return MagicMock(_denied_tables=denied, get_view_names=MagicMock(return_value=[]))
+
+        create_database.side_effect = database
+        self._store(_proposal("paidRevenue"), sample_sql={"digest-paidRevenue": "select sum(amount) from billing"})
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.json()["results"] == []
+
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_project_without_suggestions_lists_none_without_building_the_database(
+        self, create_database: MagicMock
+    ) -> None:
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.json() == {"enabled": True, "results": []}
+        create_database.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("catalog_scope_only", [], status.HTTP_403_FORBIDDEN, None),
+            ("catalog_and_query_scopes", ["query:read"], status.HTTP_200_OK, {"paidRevenue": []}),
+            (
+                "an_insight_scope",
+                ["query:read", "insight:read"],
+                status.HTTP_200_OK,
+                {"paidRevenue": [("chart001", None)], "privateRevenue": []},
+            ),
+            (
+                "insight_and_dashboard_scopes",
+                ["query:read", "insight:read", "dashboard:read"],
+                status.HTTP_200_OK,
+                {"paidRevenue": [("chart001", "Board")], "privateRevenue": []},
+            ),
+        ]
+    )
+    def test_a_token_reads_the_list_and_its_charts_only_with_their_scopes(
+        self,
+        _name: str,
+        scopes: list[str],
+        expected_status: int,
+        expected: dict[str, list[tuple[str, str | None]]] | None,
+    ) -> None:
+        insight = Insight.objects.create(team=self.team, short_id="chart001", name="Revenue chart")
+        dashboard = Dashboard.objects.create(team=self.team, name="Board")
+        chart = ChartSource(
+            insight_short_id="chart001",
+            insight_name="Revenue chart",
+            dashboard_id=dashboard.id,
+            dashboard_name="Board",
+            people=2,
+        )
+        listed = _proposal("paidRevenue", [chart])
+        private = _proposal("privateRevenue")
+        draft = ProposalDraft(name="d", description="d", definition="select count() from events", merge_key="d")
+        store_suggestions(
+            self.team.id,
+            dict.fromkeys(("digest-paidRevenue", "digest-privateRevenue"), draft),
+            [listed, private],
+            {
+                "digest-paidRevenue": StoredSample(sql="select count() from events", insight_ids=None),
+                "digest-privateRevenue": StoredSample(
+                    sql="select count() from events", insight_ids=frozenset({insight.id})
+                ),
+            },
+        )
+        raw_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="k", user=self.user, secure_value=hash_key_value(raw_key), scopes=["data_catalog:read", *scopes]
+        )
+        # Without the session, only the token can give access.
+        self.client.logout()
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {raw_key}")
+
+        assert response.status_code == expected_status, response.content
+        if expected is not None:
+            assert {
+                item["proposal"]["name"]: [
+                    (listed_chart["insight_short_id"], listed_chart["dashboard_name"])
+                    for listed_chart in item["proposal"]["charts"]
+                ]
+                for item in response.json()["results"]
+            } == expected
+
+    @parameterized.expand(
+        [
+            ("no_ai_consent", False, True, False, True, status.HTTP_403_FORBIDDEN),
+            ("not_in_the_rollout", True, False, False, True, status.HTTP_403_FORBIDDEN),
+            ("no_query_access", True, True, True, True, status.HTTP_403_FORBIDDEN),
+            ("an_unreadable_rollout_list", True, True, False, False, status.HTTP_503_SERVICE_UNAVAILABLE),
+        ]
+    )
+    def test_refresh_refuses_an_ineligible_project_and_starts_nothing(
+        self,
+        _name: str,
+        ai_approved: bool,
+        listed: bool,
+        query_denied: bool,
+        readable_list: bool,
+        expected_status: int,
+    ) -> None:
+        self.organization.is_ai_data_processing_approved = ai_approved
+        if query_denied:
+            self._deny_query_access()
+        self.organization.save()
+        ui_flag, compute_flags, temporal = self._flags(listed=listed, readable_list=readable_list)
+
+        with ui_flag, compute_flags, temporal:
+            response = self.client.post(f"{self.url}refresh/")
+
+        assert response.status_code == expected_status, response.json()
+        assert self.temporal.start_workflow.await_count == 0
+
+    @parameterized.expand([("from_the_project", False), ("from_an_environment", True)])
+    def test_refresh_starts_one_run_per_project_at_a_time(self, _name: str, from_environment: bool) -> None:
+        team = (
+            Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+            if from_environment
+            else self.team
+        )
+        url = f"/api/projects/{team.id}/data_catalog/metric_suggestions/refresh/"
+        ui_flag, compute_flags, temporal = self._flags()
+
+        with ui_flag, compute_flags, temporal:
+            self.temporal.start_workflow.side_effect = WorkflowAlreadyStartedError(
+                f"data-catalog-proposed-metrics-team-{self.team.id}", "data-catalog-proposed-metrics"
+            )
+            in_flight = self.client.post(url)
+            self.temporal.start_workflow.side_effect = None
+            # The refused start spent nothing, so it does not hold back this one.
+            started = self.client.post(url)
+            too_soon = self.client.post(url)
+
+        assert (in_flight.status_code, started.status_code, too_soon.status_code) == (
+            status.HTTP_409_CONFLICT,
+            status.HTTP_202_ACCEPTED,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        [_refused, accepted] = self.temporal.start_workflow.await_args_list
+        assert accepted.args == ("data-catalog-proposed-metrics", ProposedMetricsInput(team_ids=[self.team.id]))
+        assert accepted.kwargs["id"] == f"data-catalog-proposed-metrics-team-{self.team.id}"
+
+    @parameterized.expand(
+        [("no_catalog_access", "data_catalog"), ("no_query_access", "query"), ("a_key_for_the_environment_only", None)]
+    )
+    def test_a_refresh_from_an_environment_needs_access_in_the_main_environment(
+        self, _name: str, resource: str | None
+    ) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+        headers: dict[str, Any] = {}
+        if resource is None:
+            raw_key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="k",
+                user=self.user,
+                secure_value=hash_key_value(raw_key),
+                scopes=["data_catalog:write", "query:read"],
+                scoped_teams=[environment.id],
+            )
+            self.client.logout()
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
+        else:
+            self._deny_query_access(resource)
+        ui_flag, compute_flags, temporal = self._flags()
+
+        with ui_flag, compute_flags, temporal:
+            response = self.client.post(
+                f"/api/projects/{environment.id}/data_catalog/metric_suggestions/refresh/", **headers
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert self.temporal.start_workflow.await_count == 0
+
+    @parameterized.expand([("in_the_project",), ("in_another_environment",), ("a_key_for_one_environment",)])
+    def test_a_person_without_query_access_in_every_environment_sees_no_suggestions(self, case: str) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+        self._store(_proposal("paidRevenue"))
+        url = self.url
+        headers: dict[str, Any] = {}
+        if case == "in_the_project":
+            self._deny_query_access()
+        elif case == "in_another_environment":
+            self._deny_query_access(team_id=environment.id)
+        else:
+            raw_key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="k",
+                user=self.user,
+                secure_value=hash_key_value(raw_key),
+                scopes=["data_catalog:read", "query:read"],
+                scoped_teams=[environment.id],
+            )
+            self.client.logout()
+            url, headers = (
+                f"/api/projects/{environment.id}/data_catalog/metric_suggestions/",
+                {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"},
+            )
+
+        with patch(_UI_FLAG, return_value=True):
+            listed = self.client.get(url, **headers)
+
+        assert listed.json() == {"enabled": True, "results": []}
