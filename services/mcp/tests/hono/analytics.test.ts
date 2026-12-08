@@ -418,6 +418,13 @@ describe('Hono MCP analytics contexts', () => {
             { command: 'call aeo-prompts-search-detail-get {"search":"unreleased widget pricing"}' },
             false,
         ],
+        ['an email document edit', 'workflows-patch-email-template', { id: 'template-id', operations: [] }, false],
+        [
+            'an email document edit through exec',
+            'exec',
+            { command: 'call workflows-patch-action-email {"id":"workflow-id","action_id":"email_1"}' },
+            false,
+        ],
     ])(
         'keeps the stated intent only where it may hold no report terms, for %s',
         async (_case, toolName, parameters, sendsIntent) => {

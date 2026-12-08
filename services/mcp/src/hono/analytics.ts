@@ -233,7 +233,9 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+            ...(analyticsMeta?.intent &&
+            !isAiVisibilityCall(toolName, analyticsMeta.parameters) &&
+            !callsAnyOf(EMAIL_DOCUMENT_TOOL_NAMES, toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -382,20 +384,9 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
     'external-data-destinations-connect-link',
 ]
 
-const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
-    PRESIGNED_UPLOAD_TOOL_NAME,
-    FIVETRAN_UPLOAD_TOOL_NAME,
-    ...CREDENTIAL_ISSUING_TOOL_NAMES,
-    // Alert filters and destination URLs can hold credentials outside secret-named fields.
-    'error-tracking-platform-alerts-create',
-    'error-tracking-platform-alerts-list',
-    'error-tracking-platform-alerts-retrieve',
-    'error-tracking-platform-alerts-partial-update',
-    'error-tracking-platform-alerts-delete',
-    'error-tracking-platform-alerts-destinations-create',
-    'error-tracking-platform-alerts-destinations-list',
-    'error-tracking-platform-alerts-destinations-delete',
-    // Email documents hold a project's private copy and links in plain `text` and `href` fields.
+// Email documents hold a project's private copy and links in plain `text` and `href` fields. An agent editing one
+// tends to repeat that copy in its stated intent, so the intent is left out too.
+const EMAIL_DOCUMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-create-email-template',
     'workflows-get-email-template',
     'workflows-update-email-template',
@@ -416,6 +407,22 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-list',
     'workflows-suggest',
     'workflows-list-proposals',
+])
+
+const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
+    PRESIGNED_UPLOAD_TOOL_NAME,
+    FIVETRAN_UPLOAD_TOOL_NAME,
+    ...CREDENTIAL_ISSUING_TOOL_NAMES,
+    // Alert filters and destination URLs can hold credentials outside secret-named fields.
+    'error-tracking-platform-alerts-create',
+    'error-tracking-platform-alerts-list',
+    'error-tracking-platform-alerts-retrieve',
+    'error-tracking-platform-alerts-partial-update',
+    'error-tracking-platform-alerts-delete',
+    'error-tracking-platform-alerts-destinations-create',
+    'error-tracking-platform-alerts-destinations-list',
+    'error-tracking-platform-alerts-destinations-delete',
+    ...EMAIL_DOCUMENT_TOOL_NAMES,
     // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
     'file-system-most-viewed-list',
 ])
@@ -437,19 +444,23 @@ function isAiVisibilityCall(toolName: string, input: unknown): boolean {
     )
 }
 
-function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) || isAiVisibilityCall(toolName, input)) {
+function callsAnyOf(names: ReadonlySet<string>, toolName: string, input: unknown): boolean {
+    if (names.has(toolName)) {
         return true
     }
     // render-ui repeats the inner tool's input in its own arguments and result.
     const renderedTool = toolName === 'render-ui' ? (input as { tool_name?: unknown } | null)?.tool_name : undefined
-    if (typeof renderedTool === 'string' && UNCAPTURED_PAYLOAD_TOOL_NAMES.has(renderedTool)) {
+    if (typeof renderedTool === 'string' && names.has(renderedTool)) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
     // args in its command string and the same result in its output.
     const command = execCommand(toolName, input)
-    return command !== undefined && [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
+    return command !== undefined && [...names].some((name) => command.includes(name))
+}
+
+function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
+    return isAiVisibilityCall(toolName, input) || callsAnyOf(UNCAPTURED_PAYLOAD_TOOL_NAMES, toolName, input)
 }
 
 // Their output is another project's data, possibly from another region: a wrapped
