@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib import admin
 from django.contrib.admin import AdminSite
+from django.forms import modelform_factory
 from django.test import RequestFactory, SimpleTestCase
 
 from parameterized import parameterized
@@ -128,6 +129,35 @@ class TestUserAdmin(BaseTest):
         )
 
         assert self.search_user_ids("missing-distinct-id") == []
+
+    @parameterized.expand(
+        [
+            ("revoke_last", False, True, False, False),
+            ("deactivate_last", True, False, False, False),
+            ("revoke_and_deactivate_last", False, False, False, False),
+            ("keep_last", True, True, False, True),
+            ("revoke_with_another_active_staff", False, True, True, True),
+            ("deactivate_with_another_active_staff", True, False, True, True),
+        ]
+    )
+    def test_staff_access_change_form(
+        self, _name: str, is_staff: bool, is_active: bool, other_staff_active: bool, allowed: bool
+    ) -> None:
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self._create_user("second@posthog.com", is_staff=True, is_active=other_staff_active)
+        form_class = modelform_factory(User, form=UserChangeForm, fields=["is_staff", "is_active"])
+        form = form_class({"is_staff": is_staff, "is_active": is_active}, instance=self.user)
+
+        if allowed:
+            assert form.is_valid(), form.errors
+            form.save()
+        else:
+            assert "At least one active staff account must remain." in str(form.non_field_errors())
+
+        self.user.refresh_from_db()
+        assert self.user.is_staff == (is_staff if allowed else True)
+        assert self.user.is_active == (is_active if allowed else True)
 
     def test_clean_passkeys_enabled_for_2fa_rejects_when_user_has_no_verified_passkey(self) -> None:
         from django.core.exceptions import ValidationError

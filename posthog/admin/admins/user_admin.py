@@ -35,6 +35,28 @@ class UserChangeForm(DjangoUserChangeForm):
     class Meta(DjangoUserChangeForm.Meta):
         exclude = ("password",)
 
+    def clean(self) -> dict[str, Any]:
+        super().clean()
+        is_active = self.cleaned_data.get("is_active", self.instance.is_active)
+        is_staff = self.cleaned_data.get("is_staff", self.instance.is_staff)
+        if self.instance.pk and not (is_active and is_staff) and self._is_last_active_staff():
+            raise ValidationError(
+                "At least one active staff account must remain. Grant staff access to another active user first."
+            )
+        return self.cleaned_data
+
+    def _is_last_active_staff(self) -> bool:
+        # Non-staff edits only lock their own row. A concurrent grant then cannot make this
+        # form's save remove staff access after validation.
+        users = User.objects.select_for_update()
+        if users.filter(pk=self.instance.pk).exclude(is_active=True, is_staff=True).exists():
+            return False
+
+        # The admin POST holds these locks through save. Lock in the same order so simultaneous
+        # removals cannot each count the other user as the remaining staff.
+        active_staff_ids = users.filter(is_active=True, is_staff=True).order_by("pk").values_list("pk", flat=True)[:2]
+        return list(active_staff_ids) == [self.instance.pk]
+
     def clean_is_staff(self) -> bool:
         is_staff = bool(self.cleaned_data.get("is_staff", False))
         if is_staff and not email_allows_staff(self.instance.email):
