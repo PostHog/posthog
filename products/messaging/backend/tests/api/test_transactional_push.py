@@ -1229,6 +1229,24 @@ class TestTransactionalPushBatchSend(APIBaseTest):
             status.HTTP_429_TOO_MANY_REQUESTS,
         ]
 
+    def test_a_batch_for_a_template_it_cannot_send_spends_only_its_request(self, mock_post, _flag, _capture):
+        mock_post.side_effect = self._answer_by_key({})
+        rate_limit.is_rate_limit_enabled.cache_clear()
+        self.addCleanup(rate_limit.is_rate_limit_enabled.cache_clear)
+
+        def send(template_id: str) -> int:
+            return self.client.post(
+                self.url, {"template_id": template_id, "recipients": self._recipients(3)}, format="json"
+            ).status_code
+
+        with (
+            override_instance_config("RATE_LIMIT_ENABLED", True),
+            patch.object(push_throttles, "TRANSACTIONAL_PUSH_SEND_BUDGET", Budget(burst=4, per_hour=4)),
+        ):
+            answers = [send(str(uuid4())), send(str(self.template.id))]
+
+        assert answers == [status.HTTP_404_NOT_FOUND, status.HTTP_200_OK]
+
     @parameterized.expand([("session",), ("oauth",), ("workload",), ("new_personal_key_each_send",)])
     def test_a_caller_without_a_project_key_is_limited_too(self, mock_post, _flag, _capture, caller):
         mock_post.side_effect = self._answer_by_key({})

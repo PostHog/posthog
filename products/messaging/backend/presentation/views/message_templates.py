@@ -2188,14 +2188,14 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         except BatchTooLarge:
             raise push_batch_too_large() from None
         recipients = push_batch_recipients(request.validated_data)
-        # The request already spent one send.
+        template = self.get_object()
+        if template.transactional_hog_flow_id:
+            self._require_workflow_editor(template.transactional_hog_flow_id)
+        # The request already spent one send. The rest are charged only once the caller may send this template.
         throttle = TransactionalPushSendThrottle(self.team_id)
         if len(recipients) > 1 and not throttle.allow_units(request, len(recipients) - 1):
             # A retry also spends the token check_throttles takes, and one second refills at least that.
             raise exceptions.Throttled(wait=(throttle.wait() or 0) + 1)
-        template = self.get_object()
-        if template.transactional_hog_flow_id:
-            self._require_workflow_editor(template.transactional_hog_flow_id)
         batch = {"batch_id": str(uuid4()), "batch_size": len(recipients), "has_idempotency_key": True}
         try:
             results = send_transactional_push_batch(
