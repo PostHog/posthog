@@ -88,10 +88,11 @@ describe('CustomPropertiesConfig', () => {
         const { getByText, findByLabelText } = render(<CustomPropertiesConfig />)
         const preview = getByText(longDescription)
 
-        expect(preview).toHaveClass('line-clamp-2')
+        expect(preview).toHaveClass('line-clamp-2', 'ph-no-capture')
         expect(preview.closest('table')?.getAttribute('data-slot')).toBe(railEnabled ? 'table' : null)
         await userEvent.hover(preview)
         const popup = await findByLabelText('Full description')
+        expect(popup).toHaveClass('ph-no-capture')
         expect(within(popup).getByText(longDescription)).toBeInTheDocument()
         expect(popup).not.toContainElement(document.activeElement)
     })
