@@ -1971,16 +1971,21 @@ def _document_email_value(action: dict) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _stored_action_email_value(workflow: Any, action_id: Any, *, from_draft: bool) -> dict | None:
-    """The stored email of a step, from the staged draft when the write lands there, else from the live workflow."""
-    if not action_id or workflow is None:
-        return None
+def _stored_action_emails(workflow: Any, *, from_draft: bool) -> dict[Any, dict | None]:
+    """The stored email of each step, from the staged draft when the write lands there, else from the live workflow."""
+    if workflow is None:
+        return {}
     draft = getattr(workflow, "draft", None)
     actions = draft.get("actions") if from_draft and isinstance(draft, dict) else getattr(workflow, "actions", None)
+    emails: dict[Any, dict | None] = {}
     for stored in actions if isinstance(actions, list) else []:
-        if isinstance(stored, dict) and stored.get("id") == action_id:
-            return _document_email_value({**stored, "type": _DOCUMENT_EMAIL_ACTION_TYPES[0]})
-    return None
+        if isinstance(stored, dict) and stored.get("id") and stored["id"] not in emails:
+            emails[stored["id"]] = _document_email_value({**stored, "type": _DOCUMENT_EMAIL_ACTION_TYPES[0]})
+    return emails
+
+
+def _stored_action_email_value(workflow: Any, action_id: Any, *, from_draft: bool) -> dict | None:
+    return _stored_action_emails(workflow, from_draft=from_draft).get(action_id) if action_id else None
 
 
 def _needs_document_render(value: dict) -> bool:
@@ -2021,6 +2026,7 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
     locked write uses these instead of starting node processes while it holds the workflow's row."""
     pending: dict[str, tuple[dict, dict | None]] = {}
     fingerprints: dict[int, str] = {}
+    stored_emails = _stored_action_emails(workflow, from_draft=from_draft)
     for step in actions:
         value = _document_email_value(step) if isinstance(step, dict) else None
         if value is None or not _needs_document_render(value):
@@ -2028,7 +2034,7 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         depth_problem = email_document_size_problem(value, check_size=False)
         if depth_problem:
             raise serializers.ValidationError({"actions": depth_problem})
-        previous = _stored_action_email_value(workflow, step.get("id"), from_draft=from_draft)
+        previous = stored_emails.get(step.get("id"))
         pending.setdefault(_prerender_key(value, previous, fingerprints), (value, previous))
     _refuse_too_many_document_renders(len(pending))
     prerendered: dict[str, Any] = {}
@@ -2640,11 +2646,12 @@ class HogFlowActionSerializer(serializers.Serializer):
         return self.context["_sandbox_adoption_enabled"]
 
     def _stored_email_value(self, action_id: Any) -> dict | None:
-        return _stored_action_email_value(
-            getattr(self.root, "instance", None) or self.context.get("instance"),
-            action_id,
-            from_draft=bool(self.context.get("email_base_is_draft")),
-        )
+        if "_stored_emails" not in self.context:
+            self.context["_stored_emails"] = _stored_action_emails(
+                getattr(self.root, "instance", None) or self.context.get("instance"),
+                from_draft=bool(self.context.get("email_base_is_draft")),
+            )
+        return self.context["_stored_emails"].get(action_id) if action_id else None
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
@@ -5372,6 +5379,9 @@ def _render_action_email_operations(
         )
     edited_email = edit_document_email(value, operations)
     if edited_email is not None:
+        _charge_rendered_email(
+            {}, {"html": edited_email.html, "text": edited_email.text, "design": edited_email.design}
+        )
         return _RenderedActionEmailDesign(
             base_design=design, design=edited_email.design, html=edited_email.html, text=edited_email.text
         )

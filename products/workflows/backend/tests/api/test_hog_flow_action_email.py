@@ -335,6 +335,24 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert response.status_code == status, response.json()
         assert steps == ["render", "lock"]
 
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_a_document_edit_rendering_past_the_size_budget_is_refused(self, _renderer):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {
+                "name": "One document",
+                "status": "draft",
+                "actions": [_trigger_action(), _document_step("email_1", AGENT_DOC)],
+                "edges": [{"from": "trigger_node", "to": "email_1", "type": "continue"}],
+            },
+        )
+        assert response.status_code == 201, response.json()
+
+        with patch(f"{HOG_FLOW_VIEWS}.MAX_RENDERED_EMAIL_BYTES_PER_SAVE", 10):
+            edit = self._patch_email(response.json()["id"], {"operations": [{"op": "remove_node", "path": [0]}]})
+
+        assert edit.status_code == 400, edit.json()
+
     @patch(f"{HOG_FLOW_VIEWS}.MAX_RENDERED_EMAIL_BYTES_PER_SAVE", 10_000)
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_reused_renders_count_against_the_saves_size_budget(self, _renderer):
