@@ -1,5 +1,7 @@
 from typing import Optional, cast
 
+from django.db.models import Q, QuerySet
+
 from clickhouse_driver.errors import ServerException
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import filters, response, serializers, status, viewsets
@@ -7,7 +9,7 @@ from rest_framework import filters, response, serializers, status, viewsets
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, denied_warehouse_names
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
@@ -291,8 +293,13 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
     def get_serializer_class(self):
         return self.serializer_classes.get(self.action, self.serializer_classes["default"])
 
-    def safely_get_queryset(self, queryset):
-        return queryset.prefetch_related("created_by").order_by(self.ordering)
+    def safely_get_queryset(self, queryset: QuerySet[DataWarehouseJoin]) -> QuerySet[DataWarehouseJoin]:
+        denied = denied_warehouse_names(self.team, self.user_access_control)
+        return (
+            queryset.exclude(Q(source_table_name__in=denied) | Q(joining_table_name__in=denied))
+            .prefetch_related("created_by")
+            .order_by(self.ordering)
+        )
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset().exclude(deleted=True))

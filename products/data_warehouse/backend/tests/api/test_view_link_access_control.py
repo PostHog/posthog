@@ -3,6 +3,8 @@ import pytest
 from parameterized import parameterized
 from rest_framework import status
 
+from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 from products.warehouse_sources.backend.facade.testing import WarehouseAccessControlTestMixin
 
 
@@ -52,3 +54,23 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
 
         response = self.client.get(self._list_url())
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_joins_on_a_table_the_member_cannot_read_are_hidden(self):
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="stripe_customers", format="Parquet", url_pattern="s3://bucket/x"
+        )
+        readable = DataWarehouseJoin.objects.create(team=self.team, **self._join_payload())
+        denied = DataWarehouseJoin.objects.create(
+            team=self.team, **{**self._join_payload(), "joining_table_name": "stripe_customers", "field_name": "stripe"}
+        )
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        self._create_access_control(
+            self.viewer_user, resource="warehouse_table", resource_id=str(table.id), access_level="none"
+        )
+        self.client.force_login(self.viewer_user)
+
+        listed = self.client.get(self._list_url())
+        retrieved = self.client.get(f"{self._list_url()}{denied.id}/")
+
+        self.assertEqual([row["id"] for row in listed.json()["results"]], [str(readable.id)])
+        self.assertEqual(retrieved.status_code, status.HTTP_404_NOT_FOUND)

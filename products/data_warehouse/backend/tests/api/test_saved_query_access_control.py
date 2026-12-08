@@ -10,6 +10,7 @@ from parameterized import parameterized
 from rest_framework import status
 from temporalio.service import RPCError, RPCStatusCode
 
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
@@ -175,14 +176,39 @@ class TestDataWarehouseSavedQueryAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual(suspension_state(nodes["allowed"]), {})
         self.assertNotEqual(suspension_state(nodes["denied"]), {})
 
-    def test_object_level_access_blocks_specific_query(self):
+    @parameterized.expand([("detail", ""), ("activity", "activity/")])
+    def test_object_level_access_blocks_specific_query(self, _name, path):
         # Grant viewer at resource level (warehouse_table), then deny object-level on this specific view.
         self._create_access_control(self.viewer_user, access_level="viewer")
         self._create_access_control(
             self.viewer_user, resource="warehouse_view", resource_id=str(self.saved_query.id), access_level="none"
         )
         self.client.force_login(self.viewer_user)
-        self.assertEqual(self.client.get(self._detail_url()).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get(f"{self._detail_url()}{path}").status_code, status.HTTP_403_FORBIDDEN)
+
+    @parameterized.expand([("activity_log",), ("advanced_activity_logs",)])
+    def test_activity_feed_hides_a_view_the_member_cannot_read(self, feed):
+        readable = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="readable_view", query={"kind": "HogQLQuery", "query": "select 1"}
+        )
+        for saved_query in (self.saved_query, readable):
+            ActivityLog.objects.create(
+                team_id=self.team.id,
+                organization_id=self.organization.id,
+                scope="DataWarehouseSavedQuery",
+                item_id=str(saved_query.id),
+                activity="updated",
+            )
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        self._create_access_control(
+            self.viewer_user, resource="warehouse_view", resource_id=str(self.saved_query.id), access_level="none"
+        )
+        self.client.force_login(self.viewer_user)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/{feed}/", {"scopes": "DataWarehouseSavedQuery"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual([row["item_id"] for row in response.json()["results"]], [str(readable.id)])
 
     def test_user_access_level_field_is_present_in_response(self):
         self._create_access_control(self.viewer_user, access_level="viewer")

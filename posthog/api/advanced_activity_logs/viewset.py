@@ -121,6 +121,35 @@ def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int
     return queryset.exclude(Q(scope="Dashboard") & Q(detail__type="dashboard_v2") & Q(item_id__in=hidden_ids))
 
 
+def restrict_saved_query_activity(queryset: QuerySet[ActivityLog], team_id: int, user: User) -> QuerySet[ActivityLog]:
+    """Hide activity of saved queries that the viewer's `warehouse_view` object rules keep them from opening."""
+    from products.authorization.backend.facade import api as authorization_api  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+    from products.data_modeling.backend.facade import api as data_modeling_api  # noqa: PLC0415
+
+    visible = authorization_api.list_objects(
+        resource=Resource(type=ResourceType.WAREHOUSE_VIEW, project_id=team_id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.id),
+        creator_exempt=True,
+    )
+    if not visible.restricts:
+        return queryset
+    own_ids = (
+        {str(saved_query_id) for saved_query_id in data_modeling_api.saved_query_ids_created_by(team_id, user.id)}
+        if visible.creator_exempt
+        else set()
+    )
+    saved_query_rows = Q(scope="DataWarehouseSavedQuery")
+    if not visible.excluded:
+        return queryset.exclude(saved_query_rows & ~Q(item_id__in=visible.ids | own_ids))
+    hidden_ids = visible.ids - own_ids
+    if not hidden_ids:
+        return queryset
+    return queryset.exclude(saved_query_rows & Q(item_id__in=hidden_ids))
+
+
 def restrict_canvas_activity_for_org(queryset: QuerySet[ActivityLog], organization_id, user) -> QuerySet[ActivityLog]:
     """Org-wide equivalent of `restrict_canvas_activity`. The org route has no single
     `team_id`, so deny canvases hidden by channel visibility or source policy across the
@@ -481,6 +510,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
         queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_saved_query_activity(queryset, self.team_id, cast(User, self.request.user))
 
         return queryset
 
@@ -784,6 +814,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
         queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_saved_query_activity(queryset, self.team_id, cast(User, self.request.user))
 
         return queryset.order_by(*activity_log_ordering(self.request))
 

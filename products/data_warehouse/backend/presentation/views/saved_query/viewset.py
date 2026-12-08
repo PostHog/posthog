@@ -758,17 +758,14 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         return response.Response({"descendants": descendants})
 
     @action(methods=["GET"], detail=True, required_scopes=["activity_log:read"])
-    def activity(self, request: request.Request, **kwargs):
+    def activity(self, request: request.Request, **kwargs) -> response.Response:
         page_params = parse_activity_page_params(request)
-
-        item_id = kwargs["pk"]
-        if not DataWarehouseSavedQuery.objects.filter(id=item_id, team_id=self.team_id).exists():
-            return Response(status=status.HTTP_404_NOT_FOUND)
+        saved_query = self.get_object()
 
         activity_page = load_activity(
             scope="DataWarehouseSavedQuery",
             team_id=self.team_id,
-            item_ids=[str(item_id)],
+            item_ids=[str(saved_query.id)],
             limit=page_params.limit,
             page=page_params.page,
         )
