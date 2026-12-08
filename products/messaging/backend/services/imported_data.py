@@ -6,7 +6,7 @@ list, opted that person back in, or deleted that category on purpose.
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import field
+from dataclasses import field, replace
 from datetime import datetime
 
 from django.db import connection, transaction
@@ -86,7 +86,13 @@ def import_suppressions(
     """
     # bulk_create skips the save() that moves a child environment's rows to its parent project.
     effective_team_id = resolve_effective_team_id(team_id)
-    by_identifier = {record.identifier: record for record in imported}
+    # The send path takes a bounce row with this diagnostic for a copy of a global hold, and releases it with the hold.
+    by_identifier = {
+        record.identifier: replace(record, diagnostic=None)
+        if record.diagnostic == GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+        else record
+        for record in imported
+    }
     suppressions = MessageSuppression.objects.for_team(effective_team_id, canonical=True)
     with transaction.atomic():
         # The lock stops a bounce PostHog records meanwhile from being overwritten with what this read saw.

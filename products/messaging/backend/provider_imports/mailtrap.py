@@ -7,7 +7,7 @@ Contacts become people only in the contacts step, matched by email.
 
 import sys
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import field, replace
 from datetime import datetime
@@ -20,7 +20,11 @@ from django.utils.dateparse import parse_datetime
 from posthog.dataclasses import frozen
 from posthog.token_bucket import BucketDecision, Budget, consume
 
-from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
+from products.messaging.backend.models.message_preferences import (
+    ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
+    MessageRecipientPreference,
+    PreferenceStatus,
+)
 from products.messaging.backend.models.message_suppression import SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
@@ -199,6 +203,7 @@ class MailtrapImportProvider(ImportProvider):
                     "transactional email if Mailtrap did",
                 ),
                 ("opted_out", "Unsubscribed, now opted out of marketing email"),
+                ("kept_opted_in", "Unsubscribed, but opted in to all email in PostHog, left opted in"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
                 ("unknown_type", "Skipped because PostHog doesn't know why Mailtrap suppressed them"),
@@ -213,6 +218,7 @@ class MailtrapImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("opted_out", "Newly opted out"),
+                ("kept_opted_in", "Opted in to all email in PostHog, left opted in. Check them before you send"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
             ),
@@ -462,14 +468,17 @@ def _save_suppressions(
     ]
     result = import_suppressions(context.team_id, suppressions, context.created_by_id)
     opted_out = import_opt_outs(context.team_id, unsubscribed, context.created_by_id)
+    opted_in = _opted_in(context.team_id, unsubscribed)
     return SavedPage(
         imported=result.total_added + opted_out,
+        warnings=_opted_in_warnings(opted_in),
         counts={
             "bounced": result.added.get(SuppressionSource.BOUNCE, 0),
             "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
             "manual": result.added.get(SuppressionSource.MANUAL, 0),
             "opted_out": opted_out,
-            "already_present": 0 if replayed else result.already_present + len(unsubscribed) - opted_out,
+            "kept_opted_in": opted_in,
+            "already_present": 0 if replayed else result.already_present + len(unsubscribed) - opted_out - opted_in,
             "invalid": invalid,
             "unknown_type": unknown,
         },
@@ -513,13 +522,34 @@ def _save_opt_outs(context: ImportContext, contacts: list[dict[str, Any]]) -> Sa
         if contact.get("status") == "unsubscribed" and (email := exact_email(contact.get("email")))
     }
     changed = import_opt_outs(context.team_id, unsubscribed, context.created_by_id)
+    opted_in = _opted_in(context.team_id, unsubscribed)
     return SavedPage(
         imported=changed,
         counts={
             "opted_out": changed,
-            "already_present": len(unsubscribed) - changed,
+            "kept_opted_in": opted_in,
+            "already_present": len(unsubscribed) - changed - opted_in,
             "invalid": sum(1 for contact in contacts if exact_email(contact.get("email")) is None),
         },
+        warnings=_opted_in_warnings(opted_in),
+    )
+
+
+def _opted_in(team_id: int, emails: Iterable[str]) -> int:
+    """How many of these addresses opted in to all email in PostHog, which an imported opt-out leaves as it is."""
+    preferences = MessageRecipientPreference.objects.filter(team_id=team_id, identifier__in=list(emails))
+    return preferences.filter(
+        **{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_IN}
+    ).count()
+
+
+def _opted_in_warnings(opted_in: int) -> tuple[str, ...]:
+    if not opted_in:
+        return ()
+    people = "person" if opted_in == 1 else "people"
+    return (
+        f"{opted_in:,} {people} unsubscribed in Mailtrap but opted in to all email in PostHog, so PostHog still sends "
+        "them marketing email. Check them on the Opt-outs page before you send.",
     )
 
 

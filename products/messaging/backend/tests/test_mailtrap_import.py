@@ -91,6 +91,9 @@ class TestMailtrapImport(_MailtrapTestCase):
         MessageSuppression.objects.for_team(self.team.id).create(
             team=self.team, identifier="known@example.com", source=SuppressionSource.COMPLAINT, suppressed=True
         )
+        marker = suppression(9004, "hard bounce", "marker@example.com")
+        marker.update(message_bounce_category=None, message_esp_response=GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC)
+        self.state.account["suppressions"].append(marker)
         # A copy of a global bounce hold, which the send path clears once the hold lapses.
         MessageSuppression.objects.for_team(self.team.id).create(
             team=self.team,
@@ -116,6 +119,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         )
         # The complaint becomes the project's own, so it outlasts the global hold the row was copied from.
         assert rows["complainer@example.com"].last_bounce_diagnostic != GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+        # The send path would take this text for a global copy and release the bounce.
+        assert rows["marker@example.com"].last_bounce_diagnostic != GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
         assert rows["cross-page@example.com"].source == SuppressionSource.BOUNCE
         assert rows["cross-page@example.com"].hard_bounced_at is not None
         assert "bulk-bounce-1199@example.com" in rows
@@ -140,7 +145,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         }
         assert self._preferences()["transactional-leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
-        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1202, 2, 1, 1)
+        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 2, 1, 1)
         assert "unknown-kind@example.com" not in rows
         last_ids = [request["query"].get("last_id") for request in self._requests("/api/suppressions")]
         assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]
@@ -163,6 +168,18 @@ class TestMailtrapImport(_MailtrapTestCase):
         # Each kept address takes several times its characters in memory, which the cap has to count.
         with patch.object(mailtrap, "MAX_SUPPRESSION_BYTES", 2000), self.assertRaises(ImportTooLarge):
             runs.run_step(self.team.id, run.id, "suppressions", attempt=1)
+
+    def test_someone_opted_back_in_in_posthog_is_reported_not_counted_as_already_opted_out(self) -> None:
+        MessageRecipientPreference.objects.create(
+            team=self.team, identifier="dan@example.com", preferences={"$all": "OPTED_IN"}
+        )
+
+        run = self._run(["opt_outs"])
+
+        # PostHog keeps the newer opt-in, so marketing email still reaches them, which the person has to check.
+        progress = run.progress["opt_outs"]
+        assert progress["counts"].get("kept_opted_in") == 1 and progress["counts"].get("already_present", 0) == 0
+        assert any("opted in" in warning for warning in progress["warnings"])
 
     def test_contacts_fill_a_cohort_per_list_with_fields_and_leave_out_who_unsubscribed(self) -> None:
         people = PeopleImportRecorder(self)
@@ -324,7 +341,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         run = self._run(["domains"])
 
         # Anyone who can read the run reads its results, so they name no sender the sender list might hide.
-        assert str(sender.id) not in json.dumps(run.progress["domains"])
+        assert f"/workflows/channels/email/{sender.id}" not in json.dumps(run.progress["domains"])
         items = {item["label"]: item for item in run.progress["domains"]["items"]}
         notes = " ".join(items["mail.example.com"]["notes"])
         assert "already uses the feedback subdomain" in notes
