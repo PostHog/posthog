@@ -27,6 +27,7 @@ import type {
 } from 'products/customer_analytics/frontend/generated/api.schemas'
 
 import { customPropertyDefinitionsLogic } from './customPropertyDefinitionsLogic'
+import { CustomPropertyDescription } from './CustomPropertyDescription'
 import { CustomPropertyModal } from './CustomPropertyModal'
 import { CustomPropertySyncRuns } from './CustomPropertySyncRuns'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
@@ -193,18 +194,7 @@ export function CustomPropertiesConfig(): JSX.Element {
             dataIndex: 'description',
             render: (_, definition) =>
                 definition.description ? (
-                    <Tooltip
-                        interactive
-                        title={
-                            <div className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
-                                {definition.description}
-                            </div>
-                        }
-                    >
-                        <span className="line-clamp-2 wrap-anywhere" tabIndex={0}>
-                            {definition.description}
-                        </span>
-                    </Tooltip>
+                    <CustomPropertyDescription description={definition.description} />
                 ) : (
                     <span className="text-secondary">—</span>
                 ),

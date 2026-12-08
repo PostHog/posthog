@@ -47,6 +47,7 @@ import type {
 } from 'products/customer_analytics/frontend/generated/api.schemas'
 
 import type { CustomPropertyTargetTypeFilter } from './customPropertyDefinitionsLogic'
+import { CustomPropertyDescription } from './CustomPropertyDescription'
 import { CustomPropertyModal } from './CustomPropertyModal'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
 
@@ -340,20 +341,7 @@ export function QuillCustomPropertiesConfig({
                                             </TableCell>
                                             <TableCell>
                                                 {definition.description ? (
-                                                    <Tooltip>
-                                                        <TooltipTrigger
-                                                            render={<span />}
-                                                            className="line-clamp-2 wrap-anywhere"
-                                                            tabIndex={0}
-                                                        >
-                                                            {definition.description}
-                                                        </TooltipTrigger>
-                                                        <TooltipContent>
-                                                            <div className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
-                                                                {definition.description}
-                                                            </div>
-                                                        </TooltipContent>
-                                                    </Tooltip>
+                                                    <CustomPropertyDescription description={definition.description} />
                                                 ) : (
                                                     <MutedText>-</MutedText>
                                                 )}

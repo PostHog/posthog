@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useActions, useValues } from 'kea'
 
@@ -24,6 +24,9 @@ jest.mock('./CustomPropertyModal', () => ({ CustomPropertyModal: () => null }))
 describe('CustomPropertiesConfig', () => {
     const open = LemonDialog.open as jest.Mock
     const deleteDefinition = jest.fn()
+    const longDescription = 'This custom property tracks the recurring revenue reported for the account. '
+        .repeat(40)
+        .trim()
     let description: string | null
     const propertyDefinition: CustomPropertyDefinitionApi = {
         id: 'definition-1',
@@ -79,20 +82,36 @@ describe('CustomPropertiesConfig', () => {
 
     afterEach(cleanup)
 
-    it.each([false, true])('clamps descriptions and shows the full tooltip (todayRailNav: %s)', async (railEnabled) => {
+    it.each([false, true])('shows the clamped description on hover (rail: %s)', async (railEnabled) => {
         ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
-        const longDescription = 'This custom property tracks the recurring revenue reported for the account. '
-            .repeat(8)
-            .trim()
         description = longDescription
-        const { getByText, findByText } = render(<CustomPropertiesConfig />)
-        const preview = getByText(longDescription)
+        const { getByRole, findByRole } = render(<CustomPropertiesConfig />)
+        const preview = getByRole('button', { name: longDescription })
 
         expect(preview).toHaveClass('line-clamp-2')
-        expect(preview).toHaveAttribute('tabindex', '0')
         expect(preview.closest('table')?.getAttribute('data-slot')).toBe(railEnabled ? 'table' : null)
         await userEvent.hover(preview)
-        expect(await findByText(longDescription, { selector: '[data-base-ui-portal] div' })).toBeInTheDocument()
+        const popup = await findByRole('dialog', { name: 'Full description' })
+        expect(within(popup).getByText(longDescription)).toBeInTheDocument()
+        expect(popup).not.toContainElement(document.activeElement)
+    })
+
+    it.each([false, true])('focuses the scroll area on keyboard open (rail: %s)', async (railEnabled) => {
+        ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
+        description = longDescription
+        const { getByRole, findByRole } = render(<CustomPropertiesConfig />)
+        const preview = getByRole('button', { name: longDescription })
+
+        preview.focus()
+        await userEvent.keyboard('{Enter}')
+        const popup = await findByRole('dialog', { name: 'Full description' })
+        const scrollArea = within(popup).getByRole('region', { name: 'Description' })
+        await waitFor(() => expect(scrollArea).toHaveFocus())
+        expect(scrollArea).toHaveClass('overflow-y-auto')
+        expect(scrollArea).toHaveTextContent(longDescription)
+
+        await userEvent.keyboard('{Escape}')
+        await waitFor(() => expect(preview).toHaveFocus())
     })
 
     it('shows workflow as the source without exposing a redacted workflow', () => {
