@@ -598,7 +598,7 @@ class TestDiscoverCanonicalSkills:
             "signals-scout-revenue-analytics",
             "signals-scout-business-metrics",
             # Companion (non-scout) skill, seeded so store-only agents can read the
-            # authoring guide via llma-skill-get.
+            # authoring guide via skill-get.
             "authoring-scouts",
             # Companion owned by another product, resolved by file path. Moving or renaming
             # that directory drops it from every team's store, and a scout told to read it

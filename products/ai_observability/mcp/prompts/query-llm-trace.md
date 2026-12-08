@@ -12,6 +12,8 @@ Use cases:
 
 CRITICAL: This tool requires a `traceId`. Get the trace ID from `query-llm-traces-list` results first.
 
+Leave `kind` out. The tool fills it in. If you do send it, it must be `TraceQuery` (no "s"). `TracesQuery` belongs to `query-llm-traces-list`.
+
 # Response shape
 
 The response contains a single trace in JSON format with:
@@ -62,7 +64,6 @@ Generations (`$ai_generation`) and embeddings (`$ai_embedding`) are always leaf 
 
 ```json
 {
-  "kind": "TraceQuery",
   "traceId": "c9222e05-8708-41b8-98ea-d4a21849e761"
 }
 ```
@@ -73,7 +74,6 @@ If the trace is old, provide a date range to help the query find it efficiently:
 
 ```json
 {
-  "kind": "TraceQuery",
   "traceId": "c9222e05-8708-41b8-98ea-d4a21849e761",
   "dateRange": { "date_from": "-30d" }
 }

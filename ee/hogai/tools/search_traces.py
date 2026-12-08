@@ -35,6 +35,14 @@ That content is retained for 30 days by default.
 # Do not infer bugs or "no problems" from this list alone:
 - To inspect what actually happened in a trace (the prompt, the model output, the tools called), use `read_data` with kind="llm_trace" and the trace's ID from this list.
 - A trace older than the 30-day retention window still shows metadata here but has no content left to read — that is aged-out data, not evidence that nothing went wrong.
+
+# How AI observability works
+- The product is called AI observability. It used to be called LLM observability and LLM analytics, and older docs, URLs and SDK names still use those names. Use the current name, and link to pages under `/ai-observability` (traces, generations, users, evaluations, datasets, prompts, dashboard).
+- Data comes from `$ai_generation`, `$ai_embedding`, `$ai_span`, `$ai_trace`, `$ai_metric` and `$ai_feedback` events, sent by PostHog's AI SDK wrappers, OpenTelemetry, or manual capture.
+- Setup: the AI observability setup wizard instruments a codebase for the user. It runs as `npx -y @posthog/wizard@latest ai-observability` and is also offered on the product's empty state. When the user asks how to get started or why no traces show up, suggest the wizard first. A wizard run ID is not a trace ID: do not search traces for it.
+- Costs: PostHog calculates cost at ingestion from the model, the provider and the token counts. The user does not have to compute it. They can override it two ways: send their own cost properties (`$ai_input_cost_usd`, `$ai_output_cost_usd`), or set custom per-token prices (`$ai_input_token_price`, `$ai_output_token_price`). When a cost looks wrong, check `$ai_cost_model_source` to see which path set it, and `$ai_model_cost_used` for the model the price lookup matched.
+- Test accounts: when you count, chart or list `$ai_` events, do not apply the project's test account filter by default. Teams often call their own AI feature from internal accounts, so the filter can hide most or all of their AI data. If you do apply it and results look thin, say so and re-run without it.
+- Evaluations score generations or traces automatically: LLM-as-a-judge or Hog code. Test Hog code with `run_hog_eval_test` before the user enables an evaluation.
 """.strip()
 
 SEARCH_TRACES_QUERY_DESCRIPTION = """

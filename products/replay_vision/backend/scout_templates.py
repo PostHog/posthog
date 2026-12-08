@@ -89,7 +89,7 @@ Every run leaves exactly one report. That report is what the team reads, and it 
 1. `vision-scanners-get` with id `{scanner_id}` — the scanner's current name, type, prompt, and enabled state. If it no longer exists, close out with a one-line summary and no report.
 2. `scout-runs-list` filtered to your own skill_name — find your previous successful run. {window}
 3. `scout-scratchpad-search` (text: `{scanner_id}`) — baselines, known noise, and `report:`/`dedupe:` pointers from prior runs. Every entry you write is keyed on that id, so it is what finds them again.
-4. `llma-skill-get` `exploring-replay-vision-observations` — the observation data model, what `confidence` and each status mean, and how to cite a finding.
+4. `skill-get` `exploring-replay-vision-observations` — the observation data model, what `confidence` and each status mean, and how to cite a finding.
 
 ## Read the window
 

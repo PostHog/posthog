@@ -74,7 +74,9 @@ All operators take a single value except for `equals` and `doesn't equal` which 
 
 ## Time period
 
-You should not filter events by time using property filters. Instead, use the `dateRange` field. If the question doesn't mention time, use last 7 days as a default time period.
+Put dates inside `dateRange`, as `{ "dateRange": { "date_from": "-7d", "date_to": "-1d" } }`. This tool has no top-level `date_from` or `date_to`. If you send one, the tool ignores it, lists it in `_ignoredKeys`, and returns the default window instead of the one you asked for. Do not filter by time with property filters either.
+
+If the question doesn't mention time, use the last 7 days.
 
 # Traces guidelines
 
@@ -153,11 +155,24 @@ Use `limit` and `offset` for pagination. The default limit is 100. The response 
 
 ## Filtering
 
-- `filterTestAccounts` — exclude internal/test users
+- `filterTestAccounts` — exclude the project's internal and test users, as defined in its test account filters. See "Test accounts" below.
 - `filterSupportTraces` — exclude support impersonation traces
 - `personId` — filter by a specific person UUID
 - `groupKey` + `groupTypeIndex` — filter by a specific group
 - `randomOrder` — use random ordering instead of newest-first (useful for representative sampling)
+
+## Test accounts
+
+`filterTestAccounts` defaults to `true`, so you see real end-user traffic instead of the team's own usage.
+Turn it off (`false`) when:
+
+- The user is debugging, testing, or building their AI feature. Their own traces are usually test traffic, so the filter hides exactly the traces they want.
+- The project is early, or only internal users call its AI feature yet.
+- A query returns few or no traces where the user expects some. Re-run it with `filterTestAccounts: false` and tell the user that the test account filter was hiding traces.
+
+## The `kind` field
+
+Leave `kind` out. The tool fills it in. If you do send it, it must be `TracesQuery` (with an "s"). `TraceQuery` belongs to `query-llm-trace` and fails here.
 
 # Examples
 
@@ -165,7 +180,6 @@ Use `limit` and `offset` for pagination. The default limit is 100. The response 
 
 ```json
 {
-  "kind": "TracesQuery",
   "dateRange": { "date_from": "-7d" },
   "filterTestAccounts": true,
   "properties": [{ "key": "$ai_is_error", "operator": "exact", "type": "event", "value": ["true"] }],
@@ -177,7 +191,6 @@ Use `limit` and `offset` for pagination. The default limit is 100. The response 
 
 ```json
 {
-  "kind": "TracesQuery",
   "dateRange": { "date_from": "-7d" },
   "filterTestAccounts": true,
   "properties": [{ "key": "$ai_model", "operator": "exact", "type": "event", "value": ["gpt-4o"] }]
@@ -188,7 +201,6 @@ Use `limit` and `offset` for pagination. The default limit is 100. The response 
 
 ```json
 {
-  "kind": "TracesQuery",
   "dateRange": { "date_from": "-30d" },
   "personId": "01234567-89ab-cdef-0123-456789abcdef",
   "filterTestAccounts": true
@@ -199,7 +211,6 @@ Use `limit` and `offset` for pagination. The default limit is 100. The response 
 
 ```json
 {
-  "kind": "TracesQuery",
   "dateRange": { "date_from": "-30d" },
   "filterTestAccounts": true,
   "randomOrder": true,
@@ -212,7 +223,8 @@ Use `limit` and `offset` for pagination. The default limit is 100. The response 
 - Ensure that any properties included are directly relevant to the context and objectives of the user's question. Avoid unnecessary or unrelated details.
 - Avoid overcomplicating the response with excessive property filters. Focus on the simplest solution.
 - This tool returns raw trace data — it does not aggregate or visualize. For aggregated LLM metrics over time (e.g. total token usage per day), use `query-trends` with AI events like `$ai_generation` instead.
-- Use `filterTestAccounts: true` by default to exclude internal users unless the user asks otherwise.
+- `filterTestAccounts` is on by default. Turn it off when the user is debugging or testing, or when results are unexpectedly empty. See "Test accounts".
+- Dates go inside `dateRange`. A top-level `date_from` is ignored.
 - The default time range is last 7 days. LLM trace data tends to be recent, so shorter ranges are usually appropriate.
 - For deep inspection of a single trace (full event tree with all nested children and complete properties), use `query-llm-trace` with the trace's `id`.
 - When the traces show a failure that keeps happening, offer to score new traces for it automatically with an online evaluation. Load the `creating-online-evaluations` skill to set one up.

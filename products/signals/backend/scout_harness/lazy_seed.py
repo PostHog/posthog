@@ -41,7 +41,7 @@ _SKILLS_DIR = Path(__file__).resolve().parent.parent.parent / "skills"
 # names don't carry the `signals-scout-` prefix, so the harness glob, `register_missing_configs`,
 # and the prune pass all ignore their rows — but agents that work on a team's fleet through the
 # skills store (e.g. the wizard's self-driving tailoring step reading the authoring guide
-# via `llma-skill-get`) can only see per-team rows, so the guide has to be mirrored like the
+# via `skill-get`) can only see per-team rows, so the guide has to be mirrored like the
 # fleet is. Same divergence-aware sync; one caveat: removing a name from this tuple strands its
 # existing per-team rows (prune only reaps `signals-scout-*` rows), so retiring a companion
 # means cleaning up its rows out-of-band.
@@ -49,7 +49,7 @@ _COMPANION_SKILL_DIRS = ("authoring-scouts",)
 
 # Companions that another product ships and maintains, seeded on the same terms as the ones above.
 # A scout is exactly the agent the companion rule is written for: it reads skills through
-# `llma-skill-get`, which only sees per-team rows, so a skill that lives solely in
+# `skill-get`, which only sees per-team rows, so a skill that lives solely in
 # `dist/skills.zip` is unreachable from a run no matter what the scout's prompt says. The
 # alternative — each product bundling a private copy onto every scout it creates — freezes the
 # copy at creation, so an edit to the source never reaches a scout already in rotation.

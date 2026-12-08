@@ -112,7 +112,7 @@ The assistant used get_llm_skill then update_llm_skill because:
 3. Carrying every other field forward means the assistant didn't have to round-trip description, license, files, etc.
 """.strip()
 
-AI_OBSERVABILITY_MODE_DESCRIPTION = "Specialized mode for AI observability. Search and analyze LLM traces for usage, costs, latency, and errors. Write and test Hog evaluation code against real events. Create, update, and archive shared agent skills for the team."
+AI_OBSERVABILITY_MODE_DESCRIPTION = "Specialized mode for AI observability (formerly LLM observability). Search and analyze LLM traces for usage, costs, latency, and errors. Explain setup, the setup wizard, and how costs are calculated. Write and test Hog evaluation code against real events. Create, update, and archive shared agent skills for the team."
 
 
 class AIObservabilityAgentToolkit(AgentToolkit):
