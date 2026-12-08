@@ -382,6 +382,17 @@ def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, 
     return source.row_filter_columns_for_schema(schema_name)
 
 
+def source_resync_history_limit_days(source_type: str, schema_name: str) -> int | None:
+    """How many days of history a resync of this schema re-imports, or None when it restores everything."""
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception as e:
+        capture_exception(e)
+        return None
+    limit = source.resync_history_limit_for_schema(schema_name)
+    return limit.days if limit is not None else None
+
+
 def source_requires_exact_column_metadata(source_type: str) -> bool:
     """Whether enabled column names are interpolated into a source-side query.
 
@@ -1266,6 +1277,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "schema accepts no row filter."
         ),
     )
+    resync_history_limit_days = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "How many days back a resync of this schema re-imports, or `null` when a resync restores all "
+            "the history the source has. A resync deletes the table first, so rows older than this "
+            "window are lost."
+        ),
+    )
     api_version = serializers.CharField(
         required=False,
         allow_null=True,
@@ -1367,6 +1386,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "masked_columns",
             "row_filters",
             "row_filter_columns",
+            "resync_history_limit_days",
             "available_columns",
             "source_column_metadata_available",
             "history_table_name",
@@ -1396,6 +1416,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "next_full_refresh_at",
             "description",
             "row_filter_columns",
+            "resync_history_limit_days",
             "available_columns",
             "source_column_metadata_available",
             "history_table_name",
@@ -1538,6 +1559,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             {"name": column.name, "data_type": column.data_type, "operators": list(column.operators)}
             for column in columns
         ]
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_resync_history_limit_days(self, schema: ExternalDataSchema) -> int | None:
+        return source_resync_history_limit_days(schema.source.source_type, schema.name)
 
     @extend_schema_field(ExternalDataSourceApiVersionDeprecationSerializer(allow_null=True))
     def get_api_version_deprecation(self, schema: ExternalDataSchema) -> dict[str, Any] | None:

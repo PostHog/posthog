@@ -387,6 +387,15 @@ class _BaseSource(ABC, Generic[ConfigType]):
         """
         return self.history_lookback
 
+    def resync_history_limit_for_schema(self, schema_name: str) -> datetime.timedelta | None:
+        """How far back a resync of one schema re-imports, or None when a resync restores everything.
+
+        Override for a schema whose sync with no cursor starts a fixed window back from today and
+        does not record that start. A resync deletes the table first, so it loses every row older
+        than the window. The resync dialogs name the window so a user does not lose history unwarned.
+        """
+        return None
+
     def row_filter_columns_for_schema(self, schema_name: str) -> tuple["RowFilterColumn", ...] | None:
         """The columns a row filter on one schema may use, or None for every column of the table.
 
