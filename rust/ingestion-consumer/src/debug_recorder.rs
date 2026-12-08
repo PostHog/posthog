@@ -176,8 +176,6 @@ pub struct DebugEvent {
 
 // ---- Point-in-time state snapshot (served at /debug/state) ----
 
-pub use common_worker_routing::worker_registry::WorkerHealthSnapshot;
-
 /// The batcher's current load, as its task reports it.
 #[derive(Serialize)]
 pub struct BatcherLoad {
@@ -323,8 +321,6 @@ impl DebugRecorder {
     }
 }
 
-/// Record an event iff a recorder is present. Takes a closure so callers pay
-/// nothing to build the event payload when the debug UI is disabled.
 /// Worker health and membership events from the registry.
 impl RegistryObserver for DebugRecorder {
     fn worker_state_changed(&self, worker: &str, from: WorkerState, to: WorkerState) {
@@ -343,6 +339,8 @@ impl RegistryObserver for DebugRecorder {
     }
 }
 
+/// Record an event iff a recorder is present. Takes a closure so callers pay
+/// nothing to build the event payload when the debug UI is disabled.
 pub fn record_if(recorder: &Option<Arc<DebugRecorder>>, event: impl FnOnce() -> DebugEventKind) {
     if let Some(recorder) = recorder {
         recorder.record(event());

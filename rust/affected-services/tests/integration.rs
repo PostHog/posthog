@@ -117,6 +117,9 @@ fn every_deployable_binary_has_an_image_entry() {
         "personhog-stateright",   // model-checker explorer CLI, not a service
         "personhog-test-harness", // e2e load/correctness harness CLI, not a service
         "reconcile_dispatch",     // operator-invoked cohort reconcile dispatcher CLI, not a service
+        // Not deployed yet; the deploy PR adds its image to rust-images.yml
+        // with its Depot project and ECR repos, and removes this entry.
+        "connector-gateway-router",
     ]
     .into();
 

@@ -218,32 +218,36 @@ pub struct HealthConfig {
     pub drain_timeout: Duration,
 }
 
+/// Half the probe interval, so a round of probes ends before the next starts.
+fn probe_timeout(config: &HealthConfig) -> Duration {
+    config.probe_interval / 2
+}
+
 /// Everything a [`WorkerRegistry`] needs from the service that owns it.
 pub struct RegistrySettings {
     pub health: HealthConfig,
     /// Names of the metrics the registry and discovery emit.
     pub metrics: MetricNames,
-    /// The active health check run every `probe_interval`.
-    pub probe: Arc<dyn HealthProbe>,
+    /// The active health check run every `probe_interval`. `None` uses
+    /// [`HttpReadyProbe`].
+    pub probe: Option<Arc<dyn HealthProbe>>,
 }
 
 impl RegistrySettings {
-    /// Settings with the HTTP `GET {worker}/_ready` probe, which times out
-    /// after half the probe interval so probes don't overlap. Every metric
-    /// name starts with `metric_prefix`, for example `ingestion_consumer`.
+    /// Settings with the HTTP `GET {worker}/_ready` probe. Every metric name
+    /// starts with `metric_prefix`, for example `ingestion_consumer`.
     pub fn new(health: HealthConfig, metric_prefix: &str) -> Self {
-        let probe = Arc::new(HttpReadyProbe::new(health.probe_interval / 2));
         Self {
             health,
             metrics: MetricNames::with_prefix(metric_prefix),
-            probe,
+            probe: None,
         }
     }
 
     /// Replace the active health check, for workers that don't serve
     /// `/_ready` over HTTP.
     pub fn with_probe(mut self, probe: Arc<dyn HealthProbe>) -> Self {
-        self.probe = probe;
+        self.probe = Some(probe);
         self
     }
 }
@@ -321,6 +325,7 @@ impl WorkerRegistry {
             metrics,
             probe,
         } = settings.into();
+        let probe = probe.unwrap_or_else(|| Arc::new(HttpReadyProbe::new(probe_timeout(&config))));
 
         let workers = DashMap::new();
         for url in worker_urls {
@@ -524,21 +529,35 @@ impl WorkerRegistry {
             }
         }
         for worker in self.reapable_workers() {
-            self.remove_worker(&worker);
-            on_removed(&worker);
+            // Check the deadline again under the entry lock: discovery can
+            // re-admit the worker (clearing its deadline) after the snapshot.
+            let now = Instant::now();
+            let reaped = self
+                .workers
+                .remove_if(&worker, |_, health| {
+                    health.drain_deadline.is_some_and(|d| now >= d)
+                })
+                .is_some();
+            if reaped {
+                self.record_removal(&worker);
+                on_removed(&worker);
+            }
         }
     }
 
     /// Remove a worker from the pool (e.g. it left the EndpointSlice).
     pub fn remove_worker(&self, worker: &str) {
         if self.workers.remove(worker).is_some() {
-            clear_state_gauge(&self.metrics, worker);
-            info!(worker = %worker, "Worker removed from pool");
-            counter!(self.metrics.worker_membership_total.clone(), "action" => "remove")
-                .increment(1);
-            if let Some(observer) = &self.observer {
-                observer.worker_membership_changed(worker, MembershipChange::Remove);
-            }
+            self.record_removal(worker);
+        }
+    }
+
+    fn record_removal(&self, worker: &str) {
+        clear_state_gauge(&self.metrics, worker);
+        info!(worker = %worker, "Worker removed from pool");
+        counter!(self.metrics.worker_membership_total.clone(), "action" => "remove").increment(1);
+        if let Some(observer) = &self.observer {
+            observer.worker_membership_changed(worker, MembershipChange::Remove);
         }
     }
 
@@ -596,14 +615,22 @@ impl WorkerRegistry {
                     let registry = Arc::clone(&self);
                     async move { registry.probe_once(&worker).await }
                 });
-                futures::future::join_all(probes).await;
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = futures::future::join_all(probes) => {}
+                }
             }
         });
     }
 
     async fn probe_once(&self, worker: &str) {
         let start = Instant::now();
-        let is_success = self.probe.probe(worker).await;
+        // A probe that outlives the deadline counts as a failure, so one
+        // stuck worker cannot hold up the whole round.
+        let is_success =
+            tokio::time::timeout(probe_timeout(&self.config), self.probe.probe(worker))
+                .await
+                .unwrap_or(false);
         let elapsed = start.elapsed();
 
         histogram!(
@@ -1182,19 +1209,26 @@ mod tests {
         );
     }
 
+    /// Hangs until `ready` is set, then answers ready.
     struct FakeProbe {
         ready: std::sync::atomic::AtomicBool,
     }
 
     impl HealthProbe for FakeProbe {
         fn probe<'a>(&'a self, _worker: &'a str) -> futures::future::BoxFuture<'a, bool> {
-            let ready = self.ready.load(std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { ready })
+            if self.ready.load(std::sync::atomic::Ordering::SeqCst) {
+                Box::pin(async { true })
+            } else {
+                Box::pin(futures::future::pending())
+            }
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn test_a_custom_probe_drives_health() {
+    async fn test_a_custom_probe_drives_health_and_a_hung_probe_counts_as_a_failure() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
         let probe = Arc::new(FakeProbe {
             ready: std::sync::atomic::AtomicBool::new(false),
         });
@@ -1205,14 +1239,20 @@ mod tests {
         let token = CancellationToken::new();
         Arc::clone(&registry).start_probing(token.clone());
 
-        // probe_interval 50ms, probe_failure_threshold 2.
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        // probe_interval 50ms (deadline 25ms), probe_failure_threshold 2.
+        tokio::time::sleep(Duration::from_millis(160)).await;
         assert_eq!(registry.state(W1), WorkerState::Unhealthy);
 
         probe.ready.store(true, std::sync::atomic::Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(registry.state(W1), WorkerState::Degraded);
         token.cancel();
+
+        assert!(snapshotter
+            .snapshot()
+            .into_vec()
+            .iter()
+            .any(|(key, ..)| key.key().name() == "test_worker_probe_duration_seconds"));
     }
 
     #[test]
@@ -1236,6 +1276,37 @@ mod tests {
         left.sort();
         assert_eq!(left, vec![W2.to_string(), W3.to_string()]);
         assert!(registry.is_draining(W2), "a busy worker keeps draining");
+    }
+
+    #[test]
+    fn test_reap_drained_keeps_a_worker_that_rejoined_after_the_snapshot() {
+        let registry = new_registry(&three_workers(), no_cooldown_config());
+        registry.start_draining(W1);
+        registry.start_draining(W2);
+        registry.complete_drain(W1);
+        registry.complete_drain(W2);
+
+        // Both are reapable when the reaper takes its snapshot. Discovery
+        // re-admits the second one while the reaper removes the first.
+        let mut removed: Vec<WorkerId> = Vec::new();
+        registry.reap_drained(
+            |_| false,
+            |worker| {
+                if removed.is_empty() {
+                    let other = if worker.as_ref() == W1 { W2 } else { W1 };
+                    registry.add_worker(WorkerId::from(other));
+                }
+                removed.push(worker.clone());
+            },
+        );
+
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        let rejoined = if removed[0].as_ref() == W1 { W2 } else { W1 };
+        assert!(registry
+            .healthy_workers()
+            .iter()
+            .any(|w| w.as_ref() == rejoined));
+        assert_eq!(registry.worker_count(), 2);
     }
 
     #[derive(Default)]
