@@ -899,7 +899,11 @@ class UserAccessControl:
     # ------------------------------------------------------------
 
     def access_level_for_object(
-        self, obj: Model, resource: Optional[APIScopeObject] = None, explicit=False, specific_only=False
+        self,
+        obj: Model,
+        resource: Optional[APIScopeObject] = None,
+        explicit: bool = False,
+        specific_only: bool = False,
     ) -> Optional[AccessControlLevel]:
         """
         The user's access level for `obj`, resolved most-specific-first.
@@ -908,7 +912,7 @@ class UserAccessControl:
             obj: The model object to check access for
             resource: The resource type (auto-detected if not provided)
             explicit: If True, return None when only the system default applies
-            specific_only: If True, return a level only when a member or role rule on the object decides
+            specific_only: If True, return a level only when a rule on the object itself decides
         """
         _require_model_instance(obj, "access_level_for_ref")
 
@@ -922,9 +926,8 @@ class UserAccessControl:
         if resolved is None:
             return None
         if specific_only:
-            # Only a member or role row on the object itself is a specific rule.
-            decided_by_object_row = resolved.source == "object" and resolved.source_subject != "default"
-            return resolved.access_level if decided_by_object_row else None
+            # Any row on the object itself is a specific rule: a member, a role, or the object's own default.
+            return resolved.access_level if resolved.source == "object" else None
         if explicit and resolved.source == "system_default":
             return None
         return resolved.access_level
@@ -1131,10 +1134,10 @@ class UserAccessControl:
     # Object level (specific) - checking conditions for specific items with a member or role
     # ------------------------------------------------------------
 
-    def specific_access_level_for_object(self, obj: Model, explicit=False) -> Optional[AccessControlLevel]:
+    def specific_access_level_for_object(self, obj: Model, explicit: bool = False) -> Optional[AccessControlLevel]:
         """
-        This is different than access_level_for_object, it's only looking at access levels that have
-        a role or member for the object. It will fallback to access_level_for_object if none is found.
+        This is different than access_level_for_object, it's only looking at access levels set on the
+        object itself (member, role, or the object's own default). It returns None if none decides.
         """
         return self.access_level_for_object(obj, explicit=explicit, specific_only=True)
 

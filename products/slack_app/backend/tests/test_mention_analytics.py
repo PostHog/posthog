@@ -11,6 +11,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.slack_app.backend.api import _report_slack_mention_received
+from products.slack_app.backend.models import SlackUserProfileCache
 
 
 class TestReportSlackMentionReceived:
@@ -129,6 +130,21 @@ class TestReportSlackMentionReceived:
         assert props["slack_user_id"] == event["user"]
         assert props["posthog_user_identified"] is exp_identified
         assert ("$set" in props) is exp_identified
+
+    @parameterized.expand([("confirmed", True, True), ("unconfirmed", False, False), ("no_cached_profile", None, None)])
+    @patch("products.slack_app.backend.api.posthoganalytics.capture")
+    @patch("products.slack_app.backend.api.resolve_posthog_user_from_event", return_value=None)
+    def test_reports_cached_email_confirmation(self, _name, cached_value, expected, _mock_resolve, mock_capture):
+        if cached_value is not None:
+            SlackUserProfileCache.objects.create(
+                integration=self.integration, slack_user_id="U123", is_email_confirmed=cached_value
+            )
+
+        _report_slack_mention_received(
+            {"type": "app_mention", "channel": "C001", "ts": "1700.0001", "user": "U123"}, self.integration, "T12345"
+        )
+
+        assert mock_capture.call_args.kwargs["properties"]["slack_user_email_confirmed"] is expected
 
     @parameterized.expand(
         [

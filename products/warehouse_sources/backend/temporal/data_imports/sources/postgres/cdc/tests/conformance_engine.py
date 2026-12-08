@@ -198,7 +198,7 @@ class SimulatedPostgres:
             patch(f"{_READER}.get_primary_key_columns", side_effect=lambda _, *args: self._db.primary_keys(*args)),
             patch(f"{_READER}.get_enforced_unique_keys", side_effect=lambda _, *args: self._db.unique_keys(*args)),
             # Slot recreation runs DDL over a management connection, which the slot stands in for.
-            patch(f"{_ADAPTER}.cdc_pg_connection", side_effect=lambda *_, **__: nullcontext()),
+            patch(f"{_ADAPTER}.cdc_target_connection", side_effect=lambda *_, **__: nullcontext()),
             patch(f"{_ADAPTER}.drop_slot"),
             patch(f"{_ADAPTER}.publication_exists", return_value=True),
             patch(f"{_ADAPTER}.create_slot", side_effect=lambda *_: _lsn(self._db.recreate_stream())),
