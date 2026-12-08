@@ -208,12 +208,11 @@ def get_redirect_url(uuid: str, is_email_verified: bool, next_url: str | None = 
     return next_url or "/"
 
 
-SSO_ENFORCED_SIGNUP_MESSAGE = "SSO login is enforced for this domain. Please log in with your SSO credentials."
-
-
 def reject_sso_enforced_email(email: str) -> None:
     if OrganizationDomain.objects.get_sso_enforcement_for_email_address(email):
-        raise serializers.ValidationError(SSO_ENFORCED_SIGNUP_MESSAGE, code="sso_enforced")
+        raise serializers.ValidationError(
+            "SSO login is enforced for this domain. Please log in with your SSO credentials.", code="sso_enforced"
+        )
 
 
 class SignupSerializer(serializers.Serializer):
@@ -312,7 +311,7 @@ class SignupSerializer(serializers.Serializer):
 
         return data
 
-    def validate_email(self, value):
+    def validate_email(self, value: str) -> str:
         request = self.context.get("request")
         passkey_credential = request.session.get(WEBAUTHN_SIGNUP_CREDENTIAL_KEY) if request else None
         session_email = request.session.get(WEBAUTHN_SIGNUP_EMAIL_KEY) if request else None
@@ -775,12 +774,8 @@ class InviteSignupSerializer(serializers.Serializer):
         validated_data.pop("radar_signals_id", None)
 
         # Only check SSO enforcement if we're not already logged in
-        if (
-            not user
-            and invite.target_email
-            and OrganizationDomain.objects.get_sso_enforcement_for_email_address(invite.target_email)
-        ):
-            raise serializers.ValidationError(SSO_ENFORCED_SIGNUP_MESSAGE, code="sso_enforced")
+        if not user and invite.target_email:
+            reject_sso_enforced_email(invite.target_email)
 
         # The check above keys on the email's own domain; this one keys on the org:
         # an org that requires a verified email domain only admits members on its verified domains,
