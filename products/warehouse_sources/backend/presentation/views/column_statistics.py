@@ -1,14 +1,24 @@
 import uuid
 from typing import Any
 
+from django.http import Http404
+
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, viewsets
+from rest_framework.response import Response
 
+from posthog.api.pagination import offset_page_links
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
 from products.warehouse_sources.backend.facade.api import visible_stat_columns_by_table
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, WarehouseColumnStatistics
+
+# Cap how many raw rows a single list request scans past `offset` while filling a page, so
+# small reads without `table_id` cannot trigger unbounded project-wide classification work.
+MAX_STATISTICS_LIST_SCAN_ROWS = 2000
+MAX_STATISTICS_LIST_LIMIT = 500
+DEFAULT_STATISTICS_LIST_LIMIT = 100
 
 
 class WarehouseColumnStatisticsSerializer(serializers.ModelSerializer):
@@ -99,6 +109,19 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
     serializer_class = WarehouseColumnStatisticsSerializer
     ordering = "column_name"
 
+    def _list_limit_and_offset(self, request: Any) -> tuple[int, int]:
+        paginator = self.paginator
+        limit = DEFAULT_STATISTICS_LIST_LIMIT
+        offset = 0
+        if paginator is not None:
+            raw_limit = paginator.get_limit(request) if hasattr(paginator, "get_limit") else None
+            if isinstance(raw_limit, int) and raw_limit > 0:
+                limit = min(raw_limit, MAX_STATISTICS_LIST_LIMIT)
+            raw_offset = paginator.get_offset(request) if hasattr(paginator, "get_offset") else 0
+            if isinstance(raw_offset, int) and raw_offset > 0:
+                offset = raw_offset
+        return limit, offset
+
     @extend_schema(
         parameters=[
             OpenApiParameter(
@@ -110,7 +133,59 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
         ]
     )
     def list(self, request: Any, *args: Any, **kwargs: Any) -> Any:
-        return super().list(request, *args, **kwargs)
+        queryset = self.filter_queryset(self.get_queryset())
+        limit, offset = self._list_limit_and_offset(request)
+        batch_size = min(max(limit * 2, 100), MAX_STATISTICS_LIST_LIMIT)
+        max_scan = offset + MAX_STATISTICS_LIST_SCAN_ROWS
+
+        visible_rows: list[WarehouseColumnStatistics] = []
+        masked_pairs: set[tuple[uuid.UUID, str]] = set()
+        scan_offset = 0
+        exhausted = False
+        while len(visible_rows) <= offset + limit and scan_offset < max_scan:
+            chunk = list(queryset[scan_offset : scan_offset + batch_size])
+            if not chunk:
+                exhausted = True
+                break
+            excluded, masked = visible_stat_columns_by_table(
+                self.team_id,
+                [(row.table_id, row.column_name, row.computed_at) for row in chunk],
+            )
+            masked_pairs.update(masked)
+            for row in chunk:
+                if (row.table_id, row.column_name) not in excluded:
+                    visible_rows.append(row)
+            scan_offset += len(chunk)
+            if len(chunk) < batch_size:
+                exhausted = True
+                break
+
+        page = visible_rows[offset : offset + limit]
+        has_more = len(visible_rows) > offset + limit or not exhausted
+        self._masked_stat_pairs: set[tuple[uuid.UUID, str]] = masked_pairs
+        serializer = self.get_serializer(page, many=True)
+        links = offset_page_links(request, offset=offset, limit=limit, next_offset=offset + limit if has_more else None)
+        return Response(
+            {
+                "count": len(visible_rows) if not has_more else offset + limit + 1,
+                "next": links["next"],
+                "previous": links["previous"],
+                "results": serializer.data,
+            }
+        )
+
+    def retrieve(self, request: Any, *args: Any, **kwargs: Any) -> Any:
+        # Resolve the single requested row before classification so detail reads never scan the project.
+        instance = self.get_object()
+        excluded, masked = visible_stat_columns_by_table(
+            self.team_id,
+            [(instance.table_id, instance.column_name, instance.computed_at)],
+        )
+        if (instance.table_id, instance.column_name) in excluded:
+            raise Http404
+        self._masked_stat_pairs = masked
+        serializer = self.get_serializer(instance)
+        return Response(serializer.data)
 
     def safely_get_queryset(self, queryset: Any) -> Any:
         # Statistics inherit their table's access: only expose those whose table the user can reach.
@@ -129,23 +204,7 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             except ValueError:
                 return queryset.none()
             queryset = queryset.filter(table_id=table_id)
-
-        stat_rows = list(queryset.values_list("id", "table_id", "column_name", "computed_at"))
-        excluded_pairs, masked_pairs = visible_stat_columns_by_table(
-            self.team_id,
-            [(stat_table_id, col_name, computed_at) for _, stat_table_id, col_name, computed_at in stat_rows],
-        )
-        self._masked_stat_pairs: set[tuple[uuid.UUID, str]] = masked_pairs
-        allowed_ids = [
-            stat_id
-            for stat_id, stat_table_id, col_name, _ in stat_rows
-            if (stat_table_id, col_name) not in excluded_pairs
-        ]
-        if not allowed_ids:
-            return queryset.none()
-        # Allowlist the exact row IDs classified above so a row inserted between this query and
-        # DRF serialization cannot bypass visibility filtering or mask redaction.
-        return queryset.filter(id__in=allowed_ids).order_by(self.ordering)
+        return queryset.order_by(self.ordering, "id")
 
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()

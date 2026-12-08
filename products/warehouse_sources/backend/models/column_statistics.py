@@ -342,7 +342,22 @@ def visible_stat_columns_by_table(
             if allowed_exact_keys is not None and exact_key not in allowed_exact_keys:
                 deselected_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
 
-        stored_names = stored_names_by_table.get(table.id, set())
+        needed_companions: set[str] = set()
+        for col_name, _ in rows_by_table_id.get(table.id, ()):
+            if col_name in deselected_legacy_collisions:
+                needed_companions.update(deselected_legacy_collisions[col_name])
+            if col_name in masked_legacy_collisions:
+                needed_companions.update(masked_legacy_collisions[col_name])
+        stored_names = set(stored_names_by_table.get(table.id, ()))
+        missing_companions = needed_companions - stored_names
+        if missing_companions:
+            # Detail and bounded list reads pass a subset of a table's rows, so check the unique
+            # index directly for any colliding companion keys rather than assuming all rows were passed.
+            stored_names.update(
+                WarehouseColumnStatistics.objects.for_team(team_id)
+                .filter(table_id=table.id, column_name__in=missing_companions)
+                .values_list("column_name", flat=True)
+            )
         for col_name, computed_at in rows_by_table_id.get(table.id, ()):
             if allowed_exact_keys is not None and col_name not in allowed_exact_keys:
                 excluded_pairs.add((table.id, col_name))

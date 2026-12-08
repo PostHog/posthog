@@ -414,3 +414,43 @@ class TestWarehouseColumnStatistics(APIBaseTest):
 
         assert response.status_code == 200, response.json()
         assert [row["column_name"] for row in response.json()["results"]] == ["id"]
+
+    def test_detail_and_limited_list_bound_classification_work(self) -> None:
+        from unittest import mock
+
+        from products.warehouse_sources.backend.facade.api import (
+            visible_stat_columns_by_table as real_visible_stat_columns_by_table,
+        )
+
+        other_table = DataWarehouseTable.objects.create(
+            name="stripe_other_bounded",
+            format="Parquet",
+            team=self.team,
+            credential=self.credential,
+            url_pattern="https://bucket.s3/other/*",
+        )
+        target_stat = self._make_stat(self.table, "col_000", row_count=10, min_value="a", max_value="z")
+        for idx in range(1, 130):
+            self._make_stat(other_table, f"col_{idx:03d}", row_count=10)
+
+        classified_counts: list[int] = []
+
+        def spy_classify(team_id: int, stat_rows: list) -> tuple[set, set]:
+            classified_counts.append(len(stat_rows))
+            return real_visible_stat_columns_by_table(team_id, stat_rows)
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.column_statistics.visible_stat_columns_by_table",
+            side_effect=spy_classify,
+        ):
+            detail_response = self.client.get(self._url(f"{target_stat.id}/"))
+            assert detail_response.status_code == 200, detail_response.json()
+            assert classified_counts == [1]
+
+            classified_counts.clear()
+            list_response = self.client.get(self._url("?limit=1"))
+            assert list_response.status_code == 200, list_response.json()
+            assert len(list_response.json()["results"]) == 1
+            assert list_response.json()["next"] is not None
+            # Only the first bounded chunk (100 rows) is classified, not all 130 project rows.
+            assert sum(classified_counts) == 100
