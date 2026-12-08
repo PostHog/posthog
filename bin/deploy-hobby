@@ -12,7 +12,7 @@ export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"
 # docker-compose reads its settings from .env, but a variable set in the calling shell wins over .env.
 # A shell set up for another compose project, such as the PostHog dev stack, can carry these.
 # COMPOSE_PROJECT_NAME would point this install at that project's containers and volumes.
-unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES CADDY_HOST CADDY_TLS_BLOCK
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES CADDY_HOST CADDY_TLS_BLOCK CADDY_TRUSTED_PROXIES
 
 # Talk to the user
 echo "Welcome to the single instance PostHog installer 🦔"
