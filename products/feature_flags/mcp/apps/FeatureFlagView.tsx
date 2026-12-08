@@ -26,6 +26,7 @@ export interface ReleaseCondition {
     properties?: PropertyFilter[] | null
     rollout_percentage?: number | null
     variant?: string | null
+    aggregation_group_type_index?: number | null
 }
 
 export interface LinkedExperiment {
@@ -94,8 +95,34 @@ export function remoteConfigValue(flag: FeatureFlagData): string {
     return formatPayload(flag.filters?.payloads?.['true'])
 }
 
-function audienceOf(flag: FeatureFlagData): string {
-    return flag.filters?.aggregation_group_type_index != null ? 'groups' : 'users'
+type Audience = 'users' | 'groups'
+
+export function conditionAudience(condition: ReleaseCondition, flagLevel: number | null | undefined): Audience {
+    const index = 'aggregation_group_type_index' in condition ? condition.aggregation_group_type_index : flagLevel
+    return index != null ? 'groups' : 'users'
+}
+
+function flagAudiences(flag: FeatureFlagData): Set<Audience> {
+    const flagLevel = flag.filters?.aggregation_group_type_index
+    const groups = flag.filters?.groups ?? []
+    if (groups.length === 0) {
+        return new Set([conditionAudience({}, flagLevel)])
+    }
+    return new Set(groups.map((condition) => conditionAudience(condition, flagLevel)))
+}
+
+function audienceLabel(audiences: Set<Audience>): string {
+    if (audiences.size > 1) {
+        return 'users and groups'
+    }
+    return audiences.has('groups') ? 'groups' : 'users'
+}
+
+function targetingFact(audiences: Set<Audience>): string | undefined {
+    if (audiences.size > 1) {
+        return 'Targets people in some sets and groups in others'
+    }
+    return audiences.has('groups') ? 'Targets groups, not people' : undefined
 }
 
 interface RolloutTooltipInput {
@@ -165,10 +192,7 @@ function ReleaseConditionRow({
 
 function flagFacts(flag: FeatureFlagData): string[] {
     const runtime = RUNTIME_LABELS[flag.evaluation_runtime ?? '']
-    const targetsGroups = flag.filters?.aggregation_group_type_index != null
-    return [runtime, targetsGroups ? 'Targets groups, not people' : undefined, lastCalled(flag)].filter(
-        (fact): fact is string => !!fact
-    )
+    return [runtime, targetingFact(flagAudiences(flag)), lastCalled(flag)].filter((fact): fact is string => !!fact)
 }
 
 function lastCalled(flag: FeatureFlagData): string | null {
@@ -376,13 +400,13 @@ function ConditionsHeading({ audience }: { audience: string }): ReactElement {
 function ReleaseConditions({ flag }: FeatureFlagViewProps): ReactElement {
     const groups = flag.filters?.groups ?? []
     const isMultivariate = (flag.filters?.multivariate?.variants?.length ?? 0) > 0
-    const audience = audienceOf(flag)
+    const flagLevel = flag.filters?.aggregation_group_type_index
 
     return (
         <Card>
             <CardContent>
                 <div className="flex flex-col gap-3">
-                    <ConditionsHeading audience={audience} />
+                    <ConditionsHeading audience={audienceLabel(flagAudiences(flag))} />
                     {groups.length === 0 && (
                         <Text size="sm" variant="muted" className="m-0">
                             This flag has no release conditions, so it matches nobody.
@@ -402,7 +426,7 @@ function ReleaseConditions({ flag }: FeatureFlagViewProps): ReactElement {
                                     index={i}
                                     conditionCount={groups.length}
                                     isMultivariate={isMultivariate}
-                                    audience={audience}
+                                    audience={conditionAudience(condition, flagLevel)}
                                 />
                             ))}
                         </div>

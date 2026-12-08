@@ -131,6 +131,23 @@ describe('FeatureFlagView', () => {
         expect(screen.getByText('50% of matching groups will see this flag')).toBeTruthy()
     })
 
+    it('says which sets target people when a group flag has a set aggregated on people', () => {
+        const flag = flagWith([emailCondition, { ...emailCondition, aggregation_group_type_index: null }])
+        render(<FeatureFlagView flag={{ ...flag, filters: { ...flag.filters, aggregation_group_type_index: 0 } }} />)
+
+        expect(screen.getByText('Targets people in some sets and groups in others')).toBeTruthy()
+        expect(screen.queryByText('Targets groups, not people')).toBeNull()
+        expect(screen.getByText('50% of matching groups will see this flag')).toBeTruthy()
+        expect(screen.getByText('50% of matching users will see this flag')).toBeTruthy()
+    })
+
+    it('says a flag targets groups when every set aggregates on a group', () => {
+        render(<FeatureFlagView flag={flagWith([{ ...emailCondition, aggregation_group_type_index: 1 }])} />)
+
+        expect(screen.getByText('Targets groups, not people')).toBeTruthy()
+        expect(screen.getByText('50% of matching groups will see this flag')).toBeTruthy()
+    })
+
     it('dims the conditions of a flag that is off and says nobody gets it', () => {
         render(<FeatureFlagView flag={{ ...flagWith([emailCondition]), active: false }} />)
 
