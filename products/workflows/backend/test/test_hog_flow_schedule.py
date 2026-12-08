@@ -41,6 +41,7 @@ from products.workflows.backend.presentation.views.hog_flow import (
     HOG_FLOW_RUN_IDEMPOTENCY_IN_PROGRESS,
     _hog_flow_run_idempotency_cache_key,
 )
+from products.workflows.backend.services.hog_flow_schedules import update_schedule
 from products.workflows.backend.services.hog_flow_writes import save_validated_workflow
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
 
@@ -132,12 +133,15 @@ class TestHogFlowScheduleAPI(APIBaseTest):
             assert ab_test["mode"] == "pilot" and ab_test["experiment_id"]
             # The scheduled send dispatches with this experiment, so its A/B test can't change under it.
             split = {**workflow.actions[1], "config": {**workflow.actions[1]["config"], "mode": "split"}}
-            with self.assertRaisesMessage(ValidationError, "Delete the scheduled send"):
-                save_validated_workflow(
-                    team_id=self.team.id,
-                    hog_flow_id=workflow.id,
-                    validated_data={"actions": [workflow.actions[0], split, *workflow.actions[2:]]},
-                )
+            # The scheduler completes the schedule just before it creates the run, which keeps the test fixed too.
+            for claimed in (False, True):
+                HogFlowSchedule.objects.filter(hog_flow=workflow).update(status="completed" if claimed else "active")
+                with self.assertRaisesMessage(ValidationError, "Delete the scheduled send"):
+                    save_validated_workflow(
+                        team_id=self.team.id,
+                        hog_flow_id=workflow.id,
+                        validated_data={"actions": [workflow.actions[0], split, *workflow.actions[2:]]},
+                    )
         else:
             assert not HogFlowSchedule.objects.filter(hog_flow=workflow).exists()
 
@@ -492,7 +496,9 @@ class TestProcessDueSchedules(APIBaseTest):
 
     def test_a_one_time_ab_test_send_retries_on_its_reserved_run_after_a_refused_dispatch(self, mock_dispatch):
         mock_dispatch.return_value = _cdp_response(400)
-        hog_flow, schedule = self._create_workflow_with_schedule(next_run_at=timezone.now() - timedelta(minutes=5))
+        hog_flow, schedule = self._create_workflow_with_schedule(
+            next_run_at=timezone.now() - timedelta(minutes=5), rrule="FREQ=DAILY;COUNT=1"
+        )
         hog_flow.origin_product = "broadcasts"
         hog_flow.actions = [{"id": "ab", "type": "ab_test", "config": {"metric": "clicks"}}]
         hog_flow.save()
@@ -510,6 +516,19 @@ class TestProcessDueSchedules(APIBaseTest):
 
         assert self._post().json()["processed"] == [str(schedule.id)]
         assert HogFlowBatchJob.objects.get(id=run_id).status == "queued"
+        # Moving the sent schedule would dispatch its run id again, so it is refused while another send waits.
+        HogFlowBatchJob.objects.filter(id=run_id).update(status="completed")
+        HogFlowSchedule.objects.create(
+            team=self.team, hog_flow=hog_flow, rrule="FREQ=HOURLY", starts_at=timezone.now(), timezone="UTC"
+        )
+        with self.assertRaisesMessage(ValidationError, "already went out"):
+            update_schedule(
+                team_id=self.team.id,
+                hog_flow_id=hog_flow.id,
+                schedule_id=schedule.id,
+                fields={"starts_at": timezone.now() + timedelta(days=1)},
+                user_id=self.user.id,
+            )
 
     def test_due_schedule_keeps_the_batch_job_when_dispatch_times_out(self, mock_dispatch):
         mock_dispatch.side_effect = requests.ReadTimeout()

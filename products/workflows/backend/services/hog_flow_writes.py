@@ -31,6 +31,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
     HogFlow,
     exit_condition_that_runs,
 )
+from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
 from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, launch_ab_tests, published_ab_test_configs
@@ -250,11 +251,15 @@ def _refuse_ab_test_change_with_scheduled_send(instance: HogFlow, actions: list[
     # A scheduled A/B send started its experiment from the test as it stood then, and dispatches with it.
     if _ab_test_configs(actions) == _ab_test_configs(instance.actions):
         return
-    if (
-        HogFlowSchedule.objects.filter(team_id=instance.team_id, hog_flow_id=instance.id, ab_test__isnull=False)
-        .exclude(status=HogFlowSchedule.Status.COMPLETED)
-        .exists()
+    for schedule in HogFlowSchedule.objects.filter(
+        team_id=instance.team_id, hog_flow_id=instance.id, ab_test__isnull=False
     ):
+        # The scheduler completes a schedule just before it creates the reserved run, which still has to send.
+        if (
+            schedule.status == HogFlowSchedule.Status.COMPLETED
+            and HogFlowBatchJob.objects.filter(id=schedule.ab_test["batch_job_id"], team_id=instance.team_id).exists()
+        ):
+            continue
         raise ValidationError(
             {"actions": "Delete the scheduled send before you change its A/B test, then schedule it again."}
         )

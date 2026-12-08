@@ -176,6 +176,9 @@ def update_schedule(
     with transaction.atomic():
         hog_flow = _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
         schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
+        if schedule.ab_test and schedule.status == HogFlowScheduleStatus.COMPLETED:
+            # Its experiment and reserved run belong to the send that already went out.
+            raise serializers.ValidationError({"rrule": "This A/B send already went out, so schedule a new one."})
         schedule.ab_test = _schedule_ab_test(
             hog_flow, fields.get("rrule", schedule.rrule), user_id, schedule.ab_test, experiment_refusal
         )
