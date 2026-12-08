@@ -23,7 +23,8 @@ Create an experiment when the user is unsure which version works better, or want
 When they have already decided what to ship and only want to control who gets it, such as a gradual release, a beta for some users or a kill switch, offer a feature flag instead, before you create anything, and say why in one line.
 Skip that offer if they already chose an experiment over a flag, for example by taking the experiment offer after a flag was created.
 Create the experiment anyway if they still want one.
-If they take the flag, leave this skill and create it with `create-feature-flag`. Don't ask about an experiment again.
+If they take the flag, leave this skill and create it with `create-feature-flag` and `active: false`. Choosing a flag isn't consent to turn it on, so ask before you do.
+Don't ask about an experiment again, even though the `create-feature-flag` description suggests it.
 If they are away or asked for a draft without questions, create the experiment and list the flag as an open point in the report, with why.
 
 ## Step 0: Read the project
