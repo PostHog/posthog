@@ -11,7 +11,7 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.notion.limiter import notion_connection_key
-from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request, notion_retry_after_seconds
+from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request
 from posthog.egress.observability.observability import scope_fingerprint
 from posthog.egress.transport.transport import EgressRedirectRefused
 
@@ -171,21 +171,3 @@ class TestNotionTransport(SimpleTestCase):
     @override_settings(NOTION_EGRESS_PER_MINUTE_BUDGET=7)
     def test_budget_comes_from_the_setting_it_is_named_after(self) -> None:
         assert resolve_policy(notion_connection_key("scope")).limits == ((7, 60.0),)
-
-    @parameterized.expand(
-        [
-            ("seconds", "30", 30),
-            ("padded", " 30 ", 30),
-            ("missing", None, None),
-            ("http_date", "Wed, 21 Oct 2026 07:28:00 GMT", None),
-            ("negative", "-5", None),
-            ("non_ascii_digit", "²", None),
-        ]
-    )
-    def test_retry_after_reads_whole_seconds_only(self, _name: str, header: str | None, expected: int | None) -> None:
-        response = requests.Response()
-        response.status_code = 429
-        if header is not None:
-            response.headers["Retry-After"] = header
-
-        assert notion_retry_after_seconds(response) == expected
