@@ -42,8 +42,9 @@ class TraceSpansImpactQueryRunner(TraceSpansScalarQueryRunnerMixin, AnalyticsQue
     cached_response: CachedTraceSpansQueryResponse
 
     def __init__(self, query: TraceSpansQuery, *args, identity_keys: TracingIdentityAttributeKeys, **kwargs) -> None:
-        super().__init__(query, *args, **kwargs)
+        # Set before the base init, which reuses the session keys for the session scope.
         self._identity_keys = identity_keys
+        super().__init__(query, *args, **kwargs)
 
     def get_cache_payload(self) -> dict:
         # The counts are resolved through the team's configured identity keys, which live in

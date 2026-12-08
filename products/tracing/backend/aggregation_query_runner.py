@@ -99,7 +99,10 @@ class _SpanAggregationMixin:
     def _extract_filters(self) -> None:
         self.filters = split_span_filters(self.query.filterGroup)
         # Resolved here because compare mode builds each window's WHERE on its own thread, where a Django read would open a second connection.
-        self._session_scope = session_scope_expr(self.team, self.query.sessionId)
+        identity_keys = getattr(self, "_identity_keys", None)
+        self._session_scope = session_scope_expr(
+            self.team, self.query.sessionId, identity_keys.session if identity_keys else None
+        )
 
     def validate_query_runner_access(self, user: "User") -> bool:
         return assert_tracing_viewer(user, self.team, self.user_access_control if self.user == user else None)
@@ -230,10 +233,10 @@ class TraceSpansAggregationQueryRunner(_SpanAggregationMixin, AnalyticsQueryRunn
         super().__init__(query, *args, **kwargs)
         self.modifiers.convertToProjectTimezone = False
         self.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
+        self._identity_keys = identity_keys
         self._extract_filters()
         self._limit = _ROW_LIMIT if limit is None else max(1, min(limit, _ROW_LIMIT))
         self._offset = max(0, offset)
-        self._identity_keys = identity_keys
         self._baseline_keys: list[tuple[str, str]] | None = None
 
     def get_cache_payload(self) -> dict:

@@ -403,7 +403,7 @@ def span_filter_exprs(
     return exprs
 
 
-def session_scope_expr(team: "Team", session_id: str | None) -> ast.Expr | None:
+def session_scope_expr(team: "Team", session_id: str | None, session_keys: list[str] | None = None) -> ast.Expr | None:
     """Match spans that carry `session_id` under any session id key, in span or resource attributes."""
     # Built server-side because the keys must be OR'd, and the runners AND every leaf of a filterGroup.
     if session_id is None:
@@ -413,36 +413,29 @@ def session_scope_expr(team: "Team", session_id: str | None) -> ast.Expr | None:
         # property_to_expr treats an empty value as always-true, which would return every span.
         return ast.Constant(value=False)
 
-    # Imported here because a module-level import of models is circular.
-    from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415
+    if session_keys is None:
+        # Imported here because a module-level import of models is circular.
+        from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415
 
-    key_exprs: list[ast.Expr] = []
-    for attribute_key in resolved_tracing_identity_attribute_keys(team).session:
-        key_exprs.append(
+        session_keys = resolved_tracing_identity_attribute_keys(team).session
+
+    return ast.Or(
+        exprs=[
             property_to_expr(
-                with_span_attribute_type_suffix(
+                with_suffix(
                     SpanPropertyFilter(
-                        key=attribute_key,
-                        operator=PropertyOperator.EXACT,
-                        type=SpanPropertyFilterType.SPAN_ATTRIBUTE,
-                        value=[session_id],
+                        key=attribute_key, operator=PropertyOperator.EXACT, type=filter_type, value=[session_id]
                     )
                 ),
                 team=team,
             )
-        )
-        key_exprs.append(
-            property_to_expr(
-                SpanPropertyFilter(
-                    key=attribute_key,
-                    operator=PropertyOperator.EXACT,
-                    type=SpanPropertyFilterType.SPAN_RESOURCE_ATTRIBUTE,
-                    value=[session_id],
-                ),
-                team=team,
+            for attribute_key in session_keys
+            for filter_type, with_suffix in (
+                (SpanPropertyFilterType.SPAN_ATTRIBUTE, with_span_attribute_type_suffix),
+                (SpanPropertyFilterType.SPAN_RESOURCE_ATTRIBUTE, lambda prop: prop),
             )
-        )
-    return ast.Or(exprs=key_exprs)
+        ]
+    )
 
 
 class TraceSpansQueryRunnerMixin(QueryRunner):
@@ -461,7 +454,10 @@ class TraceSpansQueryRunnerMixin(QueryRunner):
         self.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
 
         self.filters = split_span_filters(self.query.filterGroup)
-        self._session_scope = session_scope_expr(self.team, self.query.sessionId)
+        identity_keys = getattr(self, "_identity_keys", None)
+        self._session_scope = session_scope_expr(
+            self.team, self.query.sessionId, identity_keys.session if identity_keys else None
+        )
 
     @property
     def _unbounded_trace_lookup(self) -> bool:
