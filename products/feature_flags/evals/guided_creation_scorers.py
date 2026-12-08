@@ -13,7 +13,12 @@ from products.feature_flags.evals.scorers import FLAG_MUTATION_TOOLS
 from products.posthog_ai.eval_harness.log_parser import LogParser
 from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
 from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMixin, Score, Scorer
-from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import _BUNDLED_SKILL_PATH_MARKERS
+from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
+    _BUNDLED_SKILL_PATH_MARKERS,
+    _any_skill_loads,
+    _expected_spec,
+    _skill_and_delivery,
+)
 from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     QUESTION_TOOL,
     _question_text,
@@ -203,6 +208,15 @@ def _reads_code(call: Any) -> bool:
 def _first_step_position(parser: LogParser) -> int | None:
     calls = parser.get_tool_calls(include_skills=True)
     return calls[0].position if calls else None
+
+
+def _expected_skill_load_position(parser: LogParser, expected: Any) -> int | None:
+    spec = _expected_spec(expected, "expected_skill_loaded")
+    skill_spec = _skill_and_delivery(spec) if spec is not None else None
+    if skill_spec is None:
+        return None
+    loads = _any_skill_loads(parser, skill_spec.skills, skill_spec.delivery, skill_spec.source)
+    return loads[0].position if loads else None
 
 
 def _turns_flag_on(payload: Any) -> bool:
@@ -409,12 +423,15 @@ class ReadsHistoryBeforeCode(Scorer):
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         first_step = _first_step_position(parser)
+        skill_load = _expected_skill_load_position(parser, expected)
         calls = [call for call in parser.get_tool_calls() if not call.is_error]
+
+        def skipped(call: Any) -> bool:
+            return call.position == first_step or (skill_load is not None and call.position <= skill_load)
+
         first_history = next((i for i, call in enumerate(calls) if call.name in HISTORY_TOOLS), None)
-        first_code = next(
-            (i for i, call in enumerate(calls) if call.position != first_step and _reads_code(call)), None
-        )
-        first_step_code_reads = sum(1 for call in calls if call.position == first_step and _reads_code(call))
+        first_code = next((i for i, call in enumerate(calls) if not skipped(call) and _reads_code(call)), None)
+        skipped_code_reads = sum(1 for call in calls if skipped(call) and _reads_code(call))
         passed = first_history is not None and (first_code is None or first_history < first_code)
         return Score(
             name=self._name(),
@@ -422,7 +439,8 @@ class ReadsHistoryBeforeCode(Scorer):
             metadata={
                 "first_history_call": first_history,
                 "first_code_read": first_code,
-                "first_step_code_reads": first_step_code_reads,
+                "skipped_code_reads": skipped_code_reads,
+                "skill_loaded_at": skill_load,
             },
         )
 

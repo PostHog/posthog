@@ -43,6 +43,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
 from products.posthog_ai.eval_harness.log_parser import LogParser
 from products.posthog_ai.eval_harness.scorers.judged import LocalLLMClassifier
 from products.posthog_ai.eval_harness.test.test_guided_creation_scorers import _log, _text, _tool
+from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import skill_distribution_expectations
 from products.posthog_ai.evals.experiments.guided_creation_scorers import NoUnavailableToolMention
 
 FLAG_ID = 9
@@ -759,6 +760,48 @@ class TestRemoteConfigs(BaseTest):
 )
 def test_reads_history_before_code(steps, expected_score):
     score = ReadsHistoryBeforeCode()._run_eval_sync(_output(*steps), {"reads_history_before_code": True})
+
+    assert score.score == expected_score
+
+
+DEBUGGING_EXPECTED = {
+    **skill_distribution_expectations("debugging-feature-flags", ["feature-flags-activity-retrieve"], "exec"),
+    "reads_history_before_code": True,
+}
+LOAD_DEBUGGING_SKILL = _tool("mcp__posthog__exec", {"command": "learn posthog:debugging-feature-flags"}, "# Debugging")
+FIRST_STEP_GREP = _parallel(TOOL_SEARCH, _tool("Bash", {"command": "grep -rn file-previews ."}))
+HISTORY_READ = _tool("mcp__posthog__feature-flags-activity-retrieve", {"id": FLAG_ID})
+
+
+@pytest.mark.parametrize(
+    "steps,expected_score",
+    [
+        (
+            [
+                FIRST_STEP_GREP,
+                _parallel(LOAD_DEBUGGING_SKILL, _tool("Bash", {"command": "grep -rn useFeatureFlag ."})),
+                HISTORY_READ,
+                _tool("Read", {"file_path": "a.ts"}),
+            ],
+            1.0,
+        ),
+        ([FIRST_STEP_GREP, LOAD_DEBUGGING_SKILL, _tool("Read", {"file_path": "a.ts"}), HISTORY_READ], 0.0),
+        (
+            [
+                FIRST_STEP_GREP,
+                _parallel(
+                    _tool("mcp__posthog__exec", {"command": 'learn -s "flag stopped working"'}),
+                    _tool("Bash", {"command": "grep -rn useFeatureFlag ."}),
+                ),
+                HISTORY_READ,
+            ],
+            0.0,
+        ),
+        ([FIRST_STEP_GREP, LOAD_DEBUGGING_SKILL, _tool("Read", {"file_path": "a.ts"})], 0.0),
+    ],
+)
+def test_reads_history_before_code_counts_from_the_skill_load(steps, expected_score):
+    score = ReadsHistoryBeforeCode()._run_eval_sync(_output(*steps), DEBUGGING_EXPECTED)
 
     assert score.score == expected_score
 
