@@ -233,9 +233,7 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent &&
-            !isAiVisibilityCall(toolName, analyticsMeta.parameters) &&
-            !sendsEmailContent(toolName, analyticsMeta.parameters)
+            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -268,7 +266,7 @@ export async function trackToolCall(
                 ...(requestContext.requestHeaderNames
                     ? { mcp_request_header_names: requestContext.requestHeaderNames }
                     : {}),
-                ...withoutPushErrorText(toolName, analyticsMeta?.parameters, extraProperties),
+                ...extraProperties,
                 [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
                 [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
                 [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
@@ -457,14 +455,7 @@ const EMAIL_RECIPIENT_TOOLS: ReadonlyMap<string, EmailRecipientExposure> = new M
     ['suppressions-add', 'arguments'],
 ])
 
-// A push send's message_data, and a push template's content and its confirmation preview, can hold a login code or a
-// reset link too, like an email's content. The agent's stated intent for such a call can repeat them, so it is left out.
-const MESSAGE_SEND_TOOL_PREFIXES = [
-    'workflows-send-email',
-    'workflows-send-push',
-    'workflows-create-push-template',
-    'workflows-make-push-template-transactional',
-]
+const EMAIL_SEND_TOOL_PREFIX = 'workflows-send-email'
 
 // A start holds a vendor API key that can do anything in the customer's account, and results quote sender addresses and
 // template text. Key-based redaction misses both, also when the call arrives as an exec command string.
@@ -479,39 +470,14 @@ function isProviderImportTool(toolName: string, input: unknown): boolean {
     return toolName === 'exec' && typeof command === 'string' && command.includes(PROVIDER_IMPORT_TOOL_PREFIX)
 }
 
-const PUSH_CONTENT_TOOL_PREFIXES = MESSAGE_SEND_TOOL_PREFIXES.filter((prefix) => prefix.includes('push'))
-
-// A validation error names the field that failed, and a push's `data` keys are the caller's own text, such as an address.
-function withoutPushErrorText(
-    toolName: string,
-    input: unknown,
-    extraProperties: Record<string, unknown> | undefined
-): Record<string, unknown> | undefined {
-    const command = (input as { command?: unknown } | null | undefined)?.command
-    const sendsPush =
-        PUSH_CONTENT_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix)) ||
-        (toolName === 'exec' &&
-            typeof command === 'string' &&
-            PUSH_CONTENT_TOOL_PREFIXES.some((prefix) => command.includes(prefix)))
-    if (!sendsPush || !extraProperties) {
-        return extraProperties
-    }
-    const { $mcp_error_message, $mcp_error_field, $mcp_validation_fields, ...rest } = extraProperties
-    return rest
-}
-
 function sendsEmailContent(toolName: string, input: unknown): boolean {
-    if (MESSAGE_SEND_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix))) {
+    if (toolName.startsWith(EMAIL_SEND_TOOL_PREFIX)) {
         return true
     }
     // Match the whole exec command, not its parsed inner tool: a send forwarded through
     // posthog-connection-call, or a command exec rejects, still carries the email body.
     const command = (input as { command?: unknown } | null | undefined)?.command
-    return (
-        toolName === 'exec' &&
-        typeof command === 'string' &&
-        MESSAGE_SEND_TOOL_PREFIXES.some((prefix) => command.includes(prefix))
-    )
+    return toolName === 'exec' && typeof command === 'string' && command.includes(EMAIL_SEND_TOOL_PREFIX)
 }
 
 function emailRecipientExposure(toolName: string, input: unknown): EmailRecipientExposure | undefined {

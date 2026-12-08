@@ -15,7 +15,7 @@ description: >-
 
 A transactional push is a one-off notification that a person's action triggers, such as an order update.
 In PostHog, the user writes the notification as a push template, makes it sendable from code, and their backend sends it to one person with one API call.
-The notification goes to every device that person registered for the template's apps.
+The notification goes only to the devices that person registered with identity verification for the template's apps.
 Push setup is at https://posthog.com/docs/workflows/push-notifications.md.
 
 ## Check that the project can use it
@@ -27,7 +27,7 @@ Look for the `workflows-create-push-template` and `workflows-make-push-template-
 
 ## Set it up
 
-1. Find the project's push channels: integrations of kind `firebase` (Android, and iOS through Firebase) and `apns` (iOS directly). If there are none, point the user to the push setup docs, because the app must register devices with the PostHog mobile SDK first.
+1. Find the project's push channels: integrations of kind `firebase` (Android, and iOS through Firebase) and `apns` (iOS directly). If there are none, point the user to the push setup docs to add one first. PostHog drops device registrations for an app that has no channel yet, so devices registered before the channel exists must register again.
 2. Turn on Identity verification on each of those channels, and have the app register each device with an identity token that the user's backend signs (ES256) for the logged-in person. A transactional push goes only to devices registered this way, so a device registered without a token gets nothing. The app must also unregister the device when the person logs out, so the next person on that phone doesn't get the previous one's notifications.
 3. Create the template with `workflows-create-push-template`: `content.push` has a `title`, a `body` and the `channels` to send through. Use `{{ variables.name }}` for each value a send passes. Add `link` for where a tap goes and `data` for string values the app's code reads. The template can't read person properties.
 4. Make it sendable with the `workflows-make-push-template-transactional` pair. The user must confirm, and it can't be undone. Transactional sends skip marketing opt-outs and frequency caps, so never do this for marketing.
@@ -39,7 +39,10 @@ Look for the `workflows-create-push-template` and `workflows-make-push-template-
 - A 202 means queued. The `message_id` in the response finds the run in the template's Sends tab.
 - A person with no verified device for the template's apps gets nothing. The send still returns 202 and shows as skipped in Metrics. Check that the app registers the device with an identity token, under the same distinct ID the backend sends to.
 - A device that uninstalled the app is removed after the first failed delivery.
-- `transactional_push_paused` means the template's workflow was turned off. Ask the user before you turn it back on.
+- `transactional_push_paused` has three causes, and the error message says which:
+  - The template's workflow was turned off. Ask the user before you turn it back on.
+  - The workflow was deleted. Making the template sendable again creates a new one, which needs the user's confirmation.
+  - The workflow's push step was edited outside the template. Saving the template again restores it.
 
 ## Don't decide alone
 

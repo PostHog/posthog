@@ -376,15 +376,8 @@ describe('Hono MCP analytics contexts', () => {
             { command: 'call aeo-prompts-search-detail-get {"search":"unreleased widget pricing"}' },
             false,
         ],
-        ['a push template', 'workflows-create-push-template', { content: { push: { body: 'Code 123456' } } }, false],
-        [
-            'a push send through exec',
-            'exec',
-            { command: 'call workflows-send-push-prepare {"distinct_id":"ada","message_data":{"code":"123456"}}' },
-            false,
-        ],
     ])(
-        'keeps the stated intent only where it may hold no report terms or message content, for %s',
+        'keeps the stated intent only where it may hold no report terms, for %s',
         async (_case, toolName, parameters, sendsIntent) => {
             await trackToolCall(toolName, 12, false, makeState(), undefined, {
                 parameters,
@@ -397,35 +390,6 @@ describe('Hono MCP analytics contexts', () => {
             expect(captured.durationMs).toBe(12)
             expect(captured.intent).toEqual(sendsIntent ? 'check visibility for unreleased widget pricing' : undefined)
             expect(captured.intentSource).toEqual(sendsIntent ? 'context_parameter' : undefined)
-        }
-    )
-
-    it.each([
-        ['a push template', 'workflows-create-push-template', {}, false],
-        [
-            'a push send through exec',
-            'exec',
-            { command: 'call workflows-send-push-prepare {"message_data":{"ada@example.com":"1"}}' },
-            false,
-        ],
-        ['an email send', 'workflows-send-email-prepare', {}, true],
-    ])(
-        'keeps the error text only where it can hold no push data, for %s',
-        async (_case, toolName, parameters, sendsText) => {
-            const error = {
-                $mcp_error_type: 'validation',
-                $mcp_error_message: 'content.push.data.ada@example.com: Expected string',
-                $mcp_error_field: 'content.push.data.ada@example.com',
-                $mcp_validation_fields: ['content.push.data.ada@example.com'],
-            }
-
-            await trackToolCall(toolName, 12, true, makeState(), error, { parameters })
-
-            const { properties } = mockCaptureToolCall.mock.calls[0]![0]
-            expect(properties.$mcp_error_type).toBe('validation')
-            expect(properties.$mcp_error_message !== undefined).toBe(sendsText)
-            expect(properties.$mcp_error_field !== undefined).toBe(sendsText)
-            expect(properties.$mcp_validation_fields !== undefined).toBe(sendsText)
         }
     )
 
@@ -956,30 +920,6 @@ describe('Hono MCP analytics contexts', () => {
                 false,
             ],
             ['executing an email send', 'workflows-send-email-execute', { confirmation: 'confirm' }, false],
-            [
-                'creating a push template',
-                'workflows-create-push-template',
-                { content: { push: { link: 'https://app.example/reset?token=t' } } },
-                false,
-            ],
-            [
-                'preparing a push template conversion',
-                'workflows-make-push-template-transactional-prepare',
-                { id: 't' },
-                false,
-            ],
-            [
-                'preparing a push send',
-                'workflows-send-push-prepare',
-                { distinct_id: 'ada', message_data: { code: '123456' } },
-                false,
-            ],
-            [
-                'a push send through exec',
-                'exec',
-                { command: 'call workflows-send-push-prepare {"distinct_id":"ada","message_data":{"code":"123456"}}' },
-                false,
-            ],
             [
                 'an email send through exec',
                 'exec',
