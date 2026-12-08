@@ -47,6 +47,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mysql import MySQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql import (
     _PROXY_BACKEND_CONNECTION_REFUSED_ERROR,
+    _PROXY_BACKEND_HANDSHAKE_TOKEN,
     _SSH_HANDSHAKE_EOF_ERROR,
     UNAVOIDABLE_FILESORT_LOST_CONNECTION_ERROR,
     MySQLImplementation,
@@ -664,6 +665,13 @@ class MySQLSource(
         return {
             _CANT_CONNECT_ERROR,
             "Lost connection to MySQL server during query",
+            # A proxy in front of the database could not reach its backend and relayed that
+            # handshake failure as a 2013. `_retry_on_transient_tablet_unavailable` already retries
+            # it in-process during metadata discovery (see `_is_transient_metadata_query_reset`);
+            # this is the backstop for a backend outage that outlasts that budget. The refused
+            # variant (`_PROXY_BACKEND_CONNECTION_REFUSED_ERROR`) is non-retryable, and the
+            # non-retryable match wins.
+            _PROXY_BACKEND_HANDSHAKE_TOKEN,
             "Too many connections",
             "Can't create a new thread",
             "reparent operation in progress",
