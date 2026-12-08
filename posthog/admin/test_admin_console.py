@@ -2650,7 +2650,9 @@ class TestAdminConsoleApiKeys(BaseTest):
         untouched.append(self._personal_key(label="Created after the preview key"))
         confirmed = self.client.post(url, {"confirm_token": preview.context["confirm_token"]})
         rolled_values = set(
-            PersonalAPIKey.objects.filter(pk__in=[key.pk for key in keys]).values_list("secure_value", flat=True)
+            PersonalAPIKey.objects.filter(user=self.user, pk__in=[key.pk for key in keys]).values_list(
+                "secure_value", flat=True
+            )
         )
         replayed = self.client.post(url, {"confirm_token": preview.context["confirm_token"]})
 
@@ -2659,7 +2661,11 @@ class TestAdminConsoleApiKeys(BaseTest):
         assert {row.cells[0].text for row in table.rows if isinstance(row, Row)} == {"Key 0", "Key 1"}
         assert rolled_values.isdisjoint(key.secure_value for key in keys)
         assert (
-            set(PersonalAPIKey.objects.filter(pk__in=[key.pk for key in keys]).values_list("secure_value", flat=True))
+            set(
+                PersonalAPIKey.objects.filter(user=self.user, pk__in=[key.pk for key in keys]).values_list(
+                    "secure_value", flat=True
+                )
+            )
             == rolled_values
         )
         assert [PersonalAPIKey.objects.get(pk=key.pk).secure_value for key in untouched] == [

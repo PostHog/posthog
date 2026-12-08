@@ -20,6 +20,7 @@ from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Paging, Row, Table, paginate
 from posthog.api.personal_api_key import PersonalAPIKeySerializer, roll_personal_api_key_and_notify
 from posthog.api.project_secret_api_key import roll_project_secret_api_key_and_notify
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey, get_organization_personal_api_keys
@@ -189,8 +190,8 @@ KEYS_LIST_LIMIT = 500
 ORGANIZATION_KEYS_TOOL_KEY = "organization-personal-api-keys"
 
 
-def _usage_cells(key: PersonalAPIKey) -> tuple[Cell, Cell]:
-    return (
+def _usage_cells(key: PersonalAPIKey) -> list[Cell]:
+    return [
         Cell(
             text=key.last_used_at.strftime("%b %-d, %Y") if key.last_used_at else "Never",
             muted=key.last_used_at is None,
@@ -200,7 +201,7 @@ def _usage_cells(key: PersonalAPIKey) -> tuple[Cell, Cell]:
             text=key.last_rolled_at.strftime("%b %-d, %Y, %H:%M UTC") if key.last_rolled_at else "Never",
             muted=key.last_rolled_at is None,
         ),
-    )
+    ]
 
 
 class OrganizationPersonalApiKeys:
@@ -365,13 +366,18 @@ def _report_skipped(request: HttpRequest, form: forms.Form, changed: int) -> Non
         messages.warning(request, f"Skipped {pluralize(skipped, 'key')} that changed since the preview.")
 
 
+@frozen
+class RolledKeys:
+    rolled: list[PersonalAPIKey]
+    not_notified: list[PersonalAPIKey]
+
+
 def _roll_previewed_keys(
     request: HttpRequest,
     form: forms.Form,
     lock_previewed: Callable[[str, datetime | None], PersonalAPIKey | None],
-) -> tuple[list[PersonalAPIKey], list[PersonalAPIKey]]:
-    """Rolls the previewed keys that were not rolled since the preview. Returns the rolled keys and the ones whose
-    owner got no email."""
+) -> RolledKeys:
+    """Rolls the previewed keys that were not rolled since the preview."""
     assert isinstance(form, PreviewedKeysForm)
     more_info = _more_info(form)
     rolled: list[PersonalAPIKey] = []
@@ -394,15 +400,16 @@ def _roll_previewed_keys(
             # The key already has its new value, so a broker outage must not stop the roll of the other keys.
             capture_exception(error)
             not_notified.append(key)
-    return rolled, not_notified
+    return RolledKeys(rolled=rolled, not_notified=not_notified)
 
 
 def roll_organization_personal_api_keys(
     request: HttpRequest, obj: Model, form: forms.Form | None
 ) -> HttpResponse | None:
     assert isinstance(obj, Organization) and isinstance(form, PreviewedKeysForm)
-    keys, not_emailed = _roll_previewed_keys(request, form, OrganizationPersonalApiKeys(obj).lock_previewed)
-    not_notified = {key.user.email for key in not_emailed}
+    result = _roll_previewed_keys(request, form, OrganizationPersonalApiKeys(obj).lock_previewed)
+    keys = result.rolled
+    not_notified = {key.user.email for key in result.not_notified}
     if keys and not not_notified:
         messages.success(request, f"Rolled {pluralize(len(keys), 'personal API key')} and notified the owners.")
     elif keys:
@@ -474,7 +481,8 @@ def roll_user_personal_api_keys(request: HttpRequest, obj: Model, form: forms.Fo
             keys = keys.exclude(last_rolled_at__gte=rolled_before)
         return keys.first()
 
-    keys, not_notified = _roll_previewed_keys(request, form, lock_previewed)
+    result = _roll_previewed_keys(request, form, lock_previewed)
+    keys, not_notified = result.rolled, result.not_notified
     if keys and not not_notified:
         messages.success(request, f"Rolled {pluralize(len(keys), 'personal API key')} and notified the user.")
     elif keys:
