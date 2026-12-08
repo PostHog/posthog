@@ -459,12 +459,24 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
-            ("blank_keeps_the_current_subdomain", "", None, status.HTTP_200_OK),
-            ("ses_rejects_the_subdomain", "bounce", AwsFault.INVALID_PARAMETER, status.HTTP_400_BAD_REQUEST),
+            ("blank_keeps_the_current_subdomain", "", None, status.HTTP_200_OK, None),
+            (
+                "ses_rejects_the_subdomain",
+                "bounce",
+                AwsFault.INVALID_PARAMETER,
+                status.HTTP_400_BAD_REQUEST,
+                f"Our email provider refused bounce.{DOMAIN} as the MAIL FROM domain. "
+                "Use a subdomain made of letters, digits and hyphens, such as feedback.",
+            ),
         ]
     )
     def test_mail_from_subdomain_ses_cannot_use_is_not_a_server_error(
-        self, _name: str, mail_from_subdomain: str, fault: AwsFault | None, expected_status: int
+        self,
+        _name: str,
+        mail_from_subdomain: str,
+        fault: AwsFault | None,
+        expected_status: int,
+        expected_detail: str | None,
     ) -> None:
         if fault:
             self.world.faults.inject("ses.set_identity_mail_from_domain", fault)
@@ -472,7 +484,25 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
         response = self.update_sender({"mail_from_subdomain": mail_from_subdomain}, **self.credentials("session"))
 
         assert response.status_code == expected_status, response.json()
+        assert response.json().get("detail") == expected_detail
         assert self.config()["mail_from_subdomain"] == "feedback"
+        assert self.mail_from_domain() == f"feedback.{DOMAIN}"
+
+    def test_blank_mail_from_subdomain_on_create_uses_the_default(self) -> None:
+        Integration.objects.filter(id=self.sender).delete()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/integrations",
+            {
+                "kind": "email",
+                "config": {"email": SENDER, "name": "Example", "provider": "ses", "mail_from_subdomain": ""},
+            },
+            format="json",
+            **self.credentials("session"),
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert self.config(response.json()["id"])["mail_from_subdomain"] == "feedback"
         assert self.mail_from_domain() == f"feedback.{DOMAIN}"
 
     @parameterized.expand(
