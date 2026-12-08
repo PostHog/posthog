@@ -16,6 +16,7 @@ import { actionIdForLogging } from '../services/hogflows/hogflow-utils'
 import { IdempotentJobQueue, JobQueue } from '../services/job-queue/job-queue.interface'
 import { createInvocationSanitizer } from '../services/job-queue/shared'
 import { HogWatcherFunctionState, HogWatcherState, sameWatcherState } from '../services/monitoring/hog-watcher.service'
+import { AdmissionStage, DEACTIVATED_RUN_CANCELED } from '../services/organization-admission'
 import {
     CyclotronJobInvocationHogFunction,
     CyclotronJobInvocationResult,
@@ -55,6 +56,13 @@ const INTAKE_FAILURE_STATUS: Record<Exclude<Produced, 'accepted'>, number> = {
 
 const getFirstHeaderValue = (value: string | string[] | undefined): string | undefined => {
     return Array.isArray(value) ? value[0] : value
+}
+
+const answerSkipped = (
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
+): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> => {
+    result.execResult = { httpResponse: { status: 200, body: { status: 'skipped' } } }
+    return result
 }
 
 export type HogFunctionWebhookResult = {
@@ -316,6 +324,12 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             )
         }
 
+        const canceled = this.canceledRun(hogFunction, 'hog_flow_dispatch')
+        if (canceled) {
+            addLog('info', DEACTIVATED_RUN_CANCELED)
+            return { result: canceled, queuedInvocationId: null }
+        }
+
         try {
             const globals: HogFunctionInvocationGlobals = this.buildRequestGlobals(hogFunction, request)
 
@@ -329,6 +343,9 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             const functionResult = await this.hogFlowFunctionsService.execute(invocation)
             functionResult.logs.forEach((log) => addLog(log.level, log.message))
             functionResult.logs = []
+            if (functionResult.canceled) {
+                return { result: answerSkipped(functionResult), queuedInvocationId: null }
+            }
 
             // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
             if (!functionResult.finished) {
@@ -480,6 +497,11 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         hogFunction: HogFunctionType,
         hogFunctionState: HogWatcherFunctionState | null
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.canceledRun(hogFunction, 'hog_function_dispatch')
+        if (canceled) {
+            await this.invocationResultsService.queueInvocationResults([canceled])
+            return canceled
+        }
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
 
         try {
@@ -520,6 +542,10 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             } else {
                 // Run the initial step - this allows functions not using fetches to respond immediately
                 result = await this.hogExecutorAsync.execute(invocation)
+                if (result.canceled) {
+                    await this.invocationResultsService.queueInvocationResults([answerSkipped(result)])
+                    return result
+                }
 
                 // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
                 if (!result.finished) {
@@ -708,6 +734,14 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             kind
         )
         throw new SourceWebhookError(429, 'Disabled')
+    }
+
+    private canceledRun(
+        hogFunction: HogFunctionType,
+        stage: AdmissionStage
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
+        const canceled = this.organizationAdmission.admit(createInvocation({} as any, hogFunction), stage).canceled
+        return canceled && answerSkipped(canceled)
     }
 
     private scheduleAfterRun(result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>): void {
