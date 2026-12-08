@@ -23,6 +23,7 @@ from posthog.caching.insight_result import InsightResult
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.errors import CHQueryErrorQueryWasCancelled
+from posthog.exceptions import ClickHouseQueryTimeOut
 
 from products.alerts.backend.evaluation.dispatcher import check_alert_for_insight
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
@@ -53,6 +54,7 @@ _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
 _SERVING = "products.product_analytics.backend.hogql_queries.trends.series_values_serving"
 _EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
+_STORED_READ = f"{_SHADOW}.precomputed_series_values"
 _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
@@ -156,9 +158,13 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         )
 
     @contextmanager
-    def _enrolled(self, *, shadow: bool = True, serving: tuple[str, ...] = ()) -> Iterator[None]:
+    def _enrolled(
+        self, *, shadow: bool = True, serving: tuple[str, ...] = (), settled_hours: int = 1
+    ) -> Iterator[None]:
         serve = FeatureFlagResult.from_value_and_payload(
-            "series-values-serve", "trusted" if serving else False, {"kinds": list(serving), "settled_hours": 1}
+            "series-values-serve",
+            "trusted" if serving else False,
+            {"kinds": list(serving), "settled_hours": settled_hours},
         )
         with (
             patch(f"{_SERVING}.posthoganalytics.feature_enabled", return_value=shadow),
@@ -273,28 +279,54 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("threshold", None, ("event_name",), 203, [("served", None)]),
-            ("detector", _THRESHOLD_DETECTOR, ("event_name",), 203, [("served", None)]),
-            ("kind_not_trusted", None, ("event_property_filters",), 3, [("mismatch", "not_trusted")]),
+            ("threshold", None, ("event_name",), 1, True, 203, [("served", None, False, False)]),
+            ("detector", _THRESHOLD_DETECTOR, ("event_name",), 1, True, 203, [("served", None, False, False)]),
+            (
+                "kind_not_trusted",
+                None,
+                ("event_property_filters",),
+                1,
+                True,
+                3,
+                [("mismatch", "not_trusted", False, True)],
+            ),
+            ("day_not_settled", None, ("event_name",), 24, True, 3, [("served", "not_settled", True, True)]),
+            (
+                "day_not_settled_without_shadow",
+                None,
+                ("event_name",),
+                24,
+                False,
+                3,
+                [("served", "not_settled", True, False)],
+            ),
         ]
     )
-    def test_stored_values_decide_the_check_only_for_a_trusted_kind(
+    def test_stored_values_decide_the_check_only_for_a_trusted_kind_and_a_settled_day(
         self,
         _name: str,
         detector: dict[str, Any] | None,
         serving: tuple[str, ...],
+        settled_hours: int,
+        shadow: bool,
         value: int,
-        recorded: list[tuple[str, str | None]],
+        recorded: list[tuple[str, str | None, bool, bool]],
     ) -> None:
         alert = self._alert(detector=detector)
         self._shadowed_check(alert)
         self._add_to_stored_day(200)
 
-        with self._enrolled(serving=serving), patch(f"{_SHADOW}.posthoganalytics.capture") as capture:
+        with (
+            self._enrolled(shadow=shadow, serving=serving, settled_hours=settled_hours),
+            patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
+        ):
             checked = _platform_check(alert)
 
         assert (checked.value, bool(checked.breaches)) == (value, value > 100)
-        assert [(event["outcome"], event["not_served_reason"]) for event in _shadow_events(capture)] == recorded
+        assert [
+            (event["outcome"], event["not_served_reason"], event["partly_served"], event["duration_ms"] is not None)
+            for event in _shadow_events(capture)
+        ] == recorded
 
     def test_a_check_is_not_run_again_on_events_once_its_attempt_is_out_of_time(self) -> None:
         alert = self._alert(detector=None)
@@ -354,18 +386,20 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, 159, "not_ready"),
-            ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, 202, "capacity"),
-            ("read_refused_for_load", f"{_SHADOW}.precomputed_series_values", 202, "capacity"),
+            ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, ServerException("out of time", code=159), "not_ready"),
+            ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, ServerException("refused", code=202), "capacity"),
+            ("read_refused_for_load", _STORED_READ, ServerException("refused", code=202), "capacity"),
+            ("read_out_of_time", _STORED_READ, ServerException("out of time", code=159), "query_timed_out"),
+            ("read_out_of_time_as_the_client_reports_it", _STORED_READ, ClickHouseQueryTimeOut(), "query_timed_out"),
         ]
     )
     def test_a_shadow_query_out_of_time_or_refused_for_load_is_unavailable_and_not_captured(
-        self, _name: str, failing: str, code: int, reason: str
+        self, _name: str, failing: str, error: Exception, reason: str
     ) -> None:
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
         with (
-            patch(failing, side_effect=ServerException("query did not run", code=code)),
+            patch(failing, side_effect=error),
             patch(f"{_SHADOW}.capture_exception") as capture,
         ):
             shadowed, properties = self._shadowed_check(alert)

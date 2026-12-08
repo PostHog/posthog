@@ -12,15 +12,18 @@ from products.warehouse_sources.sources.amplitude.amplitude import (
 )
 from products.warehouse_sources.sources.amplitude.settings import (
     AMPLITUDE_ENDPOINTS,
+    AVERAGE_SESSION_LENGTH_ENDPOINT,
     COMPOSITION_ENDPOINT,
     DASHBOARD_LOOKBACK_DAYS,
     DEPLOYMENTS_ENDPOINT,
     EVENTS_ENDPOINT,
     EXPERIMENTS_ENDPOINT,
     FLAGS_ENDPOINT,
+    HOLDOUTS_ENDPOINT,
     LOOKUP_TABLES_ENDPOINT,
     RETENTION_ENDPOINT,
     REVENUE_LTV_ENDPOINT,
+    USER_COUNTS_ENDPOINT,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -58,10 +61,13 @@ SCHEMA_DESCRIPTIONS: dict[str, str] = {
     RETENTION_ENDPOINT: f"Daily retention of new users who return with any event. {_DASHBOARD_WINDOW_DESCRIPTION}",
     COMPOSITION_ENDPOINT: f"Unique users per value of each built-in user property. {_DASHBOARD_WINDOW_DESCRIPTION}",
     REVENUE_LTV_ENDPOINT: f"Daily lifetime value of new users for each revenue metric. {_DASHBOARD_WINDOW_DESCRIPTION}",
+    USER_COUNTS_ENDPOINT: f"Daily active and new users. {_DASHBOARD_WINDOW_DESCRIPTION}",
+    AVERAGE_SESSION_LENGTH_ENDPOINT: f"Daily average session length in seconds. {_DASHBOARD_WINDOW_DESCRIPTION}",
     LOOKUP_TABLES_ENDPOINT: "Lookup table definitions. Needs a Growth or Enterprise plan with the Govern add-on.",
     EXPERIMENTS_ENDPOINT: f"Feature and web experiments, including archived ones. {_MANAGEMENT_KEY_DESCRIPTION}",
     FLAGS_ENDPOINT: f"Feature flags, including archived ones. {_MANAGEMENT_KEY_DESCRIPTION}",
     DEPLOYMENTS_ENDPOINT: f"Deployments that flags and experiments are assigned to. {_MANAGEMENT_KEY_DESCRIPTION}",
+    HOLDOUTS_ENDPOINT: f"Holdout groups that keep users out of experiments. {_MANAGEMENT_KEY_DESCRIPTION}",
 }
 
 AMPLITUDE_SLOW_RESPONSE_MESSAGE = (
@@ -312,9 +318,11 @@ class AmplitudeSource(ResumableSource[AmplitudeSourceConfig, AmplitudeResumeConf
             caption=(
                 "Connect Amplitude with your project's **API key** and **secret key**, found in Amplitude under "
                 "**Settings → Organization settings → Projects**. These authenticate the Export API (raw events), "
-                "the Cohorts API, the Annotations API, the Taxonomy API (event and property definitions), and the "
-                "Dashboard REST API (retention, user composition, and revenue LTV charts), and the Lookup Table API.\n\n"
-                "To sync experiments, flags, and deployments, also add a **Management API key**. Create one under "
+                "the Cohorts API, the Annotations API, the Taxonomy API (event and property definitions), the "
+                "Dashboard REST API (retention, user composition, revenue LTV, active and new users, and session "
+                "length charts), and the Lookup Table API.\n\n"
+                "To sync experiments, flags, deployments, and holdout groups, also add a **Management API key**. "
+                "Create one under "
                 "**Experiment → Management API** in Amplitude.\n\n"
                 "The events stream uses Amplitude's Export API, which enforces a ~2 hour data latency and only "
                 "syncs the last 30 days on the initial sync."

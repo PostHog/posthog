@@ -56,6 +56,7 @@ export function FeaturePreviewFeedbackBanner({
     'data-attr': dataAttr,
 }: FeaturePreviewFeedbackBannerProps): JSX.Element {
     const [rating, setRating] = useState<Rating | null>(null)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [submissionId, setSubmissionId] = useState<string | null>(null)
     const [feedbackText, setFeedbackText] = useState('')
     const [feedbackOpen, setFeedbackOpen] = useState(false)

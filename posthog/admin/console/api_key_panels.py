@@ -17,7 +17,7 @@ from posthog.admin.console.panels import MAX_FACTS_PER_PANEL, Fact, Operation, P
 from posthog.admin.console.records import RECORD_TYPES
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Paging, Row, Table, paginate
-from posthog.api.personal_api_key import PersonalAPIKeySerializer
+from posthog.api.personal_api_key import PersonalAPIKeySerializer, roll_personal_api_key_and_notify
 from posthog.api.project_secret_api_key import roll_project_secret_api_key_and_notify
 from posthog.exceptions_capture import capture_exception
 from posthog.models.organization import Organization, OrganizationMembership
@@ -77,9 +77,7 @@ def roll_personal_api_key(request: HttpRequest, obj: Model, form: forms.Form | N
     if key is None:
         messages.error(request, "This key no longer exists.")
         return HttpResponse(status=404)
-    old_mask_value = key.mask_value
-    PersonalAPIKeySerializer(instance=key).roll(key)
-    send_personal_api_key_exposed(key.user_id, key.id, old_mask_value, _more_info(form))
+    roll_personal_api_key_and_notify(key, _more_info(form))
     _log_change(request, key, "Rolled key.")
     messages.success(request, "Personal API key rolled and user notified.")
     return None

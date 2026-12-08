@@ -3,20 +3,9 @@ import { mockProducer } from '~/tests/helpers/mocks/producer.mock'
 import { DateTime } from 'luxon'
 
 import { defaultConfig } from '~/common/config/config'
-import {
-    KAFKA_INGESTION_WARNINGS,
-    KAFKA_PERSON,
-    KAFKA_PERSON_DISTINCT_ID,
-    KAFKA_PERSON_MERGE_EVENTS,
-} from '~/common/config/kafka-topics'
+import { KAFKA_INGESTION_WARNINGS } from '~/common/config/kafka-topics'
 import { TopicMessage } from '~/common/kafka/producer'
-import {
-    ASYNC_OUTPUT,
-    INGESTION_WARNINGS_OUTPUT,
-    PERSONS_OUTPUT,
-    PERSON_DISTINCT_IDS_OUTPUT,
-    PERSON_MERGE_EVENTS_OUTPUT,
-} from '~/common/outputs'
+import { INGESTION_WARNINGS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
 import { fetchDistinctIdValues } from '~/common/persons/repositories/test-helpers'
@@ -24,7 +13,6 @@ import { PostgresUse } from '~/common/utils/db/postgres'
 import { normalizeEvent, normalizeProcessPerson } from '~/common/utils/event'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
-import { PersonOutputs } from '~/ingestion/common/persons/person-context'
 import { MergeFoldPlan } from '~/ingestion/common/persons/person-merge-fold'
 import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
 import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
@@ -34,7 +22,7 @@ import {
     createProcessPersonsStep,
 } from '~/ingestion/common/steps/event-processing/process-persons-step'
 import { parseEventTimestamp } from '~/ingestion/common/timestamps'
-import { PipelineResultType, isDlqResult, isOkResult, isRedirectResult } from '~/ingestion/framework/results'
+import { PipelineResultType, isDlqResult, isOkResult } from '~/ingestion/framework/results'
 import { PluginEvent } from '~/plugin-scaffold'
 import { InternalPerson, Person, Team } from '~/types'
 
@@ -55,18 +43,14 @@ describe('createProcessPersonsStep', () => {
     let pluginEvent: PluginEvent
     let timestamp: DateTime
     let personsStore: PersonhogPersonsStore
-    let personOutputs: PersonOutputs
+    let outputs: IngestionOutputs<IngestionWarningsOutput>
 
     const options: EventPipelineRunnerOptions = {
         SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: false,
-        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 100,
-        PERSON_MERGE_ASYNC_ENABLED: false,
-        PERSON_MERGE_SYNC_BATCH_SIZE: 1,
         PERSON_MERGE_FOLD_ENABLED: false,
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
         PERSON_MERGE_RESEND_WAIT_MS: 0,
-        PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
         PERSON_PROPERTIES_UPDATE_ALL: false,
         FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: '*',
         FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: '',
@@ -93,14 +77,13 @@ describe('createProcessPersonsStep', () => {
 
         stores = createPersonhogTestStores({ ...infra.config, ...stack.config })
         personsStore = stores.openStore()
-        // The step's type asks for the person outputs; under PersonHog only the warnings output is produced to.
-        const output = (name: string, topic: string): SingleIngestionOutput =>
-            new SingleIngestionOutput(name, topic, mockProducer, 'test')
-        personOutputs = new IngestionOutputs({
-            [PERSONS_OUTPUT]: output(PERSONS_OUTPUT, KAFKA_PERSON),
-            [PERSON_DISTINCT_IDS_OUTPUT]: output(PERSON_DISTINCT_IDS_OUTPUT, KAFKA_PERSON_DISTINCT_ID),
-            [INGESTION_WARNINGS_OUTPUT]: output(INGESTION_WARNINGS_OUTPUT, KAFKA_INGESTION_WARNINGS),
-            [PERSON_MERGE_EVENTS_OUTPUT]: output(PERSON_MERGE_EVENTS_OUTPUT, KAFKA_PERSON_MERGE_EVENTS),
+        outputs = new IngestionOutputs({
+            [INGESTION_WARNINGS_OUTPUT]: new SingleIngestionOutput(
+                INGESTION_WARNINGS_OUTPUT,
+                KAFKA_INGESTION_WARNINGS,
+                mockProducer,
+                'test'
+            ),
         })
 
         pluginEvent = {
@@ -161,7 +144,7 @@ describe('createProcessPersonsStep', () => {
     }
 
     it('creates person with $set properties', async () => {
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(createInput())
 
         expect(result.type).toBe(PipelineResultType.OK)
@@ -201,7 +184,7 @@ describe('createProcessPersonsStep', () => {
         const normalizedEvent = normalizeProcessPerson(normalizeEvent(event), processPerson)
         const normalizedTimestamp = parseEventTimestamp(normalizedEvent)
 
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(createInput({ normalizedEvent, timestamp: normalizedTimestamp }))
 
         expect(result.type).toBe(PipelineResultType.OK)
@@ -251,7 +234,7 @@ describe('createProcessPersonsStep', () => {
             created_at: DateTime.fromISO('1970-01-01T00:00:05.000Z'),
         }
 
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(createInput({ personlessPerson }))
 
         expect(result.type).toBe(PipelineResultType.OK)
@@ -273,7 +256,7 @@ describe('createProcessPersonsStep', () => {
             force_upgrade: true,
         }
 
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(createInput({ personlessPerson }))
 
         expect(result.type).toBe(PipelineResultType.OK)
@@ -287,7 +270,7 @@ describe('createProcessPersonsStep', () => {
     })
 
     it('preserves additional input fields in the output', async () => {
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const input = { ...createInput(), extraField: 'preserved' }
 
         const result = await step(input)
@@ -300,7 +283,8 @@ describe('createProcessPersonsStep', () => {
         }
     })
 
-    it('returns DLQ result when merge limit is exceeded in LIMIT mode', async () => {
+    it('dead-letters an over-limit merge with a warning', async () => {
+        personsStore = stores.openStore({ PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2 })
         await createPersonWithDistinctIds('person-1')
         await createPersonWithDistinctIds('person-2', 'person-2-extra-1', 'person-2-extra-2')
 
@@ -313,12 +297,7 @@ describe('createProcessPersonsStep', () => {
             },
         }
 
-        const limitOptions: EventPipelineRunnerOptions = {
-            ...options,
-            PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2,
-        }
-
-        const step = createProcessPersonsStep(limitOptions, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(
             createInput({
                 normalizedEvent: identifyEvent,
@@ -330,6 +309,19 @@ describe('createProcessPersonsStep', () => {
         if (isDlqResult(result)) {
             expect(result.reason).toBe('Merge limit exceeded')
         }
+        expect(result.warnings).toEqual([
+            {
+                type: 'merge_move_limit_exceeded',
+                details: {
+                    distinctId: 'person-1',
+                    eventUuid: identifyEvent.uuid,
+                    sourcePersonDistinctId: 'person-2',
+                    targetPersonDistinctId: 'person-1',
+                    eventDropped: false,
+                },
+                pipelineStep: 'person-merge',
+            },
+        ])
     })
 
     it('returns a refused merge before its warning is acked and defers the ack to the side effects', async () => {
@@ -345,7 +337,7 @@ describe('createProcessPersonsStep', () => {
         })
 
         try {
-            const step = createProcessPersonsStep(options, personOutputs)
+            const step = createProcessPersonsStep(options, outputs)
             const result = await step(
                 createInput({
                     normalizedEvent: {
@@ -402,7 +394,7 @@ describe('createProcessPersonsStep', () => {
             uuid: new UUIDT().toString(),
         }
 
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(
             createInput({
                 normalizedEvent: laterEvent,
@@ -435,7 +427,7 @@ describe('createProcessPersonsStep', () => {
             uuid: new UUIDT().toString(),
         }
 
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(
             createInput({
                 normalizedEvent: laterEvent,
@@ -473,7 +465,7 @@ describe('createProcessPersonsStep', () => {
             properties: { ...pluginEvent.properties, $update_person_last_seen_at: false },
         }
 
-        const step = createProcessPersonsStep(options, personOutputs)
+        const step = createProcessPersonsStep(options, outputs)
         const result = await step(
             createInput({
                 normalizedEvent: laterEvent,
@@ -488,40 +480,6 @@ describe('createProcessPersonsStep', () => {
         expect(after!.last_seen_at?.toISO() ?? null).toEqual(before!.last_seen_at?.toISO() ?? null)
     })
 
-    it('returns redirect result when merge limit is exceeded in ASYNC mode', async () => {
-        await createPersonWithDistinctIds('person-1')
-        await createPersonWithDistinctIds('person-2', 'person-2-extra-1', 'person-2-extra-2')
-
-        const identifyEvent: PluginEvent = {
-            ...pluginEvent,
-            event: '$identify',
-            distinct_id: 'person-1',
-            properties: {
-                $anon_distinct_id: 'person-2',
-            },
-        }
-
-        const asyncOptions: EventPipelineRunnerOptions = {
-            ...options,
-            PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2,
-            PERSON_MERGE_ASYNC_ENABLED: true,
-        }
-
-        const step = createProcessPersonsStep(asyncOptions, personOutputs)
-        const result = await step(
-            createInput({
-                normalizedEvent: identifyEvent,
-                timestamp: DateTime.fromISO(identifyEvent.timestamp!),
-            })
-        )
-
-        expect(result.type).toBe(PipelineResultType.REDIRECT)
-        if (isRedirectResult(result)) {
-            expect(result.reason).toBe('Event redirected to async merge topic')
-            expect(result.output).toBe(ASYNC_OUTPUT)
-        }
-    })
-
     describe('merge distinct id versioning', () => {
         function identify(anonDistinctId: string, targetDistinctId: string): PluginEvent {
             return {
@@ -534,7 +492,7 @@ describe('createProcessPersonsStep', () => {
         }
 
         async function runIdentify(event: PluginEvent): Promise<void> {
-            const step = createProcessPersonsStep(options, personOutputs)
+            const step = createProcessPersonsStep(options, outputs)
             const result = await step(
                 createInput({ normalizedEvent: event, timestamp: DateTime.fromISO(event.timestamp!) })
             )
@@ -561,8 +519,6 @@ describe('createProcessPersonsStep', () => {
     describe('merge folding', () => {
         const foldOptions: EventPipelineRunnerOptions = {
             ...options,
-            PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 0,
-            PERSON_MERGE_SYNC_BATCH_SIZE: 0,
             PERSON_MERGE_FOLD_ENABLED: true,
         }
 
@@ -604,7 +560,7 @@ describe('createProcessPersonsStep', () => {
             plan: MergeFoldPlan | undefined,
             stepOptions: EventPipelineRunnerOptions
         ) {
-            const step = createProcessPersonsStep(stepOptions, personOutputs)
+            const step = createProcessPersonsStep(stepOptions, outputs)
             const results = []
             for (const event of events) {
                 const result = await step(
@@ -752,23 +708,6 @@ describe('createProcessPersonsStep', () => {
             expect(await versionOf('anon-2')).toBe(1)
         })
 
-        it('folds under LIMIT merge mode when sources are within the move limit', async () => {
-            await createPersonWithProps('anon-1', { a: 1 })
-            await createPersonWithProps('anon-2', { b: 2 })
-            await createPersonWithProps('user-1', {})
-            const plan = planFor('user-1', 'anon-1', 'anon-2')
-
-            // Default options carry PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT=100 (LIMIT mode)
-            await runIdentifies([identifyEvent('anon-1', 'user-1')], plan, {
-                ...options,
-                PERSON_MERGE_FOLD_ENABLED: true,
-            })
-
-            expect(plan.status).toBe('executed')
-            const persons = await livePersons(1)
-            expect(await distinctIdsOf(persons[0])).toEqual(['anon-1', 'anon-2', 'user-1'])
-        })
-
         it('abandons the fold when a source exceeds the move limit and merges sequentially', async () => {
             const bigSource = await createPersonWithProps('anon-1', { a: 1 }, false, [
                 'anon-1-extra-1',
@@ -778,13 +717,9 @@ describe('createProcessPersonsStep', () => {
             await createPersonWithProps('user-1', {})
             const plan = planFor('user-1', 'anon-1', 'anon-2')
 
-            // LIMIT mode with a limit of 2: anon-1 owns 3 distinct ids, so the fold is refused;
-            // the sequential path then merges anon-2 normally.
-            await runIdentifies([identifyEvent('anon-2', 'user-1')], plan, {
-                ...options,
-                PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2,
-                PERSON_MERGE_FOLD_ENABLED: true,
-            })
+            // anon-1 owns 3 distinct ids, so the fold is refused; the sequential path then merges anon-2 normally.
+            personsStore = stores.openStore({ PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2 })
+            await runIdentifies([identifyEvent('anon-2', 'user-1')], plan, foldOptions)
 
             expect(plan.status).toBe('abandoned')
             // anon-1's person survives untouched; anon-2 merged into user-1
@@ -805,7 +740,7 @@ describe('createProcessPersonsStep', () => {
                 const person = await createPersonWithDistinctIds('b-own', 'a-moved')
                 expect(person.is_identified).toBe(false)
 
-                const step = createProcessPersonsStep(options, personOutputs)
+                const step = createProcessPersonsStep(options, outputs)
                 const result = await step(
                     createInput({
                         normalizedEvent: {
@@ -846,7 +781,7 @@ describe('createProcessPersonsStep', () => {
                 createdAt: DateTime.fromISO('2026-09-01T00:00:00Z', { zone: 'utc' }),
             })
 
-            const step = createProcessPersonsStep(options, personOutputs)
+            const step = createProcessPersonsStep(options, outputs)
             const result = await step(
                 createInput({
                     normalizedEvent: {

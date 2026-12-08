@@ -16,13 +16,21 @@ COMMON_SERVICE = "common"
 TIME_TRACKING_SERVICE = "timeTracking"
 TIME_TRACKING_VERSION = "v7"
 
-# Per-worker sub-collections of the Common service. The child path binds the worker's Workday ID.
+# Per-worker sub-collections. The child path binds the worker's Workday ID.
 _PER_WORKER_FANOUT = DependentEndpointConfig(
     parent_name="workers",
     resolve_param="worker_id",
     resolve_field="id",
     include_from_parent=["id"],
     parent_field_renames={"id": "worker_id"},
+)
+
+_PER_SUPERVISORY_ORGANIZATION_FANOUT = DependentEndpointConfig(
+    parent_name="supervisory_organizations",
+    resolve_param="supervisory_organization_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "supervisory_organization_id"},
 )
 
 
@@ -68,9 +76,46 @@ WORKDAY_ENDPOINTS: dict[str, WorkdayEndpointConfig] = {
         primary_keys=("worker_id", "id"),
         fanout=_PER_WORKER_FANOUT,
     ),
+    "worker_organizations": WorkdayEndpointConfig(
+        name="worker_organizations",
+        resource="workers/{worker_id}/organizations",
+        service=COMMON_SERVICE,
+        primary_keys=("worker_id", "id"),
+        fanout=_PER_WORKER_FANOUT,
+    ),
+    "worker_time_off_entries": WorkdayEndpointConfig(
+        name="worker_time_off_entries",
+        resource="workers/{worker_id}/timeOffEntries",
+        service=COMMON_SERVICE,
+        primary_keys=("worker_id", "id"),
+        fanout=_PER_WORKER_FANOUT,
+    ),
+    # Service date rows carry no id: the single-instance route takes the worker's own ID,
+    # so there is one row per worker.
+    "worker_service_dates": WorkdayEndpointConfig(
+        name="worker_service_dates",
+        resource="workers/{worker_id}/serviceDates",
+        primary_keys=("worker_id",),
+        fanout=_PER_WORKER_FANOUT,
+    ),
+    "supervisory_organization_members": WorkdayEndpointConfig(
+        name="supervisory_organization_members",
+        resource="supervisoryOrganizations/{supervisory_organization_id}/members",
+        primary_keys=("supervisory_organization_id", "id"),
+        fanout=_PER_SUPERVISORY_ORGANIZATION_FANOUT,
+    ),
 }
 
 ENDPOINTS = tuple(WORKDAY_ENDPOINTS.keys())
+
+# These tables need a scope or a security domain beyond what the workers listing needs, and the
+# source has no per-table permission probe, so they start off until a user selects them.
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {
+    "worker_organizations": False,
+    "worker_service_dates": False,
+    "worker_time_off_entries": False,
+    "supervisory_organization_members": False,
+}
 
 # Workday's server-side `Updated_From` / `Updated_Through` range filters live on the SOAP web
 # services, not on the REST collections exposed here, so every endpoint is full-refresh only.

@@ -61,6 +61,7 @@ export function HogFlowBranchSelectionProvider({ children }: { children: ReactNo
     }, [selectedBranch, selectedNodeId])
 
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <HogFlowBranchSelectionContext.Provider value={{ selectedBranch, setSelectedBranch }}>
             {children}
         </HogFlowBranchSelectionContext.Provider>
