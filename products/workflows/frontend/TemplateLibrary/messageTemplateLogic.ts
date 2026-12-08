@@ -326,6 +326,7 @@ export interface messageTemplateLogicValues {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         },
         ValidationErrorType
@@ -352,6 +353,7 @@ export interface messageTemplateLogicValues {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         },
         ValidationErrorType
@@ -440,6 +442,7 @@ export interface messageTemplateLogicActions {
         sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
         tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
         transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+        type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
         updated_at: string | null
     }) => {
         values?: {
@@ -457,6 +460,7 @@ export interface messageTemplateLogicActions {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         }
     }
@@ -577,6 +581,7 @@ export interface messageTemplateLogicActions {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         }>
     ) => {
@@ -595,6 +600,7 @@ export interface messageTemplateLogicActions {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         }>
     }
@@ -626,6 +632,7 @@ export interface messageTemplateLogicActions {
         sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
         tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
         transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+        type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
         updated_at: string | null
     }) => {
         template: {
@@ -643,6 +650,7 @@ export interface messageTemplateLogicActions {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         }
     }
@@ -661,6 +669,7 @@ export interface messageTemplateLogicActions {
         sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
         tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
         transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+        type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
         updated_at: string | null
     }) => {
         template: {
@@ -678,6 +687,7 @@ export interface messageTemplateLogicActions {
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
+            type?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['type']
             updated_at: string | null
         }
     }
@@ -1018,7 +1028,15 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
 
                 // The person can come back before the tags they left with are saved.
                 await pendingTagWrites.get(props.id)
-                const { form, draft, published } = splitDraft(await api.messaging.getTemplate(props.id))
+                const loaded = await api.messaging.getTemplate(props.id)
+                if (loaded.type === 'push') {
+                    // The email form can't hold a push, and older links to a push still open this page.
+                    if (router.values.location.pathname.includes(loaded.id)) {
+                        router.actions.replace(urls.transactionalPush(loaded.id))
+                    }
+                    return { ...NEW_TEMPLATE } as MessageTemplate
+                }
+                const { form, draft, published } = splitDraft(loaded)
                 actions.setDraftState(draft, published)
                 return form
             },

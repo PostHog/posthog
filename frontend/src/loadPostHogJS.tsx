@@ -18,6 +18,7 @@ import { redactMetricVariableUrls } from 'lib/utils/metricVariableUrlRedaction'
 import { networkMetricName } from 'lib/utils/networkMetricName'
 import { isOAuthMode } from 'lib/utils/oauthClient'
 import { identifyInstanceInPostHog, identifyUserInPostHog } from 'lib/utils/posthogIdentity'
+import { redactPushSendsInReplay } from 'lib/utils/pushSendRedaction'
 import { redactSensitiveUrls } from 'lib/utils/sensitiveUrlRedaction'
 import { consumeMobileHandoff, installMobileHandoff } from 'lib/utils/webMobileHandoff'
 
@@ -176,6 +177,7 @@ export function loadPostHogJS(): void {
                 redactAIObservabilityUrls,
                 redactDashboardV2Urls,
                 redactDestinationSecretsInReplay,
+                redactPushSendsInReplay,
                 redactSensitiveUrls,
                 limitTaxonomyLoadProperties,
                 suppressPassiveTelemetryLastSeen,

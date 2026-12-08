@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonButton, LemonInput, LemonLabel, LemonModal } from '@posthog/lemon-ui'
@@ -48,7 +49,8 @@ export function SendTestBroadcastModal(): JSX.Element {
                 </>
             }
         >
-            <div className="flex flex-col gap-3 max-w-160">
+            {/* A push test names its person and quotes provider errors about their devices. */}
+            <div className={clsx('flex flex-col gap-3 max-w-160', isPush && 'ph-no-capture ph-replay-block')}>
                 {isPush ? (
                     <div className="flex flex-col gap-1">
                         <LemonLabel info="Starts as your own PostHog user's distinct ID. Use the ID your app identifies you with.">
@@ -81,24 +83,27 @@ export function SendTestBroadcastModal(): JSX.Element {
                         : 'No one matches this audience yet, so variables send as blank text.'}
                 </span>
 
-                {testSendSkipReason ? (
-                    <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
-                ) : testSendPartialFailure ? (
-                    <LemonBanner type="warning">
-                        Some apps took the notification, but at least one failed: {testSendPartialFailure}
-                    </LemonBanner>
-                ) : testSendResult?.status === 'skipped' ? (
-                    <LemonBanner type="warning">
-                        {testSendResult.logs?.map((log) => log.message).join(' ') ||
-                            `The ${isPush ? 'push' : 'email'} step was skipped, so nothing was sent.`}
-                    </LemonBanner>
-                ) : null}
-                {testSendResult?.status === 'error' && (
-                    <LemonBanner type="error">
-                        {testSendResult.errors?.join(', ') ||
-                            `Could not send the test ${isPush ? 'notification' : 'email'}.`}
-                    </LemonBanner>
-                )}
+                {/* A push result can still be here after a switch to email. */}
+                <div className="ph-replay-block ph-no-capture">
+                    {testSendSkipReason ? (
+                        <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
+                    ) : testSendPartialFailure ? (
+                        <LemonBanner type="warning">
+                            Some apps took the notification, but at least one failed: {testSendPartialFailure}
+                        </LemonBanner>
+                    ) : testSendResult?.status === 'skipped' ? (
+                        <LemonBanner type="warning">
+                            {testSendResult.logs?.map((log) => log.message).join(' ') ||
+                                `The ${isPush ? 'push' : 'email'} step was skipped, so nothing was sent.`}
+                        </LemonBanner>
+                    ) : null}
+                    {testSendResult?.status === 'error' && (
+                        <LemonBanner type="error">
+                            {testSendResult.errors?.join(', ') ||
+                                `Could not send the test ${isPush ? 'notification' : 'email'}.`}
+                        </LemonBanner>
+                    )}
+                </div>
             </div>
         </LemonModal>
     )

@@ -215,7 +215,7 @@ describe('broadcastTestSendLogic', () => {
             case: 'a push delivered',
             channel: 'push',
             response: result({ logs: [log('Push notification accepted by FCM for 1 of 1 device(s).')] }),
-            toast: ['success', "Test notification sent to me's devices"],
+            toast: ['success', 'Test notification sent'],
             vouchedFor: 'me',
         },
         {
@@ -265,6 +265,21 @@ describe('broadcastTestSendLogic', () => {
         expect(logic.values.testSendSkipReason ?? logic.values.testSendPartialFailure).toBe(detail)
         expect(logic.values.isModalOpen).toBe(kind !== 'success')
         expect(logic.values.lastTestSentTo).toBe(vouchedFor)
+    })
+
+    it('reports a push test as a push after the sender switched to email while it ran', async () => {
+        await usePush()
+        logic.actions.setModalOpen(true)
+        logic.actions.setRecipientDistinctId('user-with-a-private-id')
+        let finish: (value: HogflowTestResult) => void = () => {}
+        send.mockReturnValue(new Promise<HogflowTestResult>((resolve) => (finish = resolve)))
+
+        logic.actions.sendTestEmail()
+        wizard.actions.setChannel('email')
+        finish(result({ logs: [log('Push notification accepted by FCM for 1 of 1 device(s).')] }))
+        await expectLogic(logic).toDispatchActions(['sendTestEmailSuccess']).toFinishAllListeners()
+
+        expect(toasts.success).toHaveBeenCalledWith('Test notification sent')
     })
 
     it.each([
