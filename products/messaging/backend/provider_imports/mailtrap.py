@@ -179,6 +179,8 @@ class MailtrapImportProvider(ImportProvider):
         "needs new records. Leave your Mailtrap records in place while you move.",
         "Open each template with notes and fix what they mention. Mailtrap templates have no sender, so choose one, "
         "then send yourself a test.",
+        "Wait 5 minutes after the import finishes before you send email through PostHog. Imported blocks and "
+        "unsubscribes take up to 5 minutes to reach every server that sends email.",
         "Make a template transactional and change your app to send it through PostHog. Pass what you sent as "
         "template_variables as variables. Start with a low-risk email.",
         "If you send a lot of email, move it over several days. Mailbox providers slow down mail from a sender whose "
