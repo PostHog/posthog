@@ -854,6 +854,12 @@ def _flag_reference_not_an_id_error(reference: JsonValue) -> serializers.Validat
     )
 
 
+def _reject_non_id_flag_references(filters: Mapping[str, JsonValue] | None) -> None:
+    for reference in flag_dependency_references(filters):
+        if parse_flag_reference(reference) is None:
+            raise _flag_reference_not_an_id_error(reference)
+
+
 def _missing_dependency_error(flag_id: int) -> serializers.ValidationError:
     # A flag the caller cannot read raises this error too, so both cases must produce the same message.
     return serializers.ValidationError(f"Flag dependency references non-existent flag with ID {flag_id}")
@@ -2392,6 +2398,15 @@ class FeatureFlagSerializer(
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
+    def _reject_non_id_references_on_activation(self, attrs: Mapping[str, JsonValue]) -> None:
+        # Edits keep a stored reference that is not a flag ID. The flags service cannot evaluate such a reference.
+        # This runs in validate() so that the approval gate never records a change request that cannot apply.
+        instance = self.instance
+        if instance is None or self._v2_write or not self._reactivates_flag(attrs, instance):
+            return
+        if attrs.get("active", instance.active):
+            _reject_non_id_flag_references(attrs["get_filters"] if "get_filters" in attrs else instance.filters)
+
     def validate(self, attrs):
         """Validate feature flag creation/update including evaluation tag requirements."""
         # `filters` is declared with source="get_filters", so its absence means the request
@@ -2419,6 +2434,7 @@ class FeatureFlagSerializer(
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
         self._validate_reactivated_references(attrs)
+        self._reject_non_id_references_on_activation(attrs)
         self._requested_bucketing = {
             field: attrs[field] for field in (*_BUCKETING_FIELDS, "active", "deleted") if field in attrs
         }
@@ -4411,10 +4427,7 @@ class FeatureFlagSerializer(
             raise_if_flag_has_dependents(instance, visible=self._visible_flags)
         if validated_data.get("active") is True and not instance.active:
             filters = validated_data["filters"] if "filters" in validated_data else instance.filters
-            # Edits keep a stored reference that is not a flag ID. The flags service cannot evaluate such a reference.
-            for reference in flag_dependency_references(filters):
-                if parse_flag_reference(reference) is None:
-                    raise _flag_reference_not_an_id_error(reference)
+            _reject_non_id_flag_references(filters)
             disabled_dependencies = self._find_disabled_dependencies(filters)
             if disabled_dependencies:
                 raise exceptions.ValidationError(

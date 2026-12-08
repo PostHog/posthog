@@ -489,6 +489,24 @@ class TestBypassMatrixControls(FeatureFlagBypassMatrixBase):
         assert FeatureFlag.objects.filter(team=self.team, key="born-disabled", active=False).exists()
         assert ChangeRequest.objects.count() == 0
 
+    def test_enable_with_a_stored_flag_key_dependency_is_rejected_without_a_change_request(self, _mock_enabled):
+        _enable_policy_for(self, "feature_flag.enable")
+        target = self._flag(active=True, key="target")
+        flag = self._flag(active=False)
+        flag.filters = {
+            "groups": [{"properties": [{"key": target.key, "type": "flag", "value": "true"}], "rollout_percentage": 50}]
+        }
+        flag.save()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"active": True}, format="json"
+        )
+
+        assert response.status_code == 400, response.json()
+        flag.refresh_from_db()
+        assert flag.active is False
+        assert ChangeRequest.objects.count() == 0
+
     def test_enable_without_policy_applies_normally(self, _mock_enabled):
         flag = self._flag(active=False)
 
