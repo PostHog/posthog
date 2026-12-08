@@ -171,6 +171,17 @@ class TestWarehouseTableUploadFile(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "Object storage" in response.json()["message"]
 
+    @override_settings(WAREHOUSE_SOURCES_ENABLED=False)
+    def test_rejects_when_warehouse_sources_are_off(self) -> None:
+        response = self._upload(
+            file=SimpleUploadedFile("data.csv", b"a\n1\n", content_type="text/csv"),
+            file_format="csv",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "warehouse sources" in response.json()["message"]
+        assert self.s3.written == {}
+
     def test_requires_authentication(self) -> None:
         self.client.logout()
         response = self.client.post(
@@ -219,6 +230,15 @@ class TestCreateTableFromUpload(APIBaseTest):
             patch(f"{VIEW_MODULE}.validate_data_warehouse_table_columns.delay"),
         ):
             return self.client.post(f"{self.create_url}?include_columns=false", data=payload, format="json")
+
+    def test_no_table_is_created_while_warehouse_sources_are_off(self) -> None:
+        upload_id = self._upload()
+
+        with override_settings(WAREHOUSE_SOURCES_ENABLED=False):
+            response = self._create(upload_id=upload_id, filename="orders.csv", file_format="csv", table_name="orders")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert not DataWarehouseTable.objects.filter(team=self.team, name="orders").exists()
 
     def test_an_uploaded_file_becomes_a_table_that_reads_it_in_place(self) -> None:
         # The wiring guard for the two-step contract: the upload endpoint's `upload_id` has to be

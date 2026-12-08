@@ -1,6 +1,7 @@
 import { expectLogic } from 'kea-test-utils'
 
 import api, { ApiError, PaginatedResponse } from 'lib/api'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, DataWarehouseSyncInterval, ExternalDataJobStatus, ExternalDataSource } from '~/types'
@@ -44,6 +45,20 @@ describe('sourcesDataLogic', () => {
 
     afterEach(() => {
         logic.unmount()
+    })
+
+    it('finishes loading without calling the absent API on an instance that runs no sources', async () => {
+        preflightLogic.mount()
+        preflightLogic.actions.loadPreflightSuccess({ warehouse_sources_enabled: false } as any)
+
+        logic.mount()
+        logic.actions.loadSources()
+
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({
+            dataWarehouseSources: emptyResponse,
+            dataWarehouseSourcesLoading: false,
+        })
+        expect(api.externalDataSources.list).not.toHaveBeenCalled()
     })
 
     it('loads every page before publishing external data sources', async () => {

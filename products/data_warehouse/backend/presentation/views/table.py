@@ -618,6 +618,26 @@ INCLUDE_TABLE_COLUMNS = OpenApiParameter(
 )
 
 
+def _sources_off_response() -> response.Response:
+    # A table made from an upload is imported by its file upload source, and no worker runs an
+    # import while warehouse sources are off.
+    return response.Response(
+        status=status.HTTP_400_BAD_REQUEST,
+        data={"message": "Uploading files needs warehouse sources, which are turned off on this instance."},
+    )
+
+
+def _uploads_unavailable_response() -> response.Response | None:
+    if not settings.WAREHOUSE_SOURCES_ENABLED:
+        return _sources_off_response()
+    if not settings.DATAWAREHOUSE_BUCKET:
+        return response.Response(
+            status=status.HTTP_400_BAD_REQUEST,
+            data={"message": "Object storage must be available to upload files."},
+        )
+    return None
+
+
 @extend_schema_view(
     retrieve=extend_schema(parameters=[INCLUDE_TABLE_COLUMNS]),
     list=extend_schema(
@@ -940,11 +960,8 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
         )
 
     def _receive_upload(self, request: request.Request) -> UploadedFileRef | response.Response:
-        if not settings.DATAWAREHOUSE_BUCKET:
-            return response.Response(
-                status=status.HTTP_400_BAD_REQUEST,
-                data={"message": "Object storage must be available to upload files."},
-            )
+        if unavailable := _uploads_unavailable_response():
+            return unavailable
 
         # Reject an oversized body up front, before accessing request.FILES triggers multipart parsing
         # and spools every part to disk. Reading only Content-Length here keeps the guard cheap.
@@ -1057,6 +1074,8 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
 
     def _create_table_from_upload(self, data: dict[str, Any]) -> response.Response:
         request = self.request
+        if not settings.WAREHOUSE_SOURCES_ENABLED:
+            return _sources_off_response()
         # Both settings back the table: the bucket resolves the S3 read path, the domain builds the
         # queryable url_pattern. Missing either would create a table whose every query fails.
         if not settings.DATAWAREHOUSE_BUCKET or not settings.DATAWAREHOUSE_BUCKET_DOMAIN:
