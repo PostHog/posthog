@@ -19,6 +19,10 @@ NON_DJANGO_MIGRATION = re.compile(r"/(clickhouse|async_migrations)/migrations/")
 POSTGRES_IMAGE = re.compile(r"[ \t\n\v\f\r]*image:[ \t\n\v\f\r]*postgres:")
 WHITESPACE = re.compile(r"[ \t\n\v\f\r]")
 MASTER_SNAPSHOT_KEY = re.compile(r"posthog-schema-master-([0-9a-f]{40})")
+# The workflow is read as text, not YAML, because the commands run on a hosted runner's system
+# Python, and the runner image does not guarantee PyYAML.
+TOP_LEVEL_ENV = re.compile(r"^env:[ \t]*\n((?:(?:[ \t][^\n]*)?\n)*)", re.MULTILINE)
+SCHEMA_CACHE_EPOCH = re.compile(r"^[ \t]+SCHEMA_CACHE_EPOCH:[ \t]*(['\"]?)([^'\" \t\n#]+)\1", re.MULTILINE)
 MIRROR_WORKFLOW = ".github/workflows/ci-backend-schema-mirror.yml"
 MIRRORED_DUMP_ARTIFACT = "migrated-schema"
 # The mirror names a recorded dump by its source commit and by the ID of the artifact it uploaded.
@@ -289,12 +293,9 @@ class MasterSchemaCache:
         )
 
     def _epoch(self, revision: str) -> str | None:
-        # Backend CI runs the ancestor-keys command with the runner's system Python, which may lack PyYAML.
-        import yaml
-
-        workflow = yaml.safe_load(self.repository.run("show", f"{revision}:{WORKFLOW_PATH}"))
-        epoch = workflow.get("env", {}).get("SCHEMA_CACHE_EPOCH")
-        return None if epoch is None else str(epoch)
+        env = TOP_LEVEL_ENV.search(self.repository.run("show", f"{revision}:{WORKFLOW_PATH}"))
+        epoch = SCHEMA_CACHE_EPOCH.search(env.group(1)) if env else None
+        return epoch.group(2) if epoch else None
 
 
 def main() -> None:

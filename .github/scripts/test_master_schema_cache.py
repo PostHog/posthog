@@ -72,8 +72,9 @@ def test_key_matches_the_shell_key_other_workflows_restore(repository: Path) -> 
     ],
 )
 def test_validate_keeps_only_compatible_dumps(
-    repository: Path, filename: str | None, content: str | None, keep: bool
+    repository: Path, monkeypatch: pytest.MonkeyPatch, filename: str | None, content: str | None, keep: bool
 ) -> None:
+    monkeypatch.setitem(sys.modules, "yaml", None)
     source = git(repository, "rev-parse", "HEAD")
     if filename is not None:
         path = repository / filename
