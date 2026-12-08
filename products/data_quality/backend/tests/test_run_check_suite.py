@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import BaseTest
@@ -300,7 +301,7 @@ class TestCheckSuiteActivities(BaseTest):
 
     def _fail_checks(self, checks: list[DataQualityCheck]) -> str:
         suite_run_id = self._prepare(created_by_id=self.user.id).suite_run_id
-        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [4, 4])):
+        with patch(RUNNER_QUERY, side_effect=self._execute_reading_the_view):
             _run_batch(
                 RunCheckBatchInputs(
                     team_id=self.team.id,
@@ -309,6 +310,10 @@ class TestCheckSuiteActivities(BaseTest):
                 )
             )
         return suite_run_id
+
+    def _execute_reading_the_view(self, **kwargs: Any) -> _Response:
+        kwargs["context"].referenced_saved_query_ids.add(str(self.view.id))
+        return _Response(["failure_count", "observed_value"], [4, 4])
 
     def _notify(self, suite_run_id: str) -> MagicMock:
         with patch(NOTIFY_ONE_CHECK, return_value=1) as notify:

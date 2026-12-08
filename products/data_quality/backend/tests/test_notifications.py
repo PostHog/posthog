@@ -673,6 +673,30 @@ class TestDataQualityNotifications(BaseTest):
         assert self.user.id in resolved
         assert blocked.id not in resolved
 
+    def test_a_warning_failure_that_read_a_denied_subject_does_not_withhold_the_blocked_materialization_count(
+        self,
+    ) -> None:
+        customers, job_id, check = self._blocking_relationships_check()
+        DataQualityCheckRun.objects.for_team(self.team.id).filter(quality_check=check).update(referenced_subjects=[])
+        blocking_run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)
+        warning_run = DataQualityCheckRun.objects.for_team(self.team.id).get(id=blocking_run.id)
+        warning_run.pk = None
+        warning_run.id = uuid4()
+        warning_run.check_severity = CheckSeverity.WARN
+        refunds = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="refunds", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
+        )
+        warning_run.referenced_subjects = [{"subject_type": str(SubjectType.VIEW), "subject_uuid": str(refunds.id)}]
+        warning_run.save()
+        member = User.objects.create_and_join(self.organization, "warned@test.com", "password")
+        self._deny_view_for_member(refunds, member)
+
+        with patch(CREATE_NOTIFICATION) as create_notification:
+            notify_materialization_blocked(self.team.id, str(customers.id), "customers", 1, job_id)
+
+        resolver = create_notification.call_args.args[0].resolver
+        assert member.id in resolver.resolve(TargetType.TEAM, str(self.team.id), self.team.id)
+
     def _blocking_relationships_check(self) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
         # A materialization of "customers" blocked by a relationships check reading "orders", with the
         # suite run and check run the block left behind -- the state the notification reads.
@@ -702,6 +726,7 @@ class TestDataQualityNotifications(BaseTest):
             check_type=CheckType.RELATIONSHIPS,
             check_fingerprint=check.fingerprint,
             status=CheckRunStatus.FAILED,
+            check_severity=CheckSeverity.ERROR,
             failed_row_count=2,
         )
         return customers, job_id, check

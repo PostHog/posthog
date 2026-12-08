@@ -597,6 +597,8 @@ def unconfirmable_subject_names(names: tuple[str, ...], database: Database) -> s
     return {name for name in names if not database.has_table(name)}
 
 
+_WAREHOUSE_SUBJECT_TYPES = frozenset({SubjectType.TABLE, SubjectType.VIEW})
+
 # A check type reads beyond its declared subject only if it overrides one of these hooks: a
 # ``relationships`` check names a target subject, a ``custom_sql`` query selects arbitrary tables.
 # Derived from the specs rather than hard-coded so a new referencing type can't silently slip the net.
@@ -700,11 +702,14 @@ def pin_referenced_subjects(
     return [{_SUBJECT_TYPE_KEY: subject.subject_type, _SUBJECT_UUID_KEY: subject.subject_uuid} for subject in pinned]
 
 
-def pin_resolved_reads(context: HogQLContext, subject: SubjectRef) -> list[dict[str, str]]:
+def pin_resolved_reads(context: HogQLContext, subject: SubjectRef) -> list[dict[str, str]] | None:
     """The warehouse tables and saved queries a resolved query read besides its own subject."""
     read = {(str(SubjectType.TABLE), str(table_id)) for table_id in context.referenced_warehouse_table_ids}
     read |= {(str(SubjectType.VIEW), str(saved_query_id)) for saved_query_id in context.referenced_saved_query_ids}
-    read.discard((str(subject.subject_type), str(subject.subject_uuid)))
+    own_identity = (str(subject.subject_type), str(subject.subject_uuid))
+    if subject.subject_type in _WAREHOUSE_SUBJECT_TYPES and own_identity not in read:
+        return None
+    read.discard(own_identity)
     return _as_references(read)
 
 

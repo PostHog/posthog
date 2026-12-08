@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import BaseTest
@@ -39,6 +41,14 @@ class _Response:
     def __init__(self, columns: list[str], row: list) -> None:
         self.columns = columns
         self.results = [row]
+
+
+def _executor_reading(saved_query_id: object, response: _Response) -> Callable[..., _Response]:
+    def execute(**kwargs: Any) -> _Response:
+        kwargs["context"].referenced_saved_query_ids.add(str(saved_query_id))
+        return response
+
+    return execute
 
 
 class TestCheckRunner(BaseTest):
@@ -564,7 +574,7 @@ class TestCheckRunner(BaseTest):
         check = self._check(
             check_type=CheckType.ROW_COUNT, column_name="", config={"min": 1}, severity=CheckSeverity.WARN
         )
-        with patch(RUNNER_QUERY, return_value=_Response(["observed_value"], [7])):
+        with patch(RUNNER_QUERY, side_effect=_executor_reading(self.view.id, _Response(["observed_value"], [7]))):
             run_check(check, self.suite_run, self.team)
 
         run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)
@@ -600,7 +610,10 @@ class TestCheckRunner(BaseTest):
                 else {"to_subject_type": SubjectType.VIEW, "to_subject_uuid": str(target.id), "to_column": "id"}
             ),
         )
-        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])):
+        with patch(
+            RUNNER_QUERY,
+            side_effect=_executor_reading(self.view.id, _Response(["failure_count", "observed_value"], [0, 0])),
+        ):
             run_check(check, self.suite_run, self.team)
 
         run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)

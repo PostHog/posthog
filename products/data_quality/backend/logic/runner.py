@@ -350,7 +350,7 @@ def _execute_compiled(
     authorization: _Authorization,
     staged: StagedSubjectOverride | None,
     database_cache: "dict[Any, Database | None] | None",
-) -> tuple[CheckOutcome, list[dict[str, str]]]:
+) -> tuple[CheckOutcome, list[dict[str, str]] | None]:
     reused = _is_cached(authorization, database_cache)
     database = _database(team, staged, authorization, database_cache)
     if database is None:

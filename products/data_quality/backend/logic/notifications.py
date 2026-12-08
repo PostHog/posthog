@@ -29,7 +29,7 @@ from products.notifications.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade import api as warehouse_facade
 
-from ..facade.enums import CheckRunStatus, SubjectType
+from ..facade.enums import CheckRunStatus, CheckSeverity, SubjectType
 from ..models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from . import posthog_tables
 from .access import can_access
@@ -275,7 +275,7 @@ def notify_materialization_blocked(
 
 def _blocking_executed_references(team_id: int, job_id: str) -> list[dict[str, str]] | None:
     recorded = DataQualityCheckRun.objects.for_team(team_id).filter(
-        suite_run__data_modeling_job_id=job_id, status=CheckRunStatus.FAILED
+        suite_run__data_modeling_job_id=job_id, status=CheckRunStatus.FAILED, check_severity=CheckSeverity.ERROR
     )
     return merge_references(
         *(run.known_referenced_subjects for run in recorded.only("referenced_subjects", "referenced_subjects_complete"))

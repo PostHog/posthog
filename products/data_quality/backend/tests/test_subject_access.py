@@ -581,6 +581,18 @@ class TestMetricSubjectAccess(BaseTest):
         assert outcome.status == "errored"
         assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).referenced_subjects is None
 
+    def test_a_run_whose_executor_recorded_no_read_of_its_own_subject_records_unknown_references(self) -> None:
+        check = self._column_check_beyond_subject("view", "amount")
+
+        with patch(
+            "products.data_quality.backend.logic.runner.execute_hogql_query",
+            return_value=SimpleNamespace(results=[[0, 0]], columns=["failure_count", "observed_value"]),
+        ):
+            outcome = run_check(check, self._scheduled_suite(), self.team)
+
+        assert outcome.status == "passed"
+        assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).referenced_subjects is None
+
     def _scheduled_suite(self) -> DataQualitySuiteRun:
         return DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="scheduled")
 
