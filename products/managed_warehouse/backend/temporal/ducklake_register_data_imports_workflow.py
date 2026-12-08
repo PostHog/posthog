@@ -34,6 +34,7 @@ from posthog.temporal.common.logger import get_logger
 from posthog.temporal.common.metrics import ExecutionTimeRecorder
 
 from products.data_warehouse.backend.facade.api import get_s3_client
+from products.managed_warehouse.backend.backends import second_import_target_for
 from products.managed_warehouse.backend.backfill_trino import (
     data_imports_gigahog_flag,
     data_imports_gigahog_shadow_flag,
@@ -483,11 +484,13 @@ class _ShadowDecision(enum.Enum):
 
 
 def _gigahog_shadow_decision(organization_id: str) -> _ShadowDecision:
-    """Whether a shadow run writes the organization's data import to Gigahog next to its DuckLake registration.
+    """Whether a second run writes the organization's data import to Gigahog next to its DuckLake registration.
 
-    The gate and the prepare activity both call this, so they cannot disagree. A worker without Gigahog settings
-    skips, because it cannot write there. A flag lookup without an answer is retried, because reading it as off
-    would leave the Gigahog table stale.
+    The run applies when the organization has an enabled Hoglake backend beside its DuckLake backend, or when the
+    flag is on. The gate and the prepare activity both call this, so they cannot disagree, and the trigger applies
+    the same rule through `data_imports_gigahog_shadow_enabled`. A worker without Gigahog settings skips, because it
+    cannot write there. A backend answer that is not known falls back to the flag. A flag lookup without an answer is
+    retried, because reading it as off would leave the Gigahog table stale.
     """
     try:
         backend = trino_backend_for(organization_id, use_cache=True)
@@ -497,6 +500,9 @@ def _gigahog_shadow_decision(organization_id: str) -> _ShadowDecision:
         return _ShadowDecision.SKIP_HOGLAKE
     if not settings.GIGAHOG_URL:
         return _ShadowDecision.SKIP_NOT_CONFIGURED
+    if second_import_target_for(organization_id) is True:
+        _gigahog_config()
+        return _ShadowDecision.REGISTER
     flag = data_imports_gigahog_shadow_flag(organization_id)
     if flag is None:
         raise ApplicationError(

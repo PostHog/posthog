@@ -9,11 +9,15 @@ from products.managed_warehouse.backend.facade.contracts import (
     ManagedWarehouseSourceJobRecord,
 )
 
-__all__ = ["count_finished_source_jobs_by_day", "list_latest_source_jobs"]
+__all__ = ["count_finished_source_jobs_by_day", "list_latest_hoglake_source_jobs", "list_latest_source_jobs"]
 
 
 def list_latest_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[ManagedWarehouseSourceJobRecord]:
     return source_job_state.list_latest_source_jobs(team_id=team_id, schema_ids=schema_ids)
+
+
+def list_latest_hoglake_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[ManagedWarehouseSourceJobRecord]:
+    return source_job_state.list_latest_hoglake_source_jobs(team_id=team_id, schema_ids=schema_ids)
 
 
 def count_finished_source_jobs_by_day(

@@ -98,6 +98,7 @@ def _trino_engine_off(monkeypatch):
     monkeypatch.setattr(registration_module, "trino_backend_for", lambda organization_id, use_cache=False: "ducklake")
     monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", lambda organization_id: False)
     monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", lambda organization_id: False)
+    monkeypatch.setattr(registration_module, "second_import_target_for", lambda organization_id: None)
 
 
 @pytest.mark.asyncio
@@ -3058,19 +3059,27 @@ async def test_registration_gate_keeps_a_hoglake_organization_off_duckgres_and_t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "backend, url, flag, expected",
+    "backend, url, flag, second_target, expected",
     [
-        ("ducklake", "http://gigahog.test", True, "register"),
-        ("ducklake", "http://gigahog.test", False, "gigahog_shadow_not_enabled"),
-        ("ducklake", None, True, "gigahog_shadow_not_configured"),
+        ("ducklake", "http://gigahog.test", True, None, "register"),
+        ("ducklake", "http://gigahog.test", False, None, "gigahog_shadow_not_enabled"),
+        ("ducklake", None, True, None, "gigahog_shadow_not_configured"),
         # The primary run of a hoglake-backed organization already writes to Gigahog.
-        ("hoglake", "http://gigahog.test", True, "gigahog_shadow_hoglake_primary"),
-        ("ducklake", "http://gigahog.test", None, "retried"),
-        (registration_module.CPUnavailableError("control plane down"), "http://gigahog.test", True, "retried"),
+        ("hoglake", "http://gigahog.test", True, None, "gigahog_shadow_hoglake_primary"),
+        ("hoglake", "http://gigahog.test", False, True, "gigahog_shadow_hoglake_primary"),
+        ("ducklake", "http://gigahog.test", None, None, "retried"),
+        (registration_module.CPUnavailableError("control plane down"), "http://gigahog.test", True, None, "retried"),
+        # An enabled Hoglake backend beside DuckLake registers without the flag, and without reading it.
+        ("ducklake", "http://gigahog.test", False, True, "register"),
+        ("ducklake", "http://gigahog.test", "unread", True, "register"),
+        ("ducklake", None, False, True, "gigahog_shadow_not_configured"),
+        # A backend answer that is not known leaves the decision to the flag.
+        ("ducklake", "http://gigahog.test", False, False, "gigahog_shadow_not_enabled"),
+        ("ducklake", "http://gigahog.test", True, False, "register"),
     ],
 )
-async def test_shadow_registration_gate_registers_only_a_flagged_ducklake_organization(
-    monkeypatch, settings, backend, url, flag, expected
+async def test_shadow_registration_gate_registers_a_ducklake_organization_with_a_second_target(
+    monkeypatch, settings, backend, url, flag, second_target, expected
 ) -> None:
     _configure_gigahog(settings, url=url)
     team = MagicMock(organization_id=uuid.UUID(int=9))
@@ -3081,7 +3090,12 @@ async def test_shadow_registration_gate_registers_only_a_flagged_ducklake_organi
     )
     lookup = MagicMock(side_effect=backend) if isinstance(backend, Exception) else MagicMock(return_value=backend)
     monkeypatch.setattr(registration_module, "trino_backend_for", lookup)
-    monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", lambda organization_id: flag)
+    monkeypatch.setattr(
+        registration_module,
+        "data_imports_gigahog_shadow_flag",
+        MagicMock(side_effect=AssertionError) if flag == "unread" else lambda organization_id: flag,
+    )
+    monkeypatch.setattr(registration_module, "second_import_target_for", lambda organization_id: second_target)
     monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", MagicMock(side_effect=AssertionError))
     monkeypatch.setattr(registration_module, "get_trino_target_readiness", MagicMock(side_effect=AssertionError))
     monkeypatch.setattr(registration_module, "get_duckgres_server_by_team_org", MagicMock(side_effect=AssertionError))

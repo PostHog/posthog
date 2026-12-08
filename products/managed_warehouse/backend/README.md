@@ -224,21 +224,26 @@ A run that is no longer the latest prepared snapshot still publishes after a suc
 
 The registered objects are permanent DuckLake data files, not staging files. Old generations remain reachable through DuckLake snapshots until snapshot expiration and old-file cleanup make them eligible for object deletion. Choose the bucket lifecycle policy with that retention behavior in mind.
 
-With the `managed-warehouse-gigahog-imports-shadow` flag on, a DuckLake-backed organization also registers each completed import in Gigahog.
+A DuckLake-backed organization can also have a Hoglake backend, and then it registers each completed import in Gigahog as a second target.
+The second target applies when the control plane reports an enabled Hoglake backend, in state `provisioned` or `ready`, beside the organization's DuckLake backend.
+The `managed-warehouse-gigahog-imports-shadow` flag turns it on before Hoglake is enabled.
 The DuckLake registration runs as before.
 The completion trigger starts a second run of `ducklake-register.data-imports` with `destination` set to `gigahog`.
 That run has its own workflow id (the primary id with a `-gigahog` suffix), its own `register_gigahog` job type, and a `destination` label on its metrics, so the two runs never share state and a failure of one does not affect the other.
-The trigger starts the shadow run only when the flag answers on, and it evaluates the flag from the local flag definitions only, with no flags request.
-Without a local answer it starts nothing, so the loader process needs flag definitions loaded for shadow runs to start.
+The trigger reads the flag from the local flag definitions only, with no flags request, and reads the backends from a cache of one minute for each organization and process.
+A control plane that does not report backends, or that cannot answer, counts as not known, and the trigger starts nothing for it.
+Without any answer the trigger starts nothing, so the loader process needs flag definitions loaded or a control plane that answers.
 The next sync registers the current generation.
-The run's gate evaluates the flag with the request fallback, retries when the flag gives no answer, and skips a hoglake-backed organization, whose primary registration already writes to Gigahog.
+The run's gate applies the same rule.
+It reads the flag with the request fallback only when the backends do not give the answer, retries when the flag gives no answer, and skips a hoglake-backed organization, whose primary registration already writes to Gigahog.
 The worker needs the Gigahog settings: `GIGAHOG_URL`, `GIGAHOG_IMPORTS_CATALOG`, `GIGAHOG_IMPORTS_DATA_PATH`, `GIGAHOG_IMPORTS_TOKEN_URL`, `GIGAHOG_IMPORTS_CLIENT_ID` and `GIGAHOG_IMPORTS_CLIENT_SECRET`.
-A worker without `GIGAHOG_URL` skips the shadow run.
-The team's Gigahog import namespace must exist before the first shadow run.
-Without it the shadow run fails and retries on later syncs, and the DuckLake run is not affected.
-Shadow runs do not show in the Data ops job status.
+A worker without `GIGAHOG_URL` skips the second run.
+The team's Gigahog import namespace must exist before the first second-target run.
+Without it the run fails and retries on later syncs, and the DuckLake run is not affected.
+The status of the second target shows in the per-schema detail of Data ops as its own Hoglake column, for an organization that has a Hoglake backend beside DuckLake.
+It does not change the DuckLake status.
 
-Turn the flag on only after the web and the worker deployments both run this change.
+Turn the flag on, or enable Hoglake for an organization, only after the web and the worker deployments both run this change.
 A worker without it ignores the unknown `destination` field and runs the second start as another DuckLake registration of the same import.
 A web pod without it cannot decode a `register_gigahog` job row.
 

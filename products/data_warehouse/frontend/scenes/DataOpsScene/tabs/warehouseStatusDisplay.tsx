@@ -1,4 +1,4 @@
-import { LemonTableColumns } from 'lib/lemon-ui/LemonTable'
+import { LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { LemonTag, LemonTagType } from 'lib/lemon-ui/LemonTag'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 
@@ -58,12 +58,38 @@ const WORKFLOW_STATUS_LABELS: Record<SourceWorkflowStatus, string> = {
     stale: 'Stale',
 }
 
+// The second import target. Only an organization with a Hoglake backend beside DuckLake has it.
+const hoglakeColumn: LemonTableColumn<
+    ManagedWarehouseSourceTableStatusApi,
+    keyof ManagedWarehouseSourceTableStatusApi | undefined
+> = {
+    title: 'Hoglake',
+    key: 'hoglake',
+    render: (_, table) => {
+        const hoglake = table.hoglake
+        if (!hoglake) {
+            return null
+        }
+        return (
+            <div className="space-y-1 max-w-96">
+                <StatusTag readinessState={hoglake.readiness_state} />
+                <div className="text-xs text-muted">{hoglake.detail}</div>
+                {hoglake.last_applied_at && (
+                    <div className="text-xs text-muted">
+                        Registered {humanFriendlyDetailedTime(hoglake.last_applied_at)}
+                    </div>
+                )}
+            </div>
+        )
+    },
+}
+
 // Per-schema detail columns: used by the drill-down modal, scoped to one source's schemas.
-export const sourceSchemaColumns: LemonTableColumns<ManagedWarehouseSourceTableStatusApi> = [
+const sourceSchemaColumns: LemonTableColumns<ManagedWarehouseSourceTableStatusApi> = [
     {
         title: 'Table',
         dataIndex: 'table_name',
-        render: (tableName) => <code>{tableName}</code>,
+        render: (_, table) => <code>{table.table_name}</code>,
         sorter: (a, b) => a.table_name.localeCompare(b.table_name),
     },
     {
@@ -113,3 +139,9 @@ export const sourceSchemaColumns: LemonTableColumns<ManagedWarehouseSourceTableS
         sorter: (a, b) => new Date(a.last_applied_at ?? 0).getTime() - new Date(b.last_applied_at ?? 0).getTime(),
     },
 ]
+
+export function sourceSchemaColumnsFor(
+    schemas: ManagedWarehouseSourceTableStatusApi[]
+): LemonTableColumns<ManagedWarehouseSourceTableStatusApi> {
+    return schemas.some((schema) => schema.hoglake) ? [...sourceSchemaColumns, hoglakeColumn] : sourceSchemaColumns
+}

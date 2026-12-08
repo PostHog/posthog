@@ -80,6 +80,16 @@ class DatasetStatus(TypedDict):
     latest_day_loaded: date | None
 
 
+class HoglakeTargetStatus(TypedDict):
+    readiness_state: ReadinessState
+    detail: str
+    workflow_status: ManagedWarehouseSourceJobStatus | None
+    workflow_started_at: datetime | None
+    workflow_finished_at: datetime | None
+    workflow_error: str | None
+    last_applied_at: datetime | None
+
+
 class SourceTableStatus(TypedDict):
     schema_id: str
     source_id: str
@@ -101,6 +111,8 @@ class SourceTableStatus(TypedDict):
     sync_status: str | None
     sync_error: str | None
     last_sync_rows: int | None
+    # The second import target. None unless the organization has a Hoglake backend beside DuckLake.
+    hoglake: HoglakeTargetStatus | None
 
 
 class LandingCounts(TypedDict):
@@ -305,6 +317,32 @@ def source_table_readiness(state: ManagedWarehouseSourceJobRecord | None) -> tup
     return "waiting", f"The {workflow_name} workflow did not apply this source import."
 
 
+def hoglake_target_status(state: ManagedWarehouseSourceJobRecord | None) -> HoglakeTargetStatus:
+    if state is None:
+        readiness_state: ReadinessState = "waiting"
+        detail = "Waiting for the first source import to be registered in Hoglake."
+    elif state.status == ManagedWarehouseSourceJobStatus.FAILED:
+        readiness_state, detail = "needs_attention", "The latest registration in Hoglake failed."
+    elif state.status == ManagedWarehouseSourceJobStatus.RUNNING:
+        readiness_state, detail = "backfilling", "The latest source import is being registered in Hoglake."
+    elif state.status == ManagedWarehouseSourceJobStatus.COMPLETED:
+        readiness_state, detail = "up_to_date", "The latest source import was registered in Hoglake."
+    elif state.status == ManagedWarehouseSourceJobStatus.STALE:
+        readiness_state, detail = "waiting", "A newer source import replaced this registration."
+    else:
+        readiness_state, detail = "waiting", "The latest source import was not registered in Hoglake."
+    failed = state is not None and state.status == ManagedWarehouseSourceJobStatus.FAILED
+    return {
+        "readiness_state": readiness_state,
+        "detail": detail,
+        "workflow_status": state.status if state else None,
+        "workflow_started_at": state.started_at if state else None,
+        "workflow_finished_at": state.finished_at if state else None,
+        "workflow_error": state.latest_error if state is not None and failed else None,
+        "last_applied_at": state.last_completed_at if state else None,
+    }
+
+
 def _landing_state(
     *, should_sync: bool, state: ManagedWarehouseSourceJobRecord | None, data_synced_at: datetime | None
 ) -> LandingState:
@@ -384,7 +422,11 @@ def _latest_data_sync_finishes(team_id: int, schema_ids: list[UUID]) -> dict[UUI
 
 
 def _schema_table_statuses(
-    team_id: int, *, readable_schema_ids: Collection[UUID], source_id: str | None = None
+    team_id: int,
+    *,
+    readable_schema_ids: Collection[UUID],
+    source_id: str | None = None,
+    include_hoglake_target: bool = False,
 ) -> list[SourceTableStatus]:
     """Per-schema readiness, optionally scoped to one source.
 
@@ -399,6 +441,14 @@ def _schema_table_statuses(
     }
 
     schema_ids = [schema.id for schema in schemas]
+    hoglake_jobs_by_schema = (
+        {
+            state.schema_id: state
+            for state in source_jobs.list_latest_hoglake_source_jobs(team_id=team_id, schema_ids=schema_ids)
+        }
+        if include_hoglake_target
+        else {}
+    )
     data_sync_finishes = _latest_data_sync_finishes(team_id, schema_ids)
     # Only the per-source drill-down returns row counts, so the status poll skips this lookup.
     last_sync_rows_by_schema = _latest_sync_rows(team_id, schema_ids) if source_id is not None else {}
@@ -451,17 +501,28 @@ def _schema_table_statuses(
                 "sync_status": schema.status,
                 "sync_error": sync_error,
                 "last_sync_rows": last_sync_rows_by_schema.get(schema.id),
+                "hoglake": hoglake_target_status(hoglake_jobs_by_schema.get(schema.id))
+                if include_hoglake_target
+                else None,
             }
         )
     return tables
 
 
 def get_source_schema_statuses(
-    team_id: int, source_id: str, *, readable_schema_ids: Collection[UUID]
+    team_id: int, source_id: str, *, readable_schema_ids: Collection[UUID], include_hoglake_target: bool = False
 ) -> list[SourceTableStatus]:
-    """Per-schema detail for one imported source — backs the Overview tab's drill-down modal."""
+    """Per-schema detail for one imported source — backs the Overview tab's drill-down modal.
+
+    `include_hoglake_target` adds the status of the second import target, for an organization that has one.
+    """
     return sort_source_tables(
-        _schema_table_statuses(team_id, readable_schema_ids=readable_schema_ids, source_id=source_id)
+        _schema_table_statuses(
+            team_id,
+            readable_schema_ids=readable_schema_ids,
+            source_id=source_id,
+            include_hoglake_target=include_hoglake_target,
+        )
     )
 
 

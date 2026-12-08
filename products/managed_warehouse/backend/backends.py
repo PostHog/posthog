@@ -25,14 +25,16 @@ from products.managed_warehouse.backend.facade.contracts import (
 
 LOGGER = structlog.get_logger(__name__)
 
-# An operator's enable or disable shows within a minute. A longer-lived answer would hide it for longer, and a shorter
-# one would send a control-plane call for each status read.
+# An operator's enable or disable shows within a minute. Every sync of every team of an organization reads this, so a
+# longer-lived answer would save calls, and a shorter one would send a control-plane call for each of them.
 BACKENDS_CACHE_TTL_SECONDS = 60.0
 # An answer of "not reported" comes from an old control plane or a failed call. It is kept briefly so that an outage
-# does not turn every read into a call that waits for the timeout.
+# does not turn every sync into a call that waits for the timeout.
 UNREPORTED_CACHE_TTL_SECONDS = 15.0
 BACKENDS_READ_TIMEOUT_SECONDS = 3
 
+# Hoglake states in which the organization's imports can be written to it.
+_HOGLAKE_WRITABLE_STATES: frozenset[str] = frozenset({"provisioned", "ready"})
 _HOGLAKE_STATES: frozenset[str] = frozenset(get_args(HoglakeBackendState))
 
 # The monotonic time each cached answer expires at, with the answer. None means "not reported".
@@ -110,3 +112,25 @@ def backends_for(organization_id: str, *, use_cache: bool = True) -> WarehouseBa
         backends = None
     remember_backends(organization_id, backends)
     return backends
+
+
+def has_writable_hoglake(backends: WarehouseBackends | None) -> bool | None:
+    """Whether the organization has Hoglake enabled beside its DuckLake backend, and imports can be written to it.
+
+    None when the backends are not reported. An organization whose only backend is Hoglake is False: its primary
+    registration already writes to Hoglake, so there is no second target.
+    """
+    if backends is None:
+        return None
+    hoglake = backends.hoglake
+    return (
+        backends.ducklake is not None
+        and hoglake is not None
+        and hoglake.enabled
+        and hoglake.state in _HOGLAKE_WRITABLE_STATES
+    )
+
+
+def second_import_target_for(organization_id: str, *, use_cache: bool = True) -> bool | None:
+    """Whether the organization's data imports also go to Hoglake. None when that is not known."""
+    return has_writable_hoglake(backends_for(organization_id, use_cache=use_cache))

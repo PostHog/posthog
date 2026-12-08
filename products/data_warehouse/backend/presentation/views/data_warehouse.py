@@ -79,7 +79,7 @@ from products.data_warehouse.backend.presentation.pipeline_stats import (
     PipelineRowsStatsResponseSerializer,
     RunningActivityQuerySerializer,
 )
-from products.managed_warehouse.backend.facade.backends import backends_for
+from products.managed_warehouse.backend.facade.backends import backends_for, second_import_target_for
 from products.managed_warehouse.backend.facade.backfill_trino import hoglake_schema
 from products.managed_warehouse.backend.presentation import views as managed_warehouse
 from products.warehouse_sources.backend.facade.billing import get_rows_synced_for_team
@@ -1828,7 +1828,10 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             return disabled
         source_id = str(request.validated_query_data["source_id"])
         schemas = get_source_schema_statuses(
-            self.team_id, source_id, readable_schema_ids=self._readable_team_schema_ids()
+            self.team_id,
+            source_id,
+            readable_schema_ids=self._readable_team_schema_ids(),
+            include_hoglake_target=second_import_target_for(str(self.team.organization_id)) is True,
         )
         return Response(ManagedWarehouseSourceSchemasResponseSerializer({"schemas": schemas}).data)
 
