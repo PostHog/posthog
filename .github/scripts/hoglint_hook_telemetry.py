@@ -42,6 +42,7 @@ import hashlib
 import secrets
 import argparse
 import platform
+import tempfile
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -260,9 +261,10 @@ def start_sender(properties: dict[str, Any], hook: str, telemetry_opt_out: str) 
 def write_key_file(path: Path, replace: bool) -> None:
     """Writes the key to a temporary file first and then links or moves it into place, so the key
     file never exists without its full content, even when the sender is killed half way or another
-    worktree's sender writes at the same time."""
-    temporary = path.with_name(f"{path.name}.{os.getpid()}")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    worktree's sender writes at the same time. mkstemp creates a new file under a random name, so
+    a link planted at a guessable name cannot make the write land on another file."""
+    descriptor, name = tempfile.mkstemp(prefix=f"{path.name}.", dir=path.parent)
+    temporary = Path(name)
     with os.fdopen(descriptor, "wb") as file:
         file.write(secrets.token_hex(32).encode())
     try:
@@ -393,7 +395,7 @@ def main() -> int:
     parser.add_argument("--started-ns", help="the time the hook started hoglint, from time.time_ns()")
     parser.add_argument(
         "--could-not-run",
-        choices=["not_installed", "version_mismatch", "no_merge_base", "timeout"],
+        choices=["not_installed", "version_mismatch", "no_pin", "no_merge_base", "timeout"],
         help="why the hook never started hoglint",
     )
     parser.add_argument("--pinned", help="the hoglint version the commit pins in uv.lock")

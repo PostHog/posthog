@@ -191,10 +191,10 @@ do
     checked_shas="$checked_shas $local_sha"
     hoglint_pin="$(posthog_hoglint_pin "$local_sha:uv.lock")"
     posthog_find_hoglint "$repo_root" "$hoglint_pin"
-    hoglint_python="$(dirname "${hoglint_bin:-${hoglint_other:-.}}")/python"
-    [ -x "$hoglint_python" ] || hoglint_python=python3
     if [ -z "$hoglint_bin" ]; then
-        if [ -n "$hoglint_other" ]; then
+        if [ -z "$hoglint_pin" ]; then
+            hoglint_not_judged no_pin "the hook could not read the hoglint version its uv.lock pins"
+        elif [ -n "$hoglint_other" ]; then
             hoglint_not_judged version_mismatch "it pins hoglint $hoglint_pin and the installed hoglint is $hoglint_other_version" "Run 'flox activate' or 'uv sync' to install $hoglint_pin."
         else
             hoglint_not_judged not_installed "no hoglint is installed" "Run 'flox activate' or 'uv sync' to install it."
@@ -210,18 +210,25 @@ do
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     hoglint_json="$(mktemp)"
     hoglint_status=0
-    # POSIX sh has no `timeout`, and macOS ships none, so a watchdog stops the run. The watchdog
-    # leaves a file when it fires, which tells a timeout from a crash, and stops its own sleep when
-    # the run ends first. Its output goes to /dev/null, because a harness that reads the hook's
-    # output waits for every process that holds it open. A background job ignores Ctrl-C, so the
-    # trap stops both when the push is interrupted.
+    # POSIX sh has no `timeout`, and macOS ships none, so a watchdog stops the run: TERM at the
+    # deadline, and KILL five seconds later, so a run that hangs while it shuts down cannot hold
+    # the push. The watchdog leaves a file when it fires, which tells a timeout from a crash, and
+    # stops its own sleep when the run ends first. Its output goes to /dev/null, because a harness
+    # that reads the hook's output waits for every process that holds it open. A background job
+    # ignores Ctrl-C, so the trap stops both when the push is interrupted.
     "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" --json-out "$hoglint_json" </dev/null &
     hoglint_pid=$!
     (
         trap 'kill "$hoglint_sleep" 2>/dev/null; exit 0' TERM
         sleep "$hoglint_timeout" &
         hoglint_sleep=$!
-        wait "$hoglint_sleep" && touch "$hoglint_json.timeout" && kill "$hoglint_pid"
+        wait "$hoglint_sleep" || exit 0
+        touch "$hoglint_json.timeout"
+        kill "$hoglint_pid" 2>/dev/null || exit 0
+        sleep 5 &
+        hoglint_sleep=$!
+        wait "$hoglint_sleep" || exit 0
+        kill -9 "$hoglint_pid" 2>/dev/null
     ) </dev/null >/dev/null 2>&1 &
     hoglint_watchdog=$!
     trap 'kill "$hoglint_pid" "$hoglint_watchdog" 2>/dev/null; exit 130' INT TERM

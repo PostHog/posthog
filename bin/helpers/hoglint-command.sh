@@ -4,9 +4,13 @@
 # and nothing here exits or sets -e, because it runs inside the hook's shell.
 
 # Echo the hoglint version that the uv.lock in the git object $1 pins (`:uv.lock` for the index,
-# `<sha>:uv.lock` for a commit), or nothing.
+# `<sha>:uv.lock` for a commit), or nothing when git cannot read it or it pins no hoglint. Keys may
+# be indented, as TOML allows.
 posthog_hoglint_pin() {
-    git show "$1" 2>/dev/null | awk '$0 == "name = \"hoglint\"" { getline; gsub(/^version = "|"$/, ""); print; exit }'
+    git show "$1" 2>/dev/null | awk '
+        /^[[:space:]]*\[\[package\]\]/ { in_hoglint = 0 }
+        /^[[:space:]]*name[[:space:]]*=[[:space:]]*"hoglint"[[:space:]]*$/ { in_hoglint = 1; next }
+        in_hoglint && /^[[:space:]]*version[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit }'
     return 0
 }
 
@@ -16,11 +20,14 @@ posthog_hoglint_pin() {
 # does not know, which reads as a blocking finding. A linked worktree whose uv.lock differs from
 # the main clone's in other packages can still run the main clone's hoglint this way. When no
 # hoglint is at $2, hoglint_bin is empty, and hoglint_other and hoglint_other_version name the first
-# hoglint found, or are empty when none is installed. An empty $2 takes the first hoglint found.
+# hoglint found, or are empty when none is installed. hoglint_python is the interpreter next to the
+# hoglint found, or python3 when there is none, never a path relative to the checkout.
 posthog_find_hoglint() {
     hoglint_bin=""
     hoglint_other=""
     hoglint_other_version=""
+    hoglint_python=python3
+    [ -n "$2" ] || return 0
     _ph_main="$(posthog_main_repo "$1")"
     [ -n "$_ph_main" ] || _ph_main="$1"
     for _ph_candidate in \
@@ -31,14 +38,19 @@ posthog_find_hoglint() {
             continue
         fi
         _ph_version="$("$_ph_candidate" --version 2>/dev/null | awk '{ print $2; exit }')"
-        if [ -z "$2" ] || [ "$_ph_version" = "$2" ]; then
+        if [ "$_ph_version" = "$2" ]; then
             hoglint_bin="$_ph_candidate"
-            return 0
+            break
         fi
         if [ -z "$hoglint_other" ]; then
             hoglint_other="$_ph_candidate"
             hoglint_other_version="${_ph_version:-unknown}"
         fi
     done
+    hoglint_python=python3
+    _ph_found="${hoglint_bin:-$hoglint_other}"
+    if [ -n "$_ph_found" ] && [ -x "$(dirname "$_ph_found")/python" ]; then
+        hoglint_python="$(dirname "$_ph_found")/python"
+    fi
     return 0
 }

@@ -75,9 +75,10 @@ fi
 hoglint_pin="$(posthog_hoglint_pin :uv.lock)"
 posthog_find_hoglint "$PWD" "$hoglint_pin"
 if [ -z "$hoglint_bin" ]; then
-    hoglint_python="$(dirname "${hoglint_other:-.}")/python"
-    [ -x "$hoglint_python" ] || hoglint_python=python3
-    if [ -n "$hoglint_other" ]; then
+    if [ -z "$hoglint_pin" ]; then
+        hoglint_reason=no_pin
+        echo "hoglint did not check this commit, because the hook could not read the hoglint version the staged uv.lock pins. The commit continues. CI runs the full check."
+    elif [ -n "$hoglint_other" ]; then
         hoglint_reason=version_mismatch
         echo "hoglint did not check this commit, because this commit pins hoglint $hoglint_pin and the installed hoglint is $hoglint_other_version. The commit continues. CI runs the full check. To install hoglint $hoglint_pin, run 'flox activate' or 'uv sync'."
     else
@@ -86,8 +87,6 @@ if [ -z "$hoglint_bin" ]; then
     fi
     "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook pre-commit --could-not-run "$hoglint_reason" --pinned "$hoglint_pin" --found "$hoglint_other_version" --telemetry-opt-out "$hoglint_telemetry_opt_out" || true
 else
-    hoglint_python="$(dirname "$hoglint_bin")/python"
-    [ -x "$hoglint_python" ] || hoglint_python=python3
     # The run's duration for the event. POSIX sh has no millisecond clock, and macOS `date` has no %N.
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     hoglint_json="$(mktemp)"
