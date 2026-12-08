@@ -1,7 +1,6 @@
 import { LemonButton, LemonTabs } from '@posthog/lemon-ui'
-import { Button } from '@posthog/quill'
 
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { cn } from 'lib/utils/css-classes'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
 
@@ -25,7 +24,6 @@ export interface ShellFrameProps {
     location: ShellLocation
     /** Search params carried on every tab link. */
     linkParams: Record<string, unknown>
-    todayRailNav: boolean
     /** For content that scrolls on its own: the frame takes the height the scene has left, for the content to fill. */
     fillHeight?: boolean
     onScopeChange: (scope: ShellScope) => void
@@ -35,7 +33,6 @@ export interface ShellFrameProps {
 export function ShellFrame({
     location,
     linkParams,
-    todayRailNav,
     fillHeight = false,
     onScopeChange,
     children,
@@ -45,21 +42,15 @@ export function ShellFrame({
     const docsUrl = shellDocsUrl(location)
 
     return (
-        <SceneContent className={fillHeight ? 'min-h-0 flex-1' : undefined}>
+        <SceneContent className={cn('pb-4', fillHeight && 'min-h-0 flex-1')}>
             <SceneTitleSection
                 name={scene.name}
                 description={tab?.description ?? scene.description}
                 resourceType={{ type: scene.iconType || 'default_icon_type' }}
                 actions={
-                    todayRailNav ? (
-                        <Button variant="outline" render={<LinkPrimitive to={docsUrl} target="_blank" />}>
-                            Documentation
-                        </Button>
-                    ) : (
-                        <LemonButton to={docsUrl} type="secondary" targetBlank size="small">
-                            Documentation
-                        </LemonButton>
-                    )
+                    <LemonButton to={docsUrl} type="secondary" targetBlank size="small">
+                        Documentation
+                    </LemonButton>
                 }
             />
             <LemonTabs<ShellTabId | typeof NO_TAB>

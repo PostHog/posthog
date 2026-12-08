@@ -46,6 +46,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.trino.trin
     TRINO_CREDENTIALS_REQUIRE_TLS_VERIFICATION_ERROR,
     TRINO_DISCOVERY_TIMEOUT_ERROR,
     TRINO_NOT_A_TRINO_ENDPOINT_ERROR,
+    TRINO_QUERY_CANCELED_ERROR,
     TRINO_READ_TIMEOUT_ERROR,
     DiscoveredTrinoTable,
     TrinoColumn,
@@ -383,6 +384,38 @@ def test_trino_error_to_message_explains_a_host_that_is_not_trino(error: Excepti
 )
 def test_trino_error_to_message_explains_access_failures(raw_error: str, expected: str) -> None:
     assert trino_error_to_message(RuntimeError(raw_error)) == expected
+
+
+@pytest.mark.parametrize(
+    ("error_dict", "expected"),
+    [
+        (
+            {
+                "errorType": "USER_ERROR",
+                "errorName": "SCHEMA_NOT_FOUND",
+                "message": "line 1:15: Schema 'x' does not exist",
+            },
+            "line 1:15: Schema 'x' does not exist (SCHEMA_NOT_FOUND)",
+        ),
+        (
+            {"errorType": "USER_ERROR", "errorName": "USER_CANCELED", "message": "Query was canceled"},
+            TRINO_QUERY_CANCELED_ERROR,
+        ),
+        (
+            {
+                "errorType": "USER_ERROR",
+                "errorName": "PERMISSION_DENIED",
+                "message": "Access Denied: Cannot select from table t",
+            },
+            TRINO_ACCESS_DENIED_ERROR,
+        ),
+    ],
+    ids=["user_error_shows_message_and_code", "canceled", "access_denied_unchanged"],
+)
+def test_trino_error_to_message_words_a_trino_query_error(error_dict: dict[str, Any], expected: str) -> None:
+    error = TrinoQueryError(error_dict, query_id="20260101_000000_00000_abcde")
+
+    assert trino_error_to_message(error) == expected
 
 
 @pytest.mark.parametrize(

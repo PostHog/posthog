@@ -45,9 +45,9 @@ ORDER BY citation_rate
 ```
 
 The first row is the engine that cites the project least. A null `citation_rate` means every
-check failed in the window; it sorts last. Keep `exa-answer` in a separate
-sentence from the two web-search engines when you report it: its citations are a retrieval
-proxy, not what an assistant shows a user.
+check failed in the window; it sorts last. A window that reaches back far enough may include
+`exa-answer` or `perplexity-web-search` rows. Those engines no longer run, so report them
+separately from the two current web-search engines.
 
 ## Citation rate by topic
 

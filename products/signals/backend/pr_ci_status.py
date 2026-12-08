@@ -31,12 +31,13 @@ _PR_CI_STATUS_UNREADABLE = "unreadable"
 
 
 def pr_ci_statuses_for_references(
-    team_id: int, references: Iterable[PullRequestRef]
+    team_id: int, references: Iterable[PullRequestRef], *, priority: Priority = Priority.NORMAL
 ) -> dict[PullRequestRef, PullRequestCiStatus]:
     """CI rollup and conflict state per pull request, from the shared cache where it is warm and one
     batched GitHub call per integration for the rest. A pull request GitHub cannot answer for is
     absent from the result: this paints a glyph onto a list, so it degrades to no glyph rather than
-    to an error."""
+    to an error. Background callers pass `Priority.BATCH`, so the egress limiter sheds them before a
+    read for a person who is looking at the inbox."""
     resolved: dict[PullRequestRef, PullRequestCiStatus] = {}
     misses_by_repository: dict[str, list[PullRequestRef]] = defaultdict(list)
     for reference in dict.fromkeys(references):
@@ -54,7 +55,7 @@ def pr_ci_statuses_for_references(
     for repository, repository_references in misses_by_repository.items():
         try:
             github = GitHubIntegration.first_for_team_repository(
-                team_id, repository, source="signals_pr_ci_status", priority=Priority.NORMAL
+                team_id, repository, source="signals_pr_ci_status", priority=priority
             )
         except (GitHubRateLimitError, GitHubEgressBudgetExhausted):
             # The probe never reached GitHub, so nothing was learned about the repository. Same

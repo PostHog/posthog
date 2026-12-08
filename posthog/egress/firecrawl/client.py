@@ -17,7 +17,6 @@ from posthog.egress.firecrawl.limiter import consume_firecrawl_sync
 from posthog.egress.firecrawl.transport import FirecrawlEgressBudgetExhausted, firecrawl_request
 from posthog.egress.limiter.policies import Priority
 
-FIRECRAWL_API_BASE = "https://api.firecrawl.dev"
 SCRAPE_ENDPOINT = "/v2/scrape"
 
 # The formats we have a use for. Firecrawl offers more (branding, screenshots, JSON extraction,
@@ -204,7 +203,7 @@ def scrape(
     """
     response = firecrawl_request(
         "POST",
-        f"{FIRECRAWL_API_BASE}{SCRAPE_ENDPOINT}",
+        SCRAPE_ENDPOINT,
         api_key=_require_api_key(),
         source=source,
         endpoint=SCRAPE_ENDPOINT,
@@ -251,7 +250,7 @@ def search(
 
     response = firecrawl_request(
         "POST",
-        f"{FIRECRAWL_API_BASE}{SEARCH_ENDPOINT}",
+        SEARCH_ENDPOINT,
         api_key=api_key,
         source=source,
         endpoint=SEARCH_ENDPOINT,

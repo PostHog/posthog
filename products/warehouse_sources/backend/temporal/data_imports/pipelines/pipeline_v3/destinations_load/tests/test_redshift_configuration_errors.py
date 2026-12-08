@@ -10,13 +10,10 @@ import pyarrow as pa
 import botocore.exceptions
 
 from posthog.models.integration import IntegrationError
+from posthog.storage.customer_s3 import ExternalRoleArnNotConfiguredError, InvalidCredentialsError
 
 from products.batch_exports.backend.facade.destinations.postgres import PostgreSQLClient
 from products.batch_exports.backend.facade.destinations.redshift import StringLimitExceededError
-from products.batch_exports.backend.facade.destinations.s3 import (
-    ExternalRoleArnNotConfiguredError,
-    InvalidCredentialsError,
-)
 from products.warehouse_sources.backend.temporal.data_imports.destinations.contracts import (
     DestinationBatchContext,
     DestinationRunContext,

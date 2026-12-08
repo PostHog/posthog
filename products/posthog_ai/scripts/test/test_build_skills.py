@@ -670,7 +670,7 @@ def test_lint_all_requires_a_known_audience_on_every_product_skill(
     assert error is None or error in capsys.readouterr().err
 
 
-def test_served_skills_file_lists_customer_and_scout_skills_by_frontmatter_name(tmp_path: Path) -> None:
+def test_served_skills_file_lists_customer_skills_by_frontmatter_name(tmp_path: Path) -> None:
     headers = {
         "renamed-dir": "name: flagged-skill\nmetadata:\n  audience: customer\n  feature_flag: some-flag\n",
         "slack-skill": "name: slack-skill\nmetadata:\n  audience: customer\n  consumers: slack, posthog_ai\n",
@@ -689,7 +689,6 @@ def test_served_skills_file_lists_customer_and_scout_skills_by_frontmatter_name(
     assert json.loads(served_file.read_text()) == {
         "skills": {
             "flagged-skill": {"audience": "customer", "feature_flag": "some-flag"},
-            "scout-skill": {"audience": "scout"},
             "slack-skill": {"audience": "customer", "consumers": ["slack", "posthog_ai"]},
         }
     }
@@ -719,7 +718,7 @@ def test_lint_all_fails_when_the_served_skills_file_does_not_match_the_headers(
     [
         ("customer", "x" * 30_000, True),
         ("customer", "x\n" * 600, True),
-        ("scout", "x" * 30_000, True),
+        ("scout", "x" * 30_000, False),
         ("customer", "short", False),
         ("internal", "x" * 30_000, False),
     ],
@@ -803,6 +802,61 @@ def test_build_skill_rejects_reserved_name_after_rendering(tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="owned by PostHog/context-mill"):
         builder.build_skill(skill, renderer)
+
+
+@pytest.mark.parametrize(
+    "aliases,error",
+    [
+        ({"skill-a": "old-a, other-old-a"}, None),
+        ({"skill-a": "skill-b"}, "Alias 'skill-b' in products/alpha/skills/skill-a/SKILL.md is already the name of"),
+        (
+            {"skill-a": "old", "skill-b": "old"},
+            "Alias 'old' in products/alpha/skills/skill-b/SKILL.md is already an alias",
+        ),
+        (
+            {"skill-a": "instrument-logs"},
+            "Alias 'instrument-logs' in products/alpha/skills/skill-a/SKILL.md is a skill name that PostHog/context-mill owns",
+        ),
+        ({"skill-a": "Old_Name"}, "alias 'Old_Name' is not a valid skill name"),
+        ({"skill-a": "old--name"}, "alias 'old--name' is not a valid skill name"),
+        ({"skill-a": "old-name-"}, "alias 'old-name-' is not a valid skill name"),
+        ({"skill-a": "skill-a"}, "alias 'skill-a' is the skill's own name"),
+    ],
+    ids=[
+        "valid",
+        "another-skills-name",
+        "claimed-twice",
+        "context-mill-name",
+        "not-a-name",
+        "double-hyphen",
+        "trailing-hyphen",
+        "own-name",
+    ],
+)
+def test_lint_and_build_reject_an_alias_that_does_not_name_one_skill(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], aliases: dict[str, str], error: str | None
+) -> None:
+    products = tmp_path / "products"
+    for skill_name in ("skill-a", "skill-b"):
+        skill_dir = products / "alpha" / "skills" / skill_name
+        skill_dir.mkdir(parents=True)
+        alias_line = f"  aliases: {aliases[skill_name]}\n" if skill_name in aliases else ""
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {skill_name}\ndescription: desc\nmetadata:\n  audience: customer\n{alias_line}---\n# Body\n"
+        )
+    write_served_skills(tmp_path, SkillDiscoverer(products).discover())
+    builder = SkillBuilder(repo_root=tmp_path, products_dir=products, output_dir=tmp_path / "output")
+
+    if error is None:
+        assert builder.lint_all() is True
+        manifest = builder.build_manifest(SkillDiscoverer(products).discover(), SkillRenderer())
+        assert [resource.aliases for resource in manifest.resources] == [["old-a", "other-old-a"], []]
+        return
+
+    assert builder.lint_all() is False
+    assert error in capsys.readouterr().err
+    with pytest.raises(ValueError):
+        builder.build_manifest(SkillDiscoverer(products).discover(), SkillRenderer())
 
 
 def test_build_skill_rejects_binary_file(tmp_path: Path) -> None:

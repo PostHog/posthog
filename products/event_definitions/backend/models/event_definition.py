@@ -20,8 +20,7 @@ class EventDefinition(Taggable, UUIDTModel):
     team = models.ForeignKey(
         "posthog.Team",
         on_delete=models.CASCADE,
-        related_name="event_definitions",
-        related_query_name="team",
+        related_name="+",
     )
     # No automatic index: the named Meta index on `project` covers project_id.
     project = models.ForeignKey(

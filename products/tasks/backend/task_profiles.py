@@ -61,6 +61,7 @@ _BASE = TaskProfile(
     create_pr=True,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=True,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,
@@ -87,15 +88,28 @@ USER = replace(
     idle_minutes=60,
     max_wake_minutes=None,
     bills_compute=True,
+    done_when_pull_requests_close=False,
     agent_policy=AgentPolicy(pr_thread_link=True),
 )
 
-ERROR_TRACKING = replace(_PUBLIC, key="error_tracking", origin_product="error_tracking")
-EVAL_CLUSTERS = replace(_PUBLIC, key="eval_clusters", origin_product="eval_clusters")
-SUPPORT_QUEUE = replace(_PUBLIC, key="support_queue", origin_product="support_queue")
-SESSION_SUMMARIES = replace(_PUBLIC, key="session_summaries", origin_product="session_summaries")
-MCP_ANALYTICS = replace(_PUBLIC, key="mcp_analytics", origin_product="mcp_analytics")
-LOOP = replace(_PUBLIC, key="loop", origin_product="loop", mcp_scopes="read_only")
+TRUSTED_NETWORK = NetworkPolicy(levels=(NetworkAccess.TRUSTED,))
+
+WIZARD_ALLOWED_DOMAINS = (
+    "repo.maven.apache.org",
+    "dl.google.com",
+    "maven.google.com",
+    "plugins.gradle.org",
+    "plugins-artifacts.gradle.org",
+    "downloads.gradle.org",
+    "index.crates.io",
+    "repo.hex.pm",
+    "builds.hex.pm",
+    "mcp.svelte.dev",
+    "release-assets.githubusercontent.com",
+)
+
+MCP_ANALYTICS = replace(_PUBLIC, key="mcp_analytics", origin_product="mcp_analytics", network=TRUSTED_NETWORK)
+LOOP = replace(_BASE, key="loop", origin_product="loop", mcp_scopes="read_only")
 
 HOGDESK = replace(
     _PUBLIC, key="hogdesk", origin_product="hogdesk", read_without_channel=Read.TEAM, drive=DrivePolicy.AUDIENCE
@@ -109,12 +123,16 @@ WIZARD = replace(
     drive=DrivePolicy.AUDIENCE,
     mcp_scopes="read_only",
     billing_product="onboarding",
+    network=NetworkPolicy(
+        levels=(NetworkAccess.CUSTOM,), allowed_domains=WIZARD_ALLOWED_DOMAINS, include_default_domains=True
+    ),
 )
 
 SPACE_SETUP = replace(
     _BASE,
     key="space_setup",
     origin_product="space_setup",
+    network=TRUSTED_NETWORK,
     idle_minutes=60,
     max_wake_minutes=None,
     bills_compute=True,
@@ -124,6 +142,7 @@ IMAGE_BUILDER = replace(
     _BASE,
     key="image_builder",
     origin_product="image_builder",
+    network=NetworkPolicy(levels=(NetworkAccess.FULL,)),
     github_resolution=GithubResolution.ALWAYS,
     idle_minutes=60,
     max_wake_minutes=None,
@@ -133,6 +152,7 @@ TASK_ANALYSIS = replace(
     _BASE,
     key="task_analysis",
     origin_product="task_analysis",
+    network=TRUSTED_NETWORK,
     listed=False,
     inherit_user_defaults=False,
     personal_mcp=False,
@@ -149,16 +169,17 @@ WORKFLOW = replace(
     read_without_channel=Read.TEAM,
     drive=DrivePolicy.AUDIENCE,
     mcp_agent="workflow",
+    # Trusted unless the step picks a cloud environment, which can widen it as far as full.
+    network=NetworkPolicy(
+        levels=(NetworkAccess.TRUSTED, NetworkAccess.CUSTOM, NetworkAccess.FULL),
+        picked_environment_network_only=True,
+    ),
     billing_product="workflows",
     agent_policy=AgentPolicy(ends_run=EndsRun.ON_REQUEST, finish_report_required=True),
 )
 
 PROFILES = (
     USER,
-    ERROR_TRACKING,
-    EVAL_CLUSTERS,
-    SUPPORT_QUEUE,
-    SESSION_SUMMARIES,
     MCP_ANALYTICS,
     LOOP,
     HOGDESK,

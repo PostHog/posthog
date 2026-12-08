@@ -1,6 +1,6 @@
 import crypto from 'crypto'
 
-import { DEFAULT_TIMEOUT_MS, ExecOptions, ExecResult, exec } from '@posthog/hogvm'
+import { DEFAULT_TIMEOUT_MS, ExecOptions, ExecResult, VMState, exec } from '@posthog/hogvm'
 
 import { instrumentFn } from '~/common/tracing/tracing-utils'
 import { yieldEventLoopIfNeeded } from '~/common/utils/event-loop-yield'
@@ -11,15 +11,35 @@ import { Semaphore } from './sempahore'
 
 const semaphore = new Semaphore(1)
 
-export async function execHog(
-    bytecode: any,
-    options?: ExecOptions,
-    signal?: AbortSignal
-): Promise<{
+type HogExecOutcome = {
     execResult?: ExecResult
     error?: any
     durationMs: number
-}> {
+}
+
+// exec() also accepts a VMState and resumes from it, and a VMState is trusted VM internals. Bytecode
+// comes from stored config, so anything that is not an array is refused here instead of being resumed.
+export async function execHog(bytecode: any, options?: ExecOptions, signal?: AbortSignal): Promise<HogExecOutcome> {
+    if (!Array.isArray(bytecode)) {
+        return invalidBytecodeOutcome()
+    }
+    return await runHog(bytecode, options, signal)
+}
+
+// Only for a VMState that this service produced itself, such as an invocation that an async call suspended.
+export async function resumeHog(
+    vmState: VMState,
+    options?: ExecOptions,
+    signal?: AbortSignal
+): Promise<HogExecOutcome> {
+    return await runHog(vmState, options, signal)
+}
+
+function invalidBytecodeOutcome(): HogExecOutcome {
+    return { error: new Error('Invalid Hog bytecode: expected an array'), durationMs: 0 }
+}
+
+async function runHog(input: any[] | VMState, options?: ExecOptions, signal?: AbortSignal): Promise<HogExecOutcome> {
     try {
         return await semaphore.run(async () => {
             return await instrumentFn(`hog-exec`, async () => {
@@ -28,7 +48,7 @@ export async function execHog(
                     if (passedBefore !== undefined) {
                         return { error: passedBefore, durationMs: 0 }
                     }
-                    return execHogImmediate(bytecode, withinDeadline(options, signal))
+                    return runHogImmediate(input, withinDeadline(options, signal))
                 })
                 const passed = deadlineError(signal)
                 return passed !== undefined ? { error: passed, durationMs: result.durationMs } : result
@@ -50,20 +70,20 @@ function withinDeadline(options: ExecOptions | undefined, signal: AbortSignal | 
     return { ...options, timeout: Math.min(options?.timeout ?? DEFAULT_TIMEOUT_MS, Math.ceil(remainingMs) + 1) }
 }
 
-export function execHogImmediate(
-    bytecode: any,
-    options?: ExecOptions
-): {
-    execResult?: ExecResult
-    error?: any
-    durationMs: number
-} {
+export function execHogImmediate(bytecode: any, options?: ExecOptions): HogExecOutcome {
+    if (!Array.isArray(bytecode)) {
+        return invalidBytecodeOutcome()
+    }
+    return runHogImmediate(bytecode, options)
+}
+
+function runHogImmediate(input: any[] | VMState, options?: ExecOptions): HogExecOutcome {
     const now = performance.now()
     let execResult: ExecResult | undefined
     let error: any
 
     try {
-        execResult = exec(bytecode, {
+        execResult = exec(input, {
             timeout: DEFAULT_TIMEOUT_MS,
             maxAsyncSteps: 0,
             ...options,

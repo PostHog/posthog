@@ -3,6 +3,7 @@ import { useId, useRef, useState } from 'react'
 
 import { IconGithub } from '@posthog/icons'
 import {
+    Badge,
     Button,
     Combobox,
     ComboboxContent,
@@ -28,6 +29,8 @@ export interface GitHubRepositoryComboboxProps {
     /** When true, prepends a "— No repository —" item so users can explicitly clear the selection. */
     showNoneOption?: boolean
     repositoryFilter?: (repository: GitHubRepoApi) => boolean
+    /** Label each repository "Public" or "Private" so people know what they are about to pick. */
+    showVisibility?: boolean
     /** Load every page. The default picker stops after the first page and waits for "Load more". */
     loadAll?: boolean
     fullWidth?: boolean
@@ -54,6 +57,7 @@ export function GitHubRepositoryCombobox({
     placeholder = 'Select repository...',
     showNoneOption = false,
     repositoryFilter,
+    showVisibility = false,
     loadAll = false,
     fullWidth = false,
     triggerClassName,
@@ -63,9 +67,11 @@ export function GitHubRepositoryCombobox({
 }: GitHubRepositoryComboboxProps): JSX.Element {
     const logic = githubRepositorySearchLogic({ id: integrationId, loadAll })
     const { repositories, loading, hasMore, searchQuery, error } = useValues(logic)
-    const repositoryNames = (repositoryFilter ? repositories.filter(repositoryFilter) : repositories).map(
-        (repo) => repo.full_name
-    )
+    const visibleRepositories = repositoryFilter ? repositories.filter(repositoryFilter) : repositories
+    const repositoryNames = visibleRepositories.map((repo) => repo.full_name)
+    const privateByName = showVisibility
+        ? new Map(visibleRepositories.map((repo) => [repo.full_name, repo.private]))
+        : undefined
     const { setSearchQuery, loadMore, refresh } = useActions(logic)
 
     const triggerRef = useRef<HTMLButtonElement>(null)
@@ -145,6 +151,11 @@ export function GitHubRepositoryCombobox({
                         ) : (
                             <ComboboxItem key={repo} value={repo}>
                                 <span className="min-w-0 break-all">{repo}</span>
+                                {privateByName?.get(repo) !== undefined ? (
+                                    <Badge className="ml-auto shrink-0">
+                                        {privateByName.get(repo) ? 'Private' : 'Public'}
+                                    </Badge>
+                                ) : null}
                             </ComboboxItem>
                         )
                     }

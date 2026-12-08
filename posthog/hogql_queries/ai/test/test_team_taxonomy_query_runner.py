@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import time_machine
 from posthog.test.base import (
@@ -16,6 +16,8 @@ from django.utils import timezone
 from posthog.schema import CachedTeamTaxonomyQueryResponse, TeamTaxonomyQuery
 
 from posthog.hogql_queries.ai.team_taxonomy_query_runner import WELL_KNOWN_EVENT_NAMES, TeamTaxonomyQueryRunner
+
+from products.event_definitions.backend.facade.testing import create_event_definition
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -296,3 +298,43 @@ class TestTeamTaxonomyQueryRunner(ClickhouseTestMixin, APIBaseTest):
         whole = TeamTaxonomyQueryRunner(team=self.team, query=TeamTaxonomyQuery()).run()
         assert isinstance(whole, CachedTeamTaxonomyQueryResponse)
         self.assertEqual(len([item for item in whole.results if item.count == 0]), len(WELL_KNOWN_EVENT_NAMES) - 1)
+
+    def test_defined_events_not_seen_recently_are_padded_onto_the_last_page(self):
+        now = timezone.now()
+        _create_person(distinct_ids=["person1"], team=self.team)
+        for i in range(10):
+            _create_event(event=f"event{i}", distinct_id="person1", team=self.team)
+        flush_persons_and_events()
+
+        def define(name: str, last_seen_at: datetime | None) -> None:
+            create_event_definition(
+                team_id=self.team.pk, project_id=self.team.project_id, name=name, last_seen_at=last_seen_at
+            )
+
+        for i in range(6):
+            define(f"dormant{i}", now - timedelta(days=31 + i))
+        define("never_seen", None)
+        define("seen_yesterday", now - timedelta(days=1))
+        define("$feature_flag_called", now - timedelta(days=60))
+        define("event1", now - timedelta(days=60))
+
+        first_page = TeamTaxonomyQueryRunner(team=self.team, query=TeamTaxonomyQuery(limit=5, offset=0)).run()
+        assert isinstance(first_page, CachedTeamTaxonomyQueryResponse)
+        self.assertTrue(first_page.hasMore)
+        self.assertEqual([item.event for item in first_page.results if item.count == 0], [])
+
+        last_page = TeamTaxonomyQueryRunner(team=self.team, query=TeamTaxonomyQuery(limit=5, offset=5)).run()
+        assert isinstance(last_page, CachedTeamTaxonomyQueryResponse)
+        self.assertFalse(last_page.hasMore)
+        self.assertEqual(
+            [item.event for item in last_page.results if item.count == 0],
+            ["dormant0", "dormant1", "dormant2", "dormant3", "dormant4"],
+        )
+
+        whole = TeamTaxonomyQueryRunner(team=self.team, query=TeamTaxonomyQuery()).run()
+        assert isinstance(whole, CachedTeamTaxonomyQueryResponse)
+        not_seen = [
+            item.event for item in whole.results if item.count == 0 and item.event not in WELL_KNOWN_EVENT_NAMES
+        ]
+        self.assertEqual(not_seen, [*(f"dormant{i}" for i in range(6)), "never_seen"])
+        self.assertEqual([item.event for item in whole.results].count("event1"), 1)

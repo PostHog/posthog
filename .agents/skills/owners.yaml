@@ -1,6 +1,8 @@
 version: 1
 owners: []
 rules:
+    - match: '/designing-ui/'
+      owners: platform-ux
     - match:
           - '/calling-the-ai-gateway/'
       owners: team-agent-infrastructure

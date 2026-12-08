@@ -23,7 +23,10 @@ import httpx
 from openai import APITimeoutError, BadRequestError, RateLimitError, omit
 from parameterized import parameterized
 
+from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
+from posthog.egress.limiter.policies import Priority
 from posthog.models import OrganizationMembership, Team, User
+from posthog.models.github_integration_base import PullRequestCiStatus
 from posthog.redis import TEST_clear_clients
 from posthog.token_bucket import TEST_reset_scripts
 
@@ -40,6 +43,7 @@ from products.signals.backend.models import (
     SignalReportAction,
     SignalReportArtefact,
     SignalReportAssignment,
+    SignalReportPullRequest,
     SignalReviewerExclusion,
 )
 from products.signals.backend.personal_ranking import serve as personal_ranking_serve
@@ -63,6 +67,7 @@ from products.signals.backend.personal_ranking.logic import (
     compare_inputs,
     input_hash,
     input_parts,
+    matches_row,
 )
 from products.signals.backend.personal_ranking.prompt import render_person, system_prompt, user_message
 from products.signals.backend.personal_ranking.validation import MalformedRankingError, cap, validate_ranking
@@ -397,7 +402,7 @@ class TestInputParts(SimpleTestCase):
             input_hash(
                 candidates, config=config, limit=25, activity_summary_version=7, focus="checkout", inbox_activity=None
             )
-            == "34299ea407bb3601fd5abdd5c88116119623ffd109700d92185083ad840f7dfd"
+            == "5f08c17bdbf103ac4b1e4921f3c7b0e4cb1fcec99269f777beb88e2f6b9e8127"
         )
 
     @parameterized.expand(
@@ -426,6 +431,18 @@ class TestInputParts(SimpleTestCase):
                 {"title": "Renamed", "needs_you": ("claimed",)},
                 7,
                 InputChanges(changed_parts=("text", "needs_you"), changed_report_count=1, max_score_move=0.0),
+            ),
+            (
+                "review_decision",
+                {"review_decision": "approved"},
+                7,
+                InputChanges(changed_parts=("review_decision",), changed_report_count=1, max_score_move=0.0),
+            ),
+            (
+                "conflict",
+                {"pull_request_conflict": True},
+                7,
+                InputChanges(changed_parts=("pull_request_checks",), changed_report_count=1, max_score_move=0.0),
             ),
             (
                 "prompt_lever",
@@ -507,6 +524,44 @@ class TestInputParts(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("same_inputs", {"pull_request_conflict": True}, True),
+            ("unread_state_keeps_the_row", {"pull_request_checks_known": False}, True),
+            ("read_state_that_changed", {}, False),
+            ("unread_state_and_a_new_title", {"pull_request_checks_known": False, "title": "Renamed"}, False),
+            (
+                "new_blocker_beside_an_unread_pull_request",
+                {"pull_request_checks_known": False, "pull_request_conflict": True, "pull_request_ci_failing": True},
+                False,
+            ),
+        ]
+    )
+    def test_a_row_matches_unless_a_known_input_changed(
+        self, _name: str, overrides: dict[str, Any], expected: bool
+    ) -> None:
+        def parts(candidates: list[Candidate]) -> dict[str, Any]:
+            return input_parts(
+                candidates, config=CONFIG, limit=25, activity_summary_version=7, focus=None, inbox_activity=None
+            )
+
+        built_with = [_candidate(1, _IDS[0], pull_request_conflict=True), _candidate(2, _IDS[1])]
+        row = PersonalInboxRanking(
+            input_hash=input_hash(
+                built_with, config=CONFIG, limit=25, activity_summary_version=7, focus=None, inbox_activity=None
+            ),
+            input_parts=parts(built_with),
+            result={"ranked": []},
+        )
+        current = [_candidate(1, _IDS[0], **overrides), _candidate(2, _IDS[1])]
+
+        assert (
+            matches_row(
+                row, current, config=CONFIG, limit=25, activity_summary_version=7, focus=None, inbox_activity=None
+            )
+            == expected
+        )
+
+    @parameterized.expand(
+        [
             ("no_previous_list", None, ("no_previous_list",)),
             ("row_from_before_the_parts", PersonalInboxRanking(input_parts=None), ("unknown",)),
             ("unreadable_parts", PersonalInboxRanking(input_parts={"parts": []}), ("unknown",)),
@@ -530,7 +585,17 @@ class TestInputParts(SimpleTestCase):
 class TestPrompt(SimpleTestCase):
     def test_candidates_are_labelled_by_ref_and_the_profile_is_capped(self) -> None:
         ids = ["018f3d0e-0000-7000-8000-000000000001", "018f3d0e-0000-7000-8000-000000000002"]
-        candidates = [_candidate(1, ids[0], summary_lead=""), _candidate(2, ids[1], predictions=None)]
+        candidates = [
+            _candidate(1, ids[0], summary_lead=""),
+            _candidate(
+                2,
+                ids[1],
+                predictions=None,
+                review_decision="changes_requested",
+                pull_request_conflict=True,
+                pull_request_ci_failing=True,
+            ),
+        ]
         summary = ActivitySummaryView(
             status=ActivitySummaryStatus.READY,
             headline="Works on checkout",
@@ -548,8 +613,8 @@ class TestPrompt(SimpleTestCase):
         )
 
         assert not any(report_id in message for report_id in ids)
-        assert "\nc1 | P2 | ready | PR open" in message
-        assert "\nc2 | P2 | ready | PR open" in message
+        assert "\nc1 | P2 | ready | PR open | " in message
+        assert "\nc2 | P2 | ready | PR open, changes requested, conflict, CI failing |" in message
         assert "model: action 0.42 (lift 7.9)" in message
         assert message.count("model:") == 1
         assert "p" * 100 in message and "p" * 101 not in message
@@ -1038,6 +1103,66 @@ class TestBuildPersonalRanking(BaseTest):
         ]
         serialized = json.dumps(event["properties"])
         assert "Waiting" not in serialized and "reason c" not in serialized and "checkout" not in serialized
+
+    @parameterized.expand(
+        [
+            (
+                "blocked",
+                "open",
+                PullRequestCiStatus(ci_status="failing", has_conflict=True),
+                None,
+                ", conflict, CI failing",
+            ),
+            ("pending_ci", "open", PullRequestCiStatus(ci_status="pending", has_conflict=False), None, ""),
+            ("rate_limited", "open", None, GitHubRateLimitError("slow down"), ""),
+            ("budget_exhausted", "draft", None, GitHubEgressBudgetExhausted("shed"), ""),
+            ("lookup_failed", "open", None, Exception("boom"), ""),
+            ("merged", "merged", None, None, None),
+        ]
+    )
+    def test_the_live_state_of_an_open_pull_request_reaches_the_prompt(
+        self,
+        _name: str,
+        state: str,
+        ci_status: PullRequestCiStatus | None,
+        failure: Exception | None,
+        live_facts: str | None,
+    ) -> None:
+        cache.clear()
+        report = self._names_me(self._report("Approved"))
+        pull_request = SignalReportPullRequest.objects.create(
+            team=self.team,
+            repository="example/app",
+            number=7,
+            url="https://github.com/example/app/pull/7",
+            state=state,
+            review_decision="approved",
+        )
+        SignalReportArtefact.objects.create(
+            team=self.team,
+            report=report,
+            type=SignalReportArtefact.ArtefactType.PULL_REQUEST,
+            pull_request=pull_request,
+        )
+        self.create.return_value = _response(_answer([_entry("c1", 1)]))
+
+        with patch(
+            "products.signals.backend.pr_ci_status.GitHubIntegration.first_for_team_repository",
+            side_effect=failure,
+        ) as github:
+            github.return_value.get_pull_request_ci_statuses.side_effect = lambda references: dict.fromkeys(
+                references, ci_status
+            )
+            build = self._build()
+
+        assert build.status == "ok"
+        header = self.create.call_args.kwargs["messages"][1]["content"].split("\nc1 | ")[1].split("\n")[0]
+        if live_facts is None:
+            assert header.startswith("no priority | ready | PR merged | ")
+            github.assert_not_called()
+        else:
+            assert header.startswith(f"no priority | ready | PR {state}, approved{live_facts} | ")
+            assert github.call_args.kwargs["priority"] == Priority.BATCH
 
     @parameterized.expand(
         [

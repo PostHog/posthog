@@ -8,6 +8,7 @@ import shlex
 import shutil
 import tempfile
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -318,6 +319,21 @@ class TestIntentResolver:
         if exclude:
             assert not (expected_diff & result.units), f"{description}"
 
+    @parameterized.expand(
+        [
+            (["nodejs"], []),
+            (["nodejs", "ingestion"], ["ingestion"]),
+        ]
+    )
+    def test_resolve_reports_excluded_units_that_do_not_exist(
+        self, exclude: list[str], expected_unknown: list[str]
+    ) -> None:
+        resolver = IntentResolver(create_test_intent_map(), create_test_registry())
+
+        result = resolver.resolve(["product_analytics"], exclude_units=exclude)
+
+        assert result.unknown_excluded_units == expected_unknown
+
     def test_resolve_unknown_intent_raises(self) -> None:
         """Unknown intent raises ValueError."""
         intent_map = create_test_intent_map()
@@ -448,13 +464,9 @@ class TestDockerProfiles:
         result = resolver.resolve(["data_warehouse"])
         assert "temporal" in result.docker_profiles
 
-        # session_replay needs replay (seaweedfs)
+        # session_replay needs dynamodb, for the recording ingestion consumer
         result = resolver.resolve(["session_replay"])
-        assert "replay" in result.docker_profiles
-
-        # feature_flags needs etcd (coordination)
-        result = resolver.resolve(["feature_flags"])
-        assert "etcd" in result.docker_profiles
+        assert "dynamodb" in result.docker_profiles
 
 
 class TestDockerComposeProjectName:
@@ -643,7 +655,8 @@ class TestIntentMapLoading:
         for intent_name in intent_map.intents:
             # Should not raise
             result = resolver.resolve([intent_name])
-            assert len(result.units) > 0
+            # Django deletes persons through the leader, so every stack starts all of personhog.
+            assert set(registry.get_capability_units("personhog")) <= result.units, intent_name
 
     def test_real_intent_map_has_docker_profiles(self) -> None:
         """Real intent map capabilities have docker_profiles defined."""
@@ -651,10 +664,8 @@ class TestIntentMapLoading:
 
         # Check that capabilities with docker services have profiles
         assert intent_map.capabilities["temporal_workflows"].docker_profiles == ["temporal"]
-        assert intent_map.capabilities["replay_storage"].docker_profiles == ["replay"]
         assert intent_map.capabilities["observability"].docker_profiles == ["observability"]
         assert intent_map.capabilities["dev_tools"].docker_profiles == ["dev_tools"]
-        assert intent_map.capabilities["coordination"].docker_profiles == ["etcd"]
 
 
 class TestMprocsRegistry:
@@ -913,6 +924,17 @@ class TestInfoProcess:
         assert "local .env files" in shell
 
 
+def _generated_product_analytics_procs() -> dict[str, Any]:
+    registry = create_mprocs_registry()
+    resolved = IntentResolver(load_intent_map(), registry).resolve(["product_analytics"])
+    return MprocsGenerator(registry).generate(resolved).procs
+
+
+def _checked_in_e2e_procs() -> dict[str, Any]:
+    e2e = next(t for t in TRACKED_MPROCS_FILES if t.name == "bin/mprocs-e2e.yaml")
+    return yaml.safe_load(e2e.path.read_text())["procs"]
+
+
 class TestMprocsGeneratorRegression:
     """Regression tests for generator behavior with the real intent map."""
 
@@ -945,6 +967,32 @@ class TestMprocsGeneratorRegression:
         assert "feature-flags" in config.procs
         assert "property-defs-rs" in config.procs
         assert "docker-compose" in config.procs
+
+    @parameterized.expand(
+        [
+            ("generated", _generated_product_analytics_procs, {"capture", "migrate-postgres", "personhog-router"}),
+            ("e2e", _checked_in_e2e_procs, {"backend", "celery-worker"}),
+        ]
+    )
+    def test_docker_gated_procs_start_after_docker_compose(
+        self, _name: str, load_procs: Callable[[], dict[str, Any]], expected_gated: set[str]
+    ) -> None:
+        procs = load_procs()
+
+        gated = {name for name, proc in procs.items() if "bin/wait-for-docker" in proc["shell"]}
+        assert expected_gated <= gated
+        assert {name for name, proc in procs.items() if "docker-compose" in proc.get("depends_on", [])} == gated
+
+    def test_docker_gate_keeps_a_declared_dependency(self) -> None:
+        registry = create_test_registry()
+        registry._processes["capture"].update(
+            shell="bin/wait-for-docker && ./bin/start-capture", depends_on=["migrate-postgres"]
+        )
+        resolved = IntentResolver(create_test_intent_map(), registry).resolve(["error_tracking"])
+
+        procs = MprocsGenerator(registry).generate(resolved).procs
+
+        assert procs["capture"]["depends_on"] == ["migrate-postgres", "docker-compose"]
 
 
 class TestMprocsGeneratorPreservesCapability:
@@ -1089,7 +1137,12 @@ class TestPersonhogEnvInjection:
             (False, ["feature_flags"], False),
         ]
     )
-    def test_personhog_env_injection(self, with_personhog: bool, intents: list[str], should_inject: bool) -> None:
+    def test_personhog_env_injection(
+        self,
+        with_personhog: bool,
+        intents: list[str],
+        should_inject: bool,
+    ) -> None:
         intent_map, registry = self._make_fixtures(with_personhog=with_personhog)
         resolver = IntentResolver(intent_map, registry)
         resolved = resolver.resolve(intents)

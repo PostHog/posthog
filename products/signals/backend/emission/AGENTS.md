@@ -4,7 +4,7 @@ Emits Signals from various sources — both external data imports (Zendesk ticke
 
 ## How emitted signals are used
 
-Each emitted signal is sent to the Signals workflow (`products/signals/backend/api.py:emit_signal`) where its `description` is embedded for semantic search.
+Each emitted signal is sent to the Signals workflow (`products/signals/backend/facade/api.py:emit_signal`) where its `description` is embedded for semantic search.
 Signals from different sources and types are then combined into signal groups and processed into signal reports to help users find issues with their products.
 
 This means the `description` field must be written for embedding quality:

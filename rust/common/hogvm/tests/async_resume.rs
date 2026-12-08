@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use hogvm::{
-    execute_resumable, resume, ExecutionContext, HogVM, OrderedJson, Program, Resumable, VmSnapshot,
+    execute_resumable, resume, ExecutionContext, HogVM, OrderedJson, Program, Resumable, VmError,
+    VmSnapshot,
 };
 use serde_json::{json, Value};
 
@@ -376,4 +377,87 @@ fn a_restored_vm_counts_what_a_closure_that_captures_itself_holds() {
         "{}",
         restored.memory_bytes()
     );
+}
+
+#[test]
+fn return_inside_try_does_not_swallow_sibling_throw_across_async_resume() {
+    let sibling_send_after_try_return_bytecode = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "send", 1, 0, 36, 36, 0, 2, "asyncFetch", 1, 33, 400, 36, 1, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 1, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 1, 32, "status", 45, 38, 35, 53, 0, 36, 0, 54, 0, 36, 2, 36, 1, 54, 1, 38, 35, 35, 35]"#;
+    let program =
+        Program::new(serde_json::from_str(sibling_send_after_try_return_bytecode).unwrap())
+            .unwrap();
+    let context = ExecutionContext::with_defaults(program)
+        .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
+        .with_max_async_steps(4);
+
+    let Resumable::Suspended {
+        function, state, ..
+    } = execute_resumable(&context).unwrap()
+    else {
+        panic!("expected suspension");
+    };
+    assert_eq!(function, "asyncFetch");
+
+    let text = serde_json::to_string(&state).unwrap();
+    let restored: VmSnapshot = serde_json::from_str(&text).unwrap();
+    let failure = resume(&context, &restored, json!({ "status": 403 })).unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            VmError::UncaughtException(ref t, ref m) if t == "Error" && m == "Request failed: 403"
+        ),
+        "unexpected error: {:?}",
+        failure.error
+    );
+}
+
+#[test]
+fn restore_drops_stale_throw_frames_from_pre_fix_snapshot() {
+    let pre_fix_helper_with_three_locals_snapshot = r#"{"bytecodes":{"root":{"bytecode":["_H",1,52,"helper",0,0,33,33,1,33,2,33,3,50,7,32,"ok",38,51,39,14,36,3,32,"type",45,32,"caught",38,39,2,35,49,35,35,31,38,35,35,35,53,0,36,0,54,0,36,1,2,"asyncFetch",1,33,400,36,2,32,"status",45,14,40,14,32,"Request failed: ",36,2,32,"status",45,2,"concat",2,2,"Error",1,49,36,2,32,"status",45,38,35,35,35]}},"stack":[{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"helper","chunk":"root","argCount":0,"upvalueCount":0,"ip":7},"upvalues":[]},"ok"],"upvalues":[],"callStack":[{"ip":51,"chunk":"root","stackStart":0,"argCount":0,"closure":{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"","chunk":"root","argCount":0,"upvalueCount":0,"ip":1},"upvalues":[]}}],"throwStack":[{"callStackLen":2,"stackLen":4,"catchIp":21}],"declaredFunctions":{},"ops":12,"asyncSteps":1,"syncDuration":0,"maxMemUsed":486}"#;
+    let restored: VmSnapshot =
+        serde_json::from_str(pre_fix_helper_with_three_locals_snapshot).unwrap();
+    let tokens: Vec<Value> = restored.bytecodes["root"]["bytecode"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let program = Program::new(tokens).unwrap();
+    let context = ExecutionContext::with_defaults(program)
+        .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
+        .with_max_async_steps(4);
+
+    let failure = resume(&context, &restored, json!({ "status": 403 })).unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            VmError::UncaughtException(ref t, ref m) if t == "Error" && m == "Request failed: 403"
+        ),
+        "unexpected error: {:?}",
+        failure.error
+    );
+}
+
+#[test]
+fn restore_preserves_active_try_frame_at_current_call_depth() {
+    let active_try_around_async_fetch_bytecode = r#"["_H", 1, 52, "run", 0, 0, 62, 50, 37, 32, "https://api.example.com", 2, "asyncFetch", 1, 33, 400, 36, 0, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 0, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 32, "ok", 38, 35, 51, 39, 22, 36, 0, 32, "type", 45, 32, "caught: ", 36, 0, 32, "message", 45, 2, "concat", 2, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 38, 35]"#;
+    let program =
+        Program::new(serde_json::from_str(active_try_around_async_fetch_bytecode).unwrap())
+            .unwrap();
+    let context = ExecutionContext::with_defaults(program)
+        .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
+        .with_max_async_steps(4);
+
+    let Resumable::Suspended {
+        function, state, ..
+    } = execute_resumable(&context).unwrap()
+    else {
+        panic!("expected suspension");
+    };
+    assert_eq!(function, "asyncFetch");
+
+    let text = serde_json::to_string(&state).unwrap();
+    let restored: VmSnapshot = serde_json::from_str(&text).unwrap();
+    let Resumable::Finished(value) = resume(&context, &restored, json!({ "status": 403 })).unwrap()
+    else {
+        panic!("expected finished value");
+    };
+    assert_eq!(value, json!("caught: Request failed: 403"));
 }

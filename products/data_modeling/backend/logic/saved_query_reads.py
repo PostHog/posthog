@@ -17,6 +17,10 @@ from posthog.hogql.parser import parse_select
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.uuidt import UUIDT
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+
 from ..facade.contracts import VIEW_ENGINE_ANNOTATIONS, SavedQueryDefinition, SavedQuerySummary, UpstreamTableRef
 from ..models.data_modeling_job import (
     DataModelingJob,
@@ -246,6 +250,37 @@ def allowed_saved_query_ids(
             lambda: _resolve_allowed_saved_query_ids(team_id, user_access_control, required_level, None),
         )
     return _resolve_allowed_saved_query_ids(team_id, user_access_control, required_level, ids)
+
+
+def allowed_saved_query_ids_for(
+    team_id: int, subject: Subject | None, *, action: Action = Action.VIEW, ids: Collection[UUID] | None = None
+) -> frozenset[UUID]:
+    """The saved queries ``subject`` may take ``action`` on, checked through the authorization SDK.
+
+    ``ids`` narrows the views checked. ``None`` checks every view; an empty collection checks none.
+    """
+    if ids is not None and not ids:
+        return frozenset()
+    candidates = DataWarehouseSavedQuery.objects.filter(team_id=team_id).exclude(deleted=True)
+    if ids is not None:
+        candidates = candidates.filter(id__in=ids)
+    rows = list(candidates.values_list("id", "created_by_id"))
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.WAREHOUSE_VIEW,
+                    id=str(saved_query_id),
+                    project_id=team_id,
+                    created_by_id=created_by_id,
+                ),
+                action=action,
+                subject=subject,
+            )
+            for saved_query_id, created_by_id in rows
+        ]
+    )
+    return frozenset(row[0] for row, ok in zip(rows, allowed, strict=True) if ok)
 
 
 def _resolve_allowed_saved_query_ids(

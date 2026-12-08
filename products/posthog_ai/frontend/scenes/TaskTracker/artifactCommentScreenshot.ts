@@ -20,6 +20,7 @@ interface Box {
 
 function loadImage(blob: Blob): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
+        // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
         const url = URL.createObjectURL(blob)
         const image = new Image()
         image.onload = () => {

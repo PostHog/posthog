@@ -46,12 +46,18 @@ class TestButtondownTransport:
         assert result.rows == [{"id": "a"}, {"id": "b"}]
         assert result.saved_states == [ButtondownResumeConfig(next_url=page_two)]
 
-    def test_notes_is_a_plain_full_refresh_listing(self) -> None:
-        result = self._driver().run("notes", [_page([{"id": "note_1"}, {"id": "note_2"}])])
+    @pytest.mark.parametrize(
+        "endpoint,key",
+        [("notes", "id"), ("segments", "id"), ("coupons", "coupon_id")],
+    )
+    def test_plain_full_refresh_listing(self, endpoint: str, key: str) -> None:
+        result = self._driver().run(endpoint, [_page([{key: "row_1"}, {key: "row_2"}])])
 
         assert result.raised is None
-        assert result.urls[0].startswith(f"{BUTTONDOWN_BASE_URL}/notes")
-        assert [row["id"] for row in result.rows] == ["note_1", "note_2"]
+        assert result.urls[0].startswith(f"{BUTTONDOWN_BASE_URL}/{endpoint}")
+        # These endpoints document no `ordering` param, so sending one would be silently ignored.
+        assert "ordering" not in result.requests[0].query
+        assert [row[key] for row in result.rows] == ["row_1", "row_2"]
 
     def test_resumes_from_saved_next_url(self) -> None:
         saved = f"{BUTTONDOWN_BASE_URL}/subscribers?page=7"

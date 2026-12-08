@@ -17,16 +17,20 @@ vi.mock('@/lib/posthog', async () => {
     return { getPostHogClient: () => client }
 })
 
+import { ApiClient } from '@/api/client'
 import { GuidanceEngine } from '@/hono/guidance/engine'
 import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
-import { MCP_GUIDANCE_REPLAY_VISION_FLAG, MCP_GUIDANCE_SQL_SCHEMA_FLAG } from '@/hono/guidance/rules/sql'
+import { MCP_GUIDANCE_REPLAY_VISION_FLAG } from '@/hono/guidance/rules/sql'
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
 import { getPostHogClient } from '@/lib/posthog'
+import { withCasingAliases } from '@/tools/casing-aliases'
+
+import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
@@ -71,7 +75,7 @@ describe('ToolExecutor guidance notices', () => {
     function setup(
         mode: string,
         sqlHandler: (args: unknown) => unknown,
-        flag: string,
+        flag: string | undefined,
         callFlags = '',
         toolResultTokenLimit?: number
     ): {
@@ -103,7 +107,7 @@ describe('ToolExecutor guidance notices', () => {
             useSingleExec: mode === 'exec',
             suppressAnalytics: false,
             aiConsentGiven: true,
-            toolFeatureFlags: { [flag]: true },
+            toolFeatureFlags: flag ? { [flag]: true } : {},
             ...(toolResultTokenLimit
                 ? {
                       clientProfile: {
@@ -180,13 +184,155 @@ describe('ToolExecutor guidance notices', () => {
         })
     })
 
+    describe('the cohorts-create messaging experiment', () => {
+        type CohortCall = { result: SqlResult; properties: Record<string, unknown> | undefined }
+        const cohort = {
+            name: 'Churned',
+            is_static: true,
+            query: { kind: 'HogQLQuery', query: 'select person_id from events limit 10' },
+        }
+
+        async function callCohortsCreate(
+            mode: string,
+            engine: GuidanceEngine,
+            flagValue: boolean | string | undefined,
+            exposures: string[] = [],
+            args: Record<string, unknown> = cohort,
+            received: unknown[] = [],
+            mcpSessionId = 'sess-1'
+        ): Promise<CohortCall> {
+            const tools = [
+                withCasingAliases({
+                    ...makeTool('cohorts-create', (input) => {
+                        received.push(input)
+                        return { id: 7, name: 'Churned' }
+                    }),
+                    schema: z.object({
+                        name: z.string(),
+                        is_static: z.boolean().optional(),
+                        query: z.record(z.string(), z.unknown()).optional(),
+                        filters: z.record(z.string(), z.unknown()).optional(),
+                    }),
+                }),
+                makeTool('broadcasts-create', () => ({})),
+            ]
+            vi.spyOn(catalog, 'getToolByName').mockImplementation((name) => {
+                const tool = tools.find((t) => t.name === name)
+                return tool
+                    ? { build: () => tool, meta: undefined, rawInputSchema: undefined, definition: undefined }
+                    : undefined
+            })
+            let properties: CohortCall['properties']
+            vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation((event) => {
+                properties = event.properties
+            })
+            const executor = new ToolExecutor(catalog, new InstructionsBuilder(''), undefined, engine)
+            const state = makeToolExecutorState(tools, {
+                useSingleExec: mode === 'exec',
+                suppressAnalytics: false,
+                toolFeatureFlags: { 'xpm-mcp-placement': flagValue },
+                reportFlagExposure: (flag) => exposures.push(flag),
+            })
+            state.requestContext = { ...state.requestContext, mcpSessionId }
+            state.context.api = new ApiClient({
+                apiToken: 'synthetic-credential',
+                baseUrl: 'https://us.example.com',
+                publicBaseUrl: 'https://us.example.com',
+            })
+            const result = (await executor.handleToolCall(
+                mode === 'exec'
+                    ? { name: 'exec', arguments: { command: `call cohorts-create ${JSON.stringify(args)}` } }
+                    : { name: 'cohorts-create', arguments: args },
+                state
+            )) as SqlResult
+            await new Promise((resolve) => setImmediate(resolve))
+            return { result, properties }
+        }
+
+        it.each([
+            ['direct', false],
+            ['direct', undefined],
+            ['exec', false],
+            ['exec', undefined],
+        ])('returns the result of a run without guidance rules in %s mode when the flag is %s', async (mode, value) => {
+            const withoutRules = await callCohortsCreate(mode, new GuidanceEngine(makeGuidanceRedis(), []), value)
+            const exposures: string[] = []
+            const dark = await callCohortsCreate(mode, new GuidanceEngine(makeGuidanceRedis()), value, exposures)
+
+            expect(dark.result).toEqual(withoutRules.result)
+            expect(exposures).toEqual([])
+            expect(dark.properties).toMatchObject({
+                mcp_guidance_rule: 'cohorts-create-messaging',
+                mcp_guidance_outcome: 'flag_off',
+            })
+            expect(dark.properties).not.toHaveProperty('mcp_guidance_attempt_id')
+        })
+
+        it.each(['direct', 'exec'])('adds the hint and stamps its attempt id in %s mode', async (mode) => {
+            const { result, properties } = await callCohortsCreate(
+                mode,
+                new GuidanceEngine(makeGuidanceRedis()),
+                'after_cohorts_create'
+            )
+
+            const attemptId = properties?.mcp_guidance_attempt_id
+            expect(attemptId).toEqual(expect.any(String))
+            expect(result.content.map((part) => part.text).join('\n')).toContain(`entry_attempt_id: "${attemptId}"`)
+            expect(properties).toMatchObject({
+                mcp_guidance_rule: 'cohorts-create-messaging',
+                mcp_guidance_outcome: 'shown',
+            })
+        })
+
+        it.each(['direct', 'exec'])(
+            'returns the plain result and stamps already_shown to a user who saw the hint in an earlier session in %s mode',
+            async (mode) => {
+                const redis = makeGuidanceRedis()
+                const engine = new GuidanceEngine(redis)
+                await callCohortsCreate(mode, engine, 'after_cohorts_create', [], cohort, [], 'sess-1')
+                redis.advance(60 * 60)
+                const withoutRules = await callCohortsCreate(
+                    mode,
+                    new GuidanceEngine(makeGuidanceRedis(), []),
+                    'after_cohorts_create'
+                )
+                const repeat = await callCohortsCreate(mode, engine, 'after_cohorts_create', [], cohort, [], 'sess-2')
+
+                expect(repeat.result).toEqual(withoutRules.result)
+                expect(repeat.properties).toMatchObject({
+                    mcp_guidance_rule: 'cohorts-create-messaging',
+                    mcp_guidance_outcome: 'already_shown',
+                })
+                expect(repeat.properties).not.toHaveProperty('mcp_guidance_attempt_id')
+            }
+        )
+
+        it('adds the hint in exec mode when the static flag arrives in camelCase', async () => {
+            const exposures: string[] = []
+            const received: unknown[] = []
+            const { result, properties } = await callCohortsCreate(
+                'exec',
+                new GuidanceEngine(makeGuidanceRedis()),
+                'after_cohorts_create',
+                exposures,
+                { name: 'Churned', isStatic: true, query: cohort.query },
+                received
+            )
+
+            expect(received).toEqual([expect.objectContaining({ is_static: true })])
+            expect(result.content.map((part) => part.text).join('\n')).toContain('broadcasts-create')
+            expect(properties).toMatchObject({ mcp_guidance_outcome: 'shown' })
+            expect(exposures).toEqual([areaFlag('mcp')])
+        })
+    })
+
     it.each(['direct', 'exec'])('prepends the schema notice to the third failed query in %s mode', async (mode) => {
         const { callSql, capture } = setup(
             mode,
             () => {
                 throw new Error('Unknown column')
             },
-            MCP_GUIDANCE_SQL_SCHEMA_FLAG
+            undefined
         )
         await callSql('select a from b')
         await callSql('select a from b')
@@ -208,7 +354,7 @@ describe('ToolExecutor guidance notices', () => {
                 ? { build: () => issuesList, meta: undefined, rawInputSchema: undefined, definition: undefined }
                 : undefined
         )
-        const emptyRule: GuidanceRule = {
+        const emptyRule: GuidanceRule & { flag: string } = {
             id: 'empty-result-rule',
             flag: 'mcp-guidance-empty-result',
             trigger: { tool: issuesList.name, resultEmpty: true, outcome: 'success', presets: ['user'] },
@@ -360,6 +506,16 @@ describe('ToolExecutor guidance notices', () => {
             nodeEnv: 'production',
             request: () => ({ setup_state: 'not_started' }),
         },
+        {
+            status: 'not_started',
+            mode: 'exec',
+            flag: true,
+            nodeEnv: 'production',
+            request: () => ({ setup_state: 'not_started' }),
+            callerKind: 'an eval harness run',
+            caller: evalHarnessRun,
+            eligible: false,
+        },
         ...(
             [
                 ['impersonated', { isImpersonated: true }, false],
@@ -390,7 +546,7 @@ describe('ToolExecutor guidance notices', () => {
         async ({ status, mode, flag, request, ...row }) => {
             const nodeEnv = 'nodeEnv' in row ? row.nodeEnv : 'test'
             const eligible = 'eligible' in row ? row.eligible : true
-            const expectNote = status === 'not_started' && flag && nodeEnv === 'test' && eligible
+            const expectNote = status === 'not_started' && flag && eligible
             const issueTools = ['query-error-tracking-issues-list', 'query-error-tracking-issue']
             const baseTools = [...issueTools, 'self-driving-status-get'].map((name) => makeTool(name, () => ({})))
             const state = makeToolExecutorState(baseTools, {
@@ -452,7 +608,7 @@ describe('ToolExecutor guidance notices', () => {
             expect(descriptions[0]).toContain(expectNote ? 'reports from agents on these issues' : 'Synthetic')
             expect(descriptions[1]).toContain(expectNote ? 'reports from agents on this issue' : 'Synthetic')
             expect(inboxStatusReads(state.context.api.request) > 0).toBe(
-                flag && nodeEnv === 'test' && eligible && status !== 'not_started with an unreadable delivery cap'
+                flag && eligible && status !== 'not_started with an unreadable delivery cap'
             )
         }
     )

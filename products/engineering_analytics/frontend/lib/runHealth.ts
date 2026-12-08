@@ -83,9 +83,12 @@ export interface FleetSummary {
 // Those runs pile up at the bottom of the activity scatter and drag duration percentiles toward zero.
 export const NO_OP_RUN_MAX_SECONDS = 10
 
-/** Completed fast with a passing or cancelled conclusion. Every other conclusion is kept at any speed,
+/** Skipped, or completed fast with a passing or cancelled conclusion. Every other conclusion is kept at any speed,
  *  because a broken config fails in seconds and action_required or startup_failure need attention. */
 export function isNoOpRun(run: Pick<HealthRun, 'conclusion' | 'durationSeconds'>): boolean {
+    if (run.conclusion === 'skipped') {
+        return true
+    }
     return (
         run.conclusion != null &&
         (isPassingConclusion(run.conclusion) || run.conclusion === 'cancelled') &&

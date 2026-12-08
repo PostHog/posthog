@@ -13,7 +13,7 @@ from rest_framework import status
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.test.authentication_checks import covers_authentication
 
-from products.replay_vision.backend.facade.api import (
+from products.replay_vision.backend.facade.contracts import (
     ObservationRequestRejected,
     RejectionKind,
     StartedObservationRequest,

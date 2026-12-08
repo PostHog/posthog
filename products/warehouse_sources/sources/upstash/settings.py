@@ -73,6 +73,15 @@ UPSTASH_ENDPOINTS: dict[str, UpstashEndpointConfig] = {
         primary_keys=["database_id"],
         fan_out_parent=_REDIS_DATABASES_PARENT,
     ),
+    # GET /v2/redis/list-backup/{id} -> raw array of Backup objects (backup_id, name, state, size,
+    # creation_time, daily/hourly flags). Fanned out over every database; the composite key keeps a
+    # backup unique table-wide without relying on global uniqueness of backup_id.
+    "redis_backups": UpstashEndpointConfig(
+        name="redis_backups",
+        path="/redis/list-backup/{database_id}",
+        primary_keys=["database_id", "backup_id"],
+        fan_out_parent=_REDIS_DATABASES_PARENT,
+    ),
     # GET /v2/teams -> raw array of Team objects (team_id, team_name, copy_cc).
     "teams": UpstashEndpointConfig(
         name="teams",
@@ -111,6 +120,14 @@ UPSTASH_ENDPOINTS: dict[str, UpstashEndpointConfig] = {
     "search_indexes": UpstashEndpointConfig(
         name="search_indexes",
         path="/search",
+        primary_keys=["id"],
+        sensitive_fields=frozenset({"token", "read_only_token"}),
+    ),
+    # GET /v2/qstash/users -> raw array of QStashUser objects (plan, region, state, limits, budget).
+    # `token` and `read_only_token` are QStash credentials and are stripped, like index tokens.
+    "qstash_users": UpstashEndpointConfig(
+        name="qstash_users",
+        path="/qstash/users",
         primary_keys=["id"],
         sensitive_fields=frozenset({"token", "read_only_token"}),
     ),

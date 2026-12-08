@@ -76,6 +76,7 @@ def moved_alert_statuses(
                 state=insight_state_of_platform(alert_runtime.state, snoozed_until=snoozed_until[alert_id], at=now),
                 next_check_at=alert_runtime.next_check_at,
                 last_notified_at=alert_runtime.last_notified_at,
+                managed_via=alert_runtime.managed_via,
             )
             if alert_runtime is not None
             else None,

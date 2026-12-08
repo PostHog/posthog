@@ -13,12 +13,12 @@ import { urls } from 'scenes/urls'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { AccessControlLevel, AccessControlResourceType, ActivityScope } from '~/types'
 
+import { NodeDetailOverview } from './NodeDetailOverview'
 import type { NodeDetailDataQualitySubject, NodeDetailSceneTab } from './nodeDetailSceneLogic'
 import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
 import { QuillNodeDetailHeader } from './QuillNodeDetailHeader'
 import { QuillNodeDetailLineage } from './QuillNodeDetailLineage'
 import { QuillNodeDetailMaterialization } from './QuillNodeDetailMaterialization'
-import { QuillNodeDetailOverview } from './QuillNodeDetailOverview'
 import { QuillNodeDetailQuery } from './QuillNodeDetailQuery'
 import { QuillNodeDetailTests } from './QuillNodeDetailTests'
 import { QuillNodeDetailTestsTabLabel } from './QuillNodeDetailTestsTabLabel'
@@ -74,17 +74,8 @@ function TabPanel({
 }
 
 export function QuillNodeDetailScene({ id }: { id: string }): JSX.Element {
-    const {
-        node,
-        savedQueryDeleted,
-        nodeLoading,
-        availableTabs,
-        effectiveTab,
-        visitedTabs,
-        dataQualitySubject,
-        modelMetadata,
-        modelListUrl,
-    } = useValues(nodeDetailSceneLogic({ id }))
+    const { node, savedQueryDeleted, nodeLoading, availableTabs, effectiveTab, visitedTabs, dataQualitySubject } =
+        useValues(nodeDetailSceneLogic({ id }))
 
     if (!userHasAccess(AccessControlResourceType.WarehouseObjects, AccessControlLevel.Viewer)) {
         return (
@@ -112,7 +103,7 @@ export function QuillNodeDetailScene({ id }: { id: string }): JSX.Element {
                 caption={
                     <>
                         This model was deleted. Go back to{' '}
-                        <Button variant="link" size="inline" render={<LinkPrimitive to={modelListUrl} />}>
+                        <Button variant="link" size="inline" render={<LinkPrimitive to={urls.dataCatalog('tables')} />}>
                             Tables & views
                         </Button>
                         .
@@ -126,7 +117,7 @@ export function QuillNodeDetailScene({ id }: { id: string }): JSX.Element {
         <SceneContent>
             <QuillNodeDetailHeader id={id} />
             <QuillPlanFloorClampNotice id={id} />
-            <QuillNodeDetailOverview id={id} metadata={modelMetadata} />
+            <NodeDetailOverview id={id} />
             {!effectiveTab ? (
                 <Skeleton className="h-8 w-96 max-w-full" />
             ) : (

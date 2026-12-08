@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     make_tracked_session,
     parse_datetime_value,
+    reach_safe_point,
     retry_with_deadline,
 )
 
@@ -89,6 +90,10 @@ def _owners_url(gem: str) -> str:
 
 def _reverse_dependencies_url(gem: str) -> str:
     return f"{RUBYGEMS_BASE_URL}/gems/{quote(gem, safe='')}/reverse_dependencies.json"
+
+
+def _owner_gems_url(owner_id: Any) -> str:
+    return f"{RUBYGEMS_BASE_URL}/owners/{quote(str(owner_id), safe='')}/gems.json"
 
 
 def _timeframe_versions_url(start: dt.datetime, end: dt.datetime, page: int) -> str:
@@ -256,6 +261,35 @@ def get_rows(
             yield chunk
 
 
+def get_owner_gem_rows(gems: list[str], logger: FilteringBoundLogger) -> Iterator[list[dict[str, Any]]]:
+    """Every gem owned by any owner of a configured gem, one row per (owner, gem).
+
+    Owners are read from each configured gem first and de-duplicated by id, so an owner shared by
+    several configured gems costs one `owners/{id}/gems.json` request.
+    """
+    session = make_tracked_session()
+
+    owner_handles: dict[Any, Any] = {}
+    for gem in gems:
+        owners = _fetch(session, _owners_url(gem), gem, logger)
+        for owner in owners if isinstance(owners, list) else []:
+            if isinstance(owner, dict) and owner.get("id") is not None:
+                owner_handles.setdefault(owner["id"], owner.get("handle"))
+        reach_safe_point()
+
+    for owner_id, handle in owner_handles.items():
+        owned = _fetch(session, _owner_gems_url(owner_id), f"owner {owner_id}", logger)
+        rows = [
+            {**gem, "owner_id": owner_id, "owner_handle": handle}
+            for gem in (owned if isinstance(owned, list) else [])
+            if isinstance(gem, dict) and gem.get("name")
+        ]
+        if not rows:
+            reach_safe_point()
+        for start in range(0, len(rows), MAX_ROWS_PER_BATCH):
+            yield rows[start : start + MAX_ROWS_PER_BATCH]
+
+
 def get_feed_rows(endpoint: str, logger: FilteringBoundLogger) -> Iterator[list[dict[str, Any]]]:
     document = _fetch(make_tracked_session(), _FEED_URLS[endpoint], endpoint, logger)
     rows = _keyed_rows(document if isinstance(document, list) else [], RUBYGEMS_ENDPOINTS[endpoint].primary_keys)
@@ -339,6 +373,8 @@ def rubygems_source(
     gems = parse_gems(gems_raw) if config.per_gem else []
 
     def items() -> Iterator[list[dict[str, Any]]]:
+        if endpoint == "owner_gems":
+            return get_owner_gem_rows(gems=gems, logger=logger)
         if config.per_gem:
             return get_rows(endpoint=endpoint, gems=gems, logger=logger)
         return get_feed_rows(endpoint=endpoint, logger=logger)

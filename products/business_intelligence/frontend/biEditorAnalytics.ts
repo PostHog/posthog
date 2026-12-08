@@ -76,6 +76,7 @@ function getBIEditorConfigProperties(config: BIConfig): Record<string, unknown> 
         ),
         secondary_axis_count: config.values.filter((value) => value.display?.yAxisPosition === 'right').length,
         totals_enabled: !!(config.totals?.rows || config.totals?.columns || config.totals?.subtotals),
+        pivot_initial_state: config.pivotInitialState === 'collapsed' ? 'collapsed' : 'expanded',
         related_field_count: fields.filter((field) => field.name.includes('.') && !field.name.startsWith('properties.'))
             .length,
         property_field_count: fields.filter(

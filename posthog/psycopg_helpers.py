@@ -1,12 +1,19 @@
+from __future__ import annotations
+
 import socket
 import ipaddress
 import threading
 from collections.abc import Callable
 from functools import lru_cache
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psycopg
+from psycopg.pq import Format
+
+if TYPE_CHECKING:
+    # `psycopg.pq.PGresult` is a variable swapped at import time, so the protocol is the type.
+    from psycopg.pq.abc import PGresult
 
 # A public address that is only ever connected to on a connectionless socket, so no packet is sent.
 # Any global unicast v6 address would do — this one is a root nameserver.
@@ -144,3 +151,73 @@ def resolve_psycopg_hostaddr_with_timeout(
             seen.add(address)
             addresses.append(address)
     return prefer_routable_addresses(addresses)
+
+
+# The warehouse sources match error text to decide what retries. Keep this message stable.
+BINARY_RESULT_ERROR = "the database server sent a binary-format result that PostHog did not request"
+
+
+def _reject_binary_result_formats(result: PGresult | None) -> None:
+    """Raise when a result column uses the binary wire format.
+
+    PostHog requests text results only. Each caller runs the check before psycopg
+    parses a row of the result.
+    """
+    if result is None:
+        return
+    # `fformat` returns 0 for text. Any other value is a binary format code.
+    if any(result.fformat(field) for field in range(result.nfields)):
+        raise psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)
+
+
+class _RefuseBinaryResultsMixin:
+    """Refuse binary-format result columns on connections to user-controlled database servers.
+
+    PostHog requests text results only. A binary format code in RowDescription is a
+    deviation by the server, and the C binary loaders are outside our control. The check
+    runs before psycopg parses any row. It closes the binary-loading path for every
+    column type.
+
+    Two psycopg internals bind loaders from the format codes. The mixin overrides both:
+
+    - `_select_current_result` selects one buffered result and binds its loaders. It covers
+      execute, executemany, pipelined execution, and the DESCRIBE of a server cursor.
+    - `_stream_fetchone_gen` returns one streamed chunk. Binding and parsing happen after
+      it returns, so the check runs before the first row.
+
+    A server cursor keeps text loaders by construction: `send_describe_portal` reports a
+    text result only, and each FETCH reuses those loaders. The DESCRIBE check refuses a
+    server that reports binary.
+
+    Both overrides are private psycopg API. `pyproject.toml` pins the psycopg version.
+    The wire tests in `posthog/test/test_psycopg_helpers.py` fail if an upgrade moves
+    either seam.
+    """
+
+    # Provided by every psycopg cursor class this mixin combines with.
+    _results: list[PGresult]
+
+    def _select_current_result(self, i: int, format: Format | None = None) -> None:
+        # psycopg binds the loaders and stores the result when it selects it. Checking first
+        # leaves a refused result unselected, so a later fetch on this cursor cannot parse it.
+        _reject_binary_result_formats(self._results[i])
+        super()._select_current_result(i, format=format)  # type: ignore[misc]
+
+    # The return value comes from a private psycopg generator type that has no export.
+    def _stream_fetchone_gen(self, first: bool) -> Any:
+        result = yield from super()._stream_fetchone_gen(first)  # type: ignore[misc]
+        if first:
+            _reject_binary_result_formats(result)
+        return result
+
+
+class UserServerCursor(_RefuseBinaryResultsMixin, psycopg.Cursor):
+    """Cursor for a connection to a database server that a user controls."""
+
+
+class UserServerAsyncCursor(_RefuseBinaryResultsMixin, psycopg.AsyncCursor):
+    """Async cursor for a connection to a database server that a user controls."""
+
+
+class UserServerServerCursor(_RefuseBinaryResultsMixin, psycopg.ServerCursor):
+    """Server cursor for a connection to a database server that a user controls."""

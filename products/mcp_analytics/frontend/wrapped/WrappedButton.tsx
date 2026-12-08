@@ -24,7 +24,7 @@ function WrappedButtonContent({ quill }: { quill: boolean }): JSX.Element | null
     const content = (
         <>
             <Hoggie className="h-5 w-5" loading="eager" />
-            Your {wrapped.year} Wrapped
+            Your MCP recap
         </>
     )
     return quill ? (
@@ -51,7 +51,7 @@ function WrappedButtonContent({ quill }: { quill: boolean }): JSX.Element | null
     )
 }
 
-/** Reopens MCP Wrapped from the scene header while a wrap is fresh. Mounts nothing with the flag off. */
+/** Reopens the MCP analytics recap from the scene header while a wrap is fresh. Mounts nothing with the flag off. */
 export function WrappedButton({ quill }: { quill: boolean }): JSX.Element | null {
     const enabled = useFeatureFlag('MCP_ANALYTICS_WRAPPED')
     return enabled ? <WrappedButtonContent quill={quill} /> : null

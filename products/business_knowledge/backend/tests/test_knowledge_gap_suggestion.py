@@ -1,7 +1,6 @@
 import uuid
 
 from posthog.test.base import APIBaseTest, BaseTest
-from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
@@ -102,13 +101,12 @@ class TestSetGapStatus(BaseTest):
         assert gap.status == GapStatus.DISMISSED
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeGapSuggestionAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/business_knowledge/gap_suggestions/"
 
-    def test_list_aggregated(self, _ff) -> None:
+    def test_list_aggregated(self) -> None:
         for _ in range(2):
             logic.upsert_knowledge_gaps(self.team.id, str(uuid.uuid4()), ["Setup help"])
         response = self.client.get(self.url)
@@ -118,7 +116,7 @@ class TestKnowledgeGapSuggestionAPI(APIBaseTest):
         assert len(results) == 1
         assert results[0]["ticket_count"] == 2
 
-    def test_list_per_ticket(self, _ff) -> None:
+    def test_list_per_ticket(self) -> None:
         tid = str(uuid.uuid4())
         logic.upsert_knowledge_gaps(self.team.id, tid, ["Topic A", "Topic B"])
         response = self.client.get(f"{self.url}?ticket_id={tid}")
@@ -127,7 +125,7 @@ class TestKnowledgeGapSuggestionAPI(APIBaseTest):
         results = data if isinstance(data, list) else data.get("results", data)
         assert len(results) == 2
 
-    def test_dismiss_action(self, _ff) -> None:
+    def test_dismiss_action(self) -> None:
         tid = str(uuid.uuid4())
         logic.upsert_knowledge_gaps(self.team.id, tid, ["Dismiss me"])
         gap = KnowledgeGapSuggestion.objects.for_team(self.team.id).first()
@@ -137,7 +135,7 @@ class TestKnowledgeGapSuggestionAPI(APIBaseTest):
         gap.refresh_from_db()
         assert gap.status == GapStatus.DISMISSED
 
-    def test_accept_action(self, _ff) -> None:
+    def test_accept_action(self) -> None:
         tid = str(uuid.uuid4())
         logic.upsert_knowledge_gaps(self.team.id, tid, ["Accept me"])
         gap = KnowledgeGapSuggestion.objects.for_team(self.team.id).first()
@@ -147,7 +145,7 @@ class TestKnowledgeGapSuggestionAPI(APIBaseTest):
         gap.refresh_from_db()
         assert gap.status == GapStatus.ACCEPTED
 
-    def test_team_isolation(self, _ff) -> None:
+    def test_team_isolation(self) -> None:
         other_org = Organization.objects.create(name="other_org")
         other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
         other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
@@ -159,7 +157,7 @@ class TestKnowledgeGapSuggestionAPI(APIBaseTest):
         results = data if isinstance(data, list) else data.get("results", data)
         assert len(results) == 0
 
-    def test_aggregate_does_not_expose_ticket_ids(self, _ff) -> None:
+    def test_aggregate_does_not_expose_ticket_ids(self) -> None:
         logic.upsert_knowledge_gaps(self.team.id, str(uuid.uuid4()), ["Leaky topic"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_200_OK
@@ -169,7 +167,6 @@ class TestKnowledgeGapSuggestionAPI(APIBaseTest):
         assert "sample_ticket_ids" not in results[0]
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeGapSuggestionScopes(APIBaseTest):
     """A token must carry `ticket:read` to reach ticket-derived data via the per-ticket path."""
 
@@ -184,17 +181,17 @@ class TestKnowledgeGapSuggestionScopes(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
-    def test_aggregate_allowed_with_business_knowledge_read_only(self, _ff) -> None:
+    def test_aggregate_allowed_with_business_knowledge_read_only(self) -> None:
         self._auth_with_pak(["business_knowledge:read"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_200_OK
 
-    def test_per_ticket_denied_without_ticket_read(self, _ff) -> None:
+    def test_per_ticket_denied_without_ticket_read(self) -> None:
         self._auth_with_pak(["business_knowledge:read"])
         response = self.client.get(f"{self.url}?ticket_id={self.ticket_id}")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_per_ticket_allowed_with_ticket_read(self, _ff) -> None:
+    def test_per_ticket_allowed_with_ticket_read(self) -> None:
         self._auth_with_pak(["business_knowledge:read", "ticket:read"])
         response = self.client.get(f"{self.url}?ticket_id={self.ticket_id}")
         assert response.status_code == status.HTTP_200_OK
@@ -208,14 +205,14 @@ class TestKnowledgeGapSuggestionScopes(APIBaseTest):
         return str(gap.id)
 
     @parameterized.expand(["accept", "dismiss"])
-    def test_detail_action_denied_without_ticket_read(self, _ff, verb: str) -> None:
+    def test_detail_action_denied_without_ticket_read(self, verb: str) -> None:
         gap_id = self._first_gap_id()
         self._auth_with_pak(["business_knowledge:write"])
         response = self.client.post(f"{self.url}{gap_id}/{verb}/", {}, format="json")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     @parameterized.expand(["accept", "dismiss"])
-    def test_detail_action_allowed_with_ticket_read(self, _ff, verb: str) -> None:
+    def test_detail_action_allowed_with_ticket_read(self, verb: str) -> None:
         gap_id = self._first_gap_id()
         self._auth_with_pak(["business_knowledge:write", "ticket:read"])
         response = self.client.post(f"{self.url}{gap_id}/{verb}/", {}, format="json")

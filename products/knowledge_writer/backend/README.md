@@ -1,6 +1,6 @@
 # Knowledge writer
 
-- `adapters/`: one per input, holding its source and the writer's opening sentence; `repo_merge.py` builds every input's verdict from its merge check report, since the docs command runs the same check.
+- `adapters/`: one per input, holding its source and the writer's opening sentence; `repo_merge.py` builds every input's verdict from its merge check report, since the docs command runs the same check. `docs_feedback.py` is the exception: it holds the scout's finding contract and builds a verdict from each finding that `logic/docs_feedback_intake.py` reads.
 - `facade/finished_check_hooks.py`: tells products that cannot be imported, such as commands, how a docs command's check ended.
 - `logic/intake.py`: caps, page routing, and the start decision.
 - `logic/launch.py`: creates the writer task.
@@ -59,6 +59,6 @@ flox activate -- python manage.py knowledge_writer_pr_smoke \
   --with-agent <merged pull request url>
 ```
 
-`--from-merge <merged pull request url>` sends that pull request through the merge check as a webhook delivery would, then waits for the verdict and, when it starts a writer, the docs pull request. Pass that pull request's author as `--author`, since the writer asks the author flag about them. The pull request must be in a public repository listed in `KNOWLEDGE_WRITER_SOURCE_REPOSITORIES` on the account the App is installed on, and the judge needs `AI_GATEWAY_URL` and `AI_GATEWAY_API_KEY`. Before and after each run the command deletes the merge check workflow from local Temporal and releases the writer task's key, so the same pull request runs again. Each run writes its verdict, routed pages and changed files to `~/.cache/posthog/knowledge-writer-e2e/<owner>-<repo>-<number>/` and prints what changed since the previous run.
+`--from-merge <merged pull request url>` sends that pull request through the merge check as a webhook delivery would, then waits for the verdict and, when it queues a writer request, the writer task and the docs pull request. Pass that pull request's author as `--author`, since the writer asks the author flag about them. The pull request must be in a public repository listed in `KNOWLEDGE_WRITER_SOURCE_REPOSITORIES` on the account the App is installed on, and the judge needs `AI_GATEWAY_URL` and `AI_GATEWAY_API_KEY`. Before and after each run the command deletes the merge check workflow from local Temporal and releases the writer task's key, so the same pull request runs again. Each run writes its verdict, routed pages and changed files to `~/.cache/posthog/knowledge-writer-e2e/<owner>-<repo>-<number>/` and prints what changed since the previous run.
 
 The run takes 1 to 4 minutes. The 240-minute limit (`--agent-timeout-minutes`) only stops a stuck run. When the run ends without a pull request, the command names the task and run.

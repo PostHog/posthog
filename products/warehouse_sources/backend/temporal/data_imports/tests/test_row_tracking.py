@@ -607,7 +607,7 @@ class TestRowTracking(BaseTest):
         ):
             mock_get_billing.side_effect = requests.exceptions.ProxyError(
                 "HTTPSConnectionPool(host='billing.posthog.com', port=443): Max retries exceeded "
-                "with url: /api/billing (Caused by ProxyError('Cannot connect to proxy.', "
+                "with url: /api/billing (Caused by ProxyError('Unable to connect to proxy', "
                 "OSError('Tunnel connection failed: 504 Gateway timeout')))"
             )
 

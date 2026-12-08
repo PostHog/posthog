@@ -34,7 +34,7 @@ PR_EVENT_FANOUT_BUDGET: Mapping[str, int] = {
     # edits skip every job there, but GitHub still counts the dispatch.
     "edited": 4,
     "opened": 28,
-    "ready_for_review": 11,
+    "ready_for_review": 12,
     "reopened": 24,
     "review_requested": 1,
     "stacked": 1,

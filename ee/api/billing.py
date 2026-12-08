@@ -574,6 +574,12 @@ class BillingUsageRequestSerializer(serializers.Serializer):
         if not isinstance(parsed, list) or any(not isinstance(usage_type, str) for usage_type in parsed):
             raise serializers.ValidationError("Value must be a JSON array of usage type identifiers.")
 
+        invalid = [usage_type for usage_type in parsed if usage_type not in USAGE_TYPE_VALUES]
+        if invalid:
+            raise serializers.ValidationError(
+                f"Invalid usage types: {', '.join(invalid)}. Valid values: {', '.join(USAGE_TYPE_VALUES)}."
+            )
+
         return value
 
     def validate_team_ids(self, value: Optional[str]) -> Optional[str]:

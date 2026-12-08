@@ -133,9 +133,10 @@ export const logsExportLogic = kea<logsExportLogicType>([
                 const row = [
                     log.timestamp,
                     log.severity_text,
-                    ...values.attributeColumns.map(
-                        (col: string) => log.attributes[col] ?? log.resource_attributes[col] ?? ''
-                    ),
+                    ...values.attributeColumns.map((col: string) => {
+                        const value = log.attributes[col] ?? log.resource_attributes[col] ?? ''
+                        return Array.isArray(value) ? value.toString() : value
+                    }),
                     log.body,
                 ]
                 if (values.attributeColumns.length === 0) {
@@ -143,7 +144,7 @@ export const logsExportLogic = kea<logsExportLogicType>([
                 }
                 return row
             })
-            const csv = Papa.unparse([columns, ...rows])
+            const csv = Papa.unparse([columns, ...rows], { escapeFormulae: /^[=+\-@\t\r]/ })
             triggerBlobDownload(new Blob([csv], { type: 'text/csv' }), `logs-${exportTimestamp()}.csv`)
         },
         exportServerSide: async ({ totalLogsCount }) => {

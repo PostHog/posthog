@@ -162,4 +162,26 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "finalCtaClicks": "Clicks on the final call to action.",
         },
     },
+    "custom_link_play_time": {
+        "description": "Average play time of each flow during the requested period, grouped by custom link.",
+        "docs_url": INSIGHTS_DOCS_URL,
+        "columns": {
+            "customLinkId": "Custom link identifier. Empty for plays that did not use a custom link.",
+            "flowId": "Flow identifier, added by the connector.",
+            "team_id": "Arcade team identifier supplied with the request.",
+            "period_start": "Start of the requested engagement period, added by the connector.",
+            "period_end": "End of the requested engagement period, added by the connector.",
+            "avgPlayTimeSeconds": "Average play time through the link, in seconds.",
+        },
+    },
+    "team_play_time": {
+        "description": "Average play time across every flow in the team during the requested period.",
+        "docs_url": INSIGHTS_DOCS_URL,
+        "columns": {
+            "team_id": "Arcade team identifier supplied with the request.",
+            "period_start": "Start of the requested engagement period, added by the connector.",
+            "period_end": "End of the requested engagement period, added by the connector.",
+            "avgPlayTimeSeconds": "Average play time across all flows, in seconds.",
+        },
+    },
 }

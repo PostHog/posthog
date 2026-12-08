@@ -73,7 +73,7 @@ export function resolveCdpMmdbMode(cdpMmdbEnabled: string, cdpDefault: MmdbMode)
     return enabled ? 'required' : 'disabled'
 }
 
-// The node image has no MMDB, so on hosted cloud a missing mount must stop the server.
+// The node image bundles the MMDB, so on hosted cloud a database that does not load must stop the server.
 export function geoipServerDefaultMode(cloudDeployment: string | null): MmdbMode {
     return isHostedCloudDeployment(cloudDeployment) ? 'required' : 'optional'
 }

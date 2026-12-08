@@ -32,7 +32,6 @@ from products.dashboards.backend.widget_specs.configs import (
     SessionReplayListWidgetConfig,
     SurveyResultsWidgetConfig,
 )
-from products.metrics.backend.facade.contracts import METRICS_FEATURE_FLAG
 
 DashboardWidgetType = Literal[
     "notebook_widget",
@@ -312,7 +311,6 @@ def _load_widget_specs() -> dict[str, WidgetSpec]:
             # Full width, like a Grafana row: each row is one label value, and the columns need the room.
             default_width=DASHBOARD_GRID_COLUMN_COUNT,
             default_height=6,
-            creation_flag=METRICS_FEATURE_FLAG,
         ),
     }
 

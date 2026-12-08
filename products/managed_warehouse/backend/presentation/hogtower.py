@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 import json
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 from urllib.parse import quote
 
@@ -58,6 +59,8 @@ class TranslatedResponse:
 
     status_code: int
     body: Any
+    # False when the body is the raw-text fallback for a response that was not JSON.
+    from_json: bool = True
 
     def json(self) -> Any:
         return self.body
@@ -91,7 +94,7 @@ def _send(
     try:
         body = resp.json()
     except ValueError:
-        body = {"error": resp.text[:500]}
+        return TranslatedResponse(resp.status_code, {"error": resp.text[:500]}, from_json=False)
     return TranslatedResponse(resp.status_code, body)
 
 
@@ -130,10 +133,12 @@ def _provision(call: _Call) -> TranslatedResponse:
     if body.get("schema_name"):
         team["schema_name"] = body["schema_name"]
     v2_body: dict[str, Any] = {"id": call.org_id, "database_name": body.get("database_name"), "team": team}
-    # ducklake.enabled is implied by v2 (always DuckLake).
-    for key in ("metadata_store", "data_store", "trino"):
-        if body.get(key) is not None:
-            v2_body[key] = body[key]
+    # Only trino is forwarded. Without ducklake, metadata_store, data_store or
+    # trino.backend, hogtower creates the region's default warehouse: shared Hoglake
+    # where the region creates only Hoglake warehouses, otherwise a DuckLake
+    # warehouse with the same cnpg-shard and s3bucket defaults the v1 body names.
+    if body.get("trino") is not None:
+        v2_body["trino"] = body["trino"]
     resp = call.send("POST", "/warehouses", json_body=v2_body)
     if not resp.ok or not isinstance(resp.body, dict):
         return resp
@@ -323,6 +328,22 @@ def _delete_team(call: _Call, team_id: str) -> TranslatedResponse:
 # --- Trino ------------------------------------------------------------------------------
 
 
+def _shared_hoglake_access(tenancy: dict[str, Any], org_id: str) -> bool:
+    """The flag counts only when the tenancy row belongs to the organization that was asked about."""
+    return str(tenancy.get("org_id")) == str(org_id) and tenancy.get("shared_hoglake_access") is True
+
+
+def _tenancy_detail(tenancy: dict[str, Any], org_id: str) -> dict[str, Any]:
+    detail: dict[str, Any] = {}
+    if tenancy.get("backend"):
+        detail["backend"] = tenancy["backend"]
+    if "hoglake_initialized" in tenancy:
+        detail["hoglake_initialized"] = tenancy["hoglake_initialized"] is True
+    if "shared_hoglake_access" in tenancy:
+        detail["shared_hoglake_access"] = _shared_hoglake_access(tenancy, org_id)
+    return detail
+
+
 def _trino(call: _Call) -> TranslatedResponse:
     """v1 GET /orgs/:id/trino -> v2 GET /warehouses/:id/trino.
 
@@ -341,10 +362,7 @@ def _trino(call: _Call) -> TranslatedResponse:
         # which backend the catalog is and whether hoglake's catalog exists yet.
         detail = dict(live)
         if isinstance(tenancy, dict):
-            if tenancy.get("backend"):
-                detail["backend"] = tenancy["backend"]
-            if "hoglake_initialized" in tenancy:
-                detail["hoglake_initialized"] = tenancy["hoglake_initialized"] is True
+            detail.update(_tenancy_detail(tenancy, call.org_id))
         return TranslatedResponse(resp.status_code, detail)
     if not isinstance(tenancy, dict) or tenancy.get("enabled") is not True:
         out: dict[str, Any] = {"enabled": False}
@@ -367,6 +385,7 @@ def _trino(call: _Call) -> TranslatedResponse:
             "enabled": True,
             "backend": tenancy.get("backend", ""),
             "hoglake_initialized": tenancy.get("hoglake_initialized") is True,
+            "shared_hoglake_access": _shared_hoglake_access(tenancy, call.org_id),
             "status": trino_status,
         },
     )
@@ -583,3 +602,109 @@ def remove_member(
     hogtower revokes every team credential the member owns in the same transaction.
     """
     return _send("DELETE", _member_path(organization_id, user_uuid), json_body={"version": version}, timeout=timeout)
+
+
+# --- console routes -----------------------------------------------------------------------
+
+CONSOLE_TIMEOUT_SECONDS = 10
+CONSOLE_STORAGE_TIMEOUT_SECONDS = 20
+# Calls that only add context to a page. They must not hold the page for long.
+CONSOLE_SECONDARY_TIMEOUT_SECONDS = 5
+
+
+def _warehouse_path(organization_id: object) -> str:
+    return f"/warehouses/{quote(str(organization_id), safe='')}"
+
+
+def get_usage(
+    organization_id: object,
+    *,
+    date_from: date,
+    date_to: date,
+    group_by: str,
+    timeout: int | float = CONSOLE_TIMEOUT_SECONDS,
+) -> TranslatedResponse:
+    """v2 GET /warehouses/:id/usage: compute and storage usage, ``date_to`` exclusive."""
+    params = {"from": date_from.isoformat(), "to": date_to.isoformat(), "group_by": group_by}
+    return _send("GET", f"{_warehouse_path(organization_id)}/usage", params=params, timeout=timeout)
+
+
+def list_query_history(organization_id: object, *, params: dict) -> TranslatedResponse:
+    """v2 GET /warehouses/:id/queries: finished Trino queries, newest first."""
+    return _send("GET", f"{_warehouse_path(organization_id)}/queries", params=params, timeout=CONSOLE_TIMEOUT_SECONDS)
+
+
+def cancel_query(organization_id: object, query_id: str, *, principal: str | None = None) -> TranslatedResponse:
+    """v2 DELETE /warehouses/:id/trino/queries/:query_id: ask Trino to cancel a running query.
+
+    With ``principal``, hogtower answers 404 unless the running query's Trino user is that principal.
+    """
+    return _send(
+        "DELETE",
+        f"{_warehouse_path(organization_id)}/trino/queries/{quote(query_id, safe='')}",
+        params={"principal": principal} if principal else None,
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
+
+
+def list_storage_tables(organization_id: object) -> TranslatedResponse:
+    """v2 GET /warehouses/:id/storage/tables: per-table storage from the catalog."""
+    return _send("GET", f"{_warehouse_path(organization_id)}/storage/tables", timeout=CONSOLE_STORAGE_TIMEOUT_SECONDS)
+
+
+def get_maintenance(organization_id: object, *, timeout: int | float = CONSOLE_TIMEOUT_SECONDS) -> TranslatedResponse:
+    """v2 GET /warehouses/:id/maintenance: read-only maintenance status."""
+    return _send("GET", f"{_warehouse_path(organization_id)}/maintenance", timeout=timeout)
+
+
+def list_users(organization_id: object) -> TranslatedResponse:
+    """v2 GET /warehouses/:id/users: the warehouse's Trino logins, never their passwords."""
+    return _send("GET", f"{_warehouse_path(organization_id)}/users", timeout=CONSOLE_TIMEOUT_SECONDS)
+
+
+def create_user(organization_id: object, username: str) -> TranslatedResponse:
+    """v2 POST /warehouses/:id/users: create a named login with access to every project.
+
+    The generated password is in the response only. A name already taken answers 409.
+    """
+    return _send(
+        "POST",
+        f"{_warehouse_path(organization_id)}/users",
+        json_body={"username": username},
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
+
+
+def put_project_login(organization_id: object, team_id: int, mode: str) -> TranslatedResponse:
+    """v2 PUT /warehouses/:id/teams/:team_id/logins/:mode: mint or rotate a project login.
+
+    ``mode`` is ``reader`` or ``user``. The generated password is in the response only.
+    """
+    path = f"{_warehouse_path(organization_id)}/teams/{int(team_id)}/logins/{quote(mode, safe='')}"
+    return _send("PUT", path, timeout=CONSOLE_TIMEOUT_SECONDS)
+
+
+def patch_user(
+    organization_id: object, username: str, *, disabled: bool | None = None, rotate_password: bool = False
+) -> TranslatedResponse:
+    """v2 PATCH /warehouses/:id/users/:username: set the kill switch or rotate the password."""
+    body: dict[str, Any] = {}
+    if disabled is not None:
+        body["disabled"] = disabled
+    if rotate_password:
+        body["rotate_password"] = True
+    return _send(
+        "PATCH",
+        f"{_warehouse_path(organization_id)}/users/{quote(username, safe='')}",
+        json_body=body,
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
+
+
+def delete_user(organization_id: object, username: str) -> TranslatedResponse:
+    """v2 DELETE /warehouses/:id/users/:username."""
+    return _send(
+        "DELETE",
+        f"{_warehouse_path(organization_id)}/users/{quote(username, safe='')}",
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )

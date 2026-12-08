@@ -12,11 +12,13 @@ from temporalio.exceptions import ActivityError, WorkflowAlreadyStartedError
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.utils import close_db_connections
 
-from ..logic.pull_requests import settle_pull_request
+from ..logic.caps import in_flight_head_branches, in_flight_task_ids
+from ..logic.pull_requests import STALE_AFTER, settle_pull_request, stacked_task_ids_by_pull_request
+from ..settings import WriterSettings, writer_settings
+from .docs_queue_workflow import enqueue_reruns
 
 logger = structlog.get_logger(__name__)
 
-STALE_AFTER = timedelta(days=7)
 WINDOWS_PER_RUN = 10
 CLOSED_SIGNAL = "closed"
 SETTLE_RETRY_POLICY = RetryPolicy(
@@ -47,9 +49,35 @@ def pull_request_workflow_id(repository: str, pull_request_number: int) -> str:
 @activity.defn
 @close_db_connections
 async def settle_pull_request_activity(inputs: SettlePullRequestInputs) -> bool:
-    return await database_sync_to_async(settle_pull_request, thread_sensitive=False)(
-        inputs.team_id, inputs.repository, inputs.pull_request_number, timed_out=inputs.timed_out
+    return await database_sync_to_async(settle_unless_held, thread_sensitive=False)(inputs)
+
+
+def settle_unless_held(inputs: SettlePullRequestInputs) -> bool:
+    writer = writer_settings()
+    held_head_branches = (
+        in_flight_head_branches(writer, in_flight_task_ids(writer))
+        if writer is not None and writer.team_id == inputs.team_id and inputs.timed_out
+        else frozenset()
     )
+    is_settled = settle_pull_request(
+        inputs.team_id,
+        inputs.repository,
+        inputs.pull_request_number,
+        timed_out=inputs.timed_out,
+        held_head_branches=held_head_branches,
+    )
+    if is_settled:
+        enqueue_reruns_stacked_under(writer, inputs)
+    return is_settled
+
+
+def enqueue_reruns_stacked_under(writer: WriterSettings | None, inputs: SettlePullRequestInputs) -> None:
+    if writer is None or writer.team_id != inputs.team_id:
+        return
+    if inputs.repository.lower() != writer.docs_repository.lower():
+        return
+    for task_id in stacked_task_ids_by_pull_request(writer).get(inputs.pull_request_number, set()):
+        enqueue_reruns(task_id, team_id=inputs.team_id)
 
 
 @workflow.defn(name="knowledge-writer-pull-request")

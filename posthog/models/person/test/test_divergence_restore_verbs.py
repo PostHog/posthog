@@ -15,9 +15,10 @@ from parameterized import parameterized
 
 from posthog.models.person.divergence import observe, repairs, restore_verbs, team_scan, verbs
 from posthog.models.person.test.divergence_fixtures import DivergenceFixturesMixin, rpc_error
-from posthog.models.person.util import get_distinct_id_rows, tombstone_persons_in_postgres
+from posthog.models.person.util import get_distinct_id_rows
 from posthog.personhog_client import fake_client
 from posthog.personhog_client.fake_client import get_active_fake
+from posthog.test.persons import tombstone_person
 
 _CAPTURE = "posthog.models.person.divergence.restore_verbs.capture_internal"
 
@@ -190,7 +191,7 @@ class TestRestoreVerbs(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
         scan_dir, _ = self._scan()
 
         def ingestion_merges(_: float) -> None:
-            tombstone_persons_in_postgres(self.team.pk, [UUID(lost)])
+            tombstone_person(self.team.pk, UUID(lost))
 
         with patch(_CAPTURE), patch.object(restore_verbs, "_sleep", side_effect=ingestion_merges):
             outcomes = self._run(scan_dir, "fold", apply=True)
@@ -335,7 +336,7 @@ class TestRestoreVerbs(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
         scan_dir, _ = self._scan()
 
         def ingestion_merges(_: float) -> None:
-            tombstone_persons_in_postgres(self.team.pk, [old.uuid])
+            tombstone_person(self.team.pk, old.uuid)
 
         with patch(_CAPTURE), patch.object(restore_verbs, "_sleep", side_effect=ingestion_merges):
             outcomes = self._run(scan_dir, "merge", apply=True)
