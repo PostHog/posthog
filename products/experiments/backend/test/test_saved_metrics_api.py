@@ -2,6 +2,8 @@ from collections.abc import Callable
 
 from unittest.mock import patch
 
+from django.db.models import F
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -458,6 +460,20 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
         self.assertEqual(add.status_code, status.HTTP_403_FORBIDDEN, add.content)
         self.assertNotIn(metric.name, add.content.decode())
         self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=own_experiment).exists())
+
+        # The owner removes the link while the member's tab still shows it; the merge drops the stale resend.
+        stale_version = resend.json()["version"]
+        ExperimentToSavedMetric.objects.filter(experiment=linked_experiment).delete()
+        Experiment.objects.filter(pk=linked_experiment.pk).update(version=F("version") + 1)
+
+        stale_resend = self.client.patch(
+            f"/api/projects/{self.team.id}/experiments/{linked_experiment.pk}/",
+            {"saved_metrics_ids": links, "version": stale_version, "original_experiment": {"saved_metrics_ids": links}},
+            format="json",
+        )
+
+        self.assertEqual(stale_resend.status_code, status.HTTP_200_OK, stale_resend.content)
+        self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=linked_experiment).exists())
 
     def test_create_saved_metric_without_uuid_gets_one_and_can_be_attached(self) -> None:
         response = self.client.post(

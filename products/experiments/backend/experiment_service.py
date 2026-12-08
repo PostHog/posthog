@@ -1094,17 +1094,10 @@ class ExperimentService:
                     seen.add(uuid)
 
     @staticmethod
-    def validate_saved_metrics_ids(
-        saved_metrics_ids: list | None, team: Team, *, user: Any, experiment_id: int | None = None
-    ) -> None:
-        """Validate saved metric references accepted by the API layer, and that ``user`` can view each one.
-
-        Metrics already linked to ``experiment_id`` skip the access check, so an update that resends the
-        links a colleague added still goes through.
-        """
+    def validate_saved_metrics_ids_shape(saved_metrics_ids: list | None) -> None:
+        """Validate the structure of saved metric references, without reading the metrics."""
         if saved_metrics_ids is None:
             return
-
         if not isinstance(saved_metrics_ids, list):
             raise ValidationError("Saved metrics must be a list")
 
@@ -1121,6 +1114,19 @@ class ExperimentService:
                 validate_saved_metric_link_overrides(
                     saved_metric["metadata"], error_prefix=f"Invalid saved metric metadata at index {i}: "
                 )
+
+    @staticmethod
+    def validate_saved_metrics_ids(
+        saved_metrics_ids: list | None, team: Team, *, user: Any, experiment_id: int | None = None
+    ) -> None:
+        """Validate saved metric references accepted by the API layer, and that ``user`` can view each one.
+
+        Metrics already linked to ``experiment_id`` skip the access check, so an update that resends the
+        links a colleague added still goes through.
+        """
+        if saved_metrics_ids is None:
+            return
+        ExperimentService.validate_saved_metrics_ids_shape(saved_metrics_ids)
 
         saved_metrics = ExperimentSavedMetric.objects.filter(
             id__in=[saved_metric["id"] for saved_metric in saved_metrics_ids],

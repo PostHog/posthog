@@ -7,9 +7,6 @@ from datetime import datetime
 
 from pydantic import JsonValue
 
-from posthog.models.team.team import Team
-from posthog.models.user import User
-
 from products.experiments.backend.experiment_service import ExperimentService
 from products.experiments.backend.models.experiment import ExperimentHoldout
 
@@ -24,10 +21,10 @@ def validate_date_range(*, start_date: datetime | None, end_date: datetime | Non
     ExperimentService.validate_experiment_date_range(start_date, end_date)
 
 
-def validate_saved_metrics_ids(
-    saved_metrics_ids: list[JsonValue] | None, *, team: Team, user: User | None, experiment_id: int | None = None
-) -> None:
-    ExperimentService.validate_saved_metrics_ids(saved_metrics_ids, team, user=user, experiment_id=experiment_id)
+def validate_saved_metrics_ids_shape(saved_metrics_ids: list[JsonValue] | None) -> None:
+    """Checks only the structure. The service checks existence and access when it writes, after it merges a stale
+    update, so the check sees the links the write keeps."""
+    ExperimentService.validate_saved_metrics_ids_shape(saved_metrics_ids)
 
 
 def validate_running_time_calculation(running_time_calculation: dict[str, JsonValue] | None) -> None:
