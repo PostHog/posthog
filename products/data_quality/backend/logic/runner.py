@@ -187,7 +187,7 @@ def _can_still_query_the_project(author: User, team: Team) -> bool:
         return False
     if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(author, team.organization):
         return False
-    if _an_access_rule_blocks(author):
+    if _an_access_rule_blocks(author, team):
         return False
     subject = Subject(user_id=author.id)
     return all(
@@ -202,9 +202,14 @@ def _can_still_query_the_project(author: User, team: Team) -> bool:
     )
 
 
-def _an_access_rule_blocks(author: User) -> bool:
+def _an_access_rule_blocks(author: User, team: Team) -> bool:
     return security_access_refused(
-        SecuritySubject(email=author.email, user_uuid=str(author.uuid), ip=None),
+        SecuritySubject(
+            email=author.email,
+            user_uuid=str(author.uuid),
+            organization_ids=(str(team.organization_id),),
+            ip=None,
+        ),
         SecuritySurface.APP,
         call_site=AUTOMATED_RUN_CALL_SITE,
         enforce=True,

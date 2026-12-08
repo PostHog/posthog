@@ -496,6 +496,7 @@ class TestCheckRunner(BaseTest):
             ("without_query_access", "lose_query_access", False),
             ("outside_the_verified_domains", "enforce_verified_domains", False),
             ("blocked_by_an_access_rule", "block_the_account", False),
+            ("in_an_organization_an_access_rule_blocks", "block_the_organization", False),
         ]
     )
     def test_an_automated_check_runs_only_as_an_author_who_can_still_access_the_project(
@@ -569,6 +570,13 @@ class TestCheckRunner(BaseTest):
             blocked = patch(
                 "products.data_quality.backend.logic.runner.security_access_refused",
                 side_effect=lambda subject, *args, **kwargs: subject.user_uuid == str(author.uuid),
+            )
+            blocked.start()
+            self.addCleanup(blocked.stop)
+        elif change == "block_the_organization":
+            blocked = patch(
+                "products.data_quality.backend.logic.runner.security_access_refused",
+                side_effect=lambda subject, *args, **kwargs: str(self.organization.id) in subject.organization_ids,
             )
             blocked.start()
             self.addCleanup(blocked.stop)
