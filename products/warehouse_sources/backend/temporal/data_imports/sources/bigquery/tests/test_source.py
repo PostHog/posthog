@@ -689,6 +689,7 @@ def test_bigquery_select_clause_rejects_injection_attempts(malicious_column):
         ("x` FROM `other.private` --", None, InvalidIdentifierError),
         ("x\\` FROM `other.private` --", None, InvalidIdentifierError),
         ("col\x00null", None, InvalidIdentifierError),
+        ("", None, InvalidIdentifierError),
         ("id", "0 OR TRUE", ValueError),
     ],
 )

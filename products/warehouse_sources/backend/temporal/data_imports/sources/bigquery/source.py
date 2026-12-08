@@ -334,6 +334,7 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # settings fail the same way on every retry. `None` keeps the column name in the message.
             BIGQUERY_UNSUPPORTED_CURSOR_ERROR: BIGQUERY_UNSUPPORTED_CURSOR_ERROR,
             "Invalid SQL identifier": None,
+            "Identifier may not be empty": None,
             # Matched on the stable wording, not the volatile vpcServiceControlsUniqueIdentifier.
             "VPC Service Controls": BIGQUERY_VPC_SERVICE_CONTROLS_ERROR,
             # Writing query results into the `__posthog_import_...` temp tables PostHog creates
