@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -586,6 +587,10 @@ class TestBrevoImport(BaseTest):
 
         with self.assertRaises(ImportProviderUnavailable):
             runs.run_step(self.team.id, run.id, "blocked_contacts", attempt=1)
+        run.refresh_from_db()
+        # The saved progress outlives the key, so it holds no recipient address.
+        assert run.progress["blocked_contacts"]["checkpoint"]
+        assert "@" not in json.dumps(run.progress["blocked_contacts"]["checkpoint"])
         self.fake.data["blocked"] = [
             *data["blocked"][:kept_for_retry],
             *({"email": email, "reason": {"code": "hardBounce"}} for email in added),

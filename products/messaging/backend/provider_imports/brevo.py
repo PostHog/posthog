@@ -504,7 +504,9 @@ def _fetch_blocked_contacts(
                 invalid if first else 0,
                 domains if first else [],
             ),
-            checkpoint=None if start + BLOCKED_BATCH_SIZE >= len(addresses) else {"after_address": batch[-1]},
+            checkpoint=None
+            if start + BLOCKED_BATCH_SIZE >= len(addresses)
+            else {"saved_batches": start // BLOCKED_BATCH_SIZE + 1},
         )
 
 
