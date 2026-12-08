@@ -886,6 +886,48 @@ export const WorkflowStatusEnumApi = {
     Stale: 'stale',
 } as const
 
+export interface ManagedWarehouseHoglakeTargetStatusApi {
+    /** User-facing readiness state of this table in Hoglake.
+     *
+     * * `not_configured` - not_configured
+     * * `waiting` - waiting
+     * * `backfilling` - backfilling
+     * * `up_to_date` - up_to_date
+     * * `needs_attention` - needs_attention
+     * * `sync_paused` - sync_paused */
+    readiness_state: ManagedWarehouseReadinessStateEnumApi
+    /** Human-readable explanation of the table's state in Hoglake. */
+    detail: string
+    /** State of the latest registration in Hoglake, or null if none has run.
+     *
+     * * `running` - running
+     * * `completed` - completed
+     * * `failed` - failed
+     * * `skipped` - skipped
+     * * `stale` - stale */
+    workflow_status: WorkflowStatusEnumApi | null
+    /**
+     * When the latest registration in Hoglake started, or null if none has run.
+     * @nullable
+     */
+    workflow_started_at: string | null
+    /**
+     * When the latest registration in Hoglake finished, or null if it has not.
+     * @nullable
+     */
+    workflow_finished_at: string | null
+    /**
+     * Error from the latest registration in Hoglake, only when it failed.
+     * @nullable
+     */
+    workflow_error: string | null
+    /**
+     * When a registration in Hoglake most recently completed for this table, or null if none did.
+     * @nullable
+     */
+    last_applied_at: string | null
+}
+
 export interface ManagedWarehouseSourceTableStatusApi {
     /** Imported source schema identifier. */
     schema_id: string
@@ -976,6 +1018,8 @@ export interface ManagedWarehouseSourceTableStatusApi {
      * @nullable
      */
     last_sync_rows: number | null
+    /** Status of this table in Hoglake, the second import target. Null unless the organization has a Hoglake backend beside DuckLake. */
+    hoglake: ManagedWarehouseHoglakeTargetStatusApi | null
 }
 
 export interface ManagedWarehouseSourceSchemasResponseApi {

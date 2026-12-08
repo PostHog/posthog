@@ -78582,6 +78582,66 @@ export namespace Schemas {
       generated_at: string;
     }
 
+    /**
+     * * `running` - running
+     * * `completed` - completed
+     * * `failed` - failed
+     * * `skipped` - skipped
+     * * `stale` - stale
+     */
+    export type WorkflowStatusEnum = typeof WorkflowStatusEnum[keyof typeof WorkflowStatusEnum];
+
+
+    export const WorkflowStatusEnum = {
+      Running: 'running',
+      Completed: 'completed',
+      Failed: 'failed',
+      Skipped: 'skipped',
+      Stale: 'stale',
+    } as const;
+
+    export interface ManagedWarehouseHoglakeTargetStatus {
+      /** User-facing readiness state of this table in Hoglake.
+       *
+       * * `not_configured` - not_configured
+       * * `waiting` - waiting
+       * * `backfilling` - backfilling
+       * * `up_to_date` - up_to_date
+       * * `needs_attention` - needs_attention
+       * * `sync_paused` - sync_paused */
+      readiness_state: ManagedWarehouseReadinessStateEnum;
+      /** Human-readable explanation of the table's state in Hoglake. */
+      detail: string;
+      /** State of the latest registration in Hoglake, or null if none has run.
+       *
+       * * `running` - running
+       * * `completed` - completed
+       * * `failed` - failed
+       * * `skipped` - skipped
+       * * `stale` - stale */
+      workflow_status: WorkflowStatusEnum | null;
+      /**
+         * When the latest registration in Hoglake started, or null if none has run.
+         * @nullable
+         */
+      workflow_started_at: string | null;
+      /**
+         * When the latest registration in Hoglake finished, or null if it has not.
+         * @nullable
+         */
+      workflow_finished_at: string | null;
+      /**
+         * Error from the latest registration in Hoglake, only when it failed.
+         * @nullable
+         */
+      workflow_error: string | null;
+      /**
+         * When a registration in Hoglake most recently completed for this table, or null if none did.
+         * @nullable
+         */
+      last_applied_at: string | null;
+    }
+
     export interface ManagedWarehouseLandingHistoryBucket {
       /** Calendar day in the project timezone. */
       date: string;
@@ -78830,24 +78890,6 @@ export namespace Schemas {
       Register: 'register',
     } as const;
 
-    /**
-     * * `running` - running
-     * * `completed` - completed
-     * * `failed` - failed
-     * * `skipped` - skipped
-     * * `stale` - stale
-     */
-    export type WorkflowStatusEnum = typeof WorkflowStatusEnum[keyof typeof WorkflowStatusEnum];
-
-
-    export const WorkflowStatusEnum = {
-      Running: 'running',
-      Completed: 'completed',
-      Failed: 'failed',
-      Skipped: 'skipped',
-      Stale: 'stale',
-    } as const;
-
     export interface ManagedWarehouseSourceTableStatus {
       /** Imported source schema identifier. */
       schema_id: string;
@@ -78938,6 +78980,8 @@ export namespace Schemas {
          * @nullable
          */
       last_sync_rows: number | null;
+      /** Status of this table in Hoglake, the second import target. Null unless the organization has a Hoglake backend beside DuckLake. */
+      hoglake: ManagedWarehouseHoglakeTargetStatus | null;
     }
 
     export interface ManagedWarehouseSourceSchemasResponse {

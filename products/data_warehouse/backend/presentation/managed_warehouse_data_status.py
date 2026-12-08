@@ -68,6 +68,31 @@ class ManagedWarehouseDatasetStatusSerializer(serializers.Serializer):
     )
 
 
+class ManagedWarehouseHoglakeTargetStatusSerializer(serializers.Serializer):
+    readiness_state = serializers.ChoiceField(
+        choices=READINESS_STATE_CHOICES, help_text="User-facing readiness state of this table in Hoglake."
+    )
+    detail = serializers.CharField(help_text="Human-readable explanation of the table's state in Hoglake.")
+    workflow_status = serializers.ChoiceField(
+        choices=WORKFLOW_STATUS_CHOICES,
+        allow_null=True,
+        help_text="State of the latest registration in Hoglake, or null if none has run.",
+    )
+    workflow_started_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the latest registration in Hoglake started, or null if none has run."
+    )
+    workflow_finished_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the latest registration in Hoglake finished, or null if it has not."
+    )
+    workflow_error = serializers.CharField(
+        allow_null=True, help_text="Error from the latest registration in Hoglake, only when it failed."
+    )
+    last_applied_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When a registration in Hoglake most recently completed for this table, or null if none did.",
+    )
+
+
 class ManagedWarehouseSourceTableStatusSerializer(serializers.Serializer):
     schema_id = serializers.UUIDField(help_text="Imported source schema identifier.")
     source_id = serializers.UUIDField(help_text="Imported source connection identifier.")
@@ -123,6 +148,11 @@ class ManagedWarehouseSourceTableStatusSerializer(serializers.Serializer):
     )
     last_sync_rows = serializers.IntegerField(
         allow_null=True, help_text="Rows imported by the most recent completed upstream sync, or null if none."
+    )
+    hoglake = ManagedWarehouseHoglakeTargetStatusSerializer(
+        allow_null=True,
+        help_text="Status of this table in Hoglake, the second import target. Null unless the organization has "
+        "a Hoglake backend beside DuckLake.",
     )
 
 

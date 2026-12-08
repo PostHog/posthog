@@ -4,7 +4,7 @@ from datetime import datetime, tzinfo
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Max, Q, QuerySet
 from django.db.models.functions import TruncDate
 
 from products.managed_warehouse.backend.facade.contracts import (
@@ -59,15 +59,7 @@ def record_source_job_state(update: ManagedWarehouseSourceJobUpdate) -> None:
         )
 
 
-def list_latest_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[ManagedWarehouseSourceJobRecord]:
-    if not schema_ids:
-        return []
-
-    jobs = (
-        ManagedWarehouseSourceJob.objects.for_team(team_id)
-        .filter(environment_id=team_id, schema_id__in=schema_ids)
-        .exclude(workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG)
-    )
+def _latest_source_jobs(jobs: QuerySet[ManagedWarehouseSourceJob]) -> list[ManagedWarehouseSourceJobRecord]:
     latest_jobs = jobs.order_by("schema_id", "-started_at", "-created_at").distinct("schema_id")
     last_completed_by_schema = dict(
         jobs.filter(status=ManagedWarehouseSourceJob.Status.COMPLETED)
@@ -76,6 +68,31 @@ def list_latest_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[Man
         .values_list("schema_id", "last_completed_at")
     )
     return [_to_record(job, last_completed_at=last_completed_by_schema.get(job.schema_id)) for job in latest_jobs]
+
+
+def list_latest_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[ManagedWarehouseSourceJobRecord]:
+    if not schema_ids:
+        return []
+
+    return _latest_source_jobs(
+        ManagedWarehouseSourceJob.objects.for_team(team_id)
+        .filter(environment_id=team_id, schema_id__in=schema_ids)
+        .exclude(workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG)
+    )
+
+
+def list_latest_hoglake_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[ManagedWarehouseSourceJobRecord]:
+    """The latest second-target (Gigahog) registration of each schema. `list_latest_source_jobs` leaves these out."""
+    if not schema_ids:
+        return []
+
+    return _latest_source_jobs(
+        ManagedWarehouseSourceJob.objects.for_team(team_id).filter(
+            environment_id=team_id,
+            schema_id__in=schema_ids,
+            workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG,
+        )
+    )
 
 
 def count_finished_source_jobs_by_day(

@@ -14,6 +14,7 @@ from products.managed_warehouse.backend.facade.contracts import (
 from products.managed_warehouse.backend.models import ManagedWarehouseSourceJob
 from products.managed_warehouse.backend.source_job_state import (
     count_finished_source_jobs_by_day,
+    list_latest_hoglake_source_jobs,
     list_latest_source_jobs,
     record_source_job_state,
 )
@@ -179,7 +180,7 @@ class TestManagedWarehouseSourceJobState(TestCase):
 
         assert counts == []
 
-    def test_shadow_registration_rows_reach_no_reader(self) -> None:
+    def test_second_target_rows_reach_only_their_own_reader(self) -> None:
         finished_at = datetime(2026, 7, 14, 9, tzinfo=UTC)
         record_source_job_state(
             self._update(
@@ -210,5 +211,11 @@ class TestManagedWarehouseSourceJobState(TestCase):
             tz=UTC,
         )
 
+        [second_target] = list_latest_hoglake_source_jobs(team_id=self.team.id, schema_ids=[self.schema_id])
+
         assert state.workflow_type == ManagedWarehouseSourceJobWorkflow.REGISTER
+        assert state.status == ManagedWarehouseSourceJobStatus.COMPLETED
         assert [(c.completed, c.failed) for c in counts] == [(1, 0)]
+        assert second_target.workflow_type == ManagedWarehouseSourceJobWorkflow.REGISTER_GIGAHOG
+        assert second_target.status == ManagedWarehouseSourceJobStatus.FAILED
+        assert second_target.last_completed_at is None

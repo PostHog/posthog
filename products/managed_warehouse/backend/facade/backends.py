@@ -7,6 +7,7 @@ from products.managed_warehouse.backend.backends import (
     backends_for,
     parse_backends,
     remember_backends,
+    second_import_target_for,
 )
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "backends_for",
     "parse_backends",
     "remember_backends",
+    "second_import_target_for",
 ]

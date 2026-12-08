@@ -329,6 +329,7 @@ def _table(
         "sync_status": sync_status,
         "sync_error": None,
         "last_sync_rows": None,
+        "hoglake": None,
     }
 
 
@@ -670,6 +671,56 @@ class TestGetSourceSchemaStatuses(TestCase):
         assert result["schema_id"] == str(schema.id)
         assert result["readiness_state"] == "waiting"
         assert result["workflow_status"] is None
+
+    @parameterized.expand(
+        [
+            ("no_hoglake_run", None, False, "waiting", None),
+            ("hoglake_completed", ManagedWarehouseSourceJobStatus.COMPLETED, True, "up_to_date", None),
+            ("hoglake_failed", ManagedWarehouseSourceJobStatus.FAILED, True, "needs_attention", "boom"),
+            ("not_requested", ManagedWarehouseSourceJobStatus.FAILED, False, None, None),
+        ]
+    )
+    def test_the_second_target_has_its_own_status_and_never_changes_the_ducklake_one(
+        self,
+        _name: str,
+        hoglake_status: ManagedWarehouseSourceJobStatus | None,
+        include: bool,
+        expected_state: str | None,
+        expected_error: str | None,
+    ) -> None:
+        team = Team.objects.create(organization=Organization.objects.create(name="org"), name="t")
+        source = ExternalDataSource.objects.create(
+            team=team, source_id="a", connection_id="ca", source_type="Stripe", status="Running"
+        )
+        schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source)
+        applied_at = _record_source_workflow(
+            team=team, schema=schema, workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER
+        )
+        if hoglake_status is not None:
+            _record_source_workflow(
+                team=team,
+                schema=schema,
+                status=hoglake_status,
+                workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER_GIGAHOG,
+                started_at=applied_at + timedelta(hours=1),
+                latest_error="boom" if hoglake_status == ManagedWarehouseSourceJobStatus.FAILED else None,
+            )
+
+        [result] = get_source_schema_statuses(
+            team.id, str(source.id), readable_schema_ids=_all_schema_ids(), include_hoglake_target=include
+        )
+
+        assert result["readiness_state"] == "up_to_date"
+        assert result["workflow_type"] == ManagedWarehouseSourceJobWorkflow.REGISTER
+        assert result["workflow_status"] == ManagedWarehouseSourceJobStatus.COMPLETED
+        assert result["workflow_error"] is None
+        assert result["last_applied_at"] == applied_at
+        if not include:
+            assert result["hoglake"] is None
+            return
+        assert result["hoglake"] is not None
+        assert result["hoglake"]["readiness_state"] == expected_state
+        assert result["hoglake"]["workflow_error"] == expected_error
 
     def test_scopes_to_the_requested_source_only(self) -> None:
         # The modal fetches one source's schemas on click; a filter bug here would leak every

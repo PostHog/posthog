@@ -10,7 +10,7 @@ import { LemonTable } from 'lib/lemon-ui/LemonTable'
 import { urls } from 'scenes/urls'
 
 import { sourceSchemasModalLogic } from './sourceSchemasModalLogic'
-import { sourceSchemaColumns } from './warehouseStatusDisplay'
+import { sourceSchemaColumnsFor } from './warehouseStatusDisplay'
 
 export function SourceSchemasModal(): JSX.Element {
     const { activeSource, sourceSchemas, sourceSchemasLoading, sourceSchemasError } = useValues(sourceSchemasModalLogic)
@@ -57,7 +57,7 @@ export function SourceSchemasModal(): JSX.Element {
             ) : (
                 <LemonTable
                     dataSource={sourceSchemas}
-                    columns={sourceSchemaColumns}
+                    columns={sourceSchemaColumnsFor(sourceSchemas)}
                     loading={sourceSchemasLoading}
                     rowKey="schema_id"
                     pagination={{ pageSize: 20 }}
