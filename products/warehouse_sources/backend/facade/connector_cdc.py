@@ -9,18 +9,24 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.connector_gateway.cdc import (
+        add_cdc_table,
+        check_cdc_prerequisites_for_config,
         check_cdc_prerequisites_for_source,
         cleanup_cdc_resources,
         get_cdc_status,
         recreate_cdc_stream,
+        remove_cdc_table,
         setup_cdc_resources,
     )
 
 __all__ = [
+    "add_cdc_table",
+    "check_cdc_prerequisites_for_config",
     "check_cdc_prerequisites_for_source",
     "cleanup_cdc_resources",
     "get_cdc_status",
     "recreate_cdc_stream",
+    "remove_cdc_table",
     "setup_cdc_resources",
 ]
 

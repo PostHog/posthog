@@ -1,7 +1,7 @@
 """The Django side of the CDC executor calls.
 
-Each helper reads the source model, then hands plain values to the executor. The caller writes any
-result back to the model.
+Each helper resolves the source to a `CDCTarget` with its engine's adapter, then runs the call
+through the executor. The caller writes any result back to the model.
 """
 
 from __future__ import annotations
@@ -10,19 +10,41 @@ import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from products.warehouse_sources.backend.connector_gateway.cdc_args import (
+    CdcAlterTablesArgs,
+    CdcCheckPrerequisitesArgs,
+    CdcRecreateStreamArgs,
+    CdcSetupResourcesArgs,
+)
 from products.warehouse_sources.backend.connector_gateway.executor import get_executor
+from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import get_cdc_adapter_for_type
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget, read_active_cdc_tables
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import known_source_key
-from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import (
-    _slot_setup_error_message,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.slot_manager import (
-    resolve_cdc_target,
-)
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 
 logger = logging.getLogger(__name__)
+
+
+def check_cdc_prerequisites_for_config(
+    source_type: str,
+    config: Config,
+    team_id: int,
+    *,
+    management_mode: str,
+    tables: list[str],
+    setup: Mapping[str, Any],
+) -> list[str]:
+    """Check the prerequisites of a source that does not exist yet."""
+    # Every new source is past the SSL cutoff.
+    target = CDCTarget(source_id=None, source_type=source_type, team_id=team_id, config=config, require_ssl=True)
+    return get_executor(team_id).cdc_check_prerequisites(
+        known_source_key(source_type),
+        target,
+        CdcCheckPrerequisitesArgs(management_mode=management_mode, tables=tables, setup=setup),
+    )
 
 
 def check_cdc_prerequisites_for_source(
@@ -33,80 +55,77 @@ def check_cdc_prerequisites_for_source(
     schema: str,
     setup: Mapping[str, Any],
 ) -> list[str]:
-    target = resolve_cdc_target(source)
+    target = _resolve(source)
     return get_executor(source.team_id).cdc_check_prerequisites(
         known_source_key(source.source_type),
-        target.config,
-        source.team_id,
-        management_mode=management_mode,
-        tables=tables,
-        setup=setup,
-        require_ssl=target.require_ssl,
-        source_id=target.source_id,
-        schema=schema,
+        target,
+        CdcCheckPrerequisitesArgs(management_mode=management_mode, tables=tables, setup=setup, schema=schema),
     )
 
 
 def get_cdc_status(source: ExternalDataSource) -> dict[str, Any]:
-    target = resolve_cdc_target(source)
-    return get_executor(source.team_id).cdc_get_status(
-        known_source_key(source.source_type),
-        target.config,
-        source.team_id,
-        source_id=target.source_id,
-        cdc_settings=target.cdc_settings,
-        require_ssl=target.require_ssl,
-    )
+    return get_executor(source.team_id).cdc_get_status(known_source_key(source.source_type), _resolve(source))
 
 
 def setup_cdc_resources(source: ExternalDataSource, setup: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
     """The `cdc_*` fields to store on the source, or a user-facing error."""
+    adapter = get_cdc_adapter_for_type(source.source_type)
     try:
-        target = resolve_cdc_target(source)
+        target = adapter.resolve_target(source)
     except Exception as e:
-        # The adapter reported an unreadable connection config as a failed setup before the read
-        # moved out of it, so keep that answer.
-        logger.exception("Failed to read the source's connection config for CDC setup: %s", e)
-        return {}, _slot_setup_error_message(e)
+        # A source that cannot be read fails the setup with the adapter's message, as a failed connection does.
+        logger.exception("Failed to read the source for CDC setup, source_id=%s", source.id)
+        return {}, adapter.setup_error_message(e)
     return get_executor(source.team_id).cdc_setup_resources(
-        known_source_key(source.source_type),
-        target.config,
-        source.team_id,
-        source_id=target.source_id,
-        setup=setup,
-        require_ssl=target.require_ssl,
+        known_source_key(source.source_type), target, CdcSetupResourcesArgs(setup=setup)
     )
 
 
 def cleanup_cdc_resources(source: ExternalDataSource) -> None:
-    """Best-effort drop of the slot and publication PostHog owns for the source."""
+    """Best-effort drop of the change-stream resources PostHog owns for the source."""
     try:
-        target = resolve_cdc_target(source)
+        target = _resolve(source)
     except Exception:
-        logger.exception(
-            "Failed to read the source's connection config for CDC cleanup (best-effort), source_id=%s", source.id
-        )
+        logger.exception("Failed to read the source for CDC cleanup (best-effort), source_id=%s", source.id)
         return
-    get_executor(source.team_id).cdc_cleanup_resources(
-        known_source_key(source.source_type),
-        target.config,
-        source.team_id,
-        source_id=target.source_id,
-        cdc_settings=target.cdc_settings,
-        require_ssl=target.require_ssl,
-    )
+    get_executor(source.team_id).cdc_cleanup_resources(known_source_key(source.source_type), target)
 
 
 def recreate_cdc_stream(source: ExternalDataSource, tables: list[str]) -> dict[str, Any]:
-    """Recreate the lost slot; returns the `cdc_*` fields to store on the source."""
-    target = resolve_cdc_target(source)
+    """Recreate the lost change stream. Returns the `cdc_*` fields to store on the source."""
     return get_executor(source.team_id).cdc_recreate_stream(
-        known_source_key(source.source_type),
-        target.config,
-        source.team_id,
-        source_id=target.source_id,
-        cdc_settings=target.cdc_settings,
-        default_schema=target.default_schema,
-        tables=tables,
-        require_ssl=target.require_ssl,
+        known_source_key(source.source_type), _resolve(source), CdcRecreateStreamArgs(tables=tables)
     )
+
+
+def add_cdc_table(source: ExternalDataSource, schema: str, table: str) -> None:
+    """Add a table to the source's capture set. Raises when the table cannot join it."""
+    target = _resolve(source)
+    get_executor(source.team_id).cdc_alter_tables(
+        known_source_key(source.source_type),
+        target,
+        CdcAlterTablesArgs(
+            schema=schema,
+            table=table,
+            add=True,
+            active_cdc_tables=read_active_cdc_tables(source.team_id, source.id, target.default_schema),
+        ),
+    )
+
+
+def remove_cdc_table(source: ExternalDataSource, schema: str, table: str) -> None:
+    """Best-effort removal of a table from the source's capture set."""
+    try:
+        target = _resolve(source)
+    except Exception:
+        logger.exception("Failed to read the source to remove a table from CDC, source_id=%s", source.id)
+        return
+    get_executor(source.team_id).cdc_alter_tables(
+        known_source_key(source.source_type),
+        target,
+        CdcAlterTablesArgs(schema=schema, table=table, add=False, active_cdc_tables=[]),
+    )
+
+
+def _resolve(source: ExternalDataSource) -> CDCTarget:
+    return get_cdc_adapter_for_type(source.source_type).resolve_target(source)
