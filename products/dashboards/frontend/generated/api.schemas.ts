@@ -7949,6 +7949,8 @@ export interface ActorsQueryApi {
               | EmptyPropertyFilterApi
           )[]
         | null
+    /** Automatically include event distinct IDs for actors from a trends query. Defaults to true. */
+    includeEventDistinctIds?: boolean | null
     kind?: 'ActorsQuery'
     limit?: number | null
     /** Modifiers used when performing the query */
