@@ -59,10 +59,9 @@ class ConvertedTemplate:
     text: str
     notes: tuple[str, ...] = ()
     has_content: bool = True
-    # Conditions and loops that didn't convert. Their tags print as text, so every branch would reach every recipient.
-    unconverted_blocks: tuple[str, ...] = ()
-    # A part that is printed as written, because it isn't valid Handlebars or is too large to convert.
-    as_written: bool = False
+    # Why the template can't be sent, with every body left empty. A condition or loop that didn't convert, or a part
+    # kept as written, would show every branch to every recipient.
+    skip_reason: str | None = None
 
 
 def convert_text(source: str | None, *, is_html: bool) -> ConvertedText:
@@ -129,14 +128,28 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
     if unknown := sorted(f"__{link}__" for part in parts for link in part.links):
         them = "it" if len(unknown) == 1 else "them"
         notes.append(f"PostHog doesn't fill {_listed(unknown)}, so the email shows {them} as written. Remove {them}.")
+    has_content = bool(html_source.strip() or text_source.strip())
+    if skip_reason := _skip_reason(parts, unsupported):
+        return ConvertedTemplate(
+            subject="", html="", text="", notes=tuple(notes), has_content=has_content, skip_reason=skip_reason
+        )
     return ConvertedTemplate(
-        subject=subject.text,
-        html=body_html.text,
-        text=body_text.text,
-        notes=tuple(notes),
-        has_content=bool(html_source.strip() or text_source.strip()),
-        unconverted_blocks=tuple(dict.fromkeys(_tag_kind(tag) for tag in unsupported if _BLOCK_TAG.match(tag))),
-        as_written=any(part.malformed or part.too_large for part in parts),
+        subject=subject.text, html=body_html.text, text=body_text.text, notes=tuple(notes), has_content=has_content
+    )
+
+
+def _skip_reason(parts: tuple[ConvertedText, ...], unsupported: list[str]) -> str | None:
+    if any(part.malformed for part in parts):
+        what = "this template, because it isn't valid Handlebars"
+    elif any(part.too_large for part in parts):
+        what = "this template, because it's too large to convert"
+    elif blocks := list(dict.fromkeys(_tag_kind(tag) for tag in unsupported if _BLOCK_TAG.match(tag))):
+        what = _listed(blocks)
+    else:
+        return None
+    return (
+        f"PostHog can't convert {what}, so this template wasn't imported: every recipient would get every branch. "
+        "Rebuild it in PostHog."
     )
 
 
