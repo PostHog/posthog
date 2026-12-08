@@ -13,10 +13,10 @@ use crate::batcher::retry_policy::RetryPolicy;
 use crate::batcher::state_machine::{BatcherStateMachine, RequestBudget};
 use crate::batcher::worker_assigner::WorkerAssigner;
 use crate::charge_limit::ChargeLimit;
-use crate::discovery::DiscoveryMode;
 use crate::partition_budget::BudgetLimits;
-use crate::routing::{Router, RoutingStrategy};
 use common_kafka_consumer::config::ConsumerConfigBuilder;
+use common_worker_routing::discovery::DiscoveryMode;
+use common_worker_routing::routing::{Router, RoutingStrategy};
 
 /// The consumer loop must report healthy within this, or the lifecycle
 /// manager restarts the process.

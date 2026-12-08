@@ -304,6 +304,46 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
             },
         ],
     }),
+    recommendation({
+        rule: 'search_settings',
+        level: 'campaign',
+        subject: 'Search - Generic',
+        action: 'Turn off search partners',
+        reason: 'Its ads on search partners cost $180 per Google Ads conversion ($900 for 5 conversions), against $60 on Google Search.',
+        impact: 600,
+        steps: [
+            {
+                text: 'In Google Ads, open Campaigns and search for this campaign.',
+                copyValue: 'Search - Generic',
+                url: 'https://ads.google.com/aw/campaigns',
+                linkText: 'Campaigns',
+            },
+            { text: 'Open its settings, expand Networks, clear Include Google search partners, and save.' },
+        ],
+    }),
+    recommendation({
+        rule: 'ad_copy',
+        level: 'ad_group',
+        subject: 'Pricing',
+        campaign: 'Search - Generic',
+        action: 'Add a second responsive search ad and improve ad strength',
+        reason: 'It spent $1,200 in the selected dates. It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed or proof, tests which message works better. Its best ad strength is Average. Google recommends at least one responsive search ad rated Good or Excellent in each ad group.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'Open Ads in Google Ads and filter by Ad group for this ad group.',
+                copyValue: 'Pricing',
+                url: 'https://ads.google.com/aw/ads',
+                linkText: 'Ads',
+            },
+            {
+                text: 'Add a responsive search ad with a different angle from the current one, and save.',
+            },
+            {
+                text: 'Open each ad rated Poor or Average, follow its ad strength suggestions, and save.',
+            },
+        ],
+    }),
 ]
 
 const QUERY_URL = '/api/environments/:team_id/query/MarketingAnalyticsRecommendationsQuery/'

@@ -766,16 +766,28 @@ services:
         depends_on:
             - kafka
 
+    objectstorage-guard:
+        extends:
+            file: docker-compose.base.yml
+            service: objectstorage-guard
+        # Loopback only: the dev keys are public, so any client that reaches the port can
+        # read and write the store. Containers use objectstorage:19000.
+        ports:
+            - '127.0.0.1:19000:19000'
+
     objectstorage:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
-        ports:
-            - '19000:19000'
+        depends_on:
+            - objectstorage-guard
+        environment:
+            OBJECT_STORAGE_READY_FILE: /objectstorage-status/ready
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:
             - objectstorage-data:/data
+            - objectstorage-status:/objectstorage-status
 
     objectstorage-azure:
         extends:
@@ -829,7 +841,7 @@ services:
             file: docker-compose.base.yml
             service: personhog-router-leader
         ports:
-            - '50054:50054'
+            - '127.0.0.1:50054:50054'
         depends_on:
             etcd:
                 condition: service_healthy
@@ -881,7 +893,7 @@ services:
         environment:
             PRIMARY_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
         ports:
-            - '50055:50055'
+            - '127.0.0.1:50055:50055'
         depends_on:
             db:
                 condition: service_healthy
@@ -1070,17 +1082,6 @@ services:
             # live server, where sharing the port fails `hogli evals` on Linux with the stack up.
             - '127.0.0.1:18010:8000'
 
-    seaweedfs:
-        extends:
-            file: docker-compose.base.yml
-            service: seaweedfs
-        container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
-        command: server -s3 -s3.port=8333 -filer -dir=/data -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.port.lance=0 -s3.autoCreateBucket=false
-        ports:
-            - '127.0.0.1:8333:8333' # S3 API
-        volumes:
-            - 'seaweedfs-data:/data'
-
     duckgres:
         extends:
             file: docker-compose.base.yml
@@ -1136,9 +1137,9 @@ volumes:
     postgres-15-data:
     redis-cluster-data:
     redpanda-data:
-    seaweedfs-data:
     duckgres-data:
     objectstorage-data:
+    objectstorage-status:
     clickhouse-data:
     zookeeper-data:
     zookeeper-datalog:

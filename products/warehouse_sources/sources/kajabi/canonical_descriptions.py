@@ -92,6 +92,11 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://developers.kajabi.com/api-reference/contacts/list-contacts-offers",
         "columns": {"contact_id": "Kajabi contact ID.", "id": "Kajabi offer ID."},
     },
+    "customer_offers": {
+        "description": "Offers granted to each customer on the selected site.",
+        "docs_url": "https://developers.kajabi.com/api-reference/customers/list-customers-offers",
+        "columns": {"customer_id": "Kajabi customer ID.", "id": "Kajabi offer ID."},
+    },
     "contact_taggings": {
         "description": "Tags assigned to each contact on the selected site.",
         "docs_url": "https://developers.kajabi.com/api-reference/contacts/list-contacts-tags",
@@ -136,6 +141,40 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "initiated_date": "Time in UTC when Kajabi created the payout.",
             "estimated_arrival_date": "Expected time in UTC when the payout reaches the bank.",
             "bank_account": "Bank account that receives the payout.",
+        },
+    },
+    "contact_notes": {
+        "description": "Notes that team members write on contacts of the selected site.",
+        "docs_url": "https://developers.kajabi.com/api-reference/contact-notes/list-contact-notes",
+        "columns": {
+            "id": "Kajabi contact note ID.",
+            "body": "Text of the note.",
+            "created_at": "Time when Kajabi created the note.",
+            "updated_at": "Time when the note last changed.",
+            "relationships": "Link to the contact that the note is about.",
+        },
+    },
+    "custom_fields": {
+        "description": "Custom contact field definitions on the selected site.",
+        "docs_url": "https://developers.kajabi.com/api-reference/custom-fields/list-custom-fields",
+        "columns": {
+            "id": "Kajabi custom field ID.",
+            "title": "Custom field title.",
+            "handle": "Key of the field on a contact, such as custom_1.",
+            "type": "Custom field type, such as TextField.",
+            "required": "Whether the custom field is required.",
+            "relationships": "Link to the custom field's site.",
+        },
+    },
+    "sites": {
+        "description": "Sites that the API key can access.",
+        "docs_url": "https://developers.kajabi.com/api-reference/sites/list-sites",
+        "columns": {
+            "id": "Kajabi site ID.",
+            "title": "Site title.",
+            "subdomain": "Site subdomain.",
+            "created_at": "Time when Kajabi created the site.",
+            "updated_at": "Time when the site last changed.",
         },
     },
 }

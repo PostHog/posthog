@@ -116,6 +116,17 @@ def test_encrypted_cdc_source_is_selected(team):
     adapter.get_lag.assert_called_once()
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_paused_source_type_is_not_checked(team, paused):
+    _create_source(team, job_inputs=_cdc_job_inputs())
+    adapter = _mock_adapter(lag_bytes=0)
+
+    with patch("posthoganalytics.feature_enabled", return_value=paused):
+        _run(adapter)
+
+    assert adapter.get_lag.called is not paused
+
+
 @pytest.mark.parametrize(
     "job_inputs",
     [

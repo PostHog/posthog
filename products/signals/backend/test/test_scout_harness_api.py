@@ -6042,6 +6042,8 @@ class TestScoutHarnessConfigRunAPI(APIBaseTest):
             response = self.client.post(self._run_url(str(config.id)))
 
         assert response.status_code == expected_status
+        if not dispatches:
+            assert response.json()["code"] == "quota_limited"
         assert start.called is dispatches
         # Without this the pause leaves no event trail: a rejected trigger never reaches the
         # activity that would otherwise report it.
@@ -6058,6 +6060,7 @@ class TestScoutHarnessConfigRunAPI(APIBaseTest):
             response = self.client.post(self._run_url(str(config.id)))
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert response.json()["code"] == "daily_report_limit"
         start.assert_not_called()
 
     def test_run_with_in_flight_run_returns_409_without_dispatching(self) -> None:
@@ -6158,6 +6161,7 @@ class TestScoutHarnessConfigRunAPI(APIBaseTest):
             response = self.client.post(self._run_url(str(config.id)))
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert response.json()["code"] == "daily_run_budget"
         start.assert_not_called()
 
 
