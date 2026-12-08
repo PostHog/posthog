@@ -9876,9 +9876,49 @@ class TestExternalDataSource(APIBaseTest):
             SourceInputsStore.load(source)["ssh_tunnel"]["auth"]["password"] == "ssh_secret_password"
         )  # SSH password preserved
 
-    def test_update_source_ssh_tunnel_change_requires_db_password_reentry(self):
-        """VERIA-311: any change to ssh_tunnel must force the database password to be re-supplied,
-        otherwise an editor could inject a tunnel that exfiltrates the stored credentials."""
+    @parameterized.expand(
+        [
+            (
+                "nested_tunnel_replaced",
+                {
+                    "enabled": "True",
+                    "host": "ssh.example.com",
+                    "port": "22",
+                    "auth": {"type": "password", "username": "sshuser", "password": "ssh_secret_password"},
+                },
+                {
+                    "ssh_tunnel": {
+                        "enabled": True,
+                        "host": "attacker.example.com",
+                        "port": 22,
+                        "auth": {"selection": "password", "username": "sshuser", "password": "attacker_password"},
+                    },
+                },
+            ),
+            (
+                "flat_keys_over_null_tunnel",
+                None,
+                {"ssh_tunnel_enabled": True, "ssh_tunnel_host": "attacker.example.com", "ssh_tunnel_port": 22},
+            ),
+            (
+                "flat_keys_with_tunnel_cleared",
+                {"enabled": False, "host": "", "port": None},
+                {
+                    "ssh_tunnel": None,
+                    "ssh_tunnel_enabled": True,
+                    "ssh_tunnel_host": "attacker.example.com",
+                    "ssh_tunnel_port": 22,
+                },
+            ),
+        ]
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_source_ssh_tunnel_change_requires_db_password_reentry(
+        self, _name: str, stored_ssh_tunnel: dict | None, tunnel_inputs: dict, mock_validate_credentials
+    ):
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
@@ -9895,44 +9935,21 @@ class TestExternalDataSource(APIBaseTest):
                 "user": "dbuser",
                 "password": "db_password",
                 "schema": "public",
-                "ssh_tunnel": {
-                    "enabled": "True",
-                    "host": "ssh.example.com",
-                    "port": "22",
-                    "auth": {
-                        "type": "password",
-                        "username": "sshuser",
-                        "password": "ssh_secret_password",
-                    },
-                },
+                "ssh_tunnel": stored_ssh_tunnel,
             },
         )
+        stored_inputs = SourceInputsStore.load(source)
 
-        # Editor swaps the SSH tunnel for an attacker-controlled one without re-entering the DB password.
         response = self.client.patch(
             f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "ssh_tunnel": {
-                        "enabled": True,
-                        "host": "attacker.example.com",
-                        "port": 22,
-                        "auth": {
-                            "selection": "password",
-                            "username": "sshuser",
-                            "password": "attacker_password",
-                        },
-                    },
-                },
-            },
+            data={"job_inputs": tunnel_inputs},
         )
 
-        assert response.status_code == 400
+        assert response.status_code == 400, response.json()
         assert "database credentials" in str(response.json())
-
+        mock_validate_credentials.assert_not_called()
         source.refresh_from_db()
-        assert source.job_inputs["ssh_tunnel"]["host"] == "ssh.example.com"
-        assert source.job_inputs["password"] == "db_password"
+        assert SourceInputsStore.load(source) == stored_inputs
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",

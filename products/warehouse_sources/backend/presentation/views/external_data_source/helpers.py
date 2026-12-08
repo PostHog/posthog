@@ -45,6 +45,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
     is_source_type_paused,
     source_requires_ssl,
+    uses_ssh_tunnel,
 )
 from products.warehouse_sources.backend.facade.source_secrets import (
     field_name_variants,
@@ -390,10 +391,6 @@ def get_error_redaction_values(
     return source_secret_values(source.source_type, job_inputs)
 
 
-# Fields whose change could redirect the database connection to a different server
-# (and therefore exfiltrate credentials via a poisoned SSH tunnel — VERIA-311).
-_SSH_TUNNEL_CONNECTION_FIELDS = ("enabled", "host", "port")
-
 # Top-level job_input fields that name the connection target. Changing any of them
 # repoints the source at a different server, so preserved credentials must not be
 # reused without re-entry (e.g. ServiceNow's `instance_url` could otherwise be swapped
@@ -423,12 +420,19 @@ def connection_target_changed(existing: Any, incoming: Any) -> bool:
     return _coerce_connection_target(existing) != _coerce_connection_target(incoming)
 
 
-def ssh_tunnel_connection_changed(existing: Any, incoming: Any) -> bool:
-    """True if the SSH tunnel's connection target (enabled/host/port) changed."""
-    existing = existing if isinstance(existing, dict) else {}
-    incoming = incoming if isinstance(incoming, dict) else {}
+def _ssh_tunnel_target(config: Config | None) -> tuple[str, str] | None:
+    if config is None or not uses_ssh_tunnel(config):
+        return None
+    tunnel = getattr(config, "ssh_tunnel", None)
+    return _coerce_connection_target(tunnel.host), _coerce_connection_target(tunnel.port)
 
-    return any(connection_target_changed(existing.get(key), incoming.get(key)) for key in _SSH_TUNNEL_CONNECTION_FIELDS)
+
+def ssh_tunnel_target_changed(existing: Config | None, incoming: Config) -> bool:
+    """True if the tunnel the connection uses is switched on or off, or moves to a new host or port.
+
+    Takes parsed configs because `job_inputs` can spell the tunnel nested or as flat `ssh_tunnel_*` keys.
+    """
+    return _ssh_tunnel_target(existing) != _ssh_tunnel_target(incoming)
 
 
 # Nested containers that keep their secrets one level down, not at the top level: the
