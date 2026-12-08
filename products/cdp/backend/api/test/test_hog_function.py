@@ -116,6 +116,9 @@ _WRITE_INBOX = ["hog_function:write", "inbox:read"]
 _RERUN = ["hog_function:write", "person:read", "group:read"]
 
 
+_FIXED_URL = {"value": "https://hooks.example.com/alerts"}
+
+
 def _alert_filters(event_id: str = "$logs_alert_firing", alert_id: str = "alert-1", **overrides: Any) -> dict:
     return {
         "events": [{"id": event_id, "type": "events"}],
@@ -786,6 +789,17 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
                 False,
             ),
             ("same url with a Host header", {"headers": {"value": {"host": "other.example.com"}}}, False),
+            (
+                "same url with headers extended at runtime",
+                {"headers": {"value": {"$$_extend_object": "{event.properties}"}}},
+                False,
+            ),
+            (
+                # The parser drops the escape, so the source never spells the name it reads
+                "same url with a body reading the saved headers through an escaped name",
+                {"body": {"value": {"text": "{`inp\\0uts`.secret_headers}"}}},
+                False,
+            ),
         ]
     )
     def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_its_url(self, _name, inputs, accepted):
@@ -875,32 +889,39 @@ fetch(request.url, {'headers': inputs.secret_headers})
 
     @parameterized.expand(
         [
-            ("a real test", False, None, False, None, False),
-            ("a mocked test", True, None, True, None, False),
+            ("a real test", False, None, False, False, {}),
+            ("a mocked test", True, None, True, False, {}),
             # Refusing only a value that matches the saved one would confirm a guess
-            ("a real test with the headers sent in full", False, {"Authorization": "stored"}, True, None, False),
+            ("a real test with the headers sent in full", False, {"Authorization": "stored"}, True, False, {}),
             # The worker runs the draft, not the configuration sent with it
-            ("a real draft test with the headers sent in full", False, {"Authorization": "stored"}, False, None, True),
+            ("a real draft test with the headers sent in full", False, {"Authorization": "stored"}, False, True, {}),
             (
                 "a real test of code taking its URL from the event",
                 False,
                 None,
                 False,
-                "fetch(event.properties.host, {'headers': inputs.secret_headers})",
                 False,
+                {"hog": "fetch(event.properties.host, {'headers': inputs.secret_headers})", "url": _FIXED_URL},
             ),
+            (
+                "a real test with headers extended from the event",
+                False,
+                None,
+                False,
+                False,
+                {"url": _FIXED_URL, "headers": {"value": {"$$_extend_object": "{event.properties}"}}},
+            ),
+            ("a real test of a fixed url", False, None, True, False, {"url": _FIXED_URL}),
         ]
     )
     def test_generic_api_keeps_sample_data_from_choosing_where_an_alert_webhooks_saved_headers_go(
-        self, _name, mock_async_functions, secret_headers, accepted, hog, use_draft
+        self, _name, mock_async_functions, secret_headers, accepted, use_draft, overrides
     ):
+        overrides = dict(overrides)
+        hog = overrides.pop("hog", None)
         webhook = self._create_alert_destination_from(
             template_webhook,
-            inputs={
-                "url": {
-                    "value": "https://hooks.example.com/alerts" if hog else "https://{event.properties.host}/alerts"
-                }
-            },
+            inputs={"url": {"value": "https://{event.properties.host}/alerts"}, **overrides},
             encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
             hog=hog,
         )

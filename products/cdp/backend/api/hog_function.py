@@ -427,29 +427,43 @@ def _input_value(inputs: dict, key: str) -> Any:
     return item.get("value") if isinstance(item, dict) else None
 
 
-def _is_templated(inputs: dict, key: str) -> bool:
-    def strings(value: Any) -> Iterator[str]:
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, dict):
-            for name, item in value.items():
-                yield str(name)
-                yield from strings(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from strings(item)
+# The key `nodejs/src/cdp/services/hog-inputs.service.ts` expands into the rest of an input map
+EXTEND_OBJECT_KEY = "$$_extend_object"
 
-    return any("{" in text for text in strings(_input_value(inputs, key)))
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            yield str(name)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _is_templated(inputs: dict, key: str) -> bool:
+    return any("{" in text for text in _strings(_input_value(inputs, key)))
 
 
 def _reads_other_inputs(inputs: dict, key: str) -> bool:
-    return "inputs" in json.dumps(_input_value(inputs, key))
+    item = inputs.get(key)
+    if not isinstance(item, dict) or not _is_templated(inputs, key):
+        return False
+    # The source can spell a name the parser rewrites, such as an escaped identifier, so only the compiled
+    # bytecode shows what a hog template reads. A liquid template has none and can look a name up at runtime.
+    bytecode = item.get("bytecode")
+    if item.get("templating") == "liquid" or bytecode is None:
+        return True
+    return "inputs" in _strings(bytecode)
 
 
-def _sets_host_header(inputs: dict, key: str) -> bool:
-    # A shared endpoint that routes by Host would hand the request to another site at the same URL.
+def _may_set_host_header(inputs: dict, key: str) -> bool:
+    # A shared endpoint that routes by Host would hand the request to another site at the same URL. The worker
+    # merges an extended object's keys into the map, so those could name Host too.
     value = _input_value(inputs, key)
-    return isinstance(value, dict) and any(str(name).strip().lower() == "host" for name in value)
+    return isinstance(value, dict) and any(str(name).strip().lower() in ("host", EXTEND_OBJECT_KEY) for name in value)
 
 
 def _input_shape(item: Any, schema: Optional[dict]) -> tuple:
@@ -507,7 +521,7 @@ def _refuse_saved_secrets_to_sample_address(
     url_keys = _alert_address_input_keys(configuration.get("hog") or "", instance, inputs)
     # Code the tracer can't follow may read its URL straight from the sample event.
     if url_keys is None or any(
-        _is_templated(inputs, key) for key in url_keys | {key for key in inputs if _sets_host_header(inputs, key)}
+        _is_templated(inputs, key) for key in url_keys | {key for key in inputs if _may_set_host_header(inputs, key)}
     ):
         raise exceptions.ValidationError(
             {
@@ -851,7 +865,10 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         address_changed = {
             key
             for key in changed
-            if url_keys is None or key in url_keys or _reads_other_inputs(inputs, key) or _sets_host_header(inputs, key)
+            if url_keys is None
+            or key in url_keys
+            or _reads_other_inputs(inputs, key)
+            or _may_set_host_header(inputs, key)
         }
         # New code can send to any address, whatever the inputs hold.
         code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()
