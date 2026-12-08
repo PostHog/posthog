@@ -170,7 +170,7 @@ from posthog.tasks.email import (
     send_two_factor_auth_enabled_email,
 )
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_safe_cache, safe_cache_set
+from posthog.utils import get_safe_cache, render_template, safe_cache_set
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
@@ -1907,20 +1907,39 @@ def _user_can_access_toolbar(user: User, team: Team) -> bool:
     )
 
 
+TOOLBAR_OAUTH_PENDING_AUTHORIZE_SESSION_KEY = "toolbar_oauth_pending_authorize"
+
+
 @require_http_methods(["GET"])
 def toolbar_oauth_authorize(request):
     """
     Start the toolbar OAuth flow.
 
-    Validates the redirect URL, accepts the client-provided PKCE code_challenge,
-    builds a signed state, and redirects to the OAuth authorization endpoint.
-    The client holds the code_verifier and exchanges the code for tokens itself.
+    The first request validates the redirect URL and the client-provided PKCE code_challenge, keeps them in the
+    session under a one-time nonce, and shows a confirmation page. The OAuth authorization endpoint issues the code
+    without a consent screen of its own, because the toolbar application is first party, so only the confirm link
+    on that page builds a signed state and redirects there. The client holds the code_verifier and exchanges the
+    code for tokens itself.
     """
-    redirect_url = request.GET.get("redirect")
+    confirm = request.GET.get("confirm")
+    if confirm:
+        pending = request.session.pop(TOOLBAR_OAUTH_PENDING_AUTHORIZE_SESSION_KEY, None)
+        if not pending or not secrets.compare_digest(str(pending.get("nonce", "")), confirm):
+            return redirect_to_toolbar_oauth_error(
+                request,
+                title="This toolbar sign-in expired",
+                message="Open the toolbar from your site again to start a new sign-in.",
+                status_code=400,
+            )
+        redirect_url = pending["redirect"]
+        code_challenge = pending["code_challenge"]
+    else:
+        redirect_url = request.GET.get("redirect")
+        code_challenge = request.GET.get("code_challenge")
+
     if not redirect_url:
         return HttpResponse("You need to pass a url to ?redirect=", status=400)
 
-    code_challenge = request.GET.get("code_challenge")
     if not code_challenge:
         return HttpResponse("You need to pass a ?code_challenge=", status=400)
 
@@ -1933,6 +1952,25 @@ def toolbar_oauth_authorize(request):
 
     try:
         app_url = normalize_and_validate_app_url(team, redirect_url)
+
+        if not confirm:
+            # The parameters stay server side, so whoever wrote the link cannot swap them after the user confirms.
+            nonce = secrets.token_urlsafe(32)
+            request.session[TOOLBAR_OAUTH_PENDING_AUTHORIZE_SESSION_KEY] = {
+                "nonce": nonce,
+                "redirect": redirect_url,
+                "code_challenge": code_challenge,
+            }
+            return render_template(
+                "toolbar_oauth_authorize.html",
+                request,
+                context={
+                    "email": request.user.email,
+                    "domain": urllib.parse.urlparse(app_url).hostname,
+                    "redirect_url": app_url,
+                    "confirm_url": f"/toolbar_oauth/authorize/?{urllib.parse.urlencode({'confirm': nonce})}",
+                },
+            )
 
         oauth_app = get_or_create_toolbar_oauth_application(user=request.user)
 

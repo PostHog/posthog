@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>Authorize the toolbar - PostHog</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta charset="utf-8">
+        <style>
+            :root { color-scheme: light dark; }
+            body {
+                margin: 0;
+                padding: 2rem;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                line-height: 1.5;
+                background: Canvas;
+                color: CanvasText;
+            }
+            main { max-width: 36rem; margin: 10vh auto; }
+            h1 { font-size: 1.5rem; overflow-wrap: anywhere; }
+            p { overflow-wrap: anywhere; }
+            nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Authorize the toolbar on {{ domain }}?</h1>
+            <p>
+                The toolbar will act as {{ email }} on <strong>{{ redirect_url }}</strong>.
+                It can read this project's data and change its actions, experiments, and other toolbar features.
+            </p>
+            <p>Only continue if you opened the toolbar on this site yourself.</p>
+            <nav aria-label="Toolbar authorization">
+                <a href="{{ confirm_url }}" data-attr="toolbar-oauth-authorize">Authorize</a>
+                <a href="/" data-attr="toolbar-oauth-cancel">Cancel</a>
+            </nav>
+        </main>
+    </body>
+</html>

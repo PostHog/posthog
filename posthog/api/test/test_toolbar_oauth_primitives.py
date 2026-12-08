@@ -333,11 +333,16 @@ class ToolbarOAuthAuthorizeMixin:
     # Mixin assumes the concrete TestCase subclass provides a Django test `client`.
     client: Any
 
-    def _authorize_and_get_state(self, redirect_url: str = "https://example.com/page") -> str:
+    def _authorize(self, redirect_url: str = "https://example.com/page", code_challenge: str = "test_challenge_value"):
         response = self.client.get(
             "/toolbar_oauth/authorize/",
-            {"redirect": redirect_url, "code_challenge": "test_challenge_value"},
+            {"redirect": redirect_url, "code_challenge": code_challenge},
         )
+        assert response.status_code == 200, response.content
+        return self.client.get(response.context["confirm_url"])
+
+    def _authorize_and_get_state(self, redirect_url: str = "https://example.com/page") -> str:
+        response = self._authorize(redirect_url)
         assert response.status_code == 302, response.content
 
         auth_url = response["Location"]
@@ -424,6 +429,35 @@ class TestToolbarOAuthCallbackExchange(ToolbarOAuthAuthorizeMixin, APIBaseTest):
             {"redirect": "https://example.com/page"},
         )
         assert response.status_code == 400
+
+    def test_authorize_asks_for_confirmation_before_starting_the_flow(self):
+        response = self.client.get(
+            "/toolbar_oauth/authorize/",
+            {"redirect": "https://example.com/page", "code_challenge": "test_challenge"},
+        )
+        assert response.status_code == 200
+        assert "Location" not in response
+        assert "/oauth/authorize" not in response.content.decode()
+
+    @parameterized.expand(
+        [
+            ("wrong_nonce", "not-the-nonce", False),
+            ("replayed_nonce", None, True),
+        ]
+    )
+    def test_authorize_confirm_needs_the_nonce_from_the_confirmation_page(self, _name, confirm, replay):
+        response = self.client.get(
+            "/toolbar_oauth/authorize/",
+            {"redirect": "https://example.com/page", "code_challenge": "test_challenge"},
+        )
+        confirm_url = response.context["confirm_url"]
+        if replay:
+            assert self.client.get(confirm_url).status_code == 302
+        else:
+            confirm_url = f"/toolbar_oauth/authorize/?confirm={confirm}"
+        response = self.client.get(confirm_url)
+        assert response.status_code == 302
+        assert response["Location"] == "/toolbar_oauth/error"
 
     def test_authorize_rejects_post_method(self):
         response = self.client.post("/toolbar_oauth/authorize/")
@@ -706,10 +740,7 @@ class TestToolbarOAuthScopeCeiling(ToolbarOAuthAuthorizeMixin, APIBaseTest):
         ]
     )
     def test_authorization_code_flow_grants_only_toolbar_scopes(self, _name, scope_override):
-        response = self.client.get(
-            "/toolbar_oauth/authorize/",
-            {"redirect": "https://example.com/page", "code_challenge": PKCE_CODE_CHALLENGE},
-        )
+        response = self._authorize(code_challenge=PKCE_CODE_CHALLENGE)
         assert response.status_code == 302, response.content
 
         authorize_url = urlparse(response["Location"])

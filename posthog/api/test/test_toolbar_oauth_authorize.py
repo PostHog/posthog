@@ -16,7 +16,12 @@ class TestToolbarOAuthAuthorize(APIBaseTest):
     def _get_authorize(
         self, redirect_url: str = "https://mysite.com/page", code_challenge: str = "test_challenge_abc123"
     ):
-        return self.client.get(f"/toolbar_oauth/authorize/?redirect={redirect_url}&code_challenge={code_challenge}")
+        response = self.client.get(
+            "/toolbar_oauth/authorize/", {"redirect": redirect_url, "code_challenge": code_challenge}
+        )
+        if response.status_code != 200:
+            return response
+        return self.client.get(response.context["confirm_url"])
 
     def _assert_authorize_redirects(self, response):
         assert response.status_code == 302, (
@@ -105,11 +110,7 @@ class TestToolbarOAuthAuthorize(APIBaseTest):
 
     def test_authorize_redirect_with_query_params_is_preserved_in_state(self):
         redirect = "https://mysite.com/page?sort=date&page=2"
-        import urllib.parse
-
-        response = self.client.get(
-            f"/toolbar_oauth/authorize/?redirect={urllib.parse.quote(redirect, safe='')}&code_challenge=abc"
-        )
+        response = self._get_authorize(redirect_url=redirect, code_challenge="abc")
         self._assert_authorize_redirects(response)
         # State is opaque here; full round-trip is tested in test_toolbar_oauth_primitives.py
 
