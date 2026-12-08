@@ -294,6 +294,8 @@ def carry_variable_references(unchanged: str, templated: str, edited: str) -> st
         if j1 == j2 or block is None:
             return None
         k1 = block.b + i1 - block.a
+        if i1 == i2 == len(original) and k1 < len(changed):
+            return None
         if i1 == i2:
             # A matcher that matches everything is left out of `unchanged`, but `templated` keeps its reference.
             end = with_references[j2].start if j2 < len(with_references) else len(templated)

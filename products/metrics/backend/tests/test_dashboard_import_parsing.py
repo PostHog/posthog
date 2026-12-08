@@ -946,6 +946,7 @@ def test_dropped_panels_leave_no_gap(
             'sum(up{job=~"$job", env="x"})',
             id="all_matcher",
         ),
+        pytest.param("up", 'up{job=~"$job"}', 'up{env="prod"}', None, id="all_matcher_before_an_edited_end"),
         pytest.param(
             " or ".join(['up{job="api"}'] * 400),
             " or ".join(['up{job="$job"}'] * 400),
