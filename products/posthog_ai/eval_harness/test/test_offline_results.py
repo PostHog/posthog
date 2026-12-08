@@ -217,6 +217,8 @@ def test_prepare_omits_the_transcript_from_multi_turn_output() -> None:
         "raw_log": "local trace",
         "turn_logs": ["turn one", "turn two"],
         "messages": [{"role": "assistant", "content": "tool output"}],
+        "stdout": "tool output",
+        "stderr": "warning",
         "answer": "There are 3 events",
     }
     case.output = original_output.copy()
@@ -224,7 +226,13 @@ def test_prepare_omits_the_transcript_from_multi_turn_output() -> None:
     payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
 
     assert payload["output"] == {"answer": "There are 3 events"}
-    assert set(payload["metadata"]["omitted_fields"]) == {"output.raw_log", "output.turn_logs", "output.messages"}
+    assert set(payload["metadata"]["omitted_fields"]) == {
+        "output.raw_log",
+        "output.turn_logs",
+        "output.messages",
+        "output.stdout",
+        "output.stderr",
+    }
     assert case.output == original_output
 
 
