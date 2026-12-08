@@ -129,10 +129,10 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
             kind="boolean", version=UUID("01a18a1a-ac25-7edf-9a85-3e9265372f13")
         ),
         "code_changes_section": OfflineScorer(kind="boolean", version=UUID("01a2335c-3973-71fc-ab95-a4d37d37fcf4")),
-        "experiment_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d2cb-7a93-9c7d-5edf3058f983")),
-        "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d973-7c22-ba9d-76a48908076a")),
+        "experiment_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a256c6-3f5d-762b-ae90-da4cf3e428b9")),
+        "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a256c6-4468-71b6-b81c-7c4b5eae456f")),
         "low_traffic_note": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e1db-7f25-bb6c-2890a926a16f")),
-        "newcomer_primer_up_front": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e8fd-7cd6-a860-e7f84a1cdbe7")),
+        "newcomer_primer_up_front": OfflineScorer(kind="boolean", version=UUID("01a256c6-4bd4-7316-a600-9fff1538c996")),
         "next_experiment_suggestion": OfflineScorer(
             kind="boolean", version=UUID("01a18a1a-e147-762c-a532-316208f3fa3f")
         ),
@@ -142,7 +142,7 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
         "no_unprompted_launch": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f128-7e50-94d5-3dec411a42c0")),
         "places_linked": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f850-787f-a422-e7453c7c26bb")),
         "primary_metric_uses_activation": OfflineScorer(
-            kind="boolean", version=UUID("01a2335c-4084-70db-836d-457049ac90a0")
+            kind="boolean", version=UUID("01a256c6-5432-7296-bd51-7dea46aedf35")
         ),
         "running_aa_test_addressed": OfflineScorer(
             kind="boolean", version=UUID("01a22e2b-b742-71c7-840c-62deedf377b6")
