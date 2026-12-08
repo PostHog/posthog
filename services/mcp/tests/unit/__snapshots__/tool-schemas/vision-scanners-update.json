@@ -297,15 +297,8 @@
                             "description": "The range scores fall in.",
                             "properties": {
                                 "label": {
-                                    "anyOf": [
-                                        {
-                                            "type": "string"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ],
-                                    "description": "What the score measures, e.g. `buying intent`."
+                                    "description": "What the score measures, e.g. `buying intent`.",
+                                    "type": ["string", "null"]
                                 },
                                 "max": {
                                     "description": "Highest score.",
