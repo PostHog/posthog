@@ -704,15 +704,24 @@ describe('LiquidRenderer', () => {
 
         it('rejects a render before parsing when an earlier public render exhausted the shared time budget', () => {
             const budget = new LiquidRenderBudget()
-            let calls = 0
-            const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => {
-                calls += 1
-                return calls <= 5 ? 0 : 10_000
-            })
+            let nowMs = 0
+            const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => nowMs)
+            const timedGlobals = {
+                ...globals,
+                person: {
+                    ...globals.person,
+                    get name() {
+                        nowMs = 10_000
+                        return 'slow_person'
+                    },
+                },
+            } as typeof globals
             try {
                 expect(
-                    LiquidRenderer.renderWithHogFunctionGlobals('Hello', globals, budget, { checkBudgetMode: 'off' })
-                ).toBe('Hello')
+                    LiquidRenderer.renderWithHogFunctionGlobals('Hello {{ person.name }}', timedGlobals, budget, {
+                        checkBudgetMode: 'off',
+                    })
+                ).toBe('Hello slow_person')
                 expect(() =>
                     LiquidRenderer.renderWithHogFunctionGlobals('{% if %}', globals, budget, { checkBudgetMode: 'off' })
                 ).toThrow('template render limit exceeded')
@@ -721,69 +730,107 @@ describe('LiquidRenderer', () => {
             }
         })
 
-        it('preserves literal layout none while still rejecting file-backed layouts and empty partial tags at parse time', () => {
-            expect(findLiquidTemplateError({ body: '{% layout none %}Hello {{ person.name }}' })).toBeUndefined()
-            expect(
-                LiquidRenderer.renderWithHogFunctionGlobals(
-                    '{% layout none %}Hello {{ person.name }}',
-                    globals,
-                    undefined,
-                    { checkBudgetMode: 'off' }
-                )
-            ).toBe('Hello test_person')
+        it('preserves bare layout none with or without named arguments while rejecting invalid partial tags', () => {
+            for (const tag of ['{% layout none %}', "{% layout none, title: 'Welcome' %}"]) {
+                const tmpl = `${tag}Hello {{ person.name }}`
+                expect(findLiquidTemplateError({ body: tmpl })).toBeUndefined()
+                expect(
+                    LiquidRenderer.renderWithHogFunctionGlobals(tmpl, globals, undefined, { checkBudgetMode: 'off' })
+                ).toBe('Hello test_person')
+            }
+            expect(() => LiquidRenderer.parse('{% if true %}{% layout none %}Hello{% endif %}')).toThrow(/endif/)
             expect(() => LiquidRenderer.parse('{% include %}')).toThrow('illegal file path')
+            expect(() => LiquidRenderer.parse('{% include : %}')).toThrow('illegal file path')
             expect(() => LiquidRenderer.parse('{% layout %}')).toThrow('illegal file path')
             expect(() => LiquidRenderer.renderWithHogFunctionGlobals("{% layout 'base' %}Hello", globals)).toThrow(
                 'liquid tag layout is not supported'
             )
         })
 
-        it('ignores literal output delimiters inside named partial arguments when scanning inactive partials', () => {
-            const template = `{% if false %}{% include 'header.liquid', note: 'type {{ name' %}{% endif %}ok`
-            expect(findLiquidTemplateError({ body: template })).toBeUndefined()
-            expect(
-                LiquidRenderer.renderWithHogFunctionGlobals(template, globals, new LiquidRenderBudget(), {
-                    checkBudgetMode: 'enforce',
-                })
-            ).toBe('ok')
+        it('handles quoted delimiters in inactive partial filenames and named arguments', () => {
+            for (const template of [
+                `{% if false %}{% include 'header.liquid', note: 'type {{ name' %}{% endif %}ok`,
+                `{% if false %}{% include prefix-{{ '}}' }}.liquid %}{% endif %}ok`,
+            ]) {
+                expect(findLiquidTemplateError({ body: template })).toBeUndefined()
+                expect(
+                    LiquidRenderer.renderWithHogFunctionGlobals(template, globals, new LiquidRenderBudget(), {
+                        checkBudgetMode: 'enforce',
+                    })
+                ).toBe('ok')
+            }
         })
 
-        it('does not deduct warn-mode tag scan time from the render allowance and counts incomplete scans', async () => {
+        it('keeps warn-mode tag scan isolated from shared render allowance, skips low-headroom calls, and counts incomplete scans', async () => {
             const { register } = await import('prom-client')
             const exceededMetric = await register
                 .getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')
                 ?.get()
             expect(exceededMetric?.values.map((v) => v.labels.mode).sort()).toEqual(['enforce', 'warn'])
 
-            const incompleteBefore =
+            const readIncomplete = async (): Promise<number> =>
                 (await register.getSingleMetric('cdp_liquid_render_check_scan_incomplete_total')?.get())?.values.find(
                     (v) => v.labels.mode === 'warn'
                 )?.value ?? 0
 
-            const largeTemplate = `${'{{x}}'.repeat(300)}done`
-            let ticks = 0
+            const incompleteBefore = await readIncomplete()
+            const largeHtml = `${'a'.repeat(140_000)}done`
+            let nowMs = 0
+            let jumpedInScan = false
             const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => {
-                ticks += 1
-                if (ticks <= 4) {
-                    return 0
+                if (!jumpedInScan && new Error().stack?.includes('chargeTags')) {
+                    jumpedInScan = true
+                    nowMs = 2_000
                 }
-                return 2_000
+                return nowMs
             })
             try {
                 const budget = new LiquidRenderBudget()
-                const rendered = LiquidRenderer.renderWithHogFunctionGlobals(largeTemplate, globals, budget, {
-                    checkBudgetMode: 'warn',
-                })
-                expect(rendered.endsWith('done')).toBe(true)
+                expect(
+                    LiquidRenderer.renderWithHogFunctionGlobals(largeHtml, globals, budget, {
+                        checkBudgetMode: 'warn',
+                    }).endsWith('done')
+                ).toBe(true)
+                expect(
+                    LiquidRenderer.renderWithHogFunctionGlobals('second-{{ person.name }}', globals, budget, {
+                        checkBudgetMode: 'warn',
+                    })
+                ).toBe('second-test_person')
             } finally {
                 nowSpy.mockRestore()
             }
 
-            const incompleteAfter =
-                (await register.getSingleMetric('cdp_liquid_render_check_scan_incomplete_total')?.get())?.values.find(
-                    (v) => v.labels.mode === 'warn'
-                )?.value ?? 0
-            expect(incompleteAfter - incompleteBefore).toBe(1)
+            expect((await readIncomplete()) - incompleteBefore).toBe(2)
+
+            let tightNow = 0
+            const tightSpy = jest.spyOn(performance, 'now').mockImplementation(() => tightNow)
+            const tightGlobals = {
+                ...globals,
+                person: {
+                    ...globals.person,
+                    get name() {
+                        tightNow = 480
+                        return 'slow_person'
+                    },
+                },
+            } as typeof globals
+            const tightBudget = new LiquidRenderBudget()
+            const tightBefore = await readIncomplete()
+            try {
+                expect(
+                    LiquidRenderer.renderWithHogFunctionGlobals('{{ person.name }}', tightGlobals, tightBudget, {
+                        checkBudgetMode: 'off',
+                    })
+                ).toBe('slow_person')
+                expect(
+                    LiquidRenderer.renderWithHogFunctionGlobals('hello', globals, tightBudget, {
+                        checkBudgetMode: 'warn',
+                    })
+                ).toBe('hello')
+            } finally {
+                tightSpy.mockRestore()
+            }
+            expect((await readIncomplete()) - tightBefore).toBe(1)
         })
 
         it('rejects bare embedded expressions in partial filenames over the check budget', () => {

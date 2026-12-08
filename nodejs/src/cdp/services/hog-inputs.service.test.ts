@@ -1263,6 +1263,41 @@ describe('Hog Inputs', () => {
             expect(inputs.email.design).toBeUndefined()
         })
 
+        it('enforces the liquid tag budget on a mapped email input that replaces the top-level body', async () => {
+            const previousMode = process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+            process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = 'enforce'
+            try {
+                hogFunction.inputs = {
+                    email: {
+                        templating: 'liquid',
+                        value: {
+                            to: { email: '{{person.properties.email}}' },
+                            html: '<p>Safe top-level body</p>',
+                        },
+                    },
+                }
+                hogFunction.inputs_schema = [{ key: 'email', type: 'native_email', required: true, templating: true }]
+                const mappedInputs = {
+                    email: {
+                        templating: 'liquid' as const,
+                        value: {
+                            to: { email: '{{person.properties.email}}' },
+                            html: `${'{{event.event}}'.repeat(10_001)}`,
+                        },
+                    },
+                }
+                await expect(hogInputsService.buildInputs(hogFunction, globals, mappedInputs)).rejects.toThrow(
+                    'liquid check budget exceeded'
+                )
+            } finally {
+                if (previousMode === undefined) {
+                    delete process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+                } else {
+                    process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = previousMode
+                }
+            }
+        })
+
         it('resolves push subscription inputs without a push integration', async () => {
             const hogFunction = createHogFunction({
                 id: 'hog-function-1',

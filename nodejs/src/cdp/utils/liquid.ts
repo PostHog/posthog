@@ -1,4 +1,15 @@
-import { Context, Emitter, Liquid, Tag, TagToken, Template, TokenKind, Tokenizer, TopLevelToken } from 'liquidjs'
+import {
+    Context,
+    Emitter,
+    Liquid,
+    Parser,
+    Tag,
+    TagToken,
+    Template,
+    TokenKind,
+    Tokenizer,
+    TopLevelToken,
+} from 'liquidjs'
 import { Counter } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
@@ -82,6 +93,8 @@ export const liquidRenderCheckScanIncompleteTotal = new Counter({
 liquidRenderCheckScanIncompleteTotal.labels({ mode: 'warn' }).inc(0)
 
 const LIQUID_WARN_SCAN_BUDGET_MS = 100
+const LIQUID_WARN_SCAN_MIN_HEADROOM_MS = 50
+const HTML_SCAN_CHUNK_CHARS = 65_536
 
 const LIQUID_WARN_WINDOW_MS = 60_000
 const LIQUID_WARN_MAX_KEYS = 1_024
@@ -131,11 +144,20 @@ const resolveLiquidCheckBudgetMode = (override?: LiquidCheckBudgetMode): LiquidC
 
 export class LiquidRenderBudget {
     private usedMs = 0
+    private warnScanUsedMs = 0
     private outputChars = 0
     private checkBudget: LiquidCheckBudget | null = null
     private warnedCheckBudget = false
 
     constructor(private readonly deadline?: AbortSignal) {}
+
+    remainingWarnScanMs(): number {
+        return Math.max(0, LIQUID_WARN_SCAN_BUDGET_MS - this.warnScanUsedMs)
+    }
+
+    useWarnScanTime(ms: number): void {
+        this.warnScanUsedMs += ms
+    }
 
     chargeTemplateTags(decoded: string, checkRemainingMs?: () => number): void {
         this.checkBudget ??= new LiquidCheckBudget()
@@ -386,8 +408,8 @@ const extractPartialFilename = (args: string): string => {
     let i = 0
     while (i < trimmed.length) {
         if (trimmed.startsWith('{{', i)) {
-            const close = trimmed.indexOf('}}', i + 2)
-            i = close === -1 ? trimmed.length : close + 2
+            const close = findOutputTagEnd(trimmed, i, 2)
+            i = close === -1 ? trimmed.length : close
             continue
         }
         if (trimmed.startsWith('{%', i)) {
@@ -406,27 +428,35 @@ const extractPartialFilename = (args: string): string => {
 
 class UnsupportedPartialTag extends Tag {
     private readonly isNoopLayout: boolean
+    private readonly templates: Template[]
 
-    constructor(token: TagToken, remainTokens: any, liquid: Liquid) {
+    constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid, parser: Parser) {
         super(token, remainTokens, liquid)
-        const trimmed = token.args.trim()
-        this.isNoopLayout = token.name === 'layout' && trimmed === 'none'
+        this.tokenizer.skipBlank()
+        const fileTokens = [...this.tokenizer.readFileNameTemplate(liquid.options)]
+        if (fileTokens.length === 0) {
+            throw new Error(`illegal file path for liquid tag ${token.name}`)
+        }
+        const firstText = fileTokens[0].kind === TokenKind.HTML ? fileTokens[0].getText() : ''
+        this.isNoopLayout = token.name === 'layout' && fileTokens.length === 1 && firstText === 'none'
         if (!this.isNoopLayout) {
             const filename = extractPartialFilename(token.args)
-            if (filename.length === 0) {
-                throw new Error(`illegal file path for liquid tag ${token.name}`)
-            }
             if (
-                (filename[0] === "'" || filename[0] === '"') &&
-                (filename.length < 2 || filename.at(-1) !== filename[0])
+                filename.length === 0 ||
+                filename === ':' ||
+                ((filename[0] === "'" || filename[0] === '"') &&
+                    (filename.length < 2 || filename.at(-1) !== filename[0]))
             ) {
                 throw new Error(`illegal file path for liquid tag ${token.name}`)
             }
         }
+        parser.parseTokens([...fileTokens])
+        this.templates = token.name === 'layout' ? parser.parseTokens(remainTokens) : []
     }
 
-    *render(): Generator<unknown, void, unknown> {
+    *render(ctx: Context, emitter: Emitter): Generator<unknown, void, unknown> {
         if (this.isNoopLayout) {
+            yield this.liquid.renderer.renderTemplates(this.templates, ctx, emitter)
             return
         }
         throw new Error(`liquid tag ${this.token.name} is not supported`)
@@ -514,25 +544,33 @@ export class LiquidRenderer {
             }
             const resolvedBudgetMode = resolveLiquidCheckBudgetMode(checkBudgetMode)
             if (resolvedBudgetMode === 'warn') {
-                const scanStart = performance.now()
-                const warnScanRemainingMs = (): number => LIQUID_WARN_SCAN_BUDGET_MS - (performance.now() - scanStart)
-                try {
-                    budget.chargeTemplateTags(decoded, warnScanRemainingMs)
-                } catch (error) {
-                    if (error instanceof LiquidCheckBudgetExceeded) {
-                        liquidRenderCheckBudgetExceededTotal.inc({ mode: 'warn' })
-                        const warnKey = `warn:${globals.project?.id ?? 'unknown'}`
-                        if (budget.consumeCheckBudgetWarning() && shouldLogLiquidBudgetWarning(warnKey)) {
-                            logger.warn('Liquid template render exceeded check budget', {
-                                mode: 'warn',
-                                projectId: globals.project?.id,
-                            })
+                const callerHeadroomMs = remainingAllowanceMs() - LIQUID_WARN_SCAN_MIN_HEADROOM_MS
+                const sharedAllowanceMs = Math.min(budget.remainingWarnScanMs(), callerHeadroomMs)
+                if (sharedAllowanceMs <= 0) {
+                    liquidRenderCheckScanIncompleteTotal.inc({ mode: 'warn' })
+                } else {
+                    const scanStart = performance.now()
+                    const warnScanRemainingMs = (): number => sharedAllowanceMs - (performance.now() - scanStart)
+                    try {
+                        budget.chargeTemplateTags(decoded, warnScanRemainingMs)
+                    } catch (error) {
+                        if (error instanceof LiquidCheckBudgetExceeded) {
+                            liquidRenderCheckBudgetExceededTotal.inc({ mode: 'warn' })
+                            const warnKey = `warn:${globals.project?.id ?? 'unknown'}`
+                            if (budget.consumeCheckBudgetWarning() && shouldLogLiquidBudgetWarning(warnKey)) {
+                                logger.warn('Liquid template render exceeded check budget', {
+                                    mode: 'warn',
+                                    projectId: globals.project?.id,
+                                })
+                            }
+                        } else if (error instanceof Error && error.message === 'template render limit exceeded') {
+                            liquidRenderCheckScanIncompleteTotal.inc({ mode: 'warn' })
                         }
-                    } else if (error instanceof Error && error.message === 'template render limit exceeded') {
-                        liquidRenderCheckScanIncompleteTotal.inc({ mode: 'warn' })
+                    } finally {
+                        const scanElapsedMs = Math.max(0, performance.now() - scanStart)
+                        excludedWarnScanMs += scanElapsedMs
+                        budget.useWarnScanTime(scanElapsedMs)
                     }
-                } finally {
-                    excludedWarnScanMs += performance.now() - scanStart
                 }
             } else if (resolvedBudgetMode === 'enforce') {
                 try {
@@ -731,6 +769,17 @@ export class LiquidCheckBudget {
                 if ((steps & 127) === 0 && checkRemainingMs && checkRemainingMs() <= 0) {
                     throw new Error('template render limit exceeded')
                 }
+                if (decoded[tokenizer.p] !== '{') {
+                    const nextBrace = decoded.indexOf('{', tokenizer.p)
+                    const htmlEnd = nextBrace === -1 ? decoded.length : nextBrace
+                    while (tokenizer.p < htmlEnd) {
+                        tokenizer.p = Math.min(htmlEnd, tokenizer.p + HTML_SCAN_CHUNK_CHARS)
+                        if (checkRemainingMs && checkRemainingMs() <= 0) {
+                            throw new Error('template render limit exceeded')
+                        }
+                    }
+                    continue
+                }
                 if (!inRaw) {
                     if (decoded.startsWith(options.outputDelimiterLeft, tokenizer.p)) {
                         const outputEnd = findOutputTagEnd(decoded, tokenizer.p, options.outputDelimiterLeft.length)
@@ -785,6 +834,9 @@ export class LiquidCheckBudget {
                     }
                 }
             }
+        }
+        if (checkRemainingMs && checkRemainingMs() <= 0) {
+            throw new Error('template render limit exceeded')
         }
     }
 }
