@@ -145,7 +145,6 @@ contracts-no-django	products.alerts.backend.facade.contracts	django.forms	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.http.multipartparser	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.http.request	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.http.response	1
-contracts-no-django	products.alerts.backend.facade.contracts	django.middleware.csrf	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.middleware.gzip	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.shortcuts	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.template	1
