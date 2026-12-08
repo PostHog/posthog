@@ -13,18 +13,19 @@ from posthog.clickhouse.log_entries import TRUNCATE_LOG_ENTRIES_TABLE_SQL
 from posthog.models import Element
 from posthog.models.team import Team
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
-from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 
 from products.actions.backend.facade.testing import create_action
-from products.event_definitions.backend.models import EventProperty
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingQueryResult
+from products.event_definitions.backend.facade import api as event_definitions_api
+from products.event_definitions.backend.facade.testing import create_event_property
+from products.session_replay.backend.facade.contracts import SessionRecordingQueryResult
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.queries.test.listing_recordings.test_utils import (
     assert_query_matches_session_ids,
     create_event,
     filter_recordings_by,
 )
+from products.session_replay.backend.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 
 @parameterized_class([{"allow_event_property_expansion": True}, {"allow_event_property_expansion": False}])
@@ -38,7 +39,7 @@ class TestSessionRecordingsListByTopLevelEventProperty(ClickhouseTestMixin, APIB
         sync_execute(TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL())
         sync_execute(TRUNCATE_LOG_ENTRIES_TABLE_SQL)
 
-        EventProperty.objects.all().delete()
+        event_definitions_api.delete_event_properties_for_team(self.team.id)
 
     def create_action(self, name, team_id=None, properties=None):
         if team_id is None:
@@ -164,8 +165,8 @@ class TestSessionRecordingsListByTopLevelEventProperty(ClickhouseTestMixin, APIB
         create_person(team=self.team, distinct_ids=["user"], properties={"email": "bla"})
 
         for event_name in ["foo", "bar", "baz", "$pageview"]:
-            EventProperty.objects.create(team=self.team, event=event_name, property="$feature/target-flag")
-            EventProperty.objects.create(team=self.team, event=event_name, property="$feature/flag-that-is-different")
+            create_event_property(team_id=self.team.id, event=event_name, property="$feature/target-flag")
+            create_event_property(team_id=self.team.id, event=event_name, property="$feature/flag-that-is-different")
 
         produce_replay_summary(
             distinct_id="user",
@@ -250,9 +251,9 @@ class TestSessionRecordingsListByTopLevelEventProperty(ClickhouseTestMixin, APIB
         create_person(team=self.team, distinct_ids=["user"], properties={"email": "bla"})
 
         for event_name in ["foo", "bar", "baz", "$pageview"]:
-            EventProperty.objects.create(team=self.team, event=event_name, property="probe-one")
-            EventProperty.objects.create(team=self.team, event=event_name, property="probe-two")
-            EventProperty.objects.create(team=self.team, event=event_name, property="$feature/target-flag-2")
+            create_event_property(team_id=self.team.id, event=event_name, property="probe-one")
+            create_event_property(team_id=self.team.id, event=event_name, property="probe-two")
+            create_event_property(team_id=self.team.id, event=event_name, property="$feature/target-flag-2")
 
         produce_replay_summary(
             distinct_id="user",
@@ -328,8 +329,8 @@ class TestSessionRecordingsListByTopLevelEventProperty(ClickhouseTestMixin, APIB
         create_person(team=self.team, distinct_ids=["user"], properties={"email": "bla"})
 
         for event_name in ["foo", "bar", "baz", "$pageview"]:
-            EventProperty.objects.create(team=self.team, event=event_name, property="$host")
-            EventProperty.objects.create(team=self.team, event=event_name, property="something-else")
+            create_event_property(team_id=self.team.id, event=event_name, property="$host")
+            create_event_property(team_id=self.team.id, event=event_name, property="something-else")
 
         produce_replay_summary(
             distinct_id="user",
@@ -405,9 +406,9 @@ class TestSessionRecordingsListByTopLevelEventProperty(ClickhouseTestMixin, APIB
         create_person(team=self.team, distinct_ids=["user"], properties={"email": "bla"})
 
         for event_name in ["foo", "bar", "baz", "$pageview"]:
-            EventProperty.objects.create(team=self.team, event=event_name, property="something")
-            EventProperty.objects.create(team=self.team, event=event_name, property="has")
-            EventProperty.objects.create(team=self.team, event=event_name, property="something-else")
+            create_event_property(team_id=self.team.id, event=event_name, property="something")
+            create_event_property(team_id=self.team.id, event=event_name, property="has")
+            create_event_property(team_id=self.team.id, event=event_name, property="something-else")
 
         paul_google_session = str(uuid7())
         produce_replay_summary(
@@ -487,7 +488,7 @@ class TestSessionRecordingsListByTopLevelEventProperty(ClickhouseTestMixin, APIB
     def test_can_filter_by_cleaned_path_not_exact(self) -> None:
         self.team.path_cleaning_filters = [{"regex": "\\/user\\/\\d+", "alias": "/user/:id"}]
         self.team.save()
-        EventProperty.objects.create(team=self.team, event="$pageview", property="$pathname")
+        create_event_property(team_id=self.team.id, event="$pageview", property="$pathname")
 
         sessions = {"user_page_session": str(uuid7()), "other_session": str(uuid7())}
         paths = {"user_page_session": ["/user/123", "/pricing"], "other_session": ["/pricing"]}

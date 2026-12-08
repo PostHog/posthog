@@ -17,7 +17,7 @@ import { isFileSystemEntryTypeEnabled, splitPath, unescapePath } from '~/layout/
 import { groupsModel } from '~/models/groupsModel'
 import { recentItemsModel } from '~/models/recentItemsModel'
 import { FileSystemEntry, GroupsQueryResponse } from '~/queries/schema/schema-general'
-import { GroupTypeIndex, PersonType, SearchResponse } from '~/types'
+import { GroupTypeIndex, PersonType, SearchableEntity, SearchResponse } from '~/types'
 
 import { conversationsTicketsList } from 'products/conversations/frontend/generated/api'
 import type { TicketApi } from 'products/conversations/frontend/generated/api.schemas'
@@ -38,7 +38,7 @@ import {
     unifiedSearchResultToSearchItem,
 } from './searchItems'
 import { searchListsLogic } from './searchListsLogic'
-import { SEARCH_TAB_CATEGORY, filterSearchItems, shouldSearchTickets } from './utils'
+import { SEARCH_TAB_CATEGORY, filterSearchItems, idFromNumberQuery, shouldSearchTickets } from './utils'
 
 export interface SearchCategory {
     key: string
@@ -319,7 +319,10 @@ export interface searchLogicMeta {
             ticketItems: SearchItem[]
         }
         playlistItems: (playlistSearchResults: FileSystemEntry[]) => SearchItem[]
-        unifiedSearchItems: (unifiedSearchResults: SearchResponse | null) => Record<string, SearchItem[]>
+        unifiedSearchItems: (
+            unifiedSearchResults: SearchResponse | null,
+            search: string
+        ) => Record<string, SearchItem[]>
         loadingStates: (
             unifiedSearchResultsLoading: boolean,
             recentsHasLoaded: boolean,
@@ -381,6 +384,28 @@ export interface searchLogicMeta {
 }
 
 export type searchLogicType = MakeLogicType<searchLogicValues, searchLogicActions, SearchLogicProps, searchLogicMeta>
+
+// A record, so adding an entity to `SearchableEntity` fails the type check until it is listed here.
+const SEARCHABLE_ENTITY_KEYS: Record<SearchableEntity, true> = {
+    action: true,
+    canvas: true,
+    cohort: true,
+    data_warehouse_view: true,
+    insight: true,
+    dashboard: true,
+    early_access_feature: true,
+    endpoint: true,
+    event_definition: true,
+    experiment: true,
+    feature_flag: true,
+    hog_flow: true,
+    notebook: true,
+    property_definition: true,
+    survey: true,
+}
+const SEARCHABLE_ENTITIES_WITHOUT_CANVAS = (Object.keys(SEARCHABLE_ENTITY_KEYS) as SearchableEntity[]).filter(
+    (entity) => entity !== 'canvas'
+)
 
 export const searchLogic = kea<searchLogicType>([
     path((logicKey) => ['lib', 'components', 'Search', 'searchLogic', logicKey]),
@@ -454,9 +479,13 @@ export const searchLogic = kea<searchLogicType>([
                     }
 
                     try {
+                        // Canvases are searchable for everyone, but only people who see them in the project tree should get them here.
+                        // They are left out of the request, so they never take a place in the server's page of results.
+                        const showCanvases = isFileSystemEntryTypeEnabled({ type: 'canvas' }, values.featureFlags)
                         const response = await api.search.list(
                             {
                                 q: trimmed,
+                                entities: showCanvases ? undefined : SEARCHABLE_ENTITIES_WITHOUT_CANVAS,
                                 include_counts: false,
                             },
                             { signal: cache.searchAbortController?.signal }
@@ -762,11 +791,13 @@ export const searchLogic = kea<searchLogicType>([
             },
         ],
         unifiedSearchItems: [
-            (s) => [s.unifiedSearchResults],
-            (unifiedSearchResults: SearchResponse | null): Record<string, SearchItem[]> => {
+            (s) => [s.unifiedSearchResults, s.search],
+            (unifiedSearchResults: SearchResponse | null, search: string): Record<string, SearchItem[]> => {
                 if (!unifiedSearchResults) {
                     return {}
                 }
+
+                const searchedId = idFromNumberQuery(search)
 
                 const categoryItems: Record<string, SearchItem[]> = {}
 
@@ -775,7 +806,7 @@ export const searchLogic = kea<searchLogicType>([
                     if (!categoryItems[category]) {
                         categoryItems[category] = []
                     }
-                    categoryItems[category].push(unifiedSearchResultToSearchItem(result))
+                    categoryItems[category].push(unifiedSearchResultToSearchItem(result, searchedId))
                 }
 
                 return categoryItems
@@ -1026,6 +1057,7 @@ export const searchLogic = kea<searchLogicType>([
                         'event_definition',
                         'property_definition',
                         'hog_flow',
+                        'canvas',
                     ]
 
                     for (const category of categoryOrder) {

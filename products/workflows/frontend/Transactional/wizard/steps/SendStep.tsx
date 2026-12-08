@@ -1,14 +1,20 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 
-import { LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { senderFrom } from 'scenes/hog-functions/email-templater/emailSenderFields'
+import { userLogic } from 'scenes/userLogic'
 
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/testSenderOffer'
+import { testSenderResultBanner } from '../../../TemplateLibrary/emailTestFlow'
 import { TransactionalEmailApiExample } from '../../../TemplateLibrary/TransactionalEmailApiExample'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
 export function SendStep(): JSX.Element {
-    const { draft, senders, variables, sendsFromTestSender } = useValues(transactionalEmailWizardLogic)
+    const { draft, senders, variables, sendsFromTestSender, testSendResult, testSendResultLoading } =
+        useValues(transactionalEmailWizardLogic)
+    const { sendTestEmail } = useActions(transactionalEmailWizardLogic)
+    const { user } = useValues(userLogic)
     const from = senderFrom(draft.email)
     const sender = senders.find((candidate) => candidate.id === from.integrationId)
 
@@ -41,6 +47,27 @@ export function SendStep(): JSX.Element {
                     {variables.length ? variables.map((name) => <code key={name}>{name}</code>) : 'None'}
                 </dd>
             </dl>
+            {sendsFromTestSender ? (
+                <div className="flex flex-col gap-2 items-start">
+                    <div className="flex gap-2 items-center flex-wrap">
+                        <LemonButton
+                            type="secondary"
+                            onClick={() => sendTestEmail()}
+                            loading={testSendResultLoading}
+                            disabledReason={draft.sensitive ? TEST_SENDER_SENSITIVE_REASON : undefined}
+                            data-attr="transactional-email-wizard-send-test"
+                        >
+                            Send me a test
+                        </LemonButton>
+                        <span className="text-secondary">
+                            Sends to {user?.email} from the PostHog test sender. Variables show their names.
+                        </span>
+                    </div>
+                    {testSendResult ? (
+                        <LemonBanner className="w-full max-w-200" {...testSenderResultBanner(testSendResult)} />
+                    ) : null}
+                </div>
+            ) : null}
             {sendsFromTestSender ? (
                 <div className="flex flex-col gap-1">
                     <h3 className="m-0">Before you can send it from your code</h3>

@@ -11,8 +11,10 @@ from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
 
 from posthog.models import Team
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import ReplayMetadata
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.queries.session_replay_events import (
     SESSION_ID_CLOCK_SKEW_SLACK,
@@ -106,6 +108,34 @@ class SessionReplayEventsQueries(ClickhouseTestMixin, APIBaseTest):
             "total_size": 0,
             "event_count": 0,
         }
+
+    def test_facade_reads_metadata_and_events_in_the_recording_range(self) -> None:
+        for event, timestamp in [
+            ("$pageview", self.base_time),
+            ("long_before", self.base_time - relativedelta(hours=1)),
+        ]:
+            _create_event(
+                team=self.team, event=event, distinct_id="u2", timestamp=timestamp, properties={"$session_id": "2"}
+            )
+
+        metadata = session_replay_api.recording_metadata(team=self.team, session_id="2")
+        assert metadata == ReplayMetadata(
+            start_time=self.base_time,
+            end_time=self.base_time + relativedelta(seconds=2),
+            duration=2,
+            distinct_id="u2",
+            active_seconds=1.234,
+            click_count=100,
+            keypress_count=200,
+            mouse_activity_count=300,
+            console_error_count=0,
+            first_url="https://example.io/home",
+            snapshot_source="web",
+        )
+        page = session_replay_api.recording_events_page(team=self.team, session_id="2", metadata=metadata)
+        events = [row[0] for row in page.rows or []]
+        assert "$pageview" in events
+        assert "long_before" not in events
 
     def test_get_metadata_with_block(self) -> None:
         metadata = SessionReplayEvents().get_metadata(session_id="2", team=self.team)
@@ -528,7 +558,7 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
                 "products.session_replay.backend.queries.session_replay_events.use_new_events_schema", return_value=True
             ),
             patch(
-                "products.session_replay.backend.queries.session_replay_events.get_restricted_property_names",
+                "products.session_replay.backend.queries.session_replay_events.access_control_api.get_restricted_property_names",
                 return_value=restricted,
             ),
             patch(

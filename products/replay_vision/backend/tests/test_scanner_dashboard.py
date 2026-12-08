@@ -158,7 +158,7 @@ class TestScannerDashboardEndpoint(_ScannerDashboardTestCase):
         self.assertEqual(self._create_dashboard(scanner, 200), dashboard_id)
         # A caller who may not view the linked dashboard must not learn its name through the scanner.
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
+            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_ref",
             return_value=False,
         ):
             response = self.client.post(f"/api/projects/{self.team.id}/vision/scanners/{scanner.id}/create_dashboard/")

@@ -13,14 +13,16 @@ import type { Breadcrumb } from '~/types'
 
 import { aiHandoffCountsLogic } from '../../aiHandoffCountsLogic'
 import { assigneeSelectLogic } from '../../components/Assignee'
-import { conversationsTicketsList } from '../../generated/api'
+import { type AssigneeFilterEntry, encodeAssigneeEntry } from '../../components/Assignee/types'
+import { conversationsTicketsAiHandoffCountsRetrieve, conversationsTicketsList } from '../../generated/api'
 import { AiHandoffReasonEnumApi } from '../../generated/api.schemas'
 import type {
+    ConversationsTicketsAiHandoffCountsRetrieveParams,
     ConversationsTicketsListParams,
     TicketAiHandoffCountsResponseApi,
     TicketApi,
 } from '../../generated/api.schemas'
-import type { Ticket, TicketChannel, TicketPriority } from '../../types'
+import { type Ticket, type TicketChannel, type TicketPriority, normalizeAssigneeFilter } from '../../types'
 
 export const AI_HANDOFFS_PAGE_SIZE = 20
 
@@ -32,7 +34,6 @@ export const AI_HANDOFF_OPENED_EVENT = 'support ai handoff opened'
 export type AiHandoffTicket = Ticket & Pick<TicketApi, 'ai_handoff_reason' | 'ai_note_preview'>
 
 export type AiHandoffReasonFilter = AiHandoffReasonEnumApi | 'all'
-export type AiHandoffAssigneeFilter = 'all' | 'me' | 'unassigned'
 
 export interface AiHandoffsPage {
     results: AiHandoffTicket[]
@@ -41,7 +42,7 @@ export interface AiHandoffsPage {
 
 export interface AiHandoffsFilters {
     reason: AiHandoffReasonFilter
-    assignee: AiHandoffAssigneeFilter
+    assignee: AssigneeFilterEntry[]
     channel: TicketChannel | 'all'
     priority: TicketPriority[]
     search: string
@@ -49,13 +50,20 @@ export interface AiHandoffsFilters {
 
 const ALL_REASONS = Object.values(AiHandoffReasonEnumApi).join(',')
 
-export function handoffListParams(filters: AiHandoffsFilters, page: number): ConversationsTicketsListParams {
+/** Every filter except the reason. The list and the per-reason counts both send these. */
+export function handoffScopeParams(filters: AiHandoffsFilters): ConversationsTicketsAiHandoffCountsRetrieveParams {
     return {
-        ai_handoff: filters.reason === 'all' ? ALL_REASONS : filters.reason,
-        ...(filters.assignee !== 'all' ? { assignee: filters.assignee } : {}),
+        ...(filters.assignee.length ? { assignee: filters.assignee.map(encodeAssigneeEntry).join(',') } : {}),
         ...(filters.channel !== 'all' ? { channel_source: filters.channel } : {}),
         ...(filters.priority.length ? { priority: filters.priority.join(',') } : {}),
         ...(filters.search ? { search: filters.search } : {}),
+    }
+}
+
+export function handoffListParams(filters: AiHandoffsFilters, page: number): ConversationsTicketsListParams {
+    return {
+        ai_handoff: filters.reason === 'all' ? ALL_REASONS : filters.reason,
+        ...handoffScopeParams(filters),
         // The ticket that has waited longest for a teammate comes first.
         order_by: 'updated_at',
         limit: AI_HANDOFFS_PAGE_SIZE,
@@ -67,16 +75,20 @@ export function handoffListParams(filters: AiHandoffsFilters, page: number): Con
 export interface aiHandoffsSceneLogicValues {
     available: boolean // aiHandoffCountsLogic
     counts: TicketAiHandoffCountsResponseApi | null // aiHandoffCountsLogic
-    assigneeFilter: AiHandoffAssigneeFilter
+    assigneeFilter: AssigneeFilterEntry[]
     breadcrumbs: Breadcrumb[]
     channelFilter: TicketChannel | 'all'
     currentPage: number
+    filteredCounts: TicketAiHandoffCountsResponseApi | null
+    filteredCountsLoading: boolean
     filters: AiHandoffsFilters
     hasActiveFilters: boolean
+    hasScopeFilters: boolean
     page: AiHandoffsPage | null
     pageLoadFailed: boolean
     pageLoading: boolean
     priorityFilter: TicketPriority[]
+    reasonCounts: TicketAiHandoffCountsResponseApi | null
     reasonFilter: AiHandoffReasonFilter
     searchQuery: string
 }
@@ -94,6 +106,27 @@ export interface aiHandoffsSceneLogicActions {
     ensureAssigneeTypesLoaded: () => {
         value: true
     } // assigneeSelectLogic
+    loadFilteredCounts: (debounce?: boolean) => {
+        debounce: boolean
+    }
+    loadFilteredCountsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadFilteredCountsSuccess: (
+        filteredCounts: TicketAiHandoffCountsResponseApi | null,
+        payload?: {
+            debounce: boolean
+        }
+    ) => {
+        filteredCounts: TicketAiHandoffCountsResponseApi | null
+        payload?: {
+            debounce: boolean
+        }
+    }
     loadPage: (debounce?: boolean) => {
         debounce: boolean
     }
@@ -127,8 +160,8 @@ export interface aiHandoffsSceneLogicActions {
     resetFilters: () => {
         value: true
     }
-    setAssigneeFilter: (assignee: AiHandoffAssigneeFilter) => {
-        assignee: AiHandoffAssigneeFilter
+    setAssigneeFilter: (assignee: AssigneeFilterEntry[]) => {
+        assignee: AssigneeFilterEntry[]
     }
     setChannelFilter: (channel: TicketChannel | 'all') => {
         channel: TicketChannel | 'all'
@@ -152,11 +185,17 @@ export interface aiHandoffsSceneLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         filters: (
             reasonFilter: AiHandoffReasonFilter,
-            assigneeFilter: AiHandoffAssigneeFilter,
+            assigneeFilter: AssigneeFilterEntry[],
             channelFilter: TicketChannel | 'all',
             priorityFilter: TicketPriority[],
             searchQuery: string
         ) => AiHandoffsFilters
+        hasScopeFilters: (filters: AiHandoffsFilters) => boolean
+        reasonCounts: (
+            hasScopeFilters: boolean,
+            filteredCounts: TicketAiHandoffCountsResponseApi | null,
+            counts: TicketAiHandoffCountsResponseApi | null
+        ) => TicketAiHandoffCountsResponseApi | null
         hasActiveFilters: (filters: AiHandoffsFilters) => boolean
     }
 }
@@ -181,13 +220,14 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
     })),
     actions({
         setReasonFilter: (reason: AiHandoffReasonFilter) => ({ reason }),
-        setAssigneeFilter: (assignee: AiHandoffAssigneeFilter) => ({ assignee }),
+        setAssigneeFilter: (assignee: AssigneeFilterEntry[]) => ({ assignee }),
         setChannelFilter: (channel: TicketChannel | 'all') => ({ channel }),
         setPriorityFilter: (priorities: TicketPriority[]) => ({ priorities }),
         setSearchQuery: (query: string) => ({ query }),
         setCurrentPage: (page: number) => ({ page }),
         resetFilters: true,
         loadPage: (debounce: boolean = false) => ({ debounce }),
+        loadFilteredCounts: (debounce: boolean = false) => ({ debounce }),
         reportHandoffOpened: (ticket: AiHandoffTicket) => ({ ticket }),
     }),
     loaders(({ values }) => ({
@@ -211,8 +251,39 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
                 },
             },
         ],
+        filteredCounts: [
+            null as TicketAiHandoffCountsResponseApi | null,
+            {
+                loadFilteredCounts: async ({ debounce }, breakpoint) => {
+                    if (debounce) {
+                        await breakpoint(300)
+                    }
+                    let counts: TicketAiHandoffCountsResponseApi | null
+                    try {
+                        counts = await conversationsTicketsAiHandoffCountsRetrieve(
+                            String(ApiConfig.getCurrentProjectId()),
+                            handoffScopeParams(values.filters)
+                        )
+                    } catch {
+                        // The counts are labels in a menu. A failed refresh keeps the last known values.
+                        counts = values.filteredCounts
+                    }
+                    // A slower reply to an older filter set must not replace newer counts.
+                    breakpoint()
+                    return counts
+                },
+            },
+        ],
     })),
     reducers({
+        // Counts for another filter set would mislead, so the menu shows none until the new ones load.
+        filteredCounts: {
+            setAssigneeFilter: () => null,
+            setChannelFilter: () => null,
+            setPriorityFilter: () => null,
+            setSearchQuery: () => null,
+            resetFilters: () => null,
+        },
         // Set only by a failed request, so the table can tell "failed" from "still loading".
         pageLoadFailed: [false, { loadPage: () => false, loadPageSuccess: () => false, loadPageFailure: () => true }],
         reasonFilter: [
@@ -221,9 +292,9 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
         ],
         // Persisted, so a teammate who works only their own queue keeps that choice between visits.
         assigneeFilter: [
-            'all' as AiHandoffAssigneeFilter,
+            [] as AssigneeFilterEntry[],
             { persist: true },
-            { setAssigneeFilter: (_, { assignee }) => assignee, resetFilters: () => 'all' },
+            { setAssigneeFilter: (_, { assignee }) => assignee, resetFilters: () => [] },
         ],
         channelFilter: [
             'all' as TicketChannel | 'all',
@@ -252,20 +323,37 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
             (s) => [s.reasonFilter, s.assigneeFilter, s.channelFilter, s.priorityFilter, s.searchQuery],
             (
                 reason: AiHandoffReasonFilter,
-                assignee: AiHandoffAssigneeFilter,
+                assignee: AssigneeFilterEntry[],
                 channel: TicketChannel | 'all',
                 priority: TicketPriority[],
                 search: string
-            ): AiHandoffsFilters => ({ reason, assignee, channel, priority, search }),
+                // A browser can still hold the single-value assignee filter this reducer persisted before.
+            ): AiHandoffsFilters => ({
+                reason,
+                assignee: normalizeAssigneeFilter(assignee),
+                channel,
+                priority,
+                search,
+            }),
+        ],
+        hasScopeFilters: [
+            (s) => [s.filters],
+            (filters: AiHandoffsFilters): boolean => Object.keys(handoffScopeParams(filters)).length > 0,
+        ],
+        // The per-reason counts in the reason menu. They follow the other filters, and the count
+        // on the tab does not.
+        reasonCounts: [
+            (s) => [s.hasScopeFilters, s.filteredCounts, s.counts],
+            (
+                hasScopeFilters: boolean,
+                filteredCounts: TicketAiHandoffCountsResponseApi | null,
+                counts: TicketAiHandoffCountsResponseApi | null
+            ): TicketAiHandoffCountsResponseApi | null => (hasScopeFilters ? filteredCounts : counts),
         ],
         hasActiveFilters: [
             (s) => [s.filters],
             (filters: AiHandoffsFilters): boolean =>
-                filters.reason !== 'all' ||
-                filters.assignee !== 'all' ||
-                filters.channel !== 'all' ||
-                filters.priority.length > 0 ||
-                filters.search !== '',
+                filters.reason !== 'all' || Object.keys(handoffScopeParams(filters)).length > 0,
         ],
         breadcrumbs: [() => [], (): Breadcrumb[] => [{ key: Scene.SupportAiHandoffs, name: 'AI handoffs' }]],
     }),
@@ -277,6 +365,12 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
         setSearchQuery: () => actions.loadPage(true),
         setCurrentPage: () => actions.loadPage(),
         resetFilters: () => actions.loadPage(),
+        loadPage: ({ debounce }) => {
+            // The unfiltered counts come from the shared poll. Filtered ones are loaded with each page.
+            if (values.hasScopeFilters) {
+                actions.loadFilteredCounts(debounce)
+            }
+        },
         loadPageFailure: () => {
             // With no page on screen the table shows the error and a retry, so a toast would repeat it.
             if (values.page !== null) {

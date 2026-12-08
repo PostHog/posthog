@@ -9,6 +9,23 @@ UNSAFE_CHARACTERS = r"[\'&|!<>():]"
 """Characters unsafe in a `tsquery`."""
 
 
+MAX_ID_DIGITS = 19
+
+
+def integer_id_query(query: str) -> int | None:
+    """The ID a query names when it is a bare integer with an optional leading `#`, else None.
+
+    The same rule as `is_ticket_number_search` in products/conversations. ASCII only, because
+    str.isdigit() accepts "²", which int() rejects. More than 19 significant digits is past any bigint
+    primary key. Only the significant digits go to int(), because its 4300-digit limit counts leading zeros.
+    """
+    digits = query.strip().removeprefix("#")
+    if not (digits.isascii() and digits.isdigit()):
+        return None
+    significant = digits.lstrip("0") or "0"
+    return int(significant) if len(significant) <= MAX_ID_DIGITS else None
+
+
 def process_query(query: str) -> str | None:
     """
     Converts a query string into a to_tsquery compatible string, where

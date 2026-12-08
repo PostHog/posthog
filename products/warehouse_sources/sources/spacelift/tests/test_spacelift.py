@@ -384,6 +384,36 @@ class TestSpacelift:
         ] == expected_requests
         assert [row["moduleId"] for row in result.rows] == [parent for parent, _ in expected_requests]
 
+    @pytest.mark.parametrize(
+        "endpoint, search_field, lookup_field, list_field, id_column",
+        [
+            ("workers", "searchWorkerPools", "workerPool", "workers", "workerPoolId"),
+            ("stack_dependencies", "searchStacks", "stack", "dependsOn", "stackId"),
+        ],
+    )
+    def test_list_child_endpoint_queries_each_parent_once(
+        self, endpoint, search_field, lookup_field, list_field, id_column
+    ):
+        result = _run(
+            endpoint,
+            [
+                _response(TOKEN_PAYLOAD),
+                _search_page(search_field, [{"id": "p-a"}, {"id": "p-b"}], end_cursor="parents-1", has_next=True),
+                _response({"data": {lookup_field: {list_field: [{"id": "c-1"}, {"id": "c-2"}]}}}),
+                # The parent was deleted between listing it and querying its children.
+                _response({"data": {lookup_field: None}}),
+                _search_page(search_field, [{"id": "p-c"}]),
+                _response({"data": {lookup_field: {list_field: []}}}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "c-1", id_column: "p-a"}, {"id": "c-2", id_column: "p-a"}]
+        child_requests = [r.json() for r in _query_requests(result) if "id" in r.json()["variables"]]
+        assert [r["variables"] for r in child_requests] == [{"id": "p-a"}, {"id": "p-b"}, {"id": "p-c"}]
+        assert f"{list_field} {{" in child_requests[0]["query"]
+        assert result.saved_states[-1] == SpaceliftResumeConfig(cursor="parents-1", completed_parent_ids=["p-c"])
+
     def test_plain_list_endpoint_yields_rows_without_pagination(self):
         result = _run(
             "spaces",
