@@ -954,6 +954,32 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         assert HogFunction.objects.get(id=function_id).hog == LIVE_HOG
         assert self._binding("live-token") == LEARNED
 
+    @parameterized.expand(
+        [
+            ("typed_secret", {}),
+            (
+                "schema_default_secret",
+                {
+                    "inputs_schema": [
+                        {"key": "url", "type": "string", "label": "Webhook URL", "required": True},
+                        {"key": "token", "type": "string", "secret": True, "required": True, "default": "d-token"},
+                    ],
+                    "inputs": {"url": {"value": "https://example.com/live"}},
+                },
+            ),
+        ]
+    )
+    def test_a_create_under_the_flag_reloads_workers_after_commit(self, _name: str, overrides: dict):
+        with patch(RELOAD_PATH) as reload:
+            with self.captureOnCommitCallbacks() as callbacks:
+                function_id = self._create(**overrides)
+            # The reload that post_save sent inside the transaction can read the row before it exists.
+            reload.reset_mock()
+            for callback in callbacks:
+                callback()
+
+        reload.assert_any_call(team_id=self.team.id, hog_function_ids=[function_id])
+
     def test_schema_default_leaves_the_binding(self):
         self._learned("default-token")
 

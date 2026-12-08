@@ -1844,13 +1844,15 @@ class HogFunctionViewSet(
     def _authorize_typed_secrets(self, instance: HogFunction) -> None:
         # Only the live write path calls this: a staged draft, its publish and a restore carry no
         # value the person typed into the config they put live.
-        values = list(typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs))
-        if not values:
-            return
-        authorize_typed_secrets(instance.team_id, values, config_version("hog_function", instance.id, instance.version))
-        # The post_save reload already went out before commit, so a worker may have loaded the old
-        # version and would refuse its sends against the reset binding. robust: the save has
-        # committed, so a failed publish must not turn into an error response.
+        authorize_typed_secrets(
+            instance.team_id,
+            typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs),
+            config_version("hog_function", instance.id, instance.version),
+        )
+        # The post_save reload already went out inside this transaction, so a worker may have loaded
+        # the old version, or on a create no row at all. Sent for every save that opened the
+        # transaction, typed value or not. robust: the save has committed, so a failed publish must
+        # not turn into an error response.
         transaction.on_commit(lambda: hog_function_saved(HogFunction, instance, created=False), robust=True)
 
     def _secrets_change_version(self, before: HogFunction, after: HogFunction) -> bool:
