@@ -50,6 +50,7 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade.api import route_table_on_enabled_webhook, webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.facade.connector_cdc import add_cdc_table, remove_cdc_table
 from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     HISTORY_ACCESS_RULES_NOT_ALLOWED_MESSAGE,
@@ -92,7 +93,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     CDC_SNAPSHOT_POSITION_KEY,
     HISTORY_NAMING,
     AnySource,
-    CDCSourceAdapter,
     Config,
     RowFilterValidationError,
     SourceRegistry,
@@ -126,7 +126,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     pinned_history_naming,
     purge_buffer_prefix,
     purge_history_staging,
-    read_active_cdc_tables,
     registered_history_columns,
     registered_history_table,
     repair_is_running,
@@ -3112,13 +3111,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Add table to capture set when enabling CDC or toggling sync on
         if not leaving_cdc and (newly_set_to_cdc or (should_sync is True and not instance.should_sync)):
             try:
-                target = adapter.resolve_target(source)
-                adapter.add_table(
-                    target,
-                    db_schema,
-                    source_table_name,
-                    read_active_cdc_tables(source.team_id, source.id, target.default_schema),
-                )
+                add_cdc_table(source, db_schema, source_table_name)
             except Exception as e:
                 raise ValidationError(
                     add_table_failure_message(adapter, e, source, db_schema, source_table_name)
@@ -3151,18 +3144,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # keeps decoding the table's changes only to drop them, and the source keeps streaming them.
         elif leaving_cdc or (should_sync is False and instance.should_sync):
             instance.sync_type_config.pop(CDC_SNAPSHOT_LANE_KEY, None)
-            return lambda: _remove_from_capture_set(adapter, source, db_schema, source_table_name)
+            return lambda: remove_cdc_table(source, db_schema, source_table_name)
         return None
-
-
-def _remove_from_capture_set(adapter: CDCSourceAdapter, source: ExternalDataSource, schema: str, table: str) -> None:
-    # Best-effort like `remove_table`, which also covers a source whose connection config cannot be read.
-    try:
-        target = adapter.resolve_target(source)
-    except Exception:
-        logger.exception("Failed to read the source to remove a table from CDC", source_id=str(source.id))
-        return
-    adapter.remove_table(target, schema, table)
 
 
 class ExternalDataSchemaListSerializer(serializers.ModelSerializer):
@@ -3562,13 +3545,12 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if instance.sync_type == ExternalDataSchema.SyncType.CDC:
             try:
                 source = instance.source
-                adapter = get_cdc_adapter(source)
                 _, db_schema, source_table_name = get_postgres_source_location(
                     schema_name=instance.name,
                     schema_metadata=instance.schema_metadata,
                     default_schema=SourceInputsStore.load_settings(source).get("schema"),
                 )
-                adapter.remove_table(adapter.resolve_target(source), db_schema, source_table_name)
+                remove_cdc_table(source, db_schema, source_table_name)
             except Exception:
                 logger.exception("Failed to remove deleted CDC schema from publication", schema_id=str(instance.id))
             purge_buffer_prefix(self.team_id, str(instance.id), logger)

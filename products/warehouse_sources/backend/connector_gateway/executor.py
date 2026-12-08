@@ -1,6 +1,19 @@
 from collections.abc import Mapping
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Optional, Protocol, cast, runtime_checkable
 
+from products.warehouse_sources.backend.connector_gateway.cdc_args import (
+    CdcAlterTablesArgs,
+    CdcCheckPrerequisitesArgs,
+    CdcRecreateStreamArgs,
+    CdcSetupResourcesArgs,
+)
+from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import (
+    CDCUnsupportedSourceTypeError,
+    get_cdc_adapter_for_type,
+)
+from products.warehouse_sources.backend.temporal.data_imports.cdc.source_mixin import CDCSourceMixin
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget
+from products.warehouse_sources.backend.temporal.data_imports.cdc.types import ManagementMode
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
@@ -72,6 +85,36 @@ class ConnectorExecutor(Protocol):
         self, source_type: SourceKey, config: Config, team_id: int, *, require_ssl: bool = False
     ) -> dict[str, Any] | None:
         """`None` when the source has no connection metadata call."""
+        ...
+
+    def cdc_check_prerequisites(
+        self, source_type: SourceKey, target: CDCTarget, args: CdcCheckPrerequisitesArgs
+    ) -> list[str]:
+        """Unmet CDC prerequisites, one user-facing message each.
+
+        A target without a `source_id` is a source that does not exist yet, and the source class
+        runs its own check.
+        """
+        ...
+
+    def cdc_get_status(self, source_type: SourceKey, target: CDCTarget) -> dict[str, Any]: ...
+
+    def cdc_setup_resources(
+        self, source_type: SourceKey, target: CDCTarget, args: CdcSetupResourcesArgs
+    ) -> tuple[dict[str, Any], str | None]:
+        """The `cdc_*` fields to store on the source, or a user-facing error."""
+        ...
+
+    def cdc_cleanup_resources(self, source_type: SourceKey, target: CDCTarget) -> None: ...
+
+    def cdc_recreate_stream(
+        self, source_type: SourceKey, target: CDCTarget, args: CdcRecreateStreamArgs
+    ) -> dict[str, Any]:
+        """The `cdc_*` fields to store on the source."""
+        ...
+
+    def cdc_alter_tables(self, source_type: SourceKey, target: CDCTarget, args: CdcAlterTablesArgs) -> None:
+        """An add raises when the table cannot join the capture set. A remove is best-effort."""
         ...
 
 
@@ -180,6 +223,52 @@ class LocalExecutor:
         if not callable(fetch_metadata):
             return None
         return fetch_metadata(config, team_id, require_ssl=require_ssl)
+
+    def cdc_check_prerequisites(
+        self, source_type: SourceKey, target: CDCTarget, args: CdcCheckPrerequisitesArgs
+    ) -> list[str]:
+        if target.source_id is None:
+            source = SourceRegistry.get_source(source_type)
+            if not isinstance(source, CDCSourceMixin):
+                raise CDCUnsupportedSourceTypeError(f"CDC is not supported for source type: {source_type}")
+            return source.check_cdc_prerequisites(
+                target.config,
+                management_mode=args.management_mode,
+                tables=args.tables,
+                setup=args.setup,
+                require_ssl=target.require_ssl,
+                team_id=target.team_id,
+            )
+        return get_cdc_adapter_for_type(source_type).validate_prerequisites(
+            target,
+            management_mode=cast(ManagementMode, args.management_mode),
+            tables=args.tables,
+            schema=args.schema,
+            setup=args.setup,
+        )
+
+    def cdc_get_status(self, source_type: SourceKey, target: CDCTarget) -> dict[str, Any]:
+        return get_cdc_adapter_for_type(source_type).get_status(target)
+
+    def cdc_setup_resources(
+        self, source_type: SourceKey, target: CDCTarget, args: CdcSetupResourcesArgs
+    ) -> tuple[dict[str, Any], str | None]:
+        return get_cdc_adapter_for_type(source_type).setup_resources(target, dict(args.setup))
+
+    def cdc_cleanup_resources(self, source_type: SourceKey, target: CDCTarget) -> None:
+        get_cdc_adapter_for_type(source_type).cleanup_resources(target)
+
+    def cdc_recreate_stream(
+        self, source_type: SourceKey, target: CDCTarget, args: CdcRecreateStreamArgs
+    ) -> dict[str, Any]:
+        return get_cdc_adapter_for_type(source_type).recreate_stream(target, tables=args.tables)
+
+    def cdc_alter_tables(self, source_type: SourceKey, target: CDCTarget, args: CdcAlterTablesArgs) -> None:
+        adapter = get_cdc_adapter_for_type(source_type)
+        if args.add:
+            adapter.add_table(target, args.schema, args.table, args.active_cdc_tables)
+        else:
+            adapter.remove_table(target, args.schema, args.table)
 
 
 def get_executor(team_id: int) -> ConnectorExecutor:
