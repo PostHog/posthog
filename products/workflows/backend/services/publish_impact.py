@@ -24,10 +24,6 @@ _SKIPPED_KEYS = {"bytecode", "transpiled"}
 _MAX_CONFIG_DEPTH = 20
 
 
-def find_input_variable_references(inputs: dict[str, Any]) -> set[str]:
-    return find_variable_references(list(inputs.values()))
-
-
 def find_variable_references(value: Any) -> set[str]:
     """Names of workflow variables referenced anywhere in a config blob's template strings."""
     found: set[str] = set()

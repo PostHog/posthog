@@ -40,7 +40,8 @@ from posthog.schema import ProductKey
 from posthog.hogql import ast
 from posthog.hogql.compiler.bytecode import create_bytecode
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.parser import parse_expr
+from posthog.hogql.parser import parse_expr, parse_string_template
+from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.api.app_metrics2 import (
     AppMetricResponseSerializer,
@@ -420,7 +421,6 @@ from products.workflows.backend.facade.writes import (
     destroy_workflow,
     discard_draft,
     edit_workflow_content,
-    find_input_variable_references,
     publish_confirm_value,
     publish_draft,
     publish_moves_to_sandbox_sender,
@@ -1515,10 +1515,11 @@ def _live_run_scout_notes_by_action(instance: WorkflowEditState) -> dict[str, st
 
 
 _TASK_STEP_TYPES: Final = frozenset({"function", *STEP_TYPE_TEMPLATE_IDS})
-_UNRESOLVED_VARIABLES_READ: Final = re.compile(
-    r"\bvariables\b(?!\.[A-Za-z_$]|\s*\[\s*['\"][^'\"\]]+['\"]\s*\])"
-    r"|\bvariables\.[A-Za-z_$][A-Za-z0-9_$]*(?=[^\x00-\x7f]|-)"
+_LIQUID_VARIABLES_READ: Final = re.compile(
+    r"\bvariables\b(?:\.([A-Za-z_][A-Za-z0-9_]*)(?![-?!$\w])|\s*\[\s*(['\"])([^'\"\\{}]*)\2\s*\])?"
 )
+_LIQUID_HASH_PROPERTIES: Final = frozenset({"size", "first", "last"})
+_MAX_INPUT_DEPTH: Final = 20
 
 TaskStepInputs = dict[str, tuple[Any, Any]]
 
@@ -1584,11 +1585,86 @@ def _output_writes(step: dict) -> list[OutputWrite]:
     ]
 
 
-def _variable_reads(inputs: TaskStepInputs) -> set[str] | None:
-    values = {key: value for key, (value, _) in inputs.items()}
-    if _UNRESOLVED_VARIABLES_READ.search(json.dumps(list(values.values()), ensure_ascii=False, default=str)):
+class _HogVariableReads(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: set[str] | None = set()
+
+    def visit_array_access(self, node: ast.ArrayAccess) -> None:
+        if (
+            isinstance(node.array, ast.Field)
+            and node.array.chain == ["variables"]
+            and isinstance(node.property, ast.Constant)
+            and isinstance(node.property.value, str)
+        ):
+            if self.keys is not None:
+                self.keys.add(node.property.value)
+            return
+        super().visit_array_access(node)
+
+    def visit_field(self, node: ast.Field) -> None:
+        if str(node.chain[0]).lower() not in ("variables", "globals"):
+            return
+        if node.chain[0] == "variables" and len(node.chain) > 1 and isinstance(node.chain[1], str):
+            if self.keys is not None:
+                self.keys.add(node.chain[1])
+        else:
+            self.keys = None
+
+
+def _template_strings(value: Any, depth: int = 0) -> list[str] | None:
+    if isinstance(value, str):
+        return [value]
+    if value is None or isinstance(value, bool | int | float):
+        return []
+    if depth >= _MAX_INPUT_DEPTH or not isinstance(value, dict | list):
         return None
-    return find_input_variable_references(values)
+    strings: list[str] = []
+    for item in [*value.keys(), *value.values()] if isinstance(value, dict) else value:
+        found = _template_strings(item, depth + 1)
+        if found is None:
+            return None
+        strings += found
+    return strings
+
+
+def _template_reads(text: str, templating: str) -> set[str] | None:
+    if templating == "liquid":
+        keys = set()
+        for match in _LIQUID_VARIABLES_READ.finditer(text):
+            key = match.group(1) if match.group(1) is not None else match.group(3)
+            if key is None or key in _LIQUID_HASH_PROPERTIES:
+                return None
+            keys.add(key)
+        return keys
+    collector = _HogVariableReads()
+    try:
+        collector.visit(parse_string_template(text))
+    except Exception:
+        return None
+    return collector.keys
+
+
+def _variable_reads(inputs: TaskStepInputs) -> set[str] | None:
+    reads: set[str] = set()
+    for value, templating in inputs.values():
+        strings = _template_strings(value)
+        if strings is None or templating not in ("hog", "liquid"):
+            return None
+        for text in strings:
+            found = _template_reads(text, templating)
+            if found is None:
+                return None
+            reads |= found
+    return reads
+
+
+def _feeds(write: OutputWrite, reads: set[str] | None) -> bool:
+    return (
+        reads is None
+        or write.key in reads
+        or (write.spread and any(name.startswith(f"{write.key}_") for name in reads))
+    )
 
 
 def _upstream_step_ids(edges: Any, step_id: str) -> set[str] | None:
@@ -1631,7 +1707,7 @@ def _task_step_fingerprints(
             for step in steps
             if str(step.get("id")) != task_id and (upstream is None or str(step.get("id")) in upstream)
             for write in _output_writes(step)
-            if write.spread or reads is None or write.key in reads
+            if _feeds(write, reads)
         ]
         result[task_id] = TaskStepFingerprint(
             inputs=inputs,
