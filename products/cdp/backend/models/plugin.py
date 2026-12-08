@@ -7,7 +7,7 @@ import selectors
 import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Optional, cast
+from typing import IO, Any, Literal, Optional, cast
 from uuid import UUID
 
 from django.conf import settings
@@ -364,7 +364,14 @@ def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _close_stream_quietly(stream: Any) -> None:
+@dataclass(frozen=True)
+class _TranspilerResult:
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+
+
+def _close_stream_quietly(stream: IO[bytes] | None) -> None:
     if stream is not None:
         try:
             stream.close()
@@ -372,12 +379,70 @@ def _close_stream_quietly(stream: Any) -> None:
             pass
 
 
+def _unregister_and_close(selector: selectors.BaseSelector, stream: IO[bytes]) -> None:
+    selector.unregister(stream)
+    _close_stream_quietly(stream)
+
+
+def _write_stdin_chunk(
+    selector: selectors.BaseSelector,
+    stream: IO[bytes],
+    fd: int,
+    stdin_view: memoryview,
+    stdin_offset: int,
+) -> int:
+    try:
+        written = os.write(fd, stdin_view[stdin_offset : stdin_offset + TRANSPILE_READ_CHUNK_BYTES])
+    except BlockingIOError:
+        return stdin_offset
+    except OSError as exc:
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+            return stdin_offset
+        _unregister_and_close(selector, stream)
+        return len(stdin_view)
+    new_offset = stdin_offset + written
+    if new_offset >= len(stdin_view):
+        _unregister_and_close(selector, stream)
+    return new_offset
+
+
+def _read_output_chunk(
+    selector: selectors.BaseSelector,
+    stream: IO[bytes],
+    fd: int,
+    label: str,
+    target: bytearray,
+    max_output_bytes: int,
+) -> None:
+    try:
+        chunk = os.read(fd, TRANSPILE_READ_CHUNK_BYTES)
+    except BlockingIOError:
+        return
+    except OSError as exc:
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+            return
+        chunk = b""
+    if not chunk:
+        _unregister_and_close(selector, stream)
+        return
+    target.extend(chunk)
+    if len(target) > max_output_bytes:
+        raise TranspilerError(f"Transpiler {label} output exceeds maximum allowed size")
+
+
+def _remaining_seconds(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TranspilerError("Transpiler timed out")
+    return remaining
+
+
 def _run_bounded_transpiler(
     args: list[str],
     input_bytes: bytes,
     timeout_seconds: float,
     max_output_bytes: int,
-) -> tuple[int, bytes, bytes]:
+) -> _TranspilerResult:
     process = subprocess.Popen(
         args,
         stdin=subprocess.PIPE,
@@ -405,55 +470,22 @@ def _run_bounded_transpiler(
         selector.register(process.stderr, selectors.EVENT_READ, "stderr")
 
         while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TranspilerError("Transpiler timed out")
-            events = selector.select(timeout=remaining)
+            events = selector.select(timeout=_remaining_seconds(deadline))
             if not events:
                 raise TranspilerError("Transpiler timed out")
             for key, _ in events:
-                label = key.data
-                fd = key.fd
-                if label == "stdin":
-                    try:
-                        written = os.write(fd, stdin_view[stdin_offset : stdin_offset + TRANSPILE_READ_CHUNK_BYTES])
-                        stdin_offset += written
-                        if stdin_offset >= len(stdin_view):
-                            selector.unregister(key.fileobj)
-                            _close_stream_quietly(key.fileobj)
-                    except BlockingIOError:
-                        continue
-                    except OSError as exc:
-                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                            continue
-                        selector.unregister(key.fileobj)
-                        _close_stream_quietly(key.fileobj)
+                file_stream = cast(IO[bytes], key.fileobj)
+                if key.data == "stdin":
+                    stdin_offset = _write_stdin_chunk(selector, file_stream, key.fd, stdin_view, stdin_offset)
                 else:
-                    try:
-                        chunk = os.read(fd, TRANSPILE_READ_CHUNK_BYTES)
-                    except BlockingIOError:
-                        continue
-                    except OSError as exc:
-                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                            continue
-                        chunk = b""
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        _close_stream_quietly(key.fileobj)
-                        continue
-                    target = stdout_buf if label == "stdout" else stderr_buf
-                    target.extend(chunk)
-                    if len(target) > max_output_bytes:
-                        raise TranspilerError(f"Transpiler {label} output exceeds maximum allowed size")
+                    target = stdout_buf if key.data == "stdout" else stderr_buf
+                    _read_output_chunk(selector, file_stream, key.fd, key.data, target, max_output_bytes)
 
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TranspilerError("Transpiler timed out")
         try:
-            returncode = process.wait(timeout=remaining)
+            returncode = process.wait(timeout=_remaining_seconds(deadline))
         except subprocess.TimeoutExpired as exc:
             raise TranspilerError("Transpiler timed out") from exc
-        return returncode, bytes(stdout_buf), bytes(stderr_buf)
+        return _TranspilerResult(returncode=returncode, stdout=bytes(stdout_buf), stderr=bytes(stderr_buf))
     finally:
         selector.close()
         _close_stream_quietly(process.stdin)
@@ -480,15 +512,15 @@ def transpile(
     if len(input_bytes) > max_input_bytes:
         raise TranspilerError(f"Transpiler input exceeds maximum allowed size ({max_input_bytes} bytes)")
 
-    returncode, stdout, stderr = _run_bounded_transpiler(
+    result = _run_bounded_transpiler(
         ["node", f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}", transpiler_path, "--type", type],
         input_bytes=input_bytes,
         timeout_seconds=timeout_seconds,
         max_output_bytes=max_output_bytes,
     )
-    if returncode != 0:
-        raise TranspilerError(stderr.decode("utf-8", errors="replace"))
-    return stdout.decode("utf-8")
+    if result.returncode != 0:
+        raise TranspilerError(result.stderr.decode("utf-8", errors="replace"))
+    return result.stdout.decode("utf-8")
 
 
 class PluginSourceFileManager(models.Manager):
