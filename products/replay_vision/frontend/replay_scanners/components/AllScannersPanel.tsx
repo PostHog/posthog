@@ -23,6 +23,10 @@ export function AllScannersPanel({
 }): JSX.Element {
     const [visible, setVisible] = useState(false)
     const [search, setSearch] = useState('')
+    const close = (): void => {
+        setVisible(false)
+        setSearch('')
+    }
     const query = search.trim().toLowerCase()
     const matches = query
         ? entries.filter((entry) => scannerName(entry.scanner).toLowerCase().includes(query))
@@ -31,10 +35,7 @@ export function AllScannersPanel({
     return (
         <Popover
             visible={visible}
-            onClickOutside={() => {
-                setVisible(false)
-                setSearch('')
-            }}
+            onClickOutside={close}
             placement="right-end"
             fallbackPlacements={['bottom-start', 'top-start']}
             overlay={
@@ -67,7 +68,7 @@ export function AllScannersPanel({
                                     size="small"
                                     fullWidth
                                     to={urls.replayVision(entry.scanner.id)}
-                                    onClick={() => setVisible(false)}
+                                    onClick={close}
                                     data-attr="vision-home-all-scanners-row"
                                 >
                                     <span className={COLUMNS}>
@@ -76,10 +77,17 @@ export function AllScannersPanel({
                                             <ScannerStatusLabel status={entry.status} />
                                         </span>
                                         <span className="flex justify-center">
-                                            <ProfilePicture user={entry.scanner.created_by ?? undefined} size="xs" />
+                                            <ProfilePicture
+                                                user={entry.scanner.created_by ?? undefined}
+                                                size="xs"
+                                                title={
+                                                    entry.scanner.created_by?.first_name ||
+                                                    entry.scanner.created_by?.email
+                                                }
+                                            />
                                         </span>
                                         <span className="text-right text-xs font-normal text-secondary">
-                                            <TZLabel time={entry.scanner.created_at} />
+                                            <TZLabel time={entry.scanner.created_at} showPopover={false} />
                                         </span>
                                     </span>
                                 </LemonButton>
@@ -94,7 +102,9 @@ export function AllScannersPanel({
                 size="small"
                 className="min-h-10"
                 sideIcon={<IconChevronRight />}
-                onClick={() => setVisible(!visible)}
+                onClick={() => (visible ? close() : setVisible(true))}
+                aria-haspopup="dialog"
+                aria-expanded={visible}
                 active={visible}
                 data-attr="vision-home-all-scanners"
             >

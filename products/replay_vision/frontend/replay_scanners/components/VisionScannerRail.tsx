@@ -16,6 +16,8 @@ import {
     type ScannerRailEntry,
     type ScannerRailSort,
     arrangeScannerRail,
+    knownRailSort,
+    scannerName,
     scannerRailEntries,
 } from '../scannerRail'
 import { scannerRailLogic } from '../scannerRailLogic'
@@ -104,7 +106,8 @@ export function VisionScannerRail({
     )
 
     const { user } = useValues(userLogic)
-    const { onlyMine: wantsOnlyMine, sort } = useValues(scannerRailLogic)
+    const { onlyMine: wantsOnlyMine, sort: storedSort } = useValues(scannerRailLogic)
+    const sort = knownRailSort(storedSort)
     const { setOnlyMine, setSort } = useActions(scannerRailLogic)
     const mineCount = entries.filter((entry) => entry.scanner.created_by?.uuid === user?.uuid).length
     // "Only mine" means something only when the viewer made some of the scanners but not all of them.
@@ -147,7 +150,7 @@ export function VisionScannerRail({
                                 >
                                     <span className="flex min-w-0 flex-col items-start">
                                         <span className="w-full truncate font-semibold">
-                                            {entry.scanner.name || 'Untitled scanner'}
+                                            {scannerName(entry.scanner)}
                                         </span>
                                         <span className="text-xs font-normal text-secondary">
                                             <RailRowDetail entry={entry} />

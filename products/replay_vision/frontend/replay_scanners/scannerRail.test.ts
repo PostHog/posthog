@@ -53,4 +53,16 @@ describe('scannerRailEntries', () => {
             expected
         )
     })
+
+    test('sorts names with numbers in number order', () => {
+        const numbered = scannerRailEntries(
+            ['Scanner 10', 'Scanner 2', 'Scanner 1'].map((name) => scanner(name, '2026-01-01T00:00:00Z')),
+            null
+        )
+        expect(arrangeScannerRail(numbered, { onlyCreatedBy: null, sort: 'name' }).map((e) => e.scanner.name)).toEqual([
+            'Scanner 1',
+            'Scanner 2',
+            'Scanner 10',
+        ])
+    })
 })

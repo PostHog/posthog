@@ -23,7 +23,12 @@ export function scannerRailEntries(
         .sort((a, b) => b.scanner.created_at.localeCompare(a.scanner.created_at))
 }
 
-export type ScannerRailSort = 'newest' | 'oldest' | 'name' | 'observations'
+export const SCANNER_RAIL_SORTS = ['newest', 'oldest', 'observations', 'name'] as const
+export type ScannerRailSort = (typeof SCANNER_RAIL_SORTS)[number]
+
+// A stored sort can outlive a rename, so anything unknown falls back to the default.
+export const knownRailSort = (sort: string): ScannerRailSort =>
+    (SCANNER_RAIL_SORTS as readonly string[]).includes(sort) ? (sort as ScannerRailSort) : 'newest'
 
 export const scannerName = (scanner: ReplayScannerApi): string => scanner.name || 'Untitled scanner'
 
@@ -38,7 +43,9 @@ export function arrangeScannerRail(
         case 'observations':
             return [...kept].sort((a, b) => b.scanner.observations_this_period - a.scanner.observations_this_period)
         case 'name':
-            return [...kept].sort((a, b) => scannerName(a.scanner).localeCompare(scannerName(b.scanner)))
+            return [...kept].sort((a, b) =>
+                scannerName(a.scanner).localeCompare(scannerName(b.scanner), undefined, { numeric: true })
+            )
         default:
             return kept
     }
