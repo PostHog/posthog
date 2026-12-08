@@ -3413,7 +3413,7 @@ class TestCanvasActions(CanvasAPIBaseTest):
             origin_product=Task.OriginProduct.USER_CREATED,
         )
         Canvas.objects.unscoped().filter(id=canvas_id).update(generation_task_id=task.id)
-        client = self._sandbox_client(task.id)
+        client = self._sandbox_client(task.id, scope="canvas:read canvas:write task:read task:write")
 
         response = client.post(
             f"/api/projects/{self.team.id}/canvases/{canvas_id}/actions/invoke/",
@@ -3422,7 +3422,8 @@ class TestCanvasActions(CanvasAPIBaseTest):
             HTTP_X_POSTHOG_TASK_ID=str(task.id),
         )
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert Task.objects.filter(team=self.team).count() == 1
 
 
 class TestCanvasTools(CanvasAPIBaseTest):

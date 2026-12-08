@@ -1963,7 +1963,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         """
         canvas = self._canvas()
         user = self._state_actor(request)
-        if user is None:
+        if user is None or self._is_sandbox_authenticated(request):
             return Response(
                 {"detail": "Canvas actions are invoked by viewers; sandbox tokens cannot use them."},
                 status=status.HTTP_403_FORBIDDEN,
