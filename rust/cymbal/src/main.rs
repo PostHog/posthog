@@ -46,6 +46,7 @@ async fn main() {
             let config = ProcessingConfig::init_with_defaults().unwrap();
             let _profiling_agent = start_profiling(&config.continuous_profiling);
             init_posthog("cymbal", &config.posthog_api_key, &config.posthog_endpoint).await;
+            modes::processing::rules::install_panic_hook();
             modes::processing::run(config).await;
         }
         CymbalMode::Resolution => {
