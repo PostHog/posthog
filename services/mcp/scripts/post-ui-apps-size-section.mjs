@@ -22,6 +22,14 @@ function collectApps(dir) {
                 app: entry,
                 jsKb: fs.statSync(jsPath).size / 1024,
                 cssKb: fs.existsSync(cssPath) ? fs.statSync(cssPath).size / 1024 : null,
+                lazyEntries: fs
+                    .readdirSync(full)
+                    .filter((file) => file.endsWith('.js') && file !== 'main.js')
+                    .sort()
+                    .map((file) => ({
+                        entry: `${entry}/${file}`,
+                        jsKb: fs.statSync(path.join(full, file)).size / 1024,
+                    })),
             })
         } else {
             apps.push(...collectApps(full))
@@ -37,6 +45,7 @@ if (!apps.length) {
 }
 
 const totalJsKb = apps.reduce((total, { jsKb }) => total + jsKb, 0)
+const lazyEntries = apps.flatMap((app) => app.lazyEntries)
 const body = [
     'Built size of each MCP UI app (`main.js` + `styles.css`).',
     '',
@@ -46,6 +55,16 @@ const body = [
         ({ app, jsKb, cssKb }) =>
             `| ${app} | ${jsKb.toFixed(1)} KB | ${cssKb === null ? '—' : `${cssKb.toFixed(1)} KB`} |`
     ),
+    ...(lazyEntries.length
+        ? [
+              '',
+              'Lazy entries, which an app loads only when it needs them.',
+              '',
+              '| Entry | JS |',
+              '| --- | --- |',
+              ...lazyEntries.map(({ entry, jsKb }) => `| ${entry} | ${jsKb.toFixed(1)} KB |`),
+          ]
+        : []),
 ].join('\n')
 
 await postSection({

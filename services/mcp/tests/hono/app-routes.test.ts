@@ -138,6 +138,16 @@ describe('Hono App Routes', () => {
         })
     })
 
+    describe('UI app assets', () => {
+        it('should let the sandboxed app frame of any host read them', async () => {
+            const { app } = createApp(mockRedis)
+            const res = await app.request('/ui-apps/home/sprites.png', {
+                headers: { Origin: 'https://sandbox.example.com' },
+            })
+            expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*')
+        })
+    })
+
     describe('OAuth Protected Resource Metadata', () => {
         it('should return metadata for bare /.well-known/oauth-protected-resource', async () => {
             const { app } = createApp(mockRedis)

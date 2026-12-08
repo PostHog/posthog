@@ -7,29 +7,31 @@ import { createHedgehogModeSwitch, type HedgehogModeStatus, type HedgehogModeSwi
 
 export interface HedgehogMode {
     status: HedgehogModeStatus
-    setEnabled: HedgehogModeSwitch['setEnabled']
+    turnOn: HedgehogModeSwitch['turnOn']
+    turnOff: HedgehogModeSwitch['turnOff']
 }
 
-export function useHedgehogMode(): HedgehogMode | null {
+export function useHedgehogMode(onQuit: () => void): HedgehogMode | null {
     const theme = useDocumentTheme()
-    const themeRef = useRef(theme)
+    const latestOnQuit = useRef(onQuit)
     const [status, setStatus] = useState<HedgehogModeStatus>('off')
     const [modeSwitch] = useState(() =>
-        createHedgehogModeSwitch(async (onQuit) => {
-            const entry = await loadLazyEntry<typeof HedgehogModeEntry>('hedgehog-mode')
-            return entry.mount({ theme: themeRef.current, onQuit })
-        }, setStatus)
+        createHedgehogModeSwitch(
+            async (options) => (await loadLazyEntry<typeof HedgehogModeEntry>('hedgehog-mode')).mount(options),
+            { onStatus: setStatus, onQuit: () => latestOnQuit.current() }
+        )
     )
 
     useEffect(() => {
-        themeRef.current = theme
+        latestOnQuit.current = onQuit
+    })
+    useEffect(() => {
         modeSwitch.setTheme(theme)
     }, [modeSwitch, theme])
-
-    useEffect(() => () => void modeSwitch.setEnabled(false), [modeSwitch])
+    useEffect(() => () => modeSwitch.turnOff(), [modeSwitch])
 
     if (!canLoadLazyEntries()) {
         return null
     }
-    return { status, setEnabled: modeSwitch.setEnabled }
+    return { status, turnOn: modeSwitch.turnOn, turnOff: modeSwitch.turnOff }
 }

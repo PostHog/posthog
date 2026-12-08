@@ -98,6 +98,8 @@ export default defineConfig({
             { find: 'react-dom', replacement: resolve(__dirname, 'node_modules/react-dom') },
             { find: '@common', replacement: resolve(__dirname, '../../common') },
         ],
+        // The hedgehog mode entry configures Pixi for @posthog/hedgehog-mode, so both must use one copy of pixi.js.
+        dedupe: ['pixi.js'],
     },
     define: {
         __POSTHOG_UI_APPS_TOKEN__: JSON.stringify(POSTHOG_UI_APPS_TOKEN),
@@ -112,29 +114,28 @@ export default defineConfig({
             input: appName
                 ? resolve(APPS_DIR, entryName ? `${appName}/${entryName}.tsx` : `${appName}.tsx`)
                 : Object.fromEntries(ALL_APPS.map((name) => [name, resolve(APPS_DIR, `${name}.tsx`)])),
-            // A lazy entry's exports become a global that the app reads once the entry's script has loaded.
+            // The app reads a lazy entry's exports from the global that its IIFE assigns them to.
             ...(entryName ? { preserveEntrySignatures: 'exports-only' as const } : {}),
             output: appName
-                ? entryName
-                    ? {
-                          inlineDynamicImports: true,
-                          format: 'iife' as const,
-                          name: lazyEntryGlobal(entryName),
-                          entryFileNames: `${appName}/${entryName}.js`,
-                          // Libraries in a lazy entry can request their assets by file name, so the names keep no hash.
-                          assetFileNames: `${appName}/[name][extname]`,
-                      }
-                    : {
-                          inlineDynamicImports: true,
-                          // IIFE format avoids CORS issues when loading scripts cross-origin from sandboxed iframes
-                          format: 'iife' as const,
-                          // Predictable filenames so stub HTML can reference them without a manifest
-                          entryFileNames: `${appName}/main.js`,
-                          assetFileNames: (asset) =>
-                              asset.names.some((name) => name.endsWith('.css'))
-                                  ? `${appName}/styles[extname]`
-                                  : `${appName}/[name]-[hash][extname]`,
-                      }
+                ? {
+                      inlineDynamicImports: true,
+                      // IIFE format avoids CORS issues when loading scripts cross-origin from sandboxed iframes
+                      format: 'iife' as const,
+                      // Predictable filenames so stub HTML can reference them without a manifest
+                      entryFileNames: `${appName}/main.js`,
+                      assetFileNames: (asset) =>
+                          asset.names.some((name) => name.endsWith('.css'))
+                              ? `${appName}/styles[extname]`
+                              : `${appName}/[name]-[hash][extname]`,
+                      ...(entryName
+                          ? {
+                                name: lazyEntryGlobal(entryName),
+                                entryFileNames: `${appName}/${entryName}.js`,
+                                // Libraries in a lazy entry request their assets by file name, so the names keep no hash.
+                                assetFileNames: `${appName}/[name][extname]`,
+                            }
+                          : {}),
+                  }
                 : {}, // Multi-app fallback — uses hashed filenames, not compatible with buildAppStubHtml. Always use the build script (which sets UI_APP per app).
         },
     },

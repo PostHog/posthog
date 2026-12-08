@@ -3,18 +3,12 @@ import { RefreshCw, Sparkles } from 'lucide-react'
 import { Button, Dot, Heading, Text } from '@posthog/quill'
 
 import { PostHogLogo } from '../PostHogLogo'
-import type { HedgehogModeStatus } from './hedgehog-mode-switch'
-import { HedgehogModeToggle } from './HedgehogModeToggle'
+import { type HomeHedgehogMode, HedgehogModeToggle } from './HedgehogModeToggle'
 import type { HomeStatus } from './home-view'
 import { OpenLinkButton } from './OpenLinkButton'
 import { type HomePeriod, PeriodPicker } from './PeriodPicker'
 
 export type HomeRefreshState = 'idle' | 'refreshing' | 'failed' | 'unsupported'
-
-export interface HomeHedgehogMode {
-    status: HedgehogModeStatus
-    onChange: (enabled: boolean) => void
-}
 
 export interface HomeBriefMe {
     loading: boolean
@@ -55,12 +49,7 @@ export function HomeHeader({
     hedgehogMode: HomeHedgehogMode | null
     openLink: (url: string) => void
 }): JSX.Element {
-    const line =
-        refresh === 'failed'
-            ? { text: "Couldn't refresh. Try again.", failed: true }
-            : hedgehogMode?.status === 'failed'
-              ? { text: "Couldn't load hedgehog mode. Try again.", failed: true }
-              : status
+    const line = refresh === 'failed' ? { text: "Couldn't refresh. Try again.", failed: true } : status
     return (
         <header className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-3">

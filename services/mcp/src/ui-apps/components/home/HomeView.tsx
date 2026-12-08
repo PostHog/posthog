@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HomeBriefingDays, HomeData, HomeProjectRef } from '../../apps/home-data'
 import { FirstEventBanner } from './FirstEventBanner'
 import { type HomeLoad, loadHome } from './home-data-client'
-import { askStatus, briefMeMessage, type HomeRetry } from './home-view'
+import { askStatus, briefMeMessage, type HomeRetry, type HomeStatus } from './home-view'
 import { type HomeAsk, HomeDataState } from './HomeDataState'
 import { HomeHeader, type HomeRefreshState } from './HomeHeader'
 import { HomeUnavailable } from './HomeUnavailable'
@@ -40,9 +40,12 @@ export function HomeView({
     const [otherProjectLoad, setOtherProjectLoad] = useState<OtherProjectLoad>('idle')
     const [firstEvent, setFirstEvent] = useState<'none' | 'shown' | 'dismissed'>('none')
     const [days, setDays] = useState<HomeBriefingDays>(7)
+    const [hedgehogFailed, setHedgehogFailed] = useState(false)
     const track = useMemo(() => homeTracker(data), [data])
     const chat = useAskInChat(app)
-    const hedgehogMode = useHedgehogMode()
+    const hedgehogMode = useHedgehogMode(() =>
+        trackAction(track, 'toggle_hedgehog_mode', { enabled: false, via: 'quit' })
+    )
     const viewed = useRef(false)
     const latestRequest = useRef(0)
     const conversationId = data.conversation_id
@@ -148,12 +151,38 @@ export function HomeView({
     const otherProject = data.other_project
 
     const ask: HomeAsk = (target, text, action, properties = {}) => {
-        void chat
-            .ask(target, text)
-            .then((delivery) =>
-                trackAction(track, action, { ...properties, via: chat.mode, sent: delivery === 'sent', delivery })
-            )
+        void chat.ask(target, text).then((delivery) => {
+            // The header has one status line, so a newer chat result replaces a hedgehog mode failure.
+            setHedgehogFailed(false)
+            trackAction(track, action, { ...properties, via: chat.mode, sent: delivery === 'sent', delivery })
+        })
     }
+
+    const toggleHedgehogMode = (enabled: boolean): void => {
+        setHedgehogFailed(false)
+        if (!enabled) {
+            hedgehogMode?.turnOff()
+            trackAction(track, 'toggle_hedgehog_mode', { enabled, via: 'toggle' })
+            return
+        }
+        void hedgehogMode?.turnOn().then((outcome) => {
+            if (outcome.status === 'failed') {
+                setHedgehogFailed(true)
+            }
+            trackAction(track, 'toggle_hedgehog_mode', {
+                enabled,
+                via: 'toggle',
+                outcome: outcome.status,
+                error_name: outcome.status === 'failed' ? outcome.errorName : null,
+            })
+        })
+    }
+
+    const status: HomeStatus | null = hedgehogFailed
+        ? { text: "Couldn't load hedgehog mode. Try again.", failed: true }
+        : chat.outcome
+          ? askStatus(chat.mode, chat.outcome.delivery)
+          : null
 
     const refreshAll = (): void => {
         trackAction(track, 'refresh', { via: 'header' })
@@ -196,24 +225,10 @@ export function HomeView({
                               onClick: () => ask('brief_me', briefMeMessage(projectId, days), 'brief_me', { days }),
                           }
                 }
-                status={chat.outcome ? askStatus(chat.mode, chat.outcome.delivery) : null}
+                status={status}
                 refresh={refresh}
                 onRefresh={refreshAll}
-                hedgehogMode={
-                    hedgehogMode && {
-                        status: hedgehogMode.status,
-                        onChange: (enabled) =>
-                            void hedgehogMode
-                                .setEnabled(enabled)
-                                .then((on) =>
-                                    trackAction(
-                                        track,
-                                        'toggle_hedgehog_mode',
-                                        enabled ? { enabled, loaded: on } : { enabled }
-                                    )
-                                ),
-                    }
-                }
+                hedgehogMode={hedgehogMode && { status: hedgehogMode.status, onChange: toggleHedgehogMode }}
                 openLink={openLink}
             />
             {firstEvent === 'shown' ? (

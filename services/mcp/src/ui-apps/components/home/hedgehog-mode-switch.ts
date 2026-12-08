@@ -1,61 +1,75 @@
-import type { HedgehogModeTheme, MountedHedgehogMode } from '../../apps/home/hedgehog-mode'
+import type { HedgehogModeOptions, HedgehogModeTheme, MountedHedgehogMode } from '../../apps/home/hedgehog-mode'
 
-export type HedgehogModeStatus = 'off' | 'loading' | 'on' | 'failed'
+export type HedgehogModeStatus = 'off' | 'loading' | 'on'
+
+export type HedgehogModeOutcome = { status: 'on' | 'cancelled' } | { status: 'failed'; errorName: string }
 
 export interface HedgehogModeSwitch {
-    // Resolves to whether hedgehog mode turned on.
-    setEnabled: (enabled: boolean) => Promise<boolean>
+    turnOn: () => Promise<HedgehogModeOutcome>
+    turnOff: () => void
     setTheme: (theme: HedgehogModeTheme) => void
 }
 
 export function createHedgehogModeSwitch(
-    start: (onQuit: () => void) => Promise<MountedHedgehogMode>,
-    onStatus: (status: HedgehogModeStatus) => void
+    start: (options: HedgehogModeOptions) => Promise<MountedHedgehogMode>,
+    { onStatus, onQuit }: { onStatus: (status: HedgehogModeStatus) => void; onQuit: () => void }
 ): HedgehogModeSwitch {
-    // Each turn on or off starts a new generation. A game that finishes loading, or quits, after a later change
-    // belongs to an old generation and must not change what the toggle shows.
+    // A load or a Quit that belongs to an earlier turn on must not change what the toggle shows.
     let generation = 0
     let game: MountedHedgehogMode | null = null
+    let theme: HedgehogModeTheme = 'light'
 
-    const turnOff = (): void => {
+    const stop = (): void => {
         generation += 1
         game?.unmount()
         game = null
+    }
+
+    const turnOff = (): void => {
+        stop()
         onStatus('off')
     }
 
-    const turnOn = async (): Promise<boolean> => {
-        const current = ++generation
+    const turnOn = async (): Promise<HedgehogModeOutcome> => {
+        stop()
+        const current = generation
+        const startTheme = theme
         onStatus('loading')
         try {
-            const started = await start(() => {
-                if (current === generation) {
-                    turnOff()
-                }
+            const started = await start({
+                theme: startTheme,
+                onQuit: () => {
+                    if (current === generation) {
+                        turnOff()
+                        onQuit()
+                    }
+                },
             })
             if (current !== generation) {
                 started.unmount()
-                return false
+                return { status: 'cancelled' }
+            }
+            if (theme !== startTheme) {
+                started.setTheme(theme)
             }
             game = started
             onStatus('on')
-            return true
-        } catch {
-            if (current === generation) {
-                onStatus('failed')
+            return { status: 'on' }
+        } catch (error) {
+            if (current !== generation) {
+                return { status: 'cancelled' }
             }
-            return false
+            onStatus('off')
+            return { status: 'failed', errorName: error instanceof Error ? error.name : 'Error' }
         }
     }
 
     return {
-        setEnabled: async (enabled) => {
-            if (enabled) {
-                return turnOn()
-            }
-            turnOff()
-            return false
+        turnOn,
+        turnOff,
+        setTheme: (next) => {
+            theme = next
+            game?.setTheme(next)
         },
-        setTheme: (theme) => game?.setTheme(theme),
     }
 }

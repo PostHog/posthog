@@ -1,11 +1,17 @@
-// The page loads main.js as a classic script, and document.currentScript is null once that script returns,
-// so the URL is read while main.js runs.
+// document.currentScript is null once main.js returns, so the URL is read while main.js runs.
 const appScriptUrl =
     typeof document !== 'undefined' && document.currentScript instanceof HTMLScriptElement
-        ? document.currentScript.src
+        ? document.currentScript.src || null
         : null
 
 const loads = new Map<string, Promise<unknown>>()
+
+class LazyEntryError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'LazyEntryError'
+    }
+}
 
 export function lazyEntryGlobal(entry: string): string {
     return `PostHogUiAppEntry_${entry.replace(/\W/g, '_')}`
@@ -24,7 +30,7 @@ export function loadLazyEntry<T>(entry: string): Promise<T> {
 
 function injectEntryScript(entry: string): Promise<unknown> {
     if (!appScriptUrl) {
-        return Promise.reject(new Error('The app script URL is unknown'))
+        return Promise.reject(new LazyEntryError('The app script URL is unknown'))
     }
     const script = document.createElement('script')
     script.src = new URL(`${entry}.js`, appScriptUrl).href
@@ -34,12 +40,12 @@ function injectEntryScript(entry: string): Promise<unknown> {
             if (exports) {
                 resolve(exports)
             } else {
-                reject(new Error(`${entry}.js did not define its exports`))
+                reject(new LazyEntryError(`${entry}.js did not define its exports`))
             }
         }
         script.onerror = () => {
             script.remove()
-            reject(new Error(`Couldn't load ${entry}.js`))
+            reject(new LazyEntryError(`Couldn't load ${entry}.js`))
         }
         document.head.appendChild(script)
     })

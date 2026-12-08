@@ -4,13 +4,12 @@ import { Spinner, Toggle, Tooltip, TooltipContent, TooltipTrigger } from '@posth
 
 import type { HedgehogModeStatus } from './hedgehog-mode-switch'
 
-export function HedgehogModeToggle({
-    status,
-    onChange,
-}: {
+export interface HomeHedgehogMode {
     status: HedgehogModeStatus
     onChange: (enabled: boolean) => void
-}): JSX.Element {
+}
+
+export function HedgehogModeToggle({ status, onChange }: HomeHedgehogMode): JSX.Element {
     const loading = status === 'loading'
     return (
         <Tooltip>

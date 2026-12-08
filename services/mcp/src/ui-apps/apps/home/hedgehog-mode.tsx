@@ -4,8 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { type HedgeHogMode, type HedgehogModeConfig, HedgehogModeRenderer } from '@posthog/hedgehog-mode'
 import spritesUrl from '@posthog/hedgehog-mode/assets/sprites.png'
 
-// Pixi decodes textures in a blob: worker by default. The hosts' Content Security Policy blocks blob: workers, so
-// Pixi loads each texture through an <img> element instead.
+// The hosts' Content Security Policy blocks the blob: worker that Pixi decodes textures in by default.
 Assets.setPreferences({ preferCreateImageBitmap: false })
 
 export type HedgehogModeTheme = 'light' | 'dark'
@@ -21,14 +20,14 @@ export interface MountedHedgehogMode {
 }
 
 const PLAYER_ID = 'player'
+const START_TIMEOUT_MS = 10_000
 
-// Each game drives GSAP's global timeline with its own elapsed time, which starts at zero. GSAP holds a new game's
-// animations until that time passes the point where the previous game stopped, so each game starts from there.
+// Each game drives GSAP's global timeline with a clock that starts at zero, and GSAP holds a new game's animations
+// until that clock passes the time where the last game stopped. So each game starts its clock from there.
 let gameClockSeconds = 0
 
 export async function mount({ theme, onQuit }: HedgehogModeOptions): Promise<MountedHedgehogMode> {
-    // The game swallows a failed sprite load and never draws, so the load happens here, where a failure rejects.
-    // The game then reads the same texture from the Assets cache.
+    // The game ignores a failed sprite load and never draws, so the sprites load first, where a failure rejects.
     await Assets.load(spritesUrl)
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -42,8 +41,7 @@ export async function mount({ theme, onQuit }: HedgehogModeOptions): Promise<Mou
         state: {
             options: { id: PLAYER_ID, player: true, controls_enabled: true, ai_enabled: !reducedMotion.matches },
         },
-        // Without this callback the package writes its state to localStorage on the host's sandbox origin. The state
-        // comes from these options on each start, so nothing would read it back.
+        // Without this no-op, the package saves its state to localStorage on the host's sandbox origin.
         onStateChange: () => undefined,
         platforms: { selector: '[data-slot="card"]' },
         onQuit: (quitting) => {
@@ -53,6 +51,12 @@ export async function mount({ theme, onQuit }: HedgehogModeOptions): Promise<Mou
             setTimeout(onQuit, 1000)
         },
     }
+
+    let markStarted = (): void => undefined
+    const started = new Promise<void>((resolve, reject) => {
+        markStarted = resolve
+        setTimeout(() => reject(new DOMException("Hedgehog mode didn't start", 'TimeoutError')), START_TIMEOUT_MS)
+    })
 
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)
@@ -64,22 +68,26 @@ export async function mount({ theme, onQuit }: HedgehogModeOptions): Promise<Mou
                 onGameReady={(ready) => {
                     ready.totalElapsedTime = gameClockSeconds
                     game = ready
+                    markStarted()
                 }}
                 style={{ position: 'fixed', zIndex: 999998 }}
             />
         )
     }
+    const unmount = (): void => {
+        reducedMotion.removeEventListener('change', roamUnlessMotionIsReduced)
+        gameClockSeconds = game?.totalElapsedTime ?? gameClockSeconds
+        root.unmount()
+        container.remove()
+    }
 
     render(theme)
     reducedMotion.addEventListener('change', roamUnlessMotionIsReduced)
-
-    return {
-        setTheme: render,
-        unmount: () => {
-            reducedMotion.removeEventListener('change', roamUnlessMotionIsReduced)
-            gameClockSeconds = game?.totalElapsedTime ?? gameClockSeconds
-            root.unmount()
-            container.remove()
-        },
+    try {
+        await started
+    } catch (error) {
+        unmount()
+        throw error
     }
+    return { setTheme: render, unmount }
 }

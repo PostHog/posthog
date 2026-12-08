@@ -431,9 +431,12 @@ For apps that need fully custom logic (like `debug.tsx` or `query-results.tsx`):
    This file will NOT be overwritten by the generator.
 
    To load part of the app only when a person needs it, such as a large library, put that part in `src/ui-apps/apps/my-custom-app/<entry>.tsx`.
-   The build bundles each file there as its own script, `<entry>.js`, next to the app's `main.js`.
+   The build bundles each `.tsx` file there as its own script, `<entry>.js`, next to the app's `main.js`.
    The app loads it with `loadLazyEntry('<entry>')` from `src/ui-apps/lib/lazy-entry.ts`, which resolves to the entry's exports.
+   Hide the feature when `canLoadLazyEntries()` is false, because the app then has no script URL to load the entry from.
    Import anything else from the entry with `import type` only, so its code stays out of `main.js`.
+   Nothing loads CSS that an entry imports.
+   An entry's assets keep their file names without a hash, so give each one a name that no other entry of the app uses.
 
 3. **Regenerate** to pick up the registry entry:
 
