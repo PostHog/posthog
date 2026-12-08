@@ -21,11 +21,12 @@ import structlog
 from prometheus_client import Counter
 
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
-from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.skill_loader import (
     latest_scout_version_author,
@@ -159,8 +160,8 @@ def resolve_scout_lifecycle_owner_id(team: Team, skill_name: str, config: Signal
 
 
 def _is_project_admin(user: User, team: Team) -> bool:
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    return level is not None and level >= OrganizationMembership.Level.ADMIN
+    # Editing the project needs the admin level, the same bar as the lock's admin override.
+    return authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk))
 
 
 def user_holds_scout_lifecycle_claims(*, team: Team, configs: Sequence[SignalScoutConfig], user: User) -> bool:
@@ -269,6 +270,34 @@ def assert_can_archive_scout_skill(
     )
 
 
+def _publish_claim_holder_id(team: Team, skill_name: str, config: SignalScoutConfig, *, version: int) -> int | None:
+    """Who may publish `version` of a locked scout's skill, read from the versions before it.
+
+    A first version recreates an archived skill. Its claim stays with the author of the most recent
+    archive, as `_resolve_scout_lifecycle_owner_ids` reads it, so whoever enabled the config cannot
+    take back a scout that a teammate edited, locked and archived.
+    """
+    if version == 1:
+        last_archive = (
+            LLMSkill.objects.filter(team=team, name=skill_name, deleted=True)
+            .order_by("-updated_at")
+            .values_list("updated_at", flat=True)
+            .first()
+        )
+        if last_archive is not None:
+            author_id = (
+                LLMSkill.objects.filter(
+                    team=team, name=skill_name, deleted=True, updated_at=last_archive, created_by__isnull=False
+                )
+                .order_by("-version", "-created_at")
+                .values_list("created_by_id", flat=True)
+                .first()
+            )
+            if author_id is not None:
+                return author_id if team.all_users_with_access().filter(id=author_id).exists() else None
+    return resolve_scout_acting_user_id(team, skill_name, config, version=version - 1)
+
+
 def assert_can_publish_scout_skill(*, team: Team, skill_name: str, version: int, user: User) -> None:
     """Refuse a new version of a locked scout's skill unless the caller holds its claim.
 
@@ -280,6 +309,10 @@ def assert_can_publish_scout_skill(*, team: Team, skill_name: str, version: int,
     commits second sees the other's change.
     """
     scoped_team = canonical_team(team)
+    if team.pk != scoped_team.pk:
+        # Scouts read their skill from the project's own team, so a child environment's skill
+        # with the same name never runs as the scout.
+        return
     config = (
         SignalScoutConfig.objects.for_team(scoped_team.id).select_for_update().filter(skill_name=skill_name).first()
     )
@@ -287,7 +320,7 @@ def assert_can_publish_scout_skill(*, team: Team, skill_name: str, version: int,
         return
     if _is_project_admin(user, scoped_team):
         return
-    if resolve_scout_acting_user_id(scoped_team, skill_name, config, version=version - 1) == user.pk:
+    if _publish_claim_holder_id(scoped_team, skill_name, config, version=version) == user.pk:
         return
     record_lifecycle_refusal(
         team=scoped_team, skill_name=skill_name, action="publish_skill", auth_kind="other", user_id=user.pk

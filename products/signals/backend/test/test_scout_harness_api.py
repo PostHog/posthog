@@ -2297,14 +2297,19 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         assert (latest.body == "taken over") is (expected == status.HTTP_200_OK)
 
     @parameterized.expand(
-        [("another_member", False, status.HTTP_400_BAD_REQUEST), ("admin", True, status.HTTP_201_CREATED)]
+        [
+            ("another_member", "other", False, status.HTTP_400_BAD_REQUEST),
+            ("enabler_after_a_teammate_edit", "teammate", False, status.HTTP_400_BAD_REQUEST),
+            ("archived_author", "me", False, status.HTTP_201_CREATED),
+            ("admin", "other", True, status.HTTP_201_CREATED),
+        ]
     )
     def test_recreating_a_locked_scouts_archived_skill_needs_its_acting_user(
-        self, _name: str, is_admin: bool, expected: int
+        self, _name: str, archived_author: str, is_admin: bool, expected: int
     ) -> None:
-        owner = self._other_member()
-        self._config(lifecycle_locked=True, enabled_by=owner)
-        self._authored_by(owner)
+        other = self._other_member()
+        self._config(lifecycle_locked=True, enabled_by=self.user if archived_author == "teammate" else other)
+        self._authored_by(self.user if archived_author == "me" else other)
         LLMSkill.objects.filter(team=self.team, name="signals-scout-hygiene").update(deleted=True)
         if is_admin:
             self._become_admin()
@@ -2316,6 +2321,19 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         )
 
         assert response.status_code == expected, response.json()
+
+    def test_a_child_environment_skill_ignores_the_parent_scouts_lock(self) -> None:
+        self._config(lifecycle_locked=True, enabled_by=self._other_member())
+        env = Team.objects.create(organization=self.organization, parent_team=self.team, name="env")
+
+        response = self.client.post(
+            f"/api/environments/{env.id}/llm_skills/",
+            {"name": "signals-scout-hygiene", "description": "env copy", "body": "env copy"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert LLMSkill.objects.filter(team=env, name="signals-scout-hygiene").exists()
 
     def test_an_unlocked_scout_keeps_the_plain_scope_bar(self) -> None:
         # The lock is opt-in: without it the fleet must behave exactly as before, or every project
