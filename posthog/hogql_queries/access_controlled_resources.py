@@ -171,7 +171,19 @@ class _WarehouseCatalog:
         view_queries = list(
             DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list("query", flat=True)
         )
-        definitions = [*expression_texts, *joins, *view_queries]
+        # Only the string fields are scanned. The stored JSON around them can nest deep enough to overflow a recursive walk.
+        join_texts = [
+            text
+            for target, source_key, joining_key, configuration in joins
+            for text in (
+                target,
+                source_key,
+                joining_key,
+                *(configuration.values() if isinstance(configuration, dict) else ()),
+            )
+        ]
+        view_texts = [query.get("query") for query in view_queries if isinstance(query, dict)]
+        definitions = [text for text in (*expression_texts, *join_texts, *view_texts) if isinstance(text, str)]
         if _mentions_insight_selection(definitions):
             return None
         return frozenset({"cohort"}) if _may_read_cohort_membership(definitions) else frozenset()

@@ -437,6 +437,24 @@ class TestQueriedAccessControlledResources(BaseTest):
         )
         assert queried_access_controlled_resources(HogQLQuery(query=query), self.team) is None
 
+    def test_deeply_nested_definition_metadata_does_not_break_the_scan(self):
+        nested: dict = {}
+        for _ in range(900):
+            nested = {"n": nested}
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="deep_view", query={"kind": "HogQLQuery", "query": "select 1", "metadata": nested}
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="persons",
+            source_table_key="id",
+            joining_table_name="events",
+            joining_table_key="person_id",
+            field_name="deep_link",
+            configuration={"metadata": nested},
+        )
+        assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) == set()
+
     def test_expression_reading_a_membership_view_partitions_on_cohort(self):
         DataWarehouseSavedQuery.objects.create(
             team=self.team,
