@@ -20,7 +20,6 @@ import { EncryptedFields } from '../../utils/encryption-utils'
 import { createInvocationResult } from '../../utils/invocation-utils'
 import { hasJwtKeys } from '../../utils/jwt-utils'
 import {
-    DEVICE_SUBSCRIPTION_PREFIX,
     DeviceSubscription,
     NATIVE_PUSH_TEMPLATE_ID,
     deviceBindingKey,
@@ -83,6 +82,27 @@ const deviceBindingLookupUnavailableCounter = new Counter({
 })
 
 const SHADOW_BINDING_LOOKUP_TIMEOUT_MS = 250
+
+const CHANNEL_READ_TIMEOUT_MS = 2_000
+
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
+    let timer: NodeJS.Timeout | undefined
+    try {
+        return await Promise.race([
+            work,
+            new Promise<'timeout'>((resolve) => {
+                timer = setTimeout(() => resolve('timeout'), ms)
+            }),
+        ])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+function channelAppIdentifier(channel: IntegrationType): string | undefined {
+    const appIdentifier = channel.kind === 'firebase' ? channel.config.project_id : channel.config.bundle_id
+    return appIdentifier ? String(appIdentifier) : undefined
+}
 
 export type WorkflowDeviceBindingPolicy =
     | { mode: 'off' }
@@ -460,13 +480,24 @@ export class PushNotificationService {
                 `Could not look up the person for distinct_id: ${params.distinctId.trim()}`
             )
         }
+        const enforcing = this.workflowDeviceBinding.mode === 'enforce' && invocation.state.transactionalPush !== true
         const channelReads = new Map<number, Promise<IntegrationType | null>>()
         const readChannel = (id: number): Promise<IntegrationType | null> => {
-            const read = channelReads.get(id) ?? this.integrationManager.get(id)
+            const read =
+                channelReads.get(id) ?? (enforcing ? this.readChannelInTime(id) : this.integrationManager.get(id))
             channelReads.set(id, read)
             return read
         }
         let appsRequiringBinding: ReadonlySet<string> = new Set()
+        let shadowLookup: Promise<ReadonlySet<string>> | undefined
+        const requiredApps = (): Promise<ReadonlySet<string>> => {
+            const policy = this.workflowDeviceBinding
+            if (policy.mode !== 'shadow') {
+                return Promise.resolve(appsRequiringBinding)
+            }
+            shadowLookup ??= this.shadowAppsRequiringDeviceBinding(policy.requirements, invocation.teamId)
+            return shadowLookup
+        }
         let channelIds = integrationIds
         try {
             appsRequiringBinding = await this.appsRequiringDeviceBinding(
@@ -518,7 +549,7 @@ export class PushNotificationService {
                         integration,
                         invocation,
                         recipient,
-                        appsRequiringBinding,
+                        requiredApps,
                         skipMessages
                     )
                 } else if (integration.kind === 'apns') {
@@ -528,7 +559,7 @@ export class PushNotificationService {
                         integration,
                         invocation,
                         recipient,
-                        appsRequiringBinding,
+                        requiredApps,
                         apnsAcceptedKeys,
                         skipMessages
                     )
@@ -767,15 +798,15 @@ export class PushNotificationService {
 
     // A transactional push can carry a sign-in code, so it reaches only devices whose owner proved who they are when
     // registering for this exact project, app and distinct ID.
-    private devicesFor(
+    private async devicesFor(
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
-        appsRequiringBinding: ReadonlySet<string>,
+        requiredApps: () => Promise<ReadonlySet<string>>,
         appIdentifier: string,
         platform: PushPlatform
-    ): DeviceSubscription[] | DeviceSkip {
+    ): Promise<DeviceSubscription[] | DeviceSkip> {
         const bindingRecipient = { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId }
-        const enforced = this.workflowDeviceBinding.mode === 'enforce' && appsRequiringBinding.has(appIdentifier)
+        const enforced = this.workflowDeviceBinding.mode === 'enforce' && (await requiredApps()).has(appIdentifier)
         if (invocation.state.transactionalPush === true || enforced) {
             const devices = getVerifiedDevicePushSubscriptions(
                 recipient.properties,
@@ -787,14 +818,10 @@ export class PushNotificationService {
             if (devices.length > 0) {
                 return devices
             }
-            if (!enforced) {
-                return 'no_token'
-            }
-            const registered = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
-            return registered.length > 0 ? 'unverified_device' : 'no_token'
+            return enforced ? 'unverified_device' : 'no_token'
         }
         const devices = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
-        if (recipient.properties && appsRequiringBinding.has(appIdentifier)) {
+        if (recipient.properties && devices.length > 0 && (await requiredApps()).has(appIdentifier)) {
             for (const device of devices) {
                 const binding = deviceBindingStatus(
                     recipient.properties,
@@ -819,57 +846,63 @@ export class PushNotificationService {
     ): Promise<ReadonlySet<string>> {
         const policy = this.workflowDeviceBinding
         const properties = recipient?.properties
-        if (policy.mode === 'off' || invocation.state.transactionalPush === true || !properties) {
+        if (policy.mode !== 'enforce' || invocation.state.transactionalPush === true || !properties) {
             return new Set()
         }
-        if (policy.mode === 'enforce') {
-            const channels = await Promise.allSettled(integrationIds.map(readChannel))
-            const hasReadableDevice = channels.some((read) => {
+        const channels = await Promise.allSettled(integrationIds.map(readChannel))
+        const readableApps = new Set(
+            channels.flatMap((read) => {
                 const channel = read.status === 'fulfilled' ? read.value : null
-                const appIdentifier =
-                    channel?.kind === 'firebase' ? channel.config.project_id : channel?.config.bundle_id
-                return (
-                    channel?.team_id === invocation.teamId &&
-                    !!appIdentifier &&
+                const appIdentifier = channel?.team_id === invocation.teamId ? channelAppIdentifier(channel) : undefined
+                return appIdentifier &&
                     getDevicePushSubscriptionToken(properties, appIdentifier, this.encryptedFields) !== null
-                )
+                    ? [appIdentifier]
+                    : []
             })
-            if (!hasReadableDevice) {
-                return new Set()
-            }
-            try {
-                return await policy.requirements.appsRequiringDeviceBinding(invocation.teamId, { fromPrimary: true })
-            } catch (error) {
-                deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'enforce', reason: 'error' }).inc()
-                logger.warn('⚠️', 'Could not read the device binding requirement of a workflow push', {
-                    teamId: invocation.teamId,
-                    error: String(error),
-                })
-                throw error
-            }
-        }
-        if (!Object.keys(properties).some((key) => key.startsWith(DEVICE_SUBSCRIPTION_PREFIX))) {
+        )
+        if (readableApps.size === 0) {
             return new Set()
         }
-        let timer: NodeJS.Timeout | undefined
         try {
-            const requiredApps = await Promise.race([
-                policy.requirements.appsRequiringDeviceBinding(invocation.teamId, { fromPrimary: false }),
-                new Promise<'timeout'>((resolve) => {
-                    timer = setTimeout(() => resolve('timeout'), SHADOW_BINDING_LOOKUP_TIMEOUT_MS)
-                }),
-            ])
-            if (requiredApps === 'timeout') {
-                deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'shadow', reason: 'timeout' }).inc()
-                return new Set()
+            const required = await policy.requirements.appsRequiringDeviceBinding(invocation.teamId, {
+                fromPrimary: true,
+            })
+            return new Set([...required].filter((app) => readableApps.has(app)))
+        } catch (error) {
+            deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'enforce', reason: 'error' }).inc()
+            logger.warn('⚠️', 'Could not read the device binding requirement of a workflow push', {
+                teamId: invocation.teamId,
+                error: String(error),
+            })
+            throw error
+        }
+    }
+
+    private async shadowAppsRequiringDeviceBinding(
+        requirements: Pick<PushDeviceBindingRequirementsService, 'appsRequiringDeviceBinding'>,
+        teamId: number
+    ): Promise<ReadonlySet<string>> {
+        try {
+            const required = await withDeadline(
+                requirements.appsRequiringDeviceBinding(teamId, { fromPrimary: false }),
+                SHADOW_BINDING_LOOKUP_TIMEOUT_MS
+            )
+            if (required !== 'timeout') {
+                return required
             }
-            return requiredApps
+            deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'shadow', reason: 'timeout' }).inc()
         } catch {
             deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'shadow', reason: 'error' }).inc()
-            return new Set()
-        } finally {
-            clearTimeout(timer)
         }
+        return new Set()
+    }
+
+    private async readChannelInTime(id: number): Promise<IntegrationType | null> {
+        const channel = await withDeadline(this.integrationManager.get(id), CHANNEL_READ_TIMEOUT_MS)
+        if (channel === 'timeout') {
+            throw new Error('Push notification integration took too long to load')
+        }
+        return channel
     }
 
     private skipChannelWithoutDevices(
@@ -897,18 +930,18 @@ export class PushNotificationService {
         integration: IntegrationType,
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
-        appsRequiringBinding: ReadonlySet<string>,
+        requiredApps: () => Promise<ReadonlySet<string>>,
         skipMessages: string[]
     ): Promise<ChannelOutcome> {
         const addLog = createAddLogFunction(result.logs)
 
-        const projectId = integration.config.project_id
+        const projectId = channelAppIdentifier(integration)
         const accessToken = integration.sensitive_config.access_token
         if (!projectId || !accessToken) {
             throw new Error('Firebase integration is missing project_id or access_token')
         }
 
-        const subscriptions = this.devicesFor(invocation, recipient, appsRequiringBinding, projectId, 'fcm')
+        const subscriptions = await this.devicesFor(invocation, recipient, requiredApps, projectId, 'fcm')
 
         if (typeof subscriptions === 'string') {
             return this.skipChannelWithoutDevices(invocation, recipient, 'FCM', subscriptions, skipMessages)
@@ -1030,7 +1063,7 @@ export class PushNotificationService {
         integration: IntegrationType,
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
-        appsRequiringBinding: ReadonlySet<string>,
+        requiredApps: () => Promise<ReadonlySet<string>>,
         apnsAcceptedKeys: Set<string>,
         skipMessages: string[]
     ): Promise<ChannelOutcome> {
@@ -1039,12 +1072,12 @@ export class PushNotificationService {
         const signingKey = integration.sensitive_config.signing_key
         const keyId = integration.config.key_id
         const appleTeamId = integration.config.team_id
-        const bundleId = integration.config.bundle_id
+        const bundleId = channelAppIdentifier(integration)
         if (!signingKey || !keyId || !appleTeamId || !bundleId) {
             throw new Error('APNS integration is missing required fields: signing_key, key_id, team_id, or bundle_id')
         }
 
-        const subscriptions = this.devicesFor(invocation, recipient, appsRequiringBinding, bundleId, 'apns')
+        const subscriptions = await this.devicesFor(invocation, recipient, requiredApps, bundleId, 'apns')
 
         if (typeof subscriptions === 'string') {
             return this.skipChannelWithoutDevices(invocation, recipient, 'APNS', subscriptions, skipMessages)

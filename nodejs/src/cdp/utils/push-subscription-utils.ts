@@ -207,7 +207,8 @@ export function deviceBindingStatus(
 export function getDevicePushSubscriptions(
     personProperties: Record<string, any> | undefined,
     appIdentifier: string,
-    encryptedFields: EncryptedFields
+    encryptedFields: EncryptedFields,
+    { limit = MAX_DEVICE_TOKENS_PER_APP }: { limit?: number } = {}
 ): DeviceSubscription[] {
     if (!personProperties) {
         return []
@@ -250,7 +251,7 @@ export function getDevicePushSubscriptions(
         const subscription = { propertyKeys: [propertyKey], token }
         seen.set(token, subscription)
         subscriptions.push(subscription)
-        if (subscriptions.length >= MAX_DEVICE_TOKENS_PER_APP) {
+        if (subscriptions.length >= limit) {
             break
         }
     }
@@ -269,5 +270,5 @@ export function getDevicePushSubscriptionToken(
     appIdentifier: string,
     encryptedFields: EncryptedFields
 ): string | null {
-    return getDevicePushSubscriptions(personProperties, appIdentifier, encryptedFields)[0]?.token ?? null
+    return getDevicePushSubscriptions(personProperties, appIdentifier, encryptedFields, { limit: 1 })[0]?.token ?? null
 }
