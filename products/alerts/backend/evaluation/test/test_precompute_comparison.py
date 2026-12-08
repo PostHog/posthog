@@ -56,7 +56,7 @@ _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.precompute_comparison"
 _SERVING = "products.product_analytics.backend.hogql_queries.trends.precompute.serving"
 _EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
-_STORED_READ = f"{_SHADOW}.compared_precomputed_values"
+_STORED_READ = f"{_SHADOW}.precomputed_values_for_comparison"
 _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
@@ -413,7 +413,7 @@ class TestPrecomputeComparisonForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert runs == [0]
 
     @parameterized.expand(
-        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "compared_precomputed_values")]
+        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_values_for_comparison")]
     )
     def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self, _name: str, step: str) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)

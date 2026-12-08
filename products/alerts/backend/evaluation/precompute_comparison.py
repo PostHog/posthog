@@ -53,8 +53,8 @@ from products.product_analytics.backend.facade.contracts import (
 from products.product_analytics.backend.facade.queries import (
     TrendsQueryRunner,
     calculate_with_precompute,
-    compared_precomputed_values,
     precompute_shadow_enabled,
+    precomputed_values_for_comparison,
 )
 
 logger = structlog.get_logger(__name__)
@@ -294,7 +294,7 @@ def _compare_in(
     try:
         # The build and the read are ClickHouse queries, so they count against the caller's query cap.
         with query_slot():
-            precomputed = compared_precomputed_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
+            precomputed = precomputed_values_for_comparison(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
     comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])

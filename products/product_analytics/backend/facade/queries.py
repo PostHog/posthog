@@ -38,7 +38,7 @@ _LAZY = {
     "TrendsDisplay": "trends.display",
     "TrendsQueryRunner": "trends.trends_query_runner",
     "calculate_with_precompute": "trends.precompute.serving",
-    "compared_precomputed_values": "trends.precompute.serving",
+    "precomputed_values_for_comparison": "trends.precompute.serving",
     "precompute_shadow_enabled": "trends.precompute.serving",
     "trends_actors_date_window": "trends.trends_actors_date_window",
     "anchored_segment_to_funnels_query": "paths_v2.funnel_converter",
@@ -75,8 +75,8 @@ if TYPE_CHECKING:
     from products.product_analytics.backend.hogql_queries.trends.display import TrendsDisplay  # noqa: F401
     from products.product_analytics.backend.hogql_queries.trends.precompute.serving import (  # noqa: F401
         calculate_with_precompute,
-        compared_precomputed_values,
         precompute_shadow_enabled,
+        precomputed_values_for_comparison,
     )
     from products.product_analytics.backend.hogql_queries.trends.slope_graph_trends_query_runner import (  # noqa: F401
         SlopeGraphTrendsQueryRunner,

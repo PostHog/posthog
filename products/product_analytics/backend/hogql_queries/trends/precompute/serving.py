@@ -170,7 +170,7 @@ def precompute_shadow_enabled(team: Team) -> bool:
     return bool(_flag(team, PRECOMPUTE_SHADOW_FLAG, posthoganalytics.feature_enabled))
 
 
-def compared_precomputed_values(
+def precomputed_values_for_comparison(
     runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
 ) -> PrecomputedValues | PrecomputeUnavailable:
     trust = _trust(runner.team)

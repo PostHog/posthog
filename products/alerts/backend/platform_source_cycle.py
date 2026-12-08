@@ -486,7 +486,7 @@ def _shadow_query_slot(holder: str) -> Iterator[None]:
 
 
 def _with_shadows(outcome: PlatformAlertOutcome, comparisons: Sequence[RequestedComparison]) -> PlatformAlertOutcome:
-    """The outcome with the stored series values comparisons the check asked for, to run once it is recorded."""
+    """The outcome with the comparisons with stored values that the check asked for, to run once it is recorded."""
     requests: list[PrecomputeComparisonRequest] = []
     for comparison in comparisons:
         request = comparison.deferred(live_duration_ms=outcome.query_duration_ms)
@@ -500,7 +500,7 @@ def _with_shadows(outcome: PlatformAlertOutcome, comparisons: Sequence[Requested
 
 
 def compare_precompute_after_check(inputs: PrecomputeComparisonInputs, *, holder: str) -> None:
-    """Runs the stored series values comparisons a recorded check asked for.
+    """Runs the comparisons with stored values that a recorded check asked for.
 
     Each one takes a slot of its own from the shadows' share of the query pool, so its build and read stay
     inside the ClickHouse query cap and leave the rest of the pool to checks. It does not wait for one: a

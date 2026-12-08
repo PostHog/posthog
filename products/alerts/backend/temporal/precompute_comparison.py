@@ -1,4 +1,4 @@
-"""The stored series values comparisons of a recorded platform insight check.
+"""The comparisons of a recorded platform insight check with stored values.
 
 A comparison can spend a minute building stored values. The evaluation workflow starts this workflow once the
 check is recorded and its deliveries have started, so a comparison never holds back a notification. It decides

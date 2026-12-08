@@ -47,7 +47,7 @@ from products.product_analytics.backend.hogql_queries.trends.precompute.serving 
     PROPOSED_SETTLED_HOURS,
     _outcome,
     calculate_with_precompute,
-    compared_precomputed_values,
+    precomputed_values_for_comparison,
 )
 from products.product_analytics.backend.hogql_queries.trends.precompute.trends_counts import precomputed_values
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
@@ -274,7 +274,7 @@ class TestPrecomputeServing(ClickhouseTestMixin, APIBaseTest):
             self._store(query)
 
         with self._flags(payload):
-            precomputed = compared_precomputed_values(TrendsQueryRunner(team=self.team, query=query))
+            precomputed = precomputed_values_for_comparison(TrendsQueryRunner(team=self.team, query=query))
 
         assert isinstance(precomputed, PrecomputedValues)
         if as_served is None:

@@ -16,7 +16,7 @@ from products.alerts.backend.temporal.precompute_comparison import (
 if TYPE_CHECKING:
     from posthog.temporal.common.registration import ActivityDefinition
 
-# The evaluation workflow starts the late chart and the series values shadow by name on its own queue, so
+# The evaluation workflow starts the late chart and the stored values comparison by name on its own queue, so
 # they all run on one worker.
 PLATFORM_EVALUATION_WORKFLOWS = [
     *_EVALUATION_WORKFLOWS,

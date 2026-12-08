@@ -1,4 +1,4 @@
-"""Reads the finished part of an hourly or daily event count from stored series values.
+"""Reads the finished part of an hourly or daily event count from stored values.
 
 The rewrite matches the innermost query that Trends generates for a count series:
 

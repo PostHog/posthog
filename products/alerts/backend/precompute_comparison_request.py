@@ -1,4 +1,4 @@
-"""The stored series values comparisons an insight check asks for in its `source_detail`, run after its record.
+"""The comparisons with stored values that an insight check asks for in its `source_detail`, run after its record.
 
 A comparison can spend a minute building stored values, and it decides nothing, so a check that ran it
 would hold back its own notification. The check only attaches what to compare. The evaluation workflow
