@@ -80,7 +80,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentVelocityStats,
     ExperimentVersionConflict,
 )
-from products.experiments.backend.facade.enums import FEATURE_FLAG_CONFIG_KEYS, LEGACY_METRIC_KINDS
+from products.experiments.backend.facade.enums import FEATURE_FLAG_CONFIG_KEYS
 from products.experiments.backend.facade.launch_signals import experiment_launched
 from products.experiments.backend.flag_cleanup import build_cleanup_prompt, cleanup_plan
 from products.experiments.backend.flag_ownership import assert_experiment_deletable, assert_experiment_restorable
@@ -133,6 +133,7 @@ from products.experiments.backend.models.experiment import (
     build_rule_snapshot,
     experiment_has_legacy_metrics,
     experiment_variants,
+    saved_metric_has_legacy_query,
 )
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.presentation.list_filters import parse_tag_names
@@ -1117,67 +1118,70 @@ class ExperimentService:
 
     @staticmethod
     def validate_saved_metrics_ids(
-        saved_metrics_ids: list | None, team: Team, *, user: Any, experiment_id: int | None = None
+        saved_metrics_ids: list | None, team: Team, *, user: Any, exempt_links_of_experiment_id: int | None = None
     ) -> None:
         """Validate saved metric references accepted by the API layer, and that ``user`` can view each one.
 
-        Metrics already linked to ``experiment_id`` skip the access check, so an update that resends the
-        links a colleague added still goes through.
+        Metrics already linked to ``exempt_links_of_experiment_id`` skip the access check, so an update that
+        resends a colleague's links, or a duplicate that copies them, still goes through.
         """
         if saved_metrics_ids is None:
             return
         ExperimentService.validate_saved_metrics_ids_shape(saved_metrics_ids)
 
-        saved_metrics = ExperimentSavedMetric.objects.filter(
-            id__in=[saved_metric["id"] for saved_metric in saved_metrics_ids],
-            team_id=team.id,
+        saved_metrics = list(
+            ExperimentSavedMetric.objects.filter(
+                id__in=[saved_metric["id"] for saved_metric in saved_metrics_ids],
+                team_id=team.id,
+            )
         )
-        if saved_metrics.count() != len(saved_metrics_ids):
-            raise ValidationError("Saved metric does not exist or does not belong to this project")
-
-        # Before any message below names a metric, so a denied caller learns nothing about it.
-        ExperimentService._validate_saved_metrics_access(saved_metrics, team, user=user, experiment_id=experiment_id)
+        exempt_ids = (
+            ExperimentService._linked_saved_metric_ids(exempt_links_of_experiment_id)
+            if exempt_links_of_experiment_id is not None
+            else set()
+        )
+        to_check = [saved_metric for saved_metric in saved_metrics if saved_metric.id not in exempt_ids]
+        viewable_ids = ExperimentService._viewable_saved_metric_ids(to_check, team, user=user)
+        # A metric the user can't view gets the same error as a missing one, so its id reveals nothing.
+        if len(saved_metrics) != len(saved_metrics_ids) or any(m.id not in viewable_ids for m in to_check):
+            raise ValidationError(
+                {"saved_metrics_ids": "Saved metric does not exist or does not belong to this project"}
+            )
 
         # A linked legacy shared metric turns the whole experiment legacy, which hides all of its results.
-        legacy_names = sorted(saved_metrics.filter(query__kind__in=LEGACY_METRIC_KINDS).values_list("name", flat=True))
+        legacy_names = sorted(metric.name for metric in saved_metrics if saved_metric_has_legacy_query(metric))
         if legacy_names:
             raise ValidationError(
-                f"Legacy shared metrics can't be added to an experiment: {', '.join(legacy_names)}. "
-                "Use a shared metric of kind 'ExperimentMetric' instead."
+                {
+                    "saved_metrics_ids": f"Legacy shared metrics can't be added to an experiment: {', '.join(legacy_names)}. "
+                    "Use a shared metric of kind 'ExperimentMetric' instead."
+                }
             )
 
     @staticmethod
-    def _validate_saved_metrics_access(
-        saved_metrics: Iterable[ExperimentSavedMetric], team: Team, *, user: Any, experiment_id: int | None
-    ) -> None:
-        # Synthetic principals (project secret API keys) and userless system writes bypass access control.
-        if not isinstance(user, User):
-            return
-        linked_ids = (
-            set(
-                ExperimentToSavedMetric.objects.filter(experiment_id=experiment_id).values_list(
-                    "saved_metric_id", flat=True
-                )
+    def _linked_saved_metric_ids(experiment_id: int) -> set[int]:
+        return set(
+            ExperimentToSavedMetric.objects.filter(experiment_id=experiment_id).values_list(
+                "saved_metric_id", flat=True
             )
-            if experiment_id is not None
-            else set()
         )
-        to_check = [saved_metric for saved_metric in saved_metrics if saved_metric.id not in linked_ids]
-        if not to_check:
-            return
+
+    @staticmethod
+    def _viewable_saved_metric_ids(
+        saved_metrics: Sequence[ExperimentSavedMetric], team: Team, *, user: Any
+    ) -> set[int]:
+        # Synthetic principals (project secret API keys) and userless system writes bypass access control.
+        if not isinstance(user, User) or not saved_metrics:
+            return {saved_metric.id for saved_metric in saved_metrics}
         subject = Subject(user_id=user.pk)
+        # The request's team, which the shared metric endpoints also use to read and write the rules.
         viewable = authorization.check(
             [
-                CheckRequest(resource=resource_for_object(saved_metric), action=Action.VIEW, subject=subject)
-                for saved_metric in to_check
+                CheckRequest(resource=resource_for_object(saved_metric, team=team), action=Action.VIEW, subject=subject)
+                for saved_metric in saved_metrics
             ]
         )
-        denied = [str(saved_metric.id) for saved_metric, ok in zip(to_check, viewable, strict=True) if not ok]
-        if denied:
-            raise PermissionDenied(
-                f"You don't have viewer access to shared metric(s) {', '.join(denied)}. "
-                "Remove them from the experiment, or ask for access."
-            )
+        return {saved_metric.id for saved_metric, ok in zip(saved_metrics, viewable, strict=True) if ok}
 
     @staticmethod
     def saved_metric_calculation_keys(experiment: Experiment) -> dict[int, str]:
@@ -1274,6 +1278,7 @@ class ExperimentService:
         event_source: EventSource | None = None,
         allow_unknown_events: bool = False,
         creation_mode: ExperimentCreationMode = "new",
+        copied_from_experiment_id: int | None = None,
         analytics_properties: dict[str, Any] | None = None,
         feature_flag_rule_id: Any | None = None,
     ) -> Experiment:
@@ -1282,6 +1287,9 @@ class ExperimentService:
         When ``feature_flag_key`` names an existing flag that has rules (config version 2), the
         experiment links one experiment rule of it: the one ``feature_flag_rule_id`` names, or the
         flag's only experiment rule. It then analyses that rule and never writes the flag.
+
+        ``copied_from_experiment_id`` names the experiment a duplicate copies, whose shared metric links
+        skip the access check.
         """
         # Seed the dedup set with uuids the inline metrics must not collide with:
         # - any saved-metric uuids referenced via saved_metrics_ids (their query.uuid
@@ -1299,7 +1307,9 @@ class ExperimentService:
         running_time_calculation = running_time_calculation or {}
         self.validate_experiment_metrics(metrics)
         self.validate_experiment_metrics(metrics_secondary)
-        self.validate_saved_metrics_ids(saved_metrics_ids, self.team, user=self.user)
+        self.validate_saved_metrics_ids(
+            saved_metrics_ids, self.team, user=self.user, exempt_links_of_experiment_id=copied_from_experiment_id
+        )
         validate_metric_action_ids(metrics, self.team, user=self.user)
         validate_metric_action_ids(metrics_secondary, self.team, user=self.user)
         validate_metric_action_ids(
@@ -3773,6 +3783,7 @@ class ExperimentService:
         # racing this window still conflicts (or no-ops, when the surviving update
         # matches what the racer committed) instead of interleaving.
         resolution_version: int | None = None
+        merged_versions_behind: int | None = None
         if client_version is not None:
             experiment.refresh_from_db()
             current_version = experiment.version or 0
@@ -3789,15 +3800,24 @@ class ExperimentService:
                         conflict=conflict,
                     )
                     raise
-                self._report_update_conflict(
-                    experiment,
-                    request=report_request,
-                    resolution="merged",
-                    versions_behind=current_version - client_version,
-                    base_snapshot_sent=True,
-                    merged_fields=sorted(set(update_data) - {"feature_flag_key"}),
-                )
+                merged_versions_behind = current_version - client_version
             resolution_version = current_version
+
+        # After the merge, so the check sees the links the write keeps, and before the merged report, so a
+        # refused update is not counted as merged.
+        if "saved_metrics_ids" in update_data:
+            self.validate_saved_metrics_ids(
+                update_data["saved_metrics_ids"], self.team, user=self.user, exempt_links_of_experiment_id=experiment.id
+            )
+        if merged_versions_behind is not None:
+            self._report_update_conflict(
+                experiment,
+                request=report_request,
+                resolution="merged",
+                versions_behind=merged_versions_behind,
+                base_snapshot_sent=True,
+                merged_fields=sorted(set(update_data) - {"feature_flag_key"}),
+            )
 
         # Snapshot before the update to diff what actually changed. The activity-log diff
         # misses the saved-metric M2M, so capture its signature separately, before the sync
@@ -3807,9 +3827,6 @@ class ExperimentService:
         before_saved_metrics = self._saved_metric_signature(experiment) if should_report_update else frozenset()
 
         if "saved_metrics_ids" in update_data:
-            self.validate_saved_metrics_ids(
-                update_data["saved_metrics_ids"], self.team, user=self.user, experiment_id=experiment.id
-            )
             saved_metric_uuids = self._collect_saved_metric_uuids(update_data["saved_metrics_ids"])
             # A stored inline metric can carry the uuid of a shared metric this update links, for
             # example one promoted from it. Send that list through the uuid assignment below so the
@@ -4123,8 +4140,21 @@ class ExperimentService:
                     for link in experiment.experimenttosavedmetric_set.select_related("saved_metric").all()
                 }
 
-                new_saved_metric_ids = {sm["id"] for sm in saved_metrics_data}
                 existing_saved_metric_ids = set(existing_links.keys())
+                # The early check exempted links the experiment had then. One removed since is new now, so
+                # it needs view access again; without it, the removal wins, as in the stale-update merge.
+                new_link_metrics = list(
+                    ExperimentSavedMetric.objects.filter(
+                        id__in={sm["id"] for sm in saved_metrics_data} - existing_saved_metric_ids, team_id=self.team.id
+                    )
+                )
+                viewable_new_ids = self._viewable_saved_metric_ids(new_link_metrics, self.team, user=self.user)
+                saved_metrics_data = [
+                    sm
+                    for sm in saved_metrics_data
+                    if sm["id"] in existing_saved_metric_ids or sm["id"] in viewable_new_ids
+                ]
+                new_saved_metric_ids = {sm["id"] for sm in saved_metrics_data}
 
                 # Delete links no longer in the list (one by one to trigger activity logging)
                 to_delete = existing_saved_metric_ids - new_saved_metric_ids
@@ -4654,6 +4684,7 @@ class ExperimentService:
             scheduling_config=source_experiment.scheduling_config,
             exposure_criteria=cloned_exposure_criteria,
             saved_metrics_ids=saved_metrics_data,
+            copied_from_experiment_id=source_experiment.id,
             primary_metrics_ordered_uuids=cloned_primary_ordering,
             secondary_metrics_ordered_uuids=cloned_secondary_ordering,
             only_count_matured_users=source_experiment.only_count_matured_users,

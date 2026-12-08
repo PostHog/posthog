@@ -13,10 +13,17 @@ from posthog.models.tag import Tag
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action, update_action
 from products.experiments.backend.experiment_saved_metric_service import ExperimentSavedMetricService
+from products.experiments.backend.experiment_service import ExperimentService
 from products.experiments.backend.models.experiment import Experiment, ExperimentSavedMetric, ExperimentToSavedMetric
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 from ee.api.test.base import APILicensedTest
+
+CURRENT_QUERY = {
+    "kind": "ExperimentMetric",
+    "metric_type": "mean",
+    "source": {"kind": "EventsNode", "event": "$pageview"},
+}
 
 
 class TestExperimentSavedMetricsCRUD(APILicensedTest):
@@ -376,7 +383,7 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
         self.assertEqual(response.json()["count"], 2)
         self.assertEqual({row["name"] for row in response.json()["results"]}, {"Open metric", "Own blocked metric"})
 
-    def _create_hidden_metric(self, query: dict) -> ExperimentSavedMetric:
+    def _create_hidden_metric(self, query: dict = CURRENT_QUERY) -> ExperimentSavedMetric:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -388,24 +395,45 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
             created_by=self._create_user("hidden-metric-owner@posthog.com"),
         )
         AccessControl.objects.create(
-            team=self.team, resource="experiment_saved_metric", resource_id=str(metric.pk), access_level="none"
+            team=self.team,
+            resource="experiment_saved_metric",
+            resource_id=str(metric.pk),
+            access_level="none",
         )
         return metric
 
-    @parameterized.expand(
-        [
-            (
-                "current",
-                {
-                    "kind": "ExperimentMetric",
-                    "metric_type": "mean",
-                    "source": {"kind": "EventsNode", "event": "$pageview"},
+    def _owner_experiment_linking(self, metric: ExperimentSavedMetric, key: str) -> Experiment:
+        experiment = Experiment.objects.create(
+            team=self.team,
+            name=f"Linked by its owner {key}",
+            created_by=metric.created_by,
+            feature_flag=FeatureFlag.objects.create(
+                team=self.team,
+                key=key,
+                created_by=metric.created_by,
+                filters={
+                    "groups": [{"properties": [], "rollout_percentage": 100}],
+                    "multivariate": {
+                        "variants": [
+                            {"key": "control", "rollout_percentage": 50},
+                            {"key": "test", "rollout_percentage": 50},
+                        ]
+                    },
                 },
             ),
-            ("legacy", {"kind": "ExperimentTrendsQuery"}),
-        ]
-    )
-    def test_linking_a_metric_the_user_cannot_view_is_denied(self, _name: str, query: dict) -> None:
+        )
+        ExperimentToSavedMetric.objects.create(experiment=experiment, saved_metric=metric, metadata={"type": "primary"})
+        return experiment
+
+    def _assert_refused_like_a_missing_metric(self, response) -> None:
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(
+            (response.json()["attr"], response.json()["detail"]),
+            ("saved_metrics_ids", "Saved metric does not exist or does not belong to this project"),
+        )
+
+    @parameterized.expand([("current", CURRENT_QUERY), ("legacy", {"kind": "ExperimentTrendsQuery"})])
+    def test_linking_a_metric_the_user_cannot_view_is_refused_like_a_missing_one(self, _name: str, query: dict) -> None:
         metric = self._create_hidden_metric(query)
 
         response = self.client.post(
@@ -418,26 +446,14 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        self._assert_refused_like_a_missing_metric(response)
         self.assertNotIn(metric.name, response.content.decode())
         self.assertFalse(ExperimentToSavedMetric.objects.filter(saved_metric=metric).exists())
 
     def test_update_keeps_a_hidden_metric_already_linked_but_cannot_add_one(self) -> None:
-        metric = self._create_hidden_metric(
-            {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "$pageview"}}
-        )
+        metric = self._create_hidden_metric()
         links = [{"id": metric.pk, "metadata": {"type": "primary"}}]
-        linked_experiment = Experiment.objects.create(
-            team=self.team,
-            name="Linked by its owner",
-            created_by=metric.created_by,
-            feature_flag=FeatureFlag.objects.create(
-                team=self.team, key="linked-by-owner", created_by=metric.created_by
-            ),
-        )
-        ExperimentToSavedMetric.objects.create(
-            experiment=linked_experiment, saved_metric=metric, metadata={"type": "primary"}
-        )
+        linked_experiment = self._owner_experiment_linking(metric, "linked-by-owner")
         own_experiment = Experiment.objects.create(
             team=self.team,
             name="Own experiment",
@@ -457,8 +473,7 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
         )
 
         self.assertEqual(resend.status_code, status.HTTP_200_OK, resend.content)
-        self.assertEqual(add.status_code, status.HTTP_403_FORBIDDEN, add.content)
-        self.assertNotIn(metric.name, add.content.decode())
+        self._assert_refused_like_a_missing_metric(add)
         self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=own_experiment).exists())
 
         # The owner removes the link while the member's tab still shows it; the merge drops the stale resend.
@@ -474,6 +489,32 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
 
         self.assertEqual(stale_resend.status_code, status.HTTP_200_OK, stale_resend.content)
         self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=linked_experiment).exists())
+
+        # An unversioned resend whose first check still saw the link, before the removal committed.
+        with patch.object(ExperimentService, "_linked_saved_metric_ids", return_value={metric.pk}):
+            racing_resend = self.client.patch(
+                f"/api/projects/{self.team.id}/experiments/{linked_experiment.pk}/",
+                {"saved_metrics_ids": links},
+                format="json",
+            )
+
+        self.assertEqual(racing_resend.status_code, status.HTTP_200_OK, racing_resend.content)
+        self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=linked_experiment).exists())
+
+    def test_duplicate_copies_a_hidden_metric_that_the_source_links(self) -> None:
+        metric = self._create_hidden_metric()
+        source = self._owner_experiment_linking(metric, "duplicate-source")
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/experiments/{source.pk}/duplicate/",
+            {"feature_flag_key": "duplicate-copy"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertTrue(
+            ExperimentToSavedMetric.objects.filter(experiment_id=response.json()["id"], saved_metric=metric).exists()
+        )
 
     def test_create_saved_metric_without_uuid_gets_one_and_can_be_attached(self) -> None:
         response = self.client.post(
