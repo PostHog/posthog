@@ -154,6 +154,13 @@ once the command has run everywhere.
   Use a dedicated task signing key when these surfaces need separate service access or independent rotation.
 - **Task creation has no legacy fallback.** If the shared key is unset, task creation fails even when account actions work through the project secret API token.
 
+## Feature flag conditions read the tables directly
+
+- **The Rust flags service queries `customer_analytics_account` and `customer_analytics_custompropertyvalue` with raw SQL.** It evaluates `account_custom_property` flag filters per `/flags` request, so it cannot call the facade (`rust/feature-flags/src/flags/account_properties.rs`).
+  It relies on `external_id` being the account group key, on soft-deleted values being superseded rows, and on exactly one typed value column per row.
+  A rename or a change to those rules breaks flag evaluation. Rust CI runs that query against the migrated schema and catches renames, but not a change in meaning.
+  Moving this product to its own database also moves the query off the flags service's main-database pool.
+
 ## Tech debt
 
 - **Account property writes have no single choke point.** `Account._properties` is mutated from

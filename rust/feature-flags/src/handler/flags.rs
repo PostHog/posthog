@@ -464,6 +464,7 @@ pub async fn evaluate_for_request(
             only_use_override_person_properties: only_use_override_person_properties
                 .unwrap_or(false),
             persons_db_deadline: persons_db_deadline.map(|deadline| deadline.at),
+            account_property_fetch_enabled: *state.config.account_property_fetch_enabled,
         };
 
         evaluation::evaluate_feature_flags(ctx, request_id).await?

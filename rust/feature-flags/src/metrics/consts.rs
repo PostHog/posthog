@@ -333,6 +333,12 @@ pub const FLAG_DB_CONNECTION_TIME: &str = "flags_db_connection_time";
 // Wall time of the preparation join in `evaluate_flags_with_overrides`, in fractional ms.
 // docs/internal/feature-flags/database-interaction-patterns.md defines its labels.
 pub const FLAG_DB_PREP_DURATION_MS: &str = "flags_db_prep_duration_ms";
+// One account custom property query on the non-persons pool, in fractional ms.
+// Labels: outcome="found" | "empty" | "error". "empty" covers a missing account too.
+pub const FLAG_ACCOUNT_QUERY_TIME: &str = "flags_account_query_time_ms";
+// Account custom property fetches, one per request that needs one.
+// Labels: outcome="success" | "error" | "disabled".
+pub const FLAG_ACCOUNT_FETCH_COUNTER: &str = "flags_account_fetch_total";
 
 // Flag request kludges (to see how often we have to massage our request data to be able to parse it)
 pub const FLAG_REQUEST_KLUDGE_COUNTER: &str = "flags_request_kludge_total";

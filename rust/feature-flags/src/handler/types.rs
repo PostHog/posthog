@@ -117,6 +117,8 @@ pub struct FeatureFlagEvaluationContext {
     pub only_use_override_person_properties: bool,
     /// Persons DB calls in this evaluation fail after this instant. `None` disables the deadline.
     pub persons_db_deadline: Option<tokio::time::Instant>,
+    /// When false, flags with account custom property conditions fail without a query.
+    pub account_property_fetch_enabled: bool,
 }
 
 /// SDK type classification based on user-agent parsing.

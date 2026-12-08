@@ -923,6 +923,11 @@ pub struct Config {
     #[envconfig(from = "OPTIMIZE_EXPERIENCE_CONTINUITY_LOOKUPS", default = "true")]
     pub optimize_experience_continuity_lookups: FlexBool,
 
+    // Kill switch for the customer analytics account query. When false, flags with account
+    // custom property conditions fail as errors and the service does not query the account tables.
+    #[envconfig(from = "ACCOUNT_PROPERTY_FETCH_ENABLED", default = "true")]
+    pub account_property_fetch_enabled: FlexBool,
+
     // Internal request token for non-billable requests
     // When provided via Authorization header and matches this token, the request is not billed
     #[envconfig(from = "INTERNAL_REQUEST_TOKEN")]
@@ -1424,6 +1429,7 @@ impl Config {
             redis_compression_enabled: FlexBool(true),
             redis_client_retry_count: 3,
             optimize_experience_continuity_lookups: FlexBool(true),
+            account_property_fetch_enabled: FlexBool(true),
             parallel_eval_threshold: 100,
             max_concurrent_batch_evals: 0,
             rayon_semaphore_timeout_ms: 0,

@@ -7,6 +7,7 @@ use crate::cohorts::cohort_operations::{
 };
 use crate::cohorts::membership::{CohortMembershipProvider, NoOpCohortMembershipProvider};
 use crate::database::{pool_names, PostgresRouter};
+use crate::flags::account_properties::{self, AccountFetch};
 use crate::flags::config_v2::{Config, NonV1Config};
 use crate::flags::evaluate_v2::{
     Evaluation, EvaluationContext, EvaluationDetail, Evaluator, PersonProperties,
@@ -587,6 +588,8 @@ pub struct FeatureFlagMatcher {
     /// Every persons DB call in this evaluation fails once this instant passes. `None` leaves
     /// each call bounded only by the pool acquire timeout and statement_timeout.
     persons_db_deadline: Option<Instant>,
+    /// When false, flags with account custom property conditions fail without a query.
+    account_property_fetch_enabled: bool,
 }
 
 /// Lightweight snapshot of a flag's identity fields, saved before moving
@@ -948,6 +951,7 @@ impl FeatureFlagMatcher {
             timezone: Tz::UTC,
             now: Utc::now(),
             persons_db_deadline: None,
+            account_property_fetch_enabled: true,
         }
     }
 
@@ -1035,6 +1039,11 @@ impl FeatureFlagMatcher {
     /// Gives all persons DB work in this evaluation one shared deadline.
     pub fn with_persons_db_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.persons_db_deadline = deadline;
+        self
+    }
+
+    pub fn with_account_property_fetch_enabled(mut self, enabled: bool) -> Self {
+        self.account_property_fetch_enabled = enabled;
         self
     }
 
@@ -1392,21 +1401,40 @@ impl FeatureFlagMatcher {
         // property fetch that wakes just after the deadline can still record its operation first.
         let mut db_prep_flags_map = HashMap::new();
         let db_prep_started = Instant::now();
-        let (hash_key_lookup, (group_type_mapping_failed, state_preparation)) = tokio::join!(
+        let (hash_key_lookup, (group_type_mapping_failed, state_preparation, account_fetch)) = tokio::join!(
             biased;
             hash_key_lookup,
             async {
                 let group_type_mapping_failed =
                     self.initialize_group_type_mappings_if_needed(&flags).await;
-                let state_preparation = self
-                    .prepare_evaluation_state_if_needed(
+                // The account tables are in the main database, so this query runs beside the
+                // persons DB preparation. The future owns its inputs and does not borrow `self`.
+                // It is boxed for the same stack-size reason as `before_persons_db_deadline`.
+                let account_fetches = self.account_fetches(&flags);
+                let account_indexes: HashSet<GroupTypeIndex> = account_fetches
+                    .iter()
+                    .map(|fetch| fetch.group_type_index)
+                    .collect();
+                let account_fetch = Box::pin(account_properties::fetch_for_request(
+                    self.account_property_fetch_enabled,
+                    self.router.get_non_persons_reader().clone(),
+                    self.team_id,
+                    account_fetches,
+                ));
+                let (state_preparation, account_properties) = tokio::join!(
+                    self.prepare_evaluation_state_if_needed(
                         &flags,
                         &overrides.person_property_overrides,
                         &overrides.group_property_overrides,
                         &mut db_prep_flags_map,
-                    )
-                    .await;
-                (group_type_mapping_failed, state_preparation)
+                    ),
+                    account_fetch,
+                );
+                (
+                    group_type_mapping_failed,
+                    state_preparation,
+                    (account_properties, account_indexes),
+                )
             },
         );
         let db_prep_duration = db_prep_started.elapsed();
@@ -1439,6 +1467,41 @@ impl FeatureFlagMatcher {
         }
         // A DB preparation error replaces a hash key override error for a flag that has both.
         evaluated_flags_map.extend(db_prep_flags_map);
+        let (account_properties, account_indexes) = account_fetch;
+        match account_properties {
+            None => {}
+            Some(Ok(properties)) => {
+                for (group_type_index, properties) in properties {
+                    self.flag_evaluation_state
+                        .set_account_properties(group_type_index, properties);
+                }
+            }
+            Some(Err(error)) => {
+                errors_while_computing_flags = true;
+                inc(
+                    FLAG_EVALUATION_ERROR_COUNTER,
+                    &[("reason".to_string(), error.evaluation_error_code())],
+                    1,
+                );
+                // Only the flags that read a fetched account fail. A flag whose account the
+                // request has no key for keeps its normal result, because its condition has no
+                // group to evaluate. The account state stays pending, so nothing reads the
+                // failed fetch as "no values".
+                for flag in flags.iter().filter(|flag| {
+                    !self.filtered_out_flag_ids.contains(&flag.id)
+                        && flag
+                            .filters
+                            .requirements()
+                            .account_property_keys
+                            .iter()
+                            .any(|(index, _)| account_indexes.contains(index))
+                }) {
+                    evaluated_flags_map
+                        .entry(flag.key.clone())
+                        .or_insert_with(|| failed_flag_details(flag, &error));
+                }
+            }
+        }
 
         // Pre-seed filtered-out flags as false so dependency conditions like
         // `flag_evaluates_to=false` can match against them.
@@ -3342,6 +3405,43 @@ impl FeatureFlagMatcher {
         }
 
         Ok(())
+    }
+
+    /// The accounts that the evaluated flags read, one per account group type that the request
+    /// has a key for. None when the request allows only person property overrides, so that its
+    /// account filters fail closed like its group filters.
+    fn account_fetches(&self, flags: &[&FeatureFlag]) -> Vec<AccountFetch> {
+        if self.only_use_override_person_properties {
+            return Vec::new();
+        }
+        // Most teams have no account filter, so a cheap scan skips building every flag's
+        // requirements.
+        let keys: Vec<(GroupTypeIndex, String)> = flags
+            .iter()
+            .filter(|flag| {
+                !self.filtered_out_flag_ids.contains(&flag.id)
+                    && flag.filters.groups.iter().any(|group| {
+                        group.properties.iter().flatten().any(|property| {
+                            property.prop_type == PropertyType::AccountCustomProperty
+                        })
+                    })
+            })
+            .flat_map(|flag| flag.filters.requirements().account_property_keys)
+            .collect();
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let Some(mapping) = self.group_type_mapping.mapping() else {
+            return Vec::new();
+        };
+        AccountFetch::plan(keys, |group_type_index| {
+            let group_type = mapping.group_indexes_to_types().get(&group_type_index)?;
+            match self.groups.get(group_type)? {
+                Value::String(key) if !key.is_empty() => Some(key.clone()),
+                Value::Number(key) => Some(key.to_string()),
+                _ => None,
+            }
+        })
     }
 
     /// Every group type index a flag can read during evaluation: flag-level aggregation,

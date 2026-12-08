@@ -179,7 +179,7 @@ pub struct PropertyFilter {
     pub key: String,
     pub value: Option<serde_json::Value>,
     pub operator: Option<OperatorType>,
-    pub prop_type: PropertyType,                    // Person, Group, Cohort, or Flag
+    pub prop_type: PropertyType,                    // Person, PersonMetadata, Group, Cohort, Flag, or AccountCustomProperty
     pub negation: Option<bool>,
     pub group_type_index: Option<i32>,
     #[serde(skip)]
@@ -327,7 +327,7 @@ Each flag has one or more condition groups (OR'd). Within each group, property f
 ### Condition evaluation order
 
 1. **Flag-value filters** (`prop_type: Flag`): Check dependent flag results first. If any fail, the condition fails immediately.
-2. **Non-cohort property filters** (`prop_type: Person` or `Group`): Checked next (cheaper than cohort lookups).
+2. **Non-cohort property filters** (`prop_type: Person`, `Group` or `AccountCustomProperty`): Checked next (cheaper than cohort lookups).
 3. **Cohort filters** (`prop_type: Cohort`): Checked last (may require DB lookups for static cohorts or recursive property evaluation for dynamic cohorts).
 4. **Rollout hash check**: Only performed if all filters pass.
 
@@ -565,6 +565,7 @@ pub struct FlagEvaluationState {
     person_uuid: Option<Uuid>,
     person_property_state: PersonPropertyState,
     group_properties: HashMap<GroupTypeIndex, HashMap<String, Value>>,
+    account_properties: HashMap<GroupTypeIndex, HashMap<String, Value>>,
     cohorts: Option<Arc<[Cohort]>>,
     cohort_matches: Option<HashMap<CohortId, bool>>,
     flag_evaluation_results: HashMap<FeatureFlagId, FlagValue>,
@@ -588,6 +589,7 @@ Both property sources record whether their fetch ran, and a filter whose source 
 
 - `person_property_state` distinguishes `Pending` (prep has not run) from `Skipped` (request overrides cover every key the batch needs) and `Fetched`.
 - The key set of `group_properties` carries the same distinction per group type. A missing index means the fetch never ran; a present index is authoritative, so an empty map there means the group has no stored properties.
+- The key set of `account_properties` works the same way per group type. An account filter also fails closed in a person-aggregated condition, because that condition has no account.
 - `group_type_mapping` records `Uninitialized`, `Loaded`, or `Failed`. A group filter fails closed unless the mapping resolves its group type index: a loaded mapping that lacks the index — a cache entry from before the group type was added — says nothing about that group.
 
 A key the request lists as known absent is unset whatever the fetch state, so a filter on it never fails closed. A listed key also counts as supplied when the matcher decides whether to fetch, so it never forces a fetch.
@@ -614,8 +616,9 @@ The evaluation engine follows a lazy-but-batched approach:
 4. **Group properties**: Fetched once per request from PostgreSQL, merged with request overrides. A group filter keeps its flag in this preparation only when the fetch can serve it — the mapping resolves the filter's index, the request carries a usable key for that group type, and no request override or known-absent listing already supplies the filtered property — so a flag whose only database need is an unservable group filter skips the person and group queries entirely
 5. **Cohort definitions**: Fetched from moka cache (backed by PostgreSQL)
 6. **Static cohort memberships**: Fetched once per request via batched query
-7. **Hash key overrides**: Fetched once per request if any flag uses experience continuity
-8. **Flag evaluation results**: Accumulated during evaluation, used for flag-on-flag dependencies
+7. **Account custom properties**: Fetched once per request, in parallel with the person and group preparation, when an evaluated flag has an `account_custom_property` filter and the request carries a key for the condition's aggregation group type. The filter key is the property definition id, and the account is the one whose `external_id` is that group key. The query reads the customer analytics tables in the main database on `non_persons_reader`. Request overrides do not apply. If the query fails, or `ACCOUNT_PROPERTY_FETCH_ENABLED` is false, only the flags with account filters return `failed: true`. A cohort leaf of this type never matches
+8. **Hash key overrides**: Fetched once per request if any flag uses experience continuity
+9. **Flag evaluation results**: Accumulated during evaluation, used for flag-on-flag dependencies
 
 ## Related files
 
@@ -624,6 +627,7 @@ The evaluation engine follows a lazy-but-batched approach:
 | `rust/feature-flags/src/handler/evaluation.rs`               | Entry point: creates matcher and calls evaluate         |
 | `rust/feature-flags/src/flags/flag_matching.rs`              | Core matching engine: `FeatureFlagMatcher`              |
 | `rust/feature-flags/src/flags/flag_matching_utils.rs`        | Hash calculation, property fetching, DB queries         |
+| `rust/feature-flags/src/flags/account_properties.rs`         | Account custom property fetch                           |
 | `rust/feature-flags/src/properties/property_matching.rs`     | Property filter operator implementations                |
 | `rust/feature-flags/src/flags/flag_models.rs`                | Data models                                             |
 | `rust/feature-flags/src/flags/flag_operations.rs`            | Flag helper methods, `DependencyProvider` trait         |

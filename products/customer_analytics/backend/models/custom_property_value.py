@@ -23,6 +23,9 @@ def _active_sort_index(value_field: str, name: str, *, sort_expression: Left | N
     )
 
 
+# The Rust flags service reads this table with raw SQL to evaluate account custom property flag
+# conditions (rust/feature-flags/src/flags/account_properties.rs). Keep that query working when
+# you change the value columns or the meaning of `is_deleted`.
 class CustomPropertyValue(TeamScopedRootMixin, UUIDModel, CreatedMetaFields):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(

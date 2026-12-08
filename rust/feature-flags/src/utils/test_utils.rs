@@ -1638,6 +1638,64 @@ impl TestContext {
         .await
     }
 
+    /// Inserts a customer analytics account custom property definition and one value for the
+    /// account with `external_id`, creating the account if needed. `value` must be a string, a
+    /// bool or a number. A deleted value is a superseded row, which flag evaluation ignores.
+    /// Returns the definition id, which is the key of an account filter.
+    pub async fn insert_account_custom_property(
+        &self,
+        team_id: i32,
+        external_id: &str,
+        value: Value,
+        is_deleted: bool,
+    ) -> Result<Uuid, Error> {
+        let mut conn = self.get_non_persons_connection().await?;
+        let account_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO customer_analytics_account
+               (id, team_id, external_id, name, properties, created_at)
+               VALUES ($1, $2, $3, $3, '{}'::jsonb, NOW())
+               ON CONFLICT (team_id, external_id) WHERE external_id IS NOT NULL
+               DO UPDATE SET name = EXCLUDED.name
+               RETURNING id"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(team_id)
+        .bind(external_id)
+        .fetch_one(&mut *conn)
+        .await?;
+
+        let definition_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO customer_analytics_custompropertydefinition
+               (id, team_id, name, display_type, is_big_number, target_type, created_at)
+               VALUES ($1, $2, $3, 'text', false, 'account', NOW())"#,
+        )
+        .bind(definition_id)
+        .bind(team_id)
+        .bind(definition_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO customer_analytics_custompropertyvalue
+               (id, team_id, account_id, definition_id, is_deleted, value_str, value_bool,
+                value_num, created_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(team_id)
+        .bind(account_id)
+        .bind(definition_id)
+        .bind(is_deleted)
+        .bind(value.as_str())
+        .bind(value.as_bool())
+        .bind(value.as_f64())
+        .execute(&mut *conn)
+        .await?;
+
+        Ok(definition_id)
+    }
+
     pub async fn insert_suppression_rule(
         &self,
         team_id: i32,

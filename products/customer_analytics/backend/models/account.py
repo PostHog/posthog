@@ -72,6 +72,9 @@ class AccountProperties(BaseModel):
         return cls.model_validate(data, context={"normalize_website_domain": True})
 
 
+# The Rust flags service reads this table with raw SQL to evaluate account custom property flag
+# conditions (rust/feature-flags/src/flags/account_properties.rs). Keep that query working when
+# you change `team_id` or `external_id`.
 class Account(Taggable, TeamScopedRootMixin, UUIDModel, CreatedMetaFields, UpdatedMetaFields):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
 

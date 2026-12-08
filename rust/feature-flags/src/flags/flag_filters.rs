@@ -14,6 +14,9 @@ pub struct FlagRequirements {
     pub flag_ids: Vec<FeatureFlagId>,
     pub aggregation_group_type_indexes: Vec<GroupTypeIndex>,
     pub group_property_type_indexes: Vec<GroupTypeIndex>,
+    /// The account group type index and the definition id of every account custom property
+    /// filter. Pairs can repeat.
+    pub account_property_keys: Vec<(GroupTypeIndex, String)>,
 }
 
 impl FlagFilters {
@@ -51,6 +54,11 @@ impl FlagFilters {
                 requirements
                     .group_property_type_indexes
                     .extend(property.group_filter_index(aggregation));
+                requirements.account_property_keys.extend(
+                    property
+                        .account_filter_index(aggregation)
+                        .map(|index| (index, property.key.clone())),
+                );
             }
         }
         requirements
@@ -145,7 +153,11 @@ mod tests {
                     {"key": "plan", "type": "group", "value": "pro"}
                 ]},
                 {"aggregation_group_type_index": 2, "properties": [
-                    {"key": "size", "type": "group", "value": 5}
+                    {"key": "size", "type": "group", "value": 5},
+                    {"key": "plan-id", "type": "account_custom_property", "value": "pro"}
+                ]},
+                {"aggregation_group_type_index": null, "properties": [
+                    {"key": "person-plan-id", "type": "account_custom_property", "value": "pro"}
                 ]}
             ]
         }))
@@ -157,6 +169,7 @@ mod tests {
                 flag_ids: vec![8],
                 aggregation_group_type_indexes: vec![0, 2],
                 group_property_type_indexes: vec![3, 2],
+                account_property_keys: vec![(2, "plan-id".to_string())],
             }
         );
     }
@@ -174,6 +187,7 @@ mod tests {
                 flag_ids: vec![8],
                 aggregation_group_type_indexes: vec![1],
                 group_property_type_indexes: vec![3],
+                account_property_keys: vec![],
             }
         );
         assert_eq!(

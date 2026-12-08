@@ -11,7 +11,7 @@
 
 use common_metrics::Matcher;
 
-use crate::metrics::consts::FLAG_DB_PREP_DURATION_MS;
+use crate::metrics::consts::{FLAG_ACCOUNT_QUERY_TIME, FLAG_DB_PREP_DURATION_MS};
 
 // Queue-time class buckets (ms). 30s ceiling = ~6× `request_timeout_ms`
 // (4_500 ms) so Envoy retries and proxy stalls remain visible above the
@@ -167,6 +167,10 @@ pub fn bucket_overrides() -> Vec<(Matcher, &'static [f64])> {
         ),
         (
             Matcher::Full(FLAG_DB_PREP_DURATION_MS.into()),
+            DB_PREP_BUCKETS_MS,
+        ),
+        (
+            Matcher::Full(FLAG_ACCOUNT_QUERY_TIME.into()),
             DB_PREP_BUCKETS_MS,
         ),
         (

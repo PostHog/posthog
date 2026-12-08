@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::common::*;
 
 use feature_flags::cohorts::cohort_models::CohortType;
-use feature_flags::config::DEFAULT_TEST_CONFIG;
+use feature_flags::config::{FlexBool, DEFAULT_TEST_CONFIG};
 use feature_flags::team::team_models::RealtimeCohortLevel;
 use feature_flags::utils::test_utils::{
     insert_active_flags, insert_config_in_hypercache, insert_flags_for_team_in_redis,
@@ -5780,7 +5780,6 @@ async fn test_os_name_aliases_os_at_match_time(
 async fn test_skip_writes_suppresses_billing_redis_counter(
     #[case] skip_writes: bool,
 ) -> Result<()> {
-    use feature_flags::config::FlexBool;
     use feature_flags::flags::flag_analytics::{current_bucket, get_team_request_key};
     use feature_flags::flags::flag_request::FlagRequestType;
 
@@ -6760,6 +6759,140 @@ async fn test_known_absent_group_property_is_not_set(
         expected: json!({
             "errorsWhileComputingFlags": false,
             "featureFlags": {"tier-not-set": expected}
+        })
+    );
+    Ok(())
+}
+
+fn account_flag_json(team_id: i32, definition_id: &str, operator: &str, value: Value) -> Value {
+    json!({
+        "id": 1,
+        "key": "account-flag",
+        "name": "Account flag",
+        "active": true,
+        "deleted": false,
+        "team_id": team_id,
+        "filters": {
+            "aggregation_group_type_index": 0,
+            "groups": [{
+                "properties": [{
+                    "key": definition_id,
+                    "type": "account_custom_property",
+                    "operator": operator,
+                    "value": value
+                }],
+                "rollout_percentage": 100
+            }]
+        }
+    })
+}
+
+#[rstest]
+#[case::string_matches(Some("acme"), Some(json!("pro")), false, "exact", json!("pro"), true)]
+#[case::string_mismatch(Some("acme"), Some(json!("free")), false, "exact", json!("pro"), false)]
+#[case::integral_number_compares_as_an_integer(Some("acme"), Some(json!(100)), false, "exact", json!("100"), true)]
+#[case::number_gt(Some("acme"), Some(json!(100)), false, "gt", json!(99), true)]
+#[case::boolean_matches(Some("acme"), Some(json!(true)), false, "exact", json!("true"), true)]
+#[case::deleted_value_is_not_set(Some("acme"), Some(json!("pro")), true, "is_not_set", json!("is_not_set"), true)]
+#[case::missing_account_is_not_set(Some("acme"), None, false, "is_not_set", json!("is_not_set"), true)]
+#[case::request_without_the_account_key(None, Some(json!("pro")), false, "exact", json!("pro"), false)]
+#[case::missing_account_does_not_match(Some("acme"), None, false, "exact", json!("pro"), false)]
+#[tokio::test]
+async fn test_account_custom_property_condition(
+    #[case] group_key: Option<&str>,
+    #[case] stored_value: Option<Value>,
+    #[case] value_is_deleted: bool,
+    #[case] operator: &str,
+    #[case] filter_value: Value,
+    #[case] expected: bool,
+) -> Result<()> {
+    let config = DEFAULT_TEST_CONFIG.clone();
+    let client = setup_redis_client(Some(config.redis_url.clone())).await;
+    let team = insert_new_team_in_redis(client.clone()).await.unwrap();
+    let context = TestContext::new(None).await;
+    let team = context.insert_new_team(Some(team.id)).await.unwrap();
+
+    let definition_id = match stored_value {
+        Some(value) => context
+            .insert_account_custom_property(team.id, "acme", value, value_is_deleted)
+            .await?
+            .to_string(),
+        None => "0190d1b6-4b9c-7c3e-9d2f-1a2b3c4d5e6f".to_string(),
+    };
+    let flags = json!([account_flag_json(
+        team.id,
+        &definition_id,
+        operator,
+        filter_value
+    )]);
+    insert_flags_for_team_in_redis(client, team.id, Some(flags.to_string())).await?;
+
+    let server = ServerHandle::for_config(config).await;
+    let payload = json!({
+        "token": team.api_token,
+        "distinct_id": "user",
+        "groups": group_key.map_or(json!({}), |key| json!({"project": key}))
+    });
+    let res = server
+        .send_flags_request(payload.to_string(), Some("1"), None)
+        .await;
+    assert_eq!(StatusCode::OK, res.status());
+
+    assert_json_include!(
+        actual: res.json::<Value>().await?,
+        expected: json!({
+            "errorsWhileComputingFlags": false,
+            "featureFlags": {"account-flag": expected}
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_disabled_account_fetch_fails_only_account_flags() -> Result<()> {
+    let mut config = DEFAULT_TEST_CONFIG.clone();
+    config.account_property_fetch_enabled = FlexBool(false);
+    let client = setup_redis_client(Some(config.redis_url.clone())).await;
+    let team = insert_new_team_in_redis(client.clone()).await.unwrap();
+    let context = TestContext::new(None).await;
+    let team = context.insert_new_team(Some(team.id)).await.unwrap();
+
+    let definition_id = context
+        .insert_account_custom_property(team.id, "acme", json!("pro"), false)
+        .await?;
+    let flags = json!([
+        account_flag_json(team.id, &definition_id.to_string(), "exact", json!("pro")),
+        {
+            "id": 2,
+            "key": "person-flag",
+            "name": "Person flag",
+            "active": true,
+            "deleted": false,
+            "team_id": team.id,
+            "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}
+        }
+    ]);
+    insert_flags_for_team_in_redis(client, team.id, Some(flags.to_string())).await?;
+
+    let server = ServerHandle::for_config(config).await;
+    let payload = json!({
+        "token": team.api_token,
+        "distinct_id": "user",
+        "groups": {"project": "acme"}
+    });
+    let res = server
+        .send_flags_request(payload.to_string(), Some("2"), None)
+        .await;
+    assert_eq!(StatusCode::OK, res.status());
+
+    assert_json_include!(
+        actual: res.json::<Value>().await?,
+        expected: json!({
+            "errorsWhileComputingFlags": true,
+            "flags": {
+                "account-flag": {"enabled": false, "failed": true},
+                "person-flag": {"enabled": true}
+            }
         })
     );
     Ok(())

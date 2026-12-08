@@ -229,6 +229,8 @@ pub struct FlagsCanonicalLogLine {
     pub person_queries: usize,
     /// Number of group property queries made to the database.
     pub group_queries: usize,
+    /// Number of account custom property queries made to the database.
+    pub account_queries: usize,
     /// Number of static cohort membership queries made to the database.
     pub static_cohort_queries: usize,
     /// Number of realtime cohort membership queries made to the behavioral cohorts database.
@@ -241,6 +243,8 @@ pub struct FlagsCanonicalLogLine {
     pub person_query_time_ms: u64,
     /// Time spent on group property queries in milliseconds.
     pub group_query_time_ms: u64,
+    /// Time spent on account custom property queries in milliseconds.
+    pub account_query_time_ms: u64,
     /// Time spent on static cohort membership queries in milliseconds.
     pub cohort_query_time_ms: u64,
     /// Time spent on realtime cohort membership queries in milliseconds.
@@ -368,11 +372,13 @@ impl Default for FlagsCanonicalLogLine {
             db_property_fetches: 0,
             person_queries: 0,
             group_queries: 0,
+            account_queries: 0,
             static_cohort_queries: 0,
             realtime_cohort_queries: 0,
             realtime_cohorts_evaluated: 0,
             person_query_time_ms: 0,
             group_query_time_ms: 0,
+            account_query_time_ms: 0,
             cohort_query_time_ms: 0,
             realtime_cohort_query_time_ms: 0,
             flags_errored: 0,
@@ -451,11 +457,13 @@ impl FlagsCanonicalLogLine {
             db_property_fetches = self.db_property_fetches,
             person_queries = self.person_queries,
             group_queries = self.group_queries,
+            account_queries = self.account_queries,
             static_cohort_queries = self.static_cohort_queries,
             realtime_cohort_queries = self.realtime_cohort_queries,
             realtime_cohorts_evaluated = self.realtime_cohorts_evaluated,
             person_query_time_ms = self.person_query_time_ms,
             group_query_time_ms = self.group_query_time_ms,
+            account_query_time_ms = self.account_query_time_ms,
             cohort_query_time_ms = self.cohort_query_time_ms,
             realtime_cohort_query_time_ms = self.realtime_cohort_query_time_ms,
             property_cache_hits = self.eval.property_cache_hits,

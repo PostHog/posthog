@@ -205,6 +205,13 @@ impl FlagError {
         }
     }
 
+    pub fn account_property_fetch_disabled() -> Self {
+        FlagError::Unavailable {
+            code: "account_property_fetch_disabled",
+            cause: anyhow::anyhow!("Account property fetch is disabled"),
+        }
+    }
+
     pub fn person_not_found() -> Self {
         FlagError::Unavailable {
             code: CODE_PERSON_NOT_FOUND,

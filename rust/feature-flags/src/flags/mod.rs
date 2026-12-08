@@ -1,3 +1,4 @@
+pub mod account_properties;
 pub mod cache_builder;
 pub mod cache_invalidation;
 pub mod cache_shadow;
