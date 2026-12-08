@@ -556,15 +556,40 @@ def _fetch_opt_outs(
     read = 0
     padded = _padded_opt_ins(context.team_id)
     unsubscribes = _unsubscribe_addresses(client)
+    lookups_left = MAX_LATE_SUPPRESSION_LOOKUPS
     for page in client.contact_pages(_after(checkpoint), status="unsubscribed"):
         read += len(page.data)
         if read > MAX_OPT_OUT_CONTACTS:
             raise ImportTooLarge(TOO_MANY_OPT_OUTS_MESSAGE)
+        # Someone can unsubscribe after the step read the suppression list, so their reason is looked up too.
+        missing = [
+            email
+            for contact in page.data
+            if contact.get("status") == "unsubscribed"
+            and (email := exact_email(contact.get("email")))
+            and normalized_email(email) not in unsubscribes
+        ][:lookups_left]
+        lookups_left -= len(missing)
+        page_unsubscribes = unsubscribes | {
+            address for email in _confirmed_unsubscribes(client, missing) if (address := normalized_email(email))
+        }
         yield ImportPage(
             processed=len(page.data),
-            save=partial(_save_opt_outs, context, padded, unsubscribes, page.data),
+            save=partial(_save_opt_outs, context, padded, frozenset(page_unsubscribes), page.data),
             checkpoint=_next_checkpoint(page.next_after),
         )
+
+
+def _confirmed_unsubscribes(client: MailtrapClient, emails: Sequence[str]) -> set[str]:
+    """Which of these suppressed addresses Mailtrap suppresses because the person unsubscribed, one lookup each."""
+    return {
+        email
+        for email in emails
+        if any(
+            str(row.get("type") or "").strip().lower() == _UNSUBSCRIBED
+            for row in client.rows("/api/suppressions", {"email": email})
+        )
+    }
 
 
 def _unsubscribe_addresses(client: MailtrapClient) -> frozenset[str]:
@@ -751,14 +776,8 @@ def _late_unsubscribes(client: MailtrapClient, team_id: int, emails: list[str]) 
         .values_list("normalized", flat=True)
     )
     unknown = [email for email in emails if email.lower() not in known]
-    opt_outs = {
-        email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
-        for email in unknown[:MAX_LATE_SUPPRESSION_LOOKUPS]
-        if any(
-            str(row.get("type") or "").strip().lower() == _UNSUBSCRIBED
-            for row in client.rows("/api/suppressions", {"email": email})
-        )
-    }
+    confirmed = _confirmed_unsubscribes(client, unknown[:MAX_LATE_SUPPRESSION_LOOKUPS])
+    opt_outs = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in confirmed}
     return _LateUnsubscribes(opt_outs=opt_outs, unchecked=max(0, len(unknown) - MAX_LATE_SUPPRESSION_LOOKUPS))
 
 

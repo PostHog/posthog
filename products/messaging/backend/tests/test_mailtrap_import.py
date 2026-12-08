@@ -310,6 +310,23 @@ class TestMailtrapImport(_MailtrapTestCase):
         # Mailtrap's status says only that the address is suppressed, so the contacts step asks why.
         assert (self._preferences().get("ana@example.com") == {"$all": "OPTED_OUT"}) is opted_out
 
+    def test_someone_who_unsubscribes_while_the_opt_out_step_reads_is_opted_out(self) -> None:
+        snapshot = mailtrap._unsubscribe_addresses
+
+        def unsubscribe_after_snapshot(client: Any) -> frozenset[str]:
+            addresses = snapshot(client)
+            # Ana unsubscribes after the step read the suppression list and before it reads the contacts.
+            next(row for row in self.state.account["contacts"] if row["email"] == "ana@example.com")["status"] = (
+                "unsubscribed"
+            )
+            self.state.account["suppressions"].append(suppression(9200, "unsubscription", "ana@example.com", "bulk"))
+            return addresses
+
+        with patch.object(mailtrap, "_unsubscribe_addresses", unsubscribe_after_snapshot):
+            self._run(["opt_outs"])
+
+        assert self._preferences()["ana@example.com"] == {"$all": "OPTED_OUT"}
+
     def test_a_contact_suppressed_for_a_bounce_isnt_opted_out_of_marketing(self) -> None:
         self.state.account["contacts"].append(
             {
