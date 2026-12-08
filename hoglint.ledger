@@ -791,7 +791,6 @@ core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.test.
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.test.test_property	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.test.test_query	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.test.test_trino_semantics	import	1
-core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.transforms.in_cohort	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.transforms.test.test_events_predicate_pushdown	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.transforms.test.test_flag_calls_union	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.transforms.test.test_in_cohort	import	1
