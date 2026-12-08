@@ -2,10 +2,12 @@ import { IconWarning } from '@posthog/icons'
 import { Button, Text } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import { AiReplyFeedback } from '../AiReplyFeedback/AiReplyFeedback'
 import { aiCitationClickProps } from '../Chat/aiCitationClickProps'
 import { aiDraftAction } from '../Chat/aiDraftAction'
+import { aiKnowledgeHintClickProps, aiKnowledgeHintReason, aiKnowledgeHintText } from '../Chat/aiKnowledgeHint'
 import { citationDisplay } from '../Chat/citationDisplay'
 import type { MessageProps } from '../Chat/Message'
 
@@ -27,6 +29,7 @@ export function QuillTicketMessageFooter({
 }: QuillTicketMessageFooterProps): JSX.Element {
     const draftAction = aiDraftAction(message)
     const citations = (message.citations ?? []).filter((item) => item.trim())
+    const knowledgeHint = aiKnowledgeHintReason(message)
 
     return (
         <>
@@ -59,6 +62,28 @@ export function QuillTicketMessageFooter({
                         )
                     })}
                 </ol>
+            )}
+            {knowledgeHint && (
+                <Text size="xs" variant="muted" render={<p className="m-0 pt-1" />}>
+                    {aiKnowledgeHintText[knowledgeHint]}{' '}
+                    <Button
+                        variant="link-muted"
+                        size="inline"
+                        nativeButton={false}
+                        render={
+                            <LinkPrimitive
+                                to={urls.businessKnowledge()}
+                                target="_blank"
+                                {...aiKnowledgeHintClickProps(knowledgeHint)}
+                            />
+                        }
+                        data-attr="support-ai-knowledge-hint"
+                        className="inline whitespace-normal"
+                    >
+                        Add this topic to Business knowledge
+                    </Button>{' '}
+                    to improve future answers.
+                </Text>
             )}
             {(onViewFullEmail || (draftAction && onApplyAiDraft)) && (
                 <div className="flex flex-wrap items-center gap-1 pt-1">
