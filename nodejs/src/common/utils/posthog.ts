@@ -137,6 +137,42 @@ export async function isFeatureFlagEnabled(
     }
 }
 
+export type EvaluatedFeatureFlag = { enabled: boolean; payload: unknown }
+
+export type FeatureFlagEvaluationOptions = {
+    groups?: Record<string, string>
+    personProperties?: Record<string, string>
+    groupProperties?: Record<string, Record<string, string>>
+}
+
+/**
+ * Evaluates the given flags in one evaluation and never sends `$feature_flag_called`. A flag with no
+ * result maps to undefined. This client has no key for local evaluation, so each call is one remote
+ * `/flags` request. A failed request gives no flags.
+ */
+export async function evaluateFeatureFlags(
+    distinctId: string,
+    flagKeys: readonly string[],
+    options: FeatureFlagEvaluationOptions = {},
+    client: Pick<PostHog, 'evaluateFlags'> | null = posthog
+): Promise<Record<string, EvaluatedFeatureFlag | undefined>> {
+    const result: Record<string, EvaluatedFeatureFlag | undefined> = {}
+    if (!client) {
+        return result
+    }
+    const flags = await client.evaluateFlags(distinctId, {
+        ...options,
+        flagKeys: [...flagKeys],
+        // The server address says nothing about the team, so it must not add GeoIP properties.
+        disableGeoip: true,
+    })
+    for (const key of flagKeys) {
+        const value = flags.getFlag(key, { sendFeatureFlagEvents: false })
+        result[key] = value === undefined ? undefined : { enabled: value !== false, payload: flags.getFlagPayload(key) }
+    }
+    return result
+}
+
 export function shutdown(): Promise<void> | null {
     return posthog ? posthog.shutdown() : null
 }

@@ -16,13 +16,13 @@ from posthog.models.utils import uuid7
 
 from products.exports.backend.facade.testing import create_exported_asset
 from products.session_replay.backend.facade.testing import produce_replay_summary
-from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylist
-from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.synthetic_playlists import (
+from products.session_replay.backend.logic.synthetic_playlists import (
     ExpiringPlaylistSource,
     ExportedPlaylistSource,
     FrustrationSignalsPlaylistSource,
 )
+from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylist
+from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 
 
 class TestSyntheticPlaylists(APIBaseTest):
@@ -107,7 +107,7 @@ class TestSyntheticPlaylists(APIBaseTest):
         assert playlist["recordings_counts"]["collection"]["count"] == 2
 
     def test_synthetic_playlist_pagination(self) -> None:
-        from products.session_replay.backend.synthetic_playlists import WatchedPlaylistSource
+        from products.session_replay.backend.logic.synthetic_playlists import WatchedPlaylistSource
 
         for i in range(5):
             SessionRecordingViewed.objects.create(team=self.team, user=self.user, session_id=f"watched-session-{i}")

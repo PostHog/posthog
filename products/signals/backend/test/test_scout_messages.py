@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -525,6 +526,30 @@ class TestScoutMessageRoutesConfigAPI(_MessagesFixture, APIBaseTest):
         config.refresh_from_db()
         assert not config.output_destinations.get("messages")
 
+    def test_routes_in_a_form_body_are_refused_without_skill_editor_access(self) -> None:
+        config = SignalScoutConfig.objects.create(team=self.team, skill_name="signals-scout-foo")
+        form = {
+            "output_destinations.slack.integration_id": self.integration.id,
+            "output_destinations.messages[0]key": "big-change",
+            "output_destinations.messages[0]when": "When it happens",
+            "output_destinations.messages[0]to[0]type": _DM["type"],
+            "output_destinations.messages[0]to[0]user": _DM["user"],
+        }
+
+        with patch(
+            "products.signals.backend.scout_harness.views.SignalScoutConfigViewSet._has_skill_editor_access",
+            return_value=False,
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/signals/scout/configs/{config.id}/",
+                data=urlencode(form),
+                content_type="application/x-www-form-urlencoded",
+            )
+
+        assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, response.content
+        config.refresh_from_db()
+        assert not config.output_destinations.get("messages")
+
     @parameterized.expand(
         [
             ("within_the_ceiling", None, 10, True, status.HTTP_200_OK, 10),
@@ -908,7 +933,7 @@ class TestPostScoutMessageToSlack(_MessagesFixture, BaseTest):
         buttons = [
             element["text"]["text"] for block in blocks if block["type"] == "actions" for element in block["elements"]
         ]
-        assert buttons.count("View report in PostHog") == report_buttons
+        assert buttons.count("View report") == report_buttons
         assert buttons.count("View scout") == 1
         assert {
             (delivery.status, delivery.slack_ts)

@@ -1656,6 +1656,27 @@ class TestOauthIntegrationModel(BaseTest):
         assert "stripe_refresh_key_round" not in stored.config
 
     @patch("posthog.models.integration.oauth.requests.post")
+    def test_stripe_marketplace_install_rejects_code_for_another_account(self, mock_post):
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {
+            "access_token": "FAKE_ACCESS",
+            "refresh_token": "FAKE_REFRESH",
+            "stripe_user_id": "acct_code_owner",
+        }
+
+        with self.settings(STRIPE_APP_CLIENT_ID="ca_test_clientid", STRIPE_APP_SECRET_KEY="sk_test_secret"):
+            with pytest.raises(ValidationError) as exc:
+                OauthIntegration.integration_from_oauth_response(
+                    "stripe",
+                    self.team.id,
+                    self.user,
+                    {"code": "ac_code", "stripe_user_id": "acct_shown_in_url"},
+                )
+
+        assert exc.value.get_codes() == ["stripe_account_mismatch"]
+        assert not Integration.objects.filter(team=self.team, kind="stripe").exists()
+
+    @patch("posthog.models.integration.oauth.requests.post")
     def test_stripe_oauth_does_not_persist_is_sandbox(self, mock_post):
         mock_post.return_value.status_code = 200
         mock_post.return_value.json.return_value = {

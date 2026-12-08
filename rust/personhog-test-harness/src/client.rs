@@ -100,7 +100,7 @@ impl HarnessClient {
         };
         let response = self
             .inner
-            .get_flag_context(request)
+            .get_flag_context(request, REQUEST_TIMEOUT)
             .await
             .context("GetFlagContext failed")?;
         let by_follower = response.person_source() == PersonSource::Follower;
