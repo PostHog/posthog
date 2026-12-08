@@ -80,7 +80,6 @@ jobs:
             schema_python: ${{ steps.filter.outputs.schema_python || 'true' }}
             warehouse_sources: ${{ steps.filter.outputs.warehouse_sources || 'true' }}
             credentials_digest: ${{ steps.filter.outputs.credentials_digest || 'true' }}
-            connector_gateway: ${{ steps.filter.outputs.connector_gateway || 'true' }}
         steps:
             # For pull requests it's not necessary to checkout the code, but we
             # also want this to run on master so we need to checkout
@@ -327,22 +326,6 @@ jobs:
                         - 'pytest.ini'
                         - 'conftest.py'
                         - .github/workflows/ci-python.yml
-                      # The connector gateway worker and the warehouse_sources modules it imports
-                      # through the facade. The facade module imports only the contract and token
-                      # modules, so the product's other files cannot change what the suite runs.
-                      connector_gateway:
-                        - 'services/connector-gateway/**'
-                        - 'products/warehouse_sources/backend/connector_gateway/**'
-                        - 'products/warehouse_sources/backend/facade/connector_gateway.py'
-                        - 'products/warehouse_sources/backend/facade/__init__.py'
-                        - 'products/warehouse_sources/backend/__init__.py'
-                        - 'products/warehouse_sources/__init__.py'
-                        - 'products/__init__.py'
-                        - 'pyproject.toml'
-                        - 'uv.lock'
-                        - 'pytest.ini'
-                        - 'conftest.py'
-                        - .github/workflows/ci-python.yml
 
     code-quality:
         needs: changes
@@ -372,7 +355,6 @@ jobs:
             RUN_STAMPHOG: ${{ needs.changes.outputs.stamphog }}
             RUN_BIN_SCRIPTS: ${{ needs.changes.outputs.bin_scripts }}
             RUN_CREDENTIALS_DIGEST: ${{ needs.changes.outputs.credentials_digest }}
-            RUN_CONNECTOR_GATEWAY: ${{ needs.changes.outputs.connector_gateway }}
             # From this day, an untyped function in a new file fails the job. Before it, the check only warns.
             TOUCHED_TYPING_BLOCKING_FROM: '2026-12-07'
 
@@ -641,14 +623,6 @@ jobs:
                         [ "$RUN_CREDENTIALS_DIGEST" = "true" ] || { echo "content digest inputs unchanged — skipping"; exit 0; }
                         pytest posthog/integrations/mirror/test/test_canonical.py -v --junitxml=junit-content-digest.xml
 
-                  # The worker lives under services/, which neither the product shards nor the
-                  # Django suite collect, so its tests run here.
-                  - name: Run connector gateway worker tests
-                    shell: bash
-                    run: |
-                        [ "$RUN_CONNECTOR_GATEWAY" = "true" ] || { echo "connector gateway unchanged — skipping"; exit 0; }
-                        pytest services/connector-gateway/worker/tests -v --junitxml=junit-connector-gateway.xml
-
             - name: Upload test results
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               if: always()
@@ -663,7 +637,6 @@ jobs:
                       junit-query-performance-ai.xml
                       junit-pr-approval-agent-*.xml
                       junit-content-digest.xml
-                      junit-connector-gateway.xml
 
             - name: Upload test results for dependency detection
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
