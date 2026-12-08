@@ -35,14 +35,15 @@ export function EmailPreviewPersonBar({
                     closeOnClickInside={false}
                     overlay={
                         <div className="ph-no-capture flex flex-col gap-2 p-1 w-64">
-                            {(personsFailed || !previewPerson) && (
+                            {!previewPerson && (
                                 <span className="text-muted text-xs">
                                     {personsFailed
                                         ? "Couldn't load a person to preview. Search for a person or fill in a custom person."
-                                        : 'Search for a person or fill in a custom person.'}
+                                        : 'No suggested person. Search for a person or fill in a custom person.'}
                                 </span>
                             )}
                             <PersonSearch
+                                requireSubmit={personsFailed}
                                 onPick={(person) => {
                                     pickPerson(person)
                                     setOpen(false)
@@ -62,9 +63,7 @@ export function EmailPreviewPersonBar({
                         className="min-w-0"
                         data-attr="email-preview-person-picker"
                     >
-                        <span className="truncate">
-                            {previewPerson?.displayName ?? (personsFailed ? 'Choose a person' : 'No one yet')}
-                        </span>
+                        <span className="truncate">{previewPerson?.displayName ?? 'Choose a person'}</span>
                     </LemonButton>
                 </LemonDropdown>
                 {!personsFailed && (

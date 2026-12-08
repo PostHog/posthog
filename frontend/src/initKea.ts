@@ -138,6 +138,7 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadImpact: 'products.workflows.frontend.Transactional.impact.emailImpactLogic', // The funnel card shows its own retry
     loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic', // The logic toasts its own load failure
     loadPersons: 'scenes.hog-functions.email-templater.preview.emailPreviewPersonLogic',
+    setSearch: 'scenes.hog-functions.email-templater.preview.emailPreviewPersonLogic',
     // The import window shows the refusal, and the run list keeps polling with its own retry
     startImport: 'products.workflows.providerImportLogic',
     loadImportRuns: 'products.workflows.providerImportLogic',

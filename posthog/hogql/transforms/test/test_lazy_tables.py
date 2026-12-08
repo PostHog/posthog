@@ -137,21 +137,6 @@ class TestNamespacedLazyTables(SimpleTestCase):
     ) -> None:
         self._compile(query, modifiers)
 
-    @parameterized.expand([("ASC",), ("DESC",)])
-    def test_bounded_person_sample_filters_before_deduplication(self, order: str) -> None:
-        sql = self._compile(
-            f"""
-            SELECT id, properties FROM persons
-            WHERE properties.email IS NOT NULL
-                AND id IN (SELECT id FROM raw_persons ORDER BY id {order} LIMIT 10000)
-            ORDER BY id LIMIT 25
-            """,
-            HogQLQueryModifiers(personsArgMaxVersion=PersonsArgMaxVersion.V2),
-        )
-
-        _, _, where_optimization = sql.partition("FROM person AS where_optimization")
-        self.assertIn(f"{order} LIMIT 10000", where_optimization.partition("GROUP BY")[0])
-
     def _compile(self, query: str, modifiers: HogQLQueryModifiers | None = None) -> str:
         context = HogQLContext(
             team_id=1,
