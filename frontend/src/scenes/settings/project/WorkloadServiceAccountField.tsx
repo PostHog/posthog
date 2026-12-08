@@ -27,7 +27,7 @@ export function WorkloadServiceAccountField(): JSX.Element {
         ? 'Creates a service account in this organization. Tokens from this policy act as it, with its access to the project.'
         : 'Tokens from this policy act as this service account, with its access to the project. With none, they act as the oldest owner of the organization.'
     const create = (): void => {
-        if (!createDisabledReason) {
+        if (!createDisabledReason && !serviceAccountsLoading) {
             createServiceAccount()
         }
     }
