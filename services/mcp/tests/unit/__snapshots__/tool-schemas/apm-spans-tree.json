@@ -108,6 +108,18 @@
                     },
                     "type": "array"
                 },
+                "sessionId": {
+                    "anyOf": [
+                        {
+                            "maxLength": 200,
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
+                },
                 "spanName": {
                     "description": "Span name to scope the matched trace set. Required because the (trace_id, parent_span_id) self-join is unsafe without bounding the matched traces.",
                     "type": "string"

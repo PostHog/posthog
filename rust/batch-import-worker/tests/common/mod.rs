@@ -7,6 +7,7 @@
 
 pub mod harness;
 pub mod mock_export;
+pub mod seaweedfs;
 
 use std::io::Write;
 

@@ -11,7 +11,7 @@ from posthog.schema import (
 
 from posthog.tasks.alerts.utils import AlertEvaluationResult
 
-from products.alerts.backend.evaluation.contract import ComparableSeries, ExtractionResult
+from products.alerts.backend.evaluation.contract import ComparableSeries, ExtractionResult, SeriesPoint
 
 # Aggregated (any-row) breach lists are capped so a wide violation doesn't flood the notification.
 # The persisted structured detail uses the same cap.
@@ -147,6 +147,15 @@ def _breach_detail(
                 detail["limit"] = format_value(bound, change=relative)
                 break
     return detail
+
+
+def compared_points(series: ComparableSeries, condition: AlertCondition) -> list[SeriesPoint]:
+    anchor = series.points[series.current_index]
+    if condition.type == AlertConditionType.ABSOLUTE_VALUE:
+        return [anchor]
+    if series.current_index - 1 < 0:
+        return []
+    return [series.points[series.current_index - 1], anchor]
 
 
 def evaluate_threshold(

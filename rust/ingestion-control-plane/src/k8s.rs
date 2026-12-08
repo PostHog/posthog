@@ -183,7 +183,7 @@ mod tests {
     fn matches_when_any_selector_matches() {
         let pod_labels = labels(&[("app", "ingestion-analytics-main"), ("team", "ingestion")]);
         let selectors = [
-            "app=ingestion-analytics-async",
+            "app=ingestion-analytics-overflow",
             "app=ingestion-analytics-main",
         ];
         assert!(matches_any_selector(&pod_labels, &selectors));

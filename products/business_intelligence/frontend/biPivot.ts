@@ -13,15 +13,11 @@ export interface BIPivotMember {
 export interface BIPivotModel {
     rows: BIPivotMember[]
     columns: BIPivotMember[]
-    cells: Map<string, Record<string, unknown>>
+    cells: Map<string, Map<string, Record<string, unknown>>>
 }
 
 export function biPivotKey(path: unknown[]): string {
     return JSON.stringify(path)
-}
-
-export function biPivotCellKey(row: unknown[], column: unknown[]): string {
-    return JSON.stringify([row, column])
 }
 
 export function buildBIPivotModel(config: BIConfig, columns: string[], results: unknown[][]): BIPivotModel {
@@ -85,10 +81,13 @@ export function buildBIPivotModel(config: BIConfig, columns: string[], results: 
         const column = readPath(result, 'columns')
         addPath(row, 'rows')
         addPath(column, 'columns')
-        model.cells.set(
-            biPivotCellKey(row, column),
-            Object.fromEntries(columns.map((name, index) => [name, result[index]]))
-        )
+        const rowKey = biPivotKey(row)
+        let rowCells = model.cells.get(rowKey)
+        if (!rowCells) {
+            rowCells = new Map()
+            model.cells.set(rowKey, rowCells)
+        }
+        rowCells.set(biPivotKey(column), Object.fromEntries(columns.map((name, index) => [name, result[index]])))
     }
     // Grand totals stay after their detail members, regardless of query sorting.
     for (const side of ['rows', 'columns'] as const) {
@@ -111,4 +110,24 @@ export function visibleBIPivotMembers(
             ...visibleBIPivotMembers(member.children, collapsed, includeParents),
         ]
     })
+}
+
+export function getBIPivotCollapsedKeys(
+    members: BIPivotMember[],
+    initialState: BIConfig['pivotInitialState'],
+    expanded: Record<string, boolean> = {}
+): Set<string> {
+    const collapsed = new Set<string>()
+    const visit = (members: BIPivotMember[]): void => {
+        for (const member of members) {
+            if (member.children.length) {
+                if (!(expanded[member.key] ?? initialState !== 'collapsed')) {
+                    collapsed.add(member.key)
+                }
+                visit(member.children)
+            }
+        }
+    }
+    visit(members)
+    return collapsed
 }

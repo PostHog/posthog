@@ -15,6 +15,6 @@ export const GUIDANCE_RULES: readonly GuidanceRule[] = z
     .parse([...sql, ...errorTracking, ...replay, ...logs, ...tracing, ...messaging])
 
 export const GUIDANCE_RULE_FLAGS: readonly string[] = [
-    ...new Set(GUIDANCE_RULES.map((rule) => rule.flag)),
+    ...new Set(GUIDANCE_RULES.flatMap((rule) => (rule.flag ? [rule.flag] : []))),
     MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG,
 ]

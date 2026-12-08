@@ -1,24 +1,27 @@
 import hashlib
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from typing import Any, Optional
 
 from requests import Request, Response
 
 from products.warehouse_sources.sources.sdk import (
+    BearerTokenAuth,
     Endpoint,
     EndpointResource,
     OffsetPaginator,
     RESTAPIConfig,
+    RESTClient,
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
     make_tracked_session,
+    reach_safe_point,
     rest_api_resource,
     validate_via_probe,
 )
-from products.warehouse_sources.sources.tremendous.settings import TREMENDOUS_ENDPOINTS
+from products.warehouse_sources.sources.tremendous.settings import TREMENDOUS_ENDPOINTS, TremendousEndpointConfig
 
 # Sandbox and production are separate hosts with separate API keys.
 TREMENDOUS_BASE_URLS: dict[str, str] = {
@@ -106,9 +109,20 @@ def _balance_transaction_row_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _fraud_review_reward_id(row: dict[str, Any]) -> dict[str, Any]:
+    """Lift the reward id of a /fraud_reviews row to `reward_id`, the table's primary key.
+
+    Fraud reviews have no id of their own; the API addresses each one by its reward's id.
+    """
+    reward = row.get("reward")
+    row["reward_id"] = reward.get("id") if isinstance(reward, dict) else None
+    return row
+
+
 # Per-endpoint row normalization applied after the data_selector, before the pipeline sees rows.
 ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "balance_transactions": _balance_transaction_row_id,
+    "fraud_reviews": _fraud_review_reward_id,
 }
 
 
@@ -126,6 +140,58 @@ def _to_iso_datetime(value: Any) -> Optional[str]:
     return None
 
 
+def _fanout_pages(
+    client: RESTClient, config: TremendousEndpointConfig, parent: TremendousEndpointConfig
+) -> Iterator[list[dict[str, Any]]]:
+    # The child binds its parent through a query param, which the declarative fan-out cannot
+    # express. No resume state is staged, so a safe point after each parent loses no rows.
+    assert config.fanout_param is not None
+    for parent_page in client.paginate(
+        path=parent.path,
+        paginator=OffsetPaginator(limit=parent.page_size, total_path=None),
+        data_selector=parent.data_key,
+        data_selector_required=True,
+    ):
+        for parent_row in parent_page:
+            parent_id = parent_row.get("id")
+            if not parent_id:
+                continue
+            for page in client.paginate(
+                path=config.path,
+                params={config.fanout_param: parent_id},
+                paginator=OffsetPaginator(limit=config.page_size, total_path=None),
+                data_selector=config.data_key,
+                data_selector_required=True,
+            ):
+                if page:
+                    yield page
+            reach_safe_point()
+        reach_safe_point()
+
+
+def _fanout_source(api_key: str, environment: str, endpoint: str, config: TremendousEndpointConfig) -> SourceResponse:
+    assert config.fanout_parent is not None
+    client = RESTClient(
+        base_url=base_url_for_environment(environment),
+        headers={"Accept": "application/json"},
+        auth=BearerTokenAuth(api_key),
+        allow_redirects=False,
+    )
+    parent = TREMENDOUS_ENDPOINTS[config.fanout_parent]
+    return SourceResponse(
+        name=endpoint,
+        items=lambda: _fanout_pages(client, config, parent),
+        primary_keys=config.primary_keys,
+        partition_count=1,
+        partition_size=1,
+        partition_mode="datetime" if config.partition_key else None,
+        partition_format="month" if config.partition_key else None,
+        partition_keys=[config.partition_key] if config.partition_key else None,
+        # Rows arrive one parent at a time, so they are not one ordered series.
+        sort_mode=None,
+    )
+
+
 def tremendous_source(
     api_key: str,
     environment: str,
@@ -137,6 +203,8 @@ def tremendous_source(
     db_incremental_field_last_value: Any = None,
 ) -> SourceResponse:
     config = TREMENDOUS_ENDPOINTS[endpoint]
+    if config.fanout_parent is not None:
+        return _fanout_source(api_key, environment, endpoint, config)
 
     endpoint_config: Endpoint = {
         "path": config.path,

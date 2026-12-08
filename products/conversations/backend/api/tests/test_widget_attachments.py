@@ -87,7 +87,7 @@ class TestWidgetAttachmentsAPI(BaseTest):
         [
             ("session_upload_session_viewer", False, False),
             ("verified_upload_verified_viewer", True, True),
-            ("session_upload_under_a_verified_viewers_distinct_id", False, True),
+            ("session_upload_on_a_verified_viewers_ticket", False, True),
         ]
     )
     def test_attachment_url_reaches_only_a_verified_viewer_of_a_verified_upload(
@@ -96,6 +96,13 @@ class TestWidgetAttachmentsAPI(BaseTest):
         auth = (
             self.identity if upload_verified else {**self.session, "distinct_id": self.identity["identity_distinct_id"]}
         )
+        ticket_ref: dict[str, str] = {}
+        if viewer_verified and not upload_verified:
+            # An anonymous session reaches a verified ticket only with the ticket's widget_session_id.
+            auth["widget_session_id"] = str(uuid.UUID(self.identity["identity_hash"][:32]))
+            opened = self._send(self.identity, [], "Hello")
+            assert opened.status_code == status.HTTP_200_OK, opened.json()
+            ticket_ref = {"ticket_id": opened.json()["ticket_id"]}
         viewer = self.identity if viewer_verified else auth
 
         image = self._upload(auth)
@@ -107,7 +114,7 @@ class TestWidgetAttachmentsAPI(BaseTest):
         assert not UploadedMedia.objects.filter(team=self.team, pending=False).exists()
         assert not media_ids & {image.json()["id"], pdf.json()["id"]}
 
-        sent = self._send(auth, [image.json()["id"], pdf.json()["id"]])
+        sent = self._send({**auth, **ticket_ref}, [image.json()["id"], pdf.json()["id"]])
         assert sent.status_code == status.HTTP_200_OK, sent.json()
         assert not UploadedMedia.objects.filter(team=self.team, pending=True).exists()
         ticket_id = sent.json()["ticket_id"]
@@ -120,7 +127,7 @@ class TestWidgetAttachmentsAPI(BaseTest):
         assert messages.status_code == status.HTTP_200_OK, messages.json()
         assert tickets.status_code == status.HTTP_200_OK, tickets.json()
 
-        attachments = messages.json()["messages"][0]["attachments"]
+        attachments = messages.json()["messages"][-1]["attachments"]
         assert [attachment["name"] for attachment in attachments] == ["shot.png", "report.pdf"]
         assert [attachment["content_type"] for attachment in attachments] == ["image/png", "application/pdf"]
         widget_view = json.dumps([sent.json(), messages.json(), tickets.json()])

@@ -14,32 +14,19 @@ from posthog.hogql.escape_sql import escape_clickhouse_identifier
 from posthog.hogql.printer.events_json_document import json_document_sql, json_value_sql
 
 from posthog.clickhouse.client import sync_execute
-from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.clickhouse.events_json import DISTRIBUTED_EVENTS_JSON_TABLE
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.team import Team
 
-from products.access_control.backend.property_access_control import (
-    get_restricted_property_names,
-    strip_restricted_properties,
-)
-from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.access_control.backend.facade import api as access_control_api
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
+from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS, SessionEventsPage
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
 
 if TYPE_CHECKING:
     from posthog.models import User
-
-DEFAULT_EVENT_FIELDS = [
-    "event",
-    "timestamp",
-    "elements_chain_href",
-    "elements_chain_texts",
-    "elements_chain_elements",
-    "properties.$window_id",
-    "properties.$current_url",
-    "properties.$event_type",
-]
 
 _UUIDV7_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
@@ -48,15 +35,6 @@ _UUIDV7_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]
 SESSION_ID_CLOCK_SKEW_SLACK = timedelta(days=3)
 
 _EARLIEST_PLAUSIBLE_SESSION_START = datetime(2020, 1, 1, tzinfo=pytz.UTC)
-
-
-@dataclass(frozen=True)
-class SessionEventsPage:
-    """One page of a recording's analytics events."""
-
-    columns: list | None
-    rows: list | None
-    has_more: bool
 
 
 @dataclass(frozen=True)
@@ -167,8 +145,8 @@ def _latest_session_event_properties_between(
     )
 
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk)
-    restricted_properties = get_restricted_property_names(
-        team_id=team.pk, user=user, property_type=PropertyDefinition.Type.EVENT
+    restricted_properties = access_control_api.get_restricted_property_names(
+        team_id=team.pk, user=user, property_type=PropertyDefinitionType.EVENT
     )
     if use_new_events_schema(team.pk):
         property_names = sorted(_DIAGNOSTIC_PROPERTIES - {"$session_recording_remote_config"} - restricted_properties)
@@ -194,10 +172,9 @@ def _latest_session_event_properties_between(
             return None
         properties = {key: json.loads(value) for key, value in zip(property_names, rows[0][:-1]) if value is not None}
         properties = {key: value for key, value in properties.items() if value is not None and value != ""}
+        temporary_properties = _filter_to_diagnostic_properties(json.loads(rows[0][-1]))
         properties.update(
-            strip_restricted_properties(
-                _filter_to_diagnostic_properties(json.loads(rows[0][-1])), restricted_properties
-            )
+            {key: value for key, value in temporary_properties.items() if key not in restricted_properties}
         )
         return properties
 
@@ -686,7 +663,8 @@ class SessionReplayEvents:
     def get_events_query(
         self,
         session_id: str,
-        metadata: RecordingMetadata,
+        start_time: datetime,
+        end_time: datetime,
         # Optional, to avoid modifying the existing behavior
         events_to_ignore: list[str] | None = None,
         extra_fields: list[str] | None = None,
@@ -725,8 +703,8 @@ class SessionReplayEvents:
             values={
                 # Add some wiggle room to the timings, to ensure we get all the events
                 # The time range is only to stop CH loading too much data to find the session
-                "start_time": metadata["start_time"] - timedelta(seconds=100),
-                "end_time": metadata["end_time"] + timedelta(seconds=100),
+                "start_time": start_time - timedelta(seconds=100),
+                "end_time": end_time + timedelta(seconds=100),
                 "session_id": session_id,
                 "events_to_ignore": events_to_ignore,
                 "limit": limit,
@@ -739,7 +717,8 @@ class SessionReplayEvents:
         self,
         session_id: str,
         team: Team,
-        metadata: RecordingMetadata,
+        start_time: datetime,
+        end_time: datetime,
         # Optional, to avoid modifying the existing behavior
         events_to_ignore: list[str] | None = None,
         extra_fields: list[str] | None = None,
@@ -756,10 +735,16 @@ class SessionReplayEvents:
             # Fetch `limit+1` so a returned-row count of `limit+1` proves another page exists.
             # `offset` is computed from the user-facing `limit`, not the inflated fetch limit.
             hq = self.get_events_query(
-                session_id, metadata, events_to_ignore, extra_fields, limit=limit + 1, offset=page * limit
+                session_id,
+                start_time,
+                end_time,
+                events_to_ignore,
+                extra_fields,
+                limit=limit + 1,
+                offset=page * limit,
             )
         else:
-            hq = self.get_events_query(session_id, metadata, events_to_ignore, extra_fields, limit, page)
+            hq = self.get_events_query(session_id, start_time, end_time, events_to_ignore, extra_fields, limit, page)
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk)
         result: HogQLQueryResponse = HogQLQueryRunner(
             team=team,
@@ -931,3 +916,17 @@ def get_person_emails_for_session_ids(
             else:
                 email_mapping[session_id] = None
     return email_mapping
+
+
+def soon_to_expire_session_counts(*, team_id_start: int, team_id_end: int, ttl_threshold: int) -> dict[int, int]:
+    rows = sync_execute(
+        SessionReplayEvents.count_soon_to_expire_sessions_by_team_query(),
+        {
+            "team_id_start": team_id_start,
+            "team_id_end": team_id_end,
+            "python_now": datetime.now(pytz.UTC),
+            "ttl_threshold": ttl_threshold,
+        },
+        workload=Workload.OFFLINE,
+    )
+    return {team_id: int(count) for team_id, count in rows}
