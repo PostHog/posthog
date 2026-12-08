@@ -806,6 +806,8 @@ export const getConversationsTicketsExternalReferencesListUrl = (projectId: stri
 
 /**
  * List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first.
+ *
+ * A link is left out when the caller is denied the integration it was made with.
  */
 export const conversationsTicketsExternalReferencesList = async (
     projectId: string,

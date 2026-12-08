@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlparse
 
@@ -2409,6 +2410,7 @@ class GitHubIntegrationBase:
         retry_transient: bool = True,
         priority: Priority | None = None,
         raise_rate_limit: bool = False,
+        deadline: float | None = None,
     ) -> dict:
         """Authenticated POST to the GitHub GraphQL API. Returns the ``data`` object.
 
@@ -2422,6 +2424,8 @@ class GitHubIntegrationBase:
         GitHub answers an exhausted GraphQL point budget with a 200 and rate-limit errors, which
         raises ``GitHubIntegrationError`` like any other GraphQL error. ``raise_rate_limit=True``
         raises ``GitHubRateLimitError`` for it instead, so a caller that sends many queries can stop.
+
+        ``deadline`` is a ``time.monotonic()`` value that bounds every attempt together, as on :meth:`api_request`.
         """
         errors: Any = None
         attempts = self._GRAPHQL_TRANSIENT_ATTEMPTS if retry_transient else 1
@@ -2434,6 +2438,7 @@ class GitHubIntegrationBase:
                 timeout=timeout,
                 retry_transient=retry_transient,
                 priority=priority,
+                deadline=deadline,
             )
             if response.status_code != 200:
                 raise GitHubIntegrationError(
@@ -3462,6 +3467,7 @@ class GitHubIntegrationBase:
         retry_transient: bool | None = None,
         priority: Priority | None = None,
         stream: bool = False,
+        deadline: float | None = None,
     ) -> requests.Response:
         """Authenticated request to the GitHub API path ``path``, returning the raw response.
 
@@ -3476,6 +3482,9 @@ class GitHubIntegrationBase:
         recorder template the raw URL. Attribution uses ``self.source``; the limiter lane defaults
         to ``self.priority`` — on a sheddable lane (NORMAL/BATCH) a denied call raises
         ``GitHubEgressBudgetExhausted`` instead of being sent, and the caller owns the deferral.
+
+        ``deadline`` is a ``time.monotonic()`` value. Each attempt gets the time left as its timeout, at most
+        ``timeout``, and no attempt starts after it, so a retry cannot keep a waiting person past it.
         """
         if not path.startswith("/"):
             raise ValueError(f"api_request path must start with '/', got {path!r}")
@@ -3493,6 +3502,11 @@ class GitHubIntegrationBase:
             # Outside the try: a failing token refresh must fail fast, not be retried as a
             # transient network error.
             token = self.get_access_token()
+            attempt_timeout = timeout
+            if deadline is not None:
+                attempt_timeout = min(timeout, deadline - monotonic())
+                if attempt_timeout <= 0:
+                    raise GitHubIntegrationError(f"GitHubIntegration: api_request ran out of time on {path}")
             try:
                 response = github_request(
                     method,
@@ -3505,7 +3519,7 @@ class GitHubIntegrationBase:
                     endpoint=endpoint,
                     params=params,
                     json=json_body,
-                    timeout=timeout,
+                    timeout=attempt_timeout,
                     stream=stream,
                 )
             except requests.RequestException as exc:

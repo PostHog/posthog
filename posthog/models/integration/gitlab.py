@@ -515,6 +515,8 @@ class GitLabIntegration:
                 status_code=response.status_code,
             )
         merge_requests = self._json(response)
+        # The link opens in an agent's browser, so a self-managed instance must not point it at another site.
+        instance = urlparse(hostname).netloc.lower()
         results: list[GitLabClosingMergeRequest] = []
         for merge_request in merge_requests if isinstance(merge_requests, list) else []:
             iid, web_url, state = merge_request.get("iid"), merge_request.get("web_url"), merge_request.get("state")
@@ -523,6 +525,9 @@ class GitLabIntegration:
                 or not isinstance(web_url, str)
                 or state not in ("opened", "closed", "locked", "merged")
             ):
+                continue
+            link = urlparse(web_url)
+            if link.scheme != "https" or link.netloc.lower() != instance:
                 continue
             results.append(
                 GitLabClosingMergeRequest(

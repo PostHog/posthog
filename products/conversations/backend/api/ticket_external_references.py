@@ -17,6 +17,7 @@ from rest_framework.response import Response
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationRecord
+from posthog.models.integration.github import GRAPHQL_INT_MAX
 from posthog.permissions import is_service_auth, request_subject
 from posthog.rate_limit import TicketIssueTrackerBurstThrottle, TicketIssueTrackerSustainedThrottle
 
@@ -126,7 +127,10 @@ class ExternalIssueIdentifiersSerializer(serializers.Serializer):
         required=False, max_length=100, help_text="GitHub only: the repository name, without the owner."
     )
     number = serializers.IntegerField(
-        required=False, min_value=1, help_text="GitHub only: the number of the issue or pull request."
+        required=False,
+        min_value=1,
+        max_value=GRAPHQL_INT_MAX,
+        help_text="GitHub only: the number of the issue or pull request.",
     )
     resource_type = serializers.ChoiceField(
         required=False,
@@ -287,10 +291,19 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["get"], url_path="external_references", pagination_class=None)
     def external_references(self, request: Request, **kwargs: str) -> Response:
-        """List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first."""
+        """List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first.
+
+        A link is left out when the caller is denied the integration it was made with.
+        """
         ticket = self.get_object()
-        references = list_ticket_external_references(ticket)
-        return Response(TicketExternalReferenceSerializer(references, many=True).data)
+        references = list(list_ticket_external_references(ticket))
+        denied = {
+            reference
+            for reference, integration in issue_tracker_integrations_by_reference(self.team.id, references).items()
+            if not self._can_use_integration(request, integration)
+        }
+        visible = [reference for reference in references if (reference.integration_reference or "") not in denied]
+        return Response(TicketExternalReferenceSerializer(visible, many=True).data)
 
     @extend_schema(
         parameters=[_TICKET_ID_PARAM],

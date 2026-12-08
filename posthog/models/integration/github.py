@@ -50,6 +50,9 @@ GITHUB_ASSIGNEES_CACHE_TTL_SECONDS = 5 * 60
 GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 
 # Reads at most five pull requests per issue. An issue rarely has more, and each one adds nodes to the query.
+# The largest value of the GraphQL Int type, a signed 32-bit integer.
+GRAPHQL_INT_MAX = 2**31 - 1
+
 _STATE_FRAGMENTS = """
 fragment IssueState on Issue {
     state
@@ -739,7 +742,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         return tuple(pull_requests)
 
     def issue_and_pull_request_states(
-        self, numbers: Sequence[tuple[str, int]], *, timeout: float = 10
+        self, numbers: Sequence[tuple[str, int]], *, timeout: float = 10, deadline: float | None = None
     ) -> dict[tuple[str, int], GitHubIssueState | GitHubPullRequestState]:
         """The state of each issue or pull request, keyed by (repository, number).
 
@@ -747,8 +750,11 @@ class GitHubIntegration(GitHubIntegrationBase):
         repository in the integration's account. One GraphQL request reads every number. A number that
         GitHub does not return is absent from the result: it was deleted or transferred, or the
         installation cannot read the repository. Raises GitHubIntegrationError when the request fails.
+        `deadline` bounds the request and its retries together, as on `api_request`.
         """
-        wanted = list(dict.fromkeys(numbers))
+        # GitHub refuses the whole query when one variable does not fit a GraphQL Int, and no issue has
+        # such a number, so it is left out of the request.
+        wanted = [key for key in dict.fromkeys(numbers) if 0 < key[1] <= GRAPHQL_INT_MAX]
         if not wanted:
             return {}
 
@@ -768,7 +774,7 @@ class GitHubIntegration(GitHubIntegrationBase):
 
         # GitHub reports a missing number as an error next to a null alias. _gh_graphql returns the data
         # of such an answer, and it repeats the query when the answer holds only transient errors.
-        data = self._gh_graphql(query, variables, endpoint="/graphql:issueStates", timeout=timeout)
+        data = self._gh_graphql(query, variables, endpoint="/graphql:issueStates", timeout=timeout, deadline=deadline)
 
         states: dict[tuple[str, int], GitHubIssueState | GitHubPullRequestState] = {}
         for index, key in enumerate(wanted):

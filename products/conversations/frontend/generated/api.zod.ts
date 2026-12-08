@@ -459,6 +459,8 @@ export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneProjectK
 
 export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax = 100
 
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneNumberMax = 2147483647
+
 export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneIdMax = 100
 
 export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneKeyMax = 100
@@ -510,7 +512,12 @@ export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ 
                 .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax)
                 .optional()
                 .describe('GitHub only: the repository name, without the owner.'),
-            number: zod.number().min(1).optional().describe('GitHub only: the number of the issue or pull request.'),
+            number: zod
+                .number()
+                .min(1)
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneNumberMax)
+                .optional()
+                .describe('GitHub only: the number of the issue or pull request.'),
             resource_type: zod
                 .enum(['issue', 'pull_request'])
                 .describe('\* `issue` - Issue\n\* `pull_request` - Pull request')

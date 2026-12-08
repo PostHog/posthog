@@ -181,7 +181,21 @@ class TestGitLabIntegrationModel:
                 "web_url": "https://gitlab.com/acme/app/-/merge_requests/9",
                 "state": "opened",
                 "draft": True,
-            }
+            },
+            {
+                "iid": 10,
+                "title": "Sign in again",
+                "web_url": "https://gitlab.com.example.org/acme/app/-/merge_requests/10",
+                "state": "opened",
+                "draft": False,
+            },
+            {
+                "iid": 11,
+                "title": "Not over HTTPS",
+                "web_url": "http://gitlab.com/acme/app/-/merge_requests/11",
+                "state": "opened",
+                "draft": False,
+            },
         ]
         mock_get.side_effect = [issues, merge_requests]
         gitlab = GitLabIntegration(integration)

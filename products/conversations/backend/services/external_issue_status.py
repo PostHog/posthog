@@ -187,7 +187,9 @@ def _read_github(
             issues.append((reference, (repository, number)))
     # A person looks at the ticket while this runs, so the read is not background work.
     github = GitHubIntegration(integration, source="conversations", priority=Priority.NORMAL)
-    states = github.issue_and_pull_request_states([issue for _, issue in issues], timeout=_request_timeout(deadline))
+    states = github.issue_and_pull_request_states(
+        [issue for _, issue in issues], timeout=_request_timeout(deadline), deadline=deadline
+    )
     for reference, issue in issues:
         state = states.get(issue)
         if isinstance(state, GitHubPullRequestState):

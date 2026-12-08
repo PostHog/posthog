@@ -59015,6 +59015,7 @@ export namespace Schemas {
       /**
          * GitHub only: the number of the issue or pull request.
          * @minimum 1
+         * @maximum 2147483647
          */
       number?: number;
       /** GitHub only: 'pull_request' when the number is a pull request. Leave it out for an issue.

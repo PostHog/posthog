@@ -65,6 +65,7 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
             ("path_traversal", {"repository": "../../settings", "number": 1}),
             ("owner_qualified", {"repository": "evil/web", "number": 1}),
             ("missing_number", {"repository": "web"}),
+            ("number_beyond_a_graphql_int", {"repository": "web", "number": 2**31}),
         ]
     )
     def test_link_rejects_unsafe_identifiers(self, _name: str, link: dict[str, Any]) -> None:
@@ -331,7 +332,7 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
     @patch(
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
     )
-    def test_statuses_leave_out_an_integration_the_member_is_denied(self) -> None:
+    def test_member_denied_the_integration_sees_neither_its_links_nor_their_statuses(self) -> None:
         self._link({"repository": "web", "number": 42})
         member = User.objects.create_and_join(
             self.organization, "support-agent@example.com", "test", level=OrganizationMembership.Level.MEMBER
@@ -349,10 +350,13 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
 
         with patch.object(GitHubIntegrationBase, "api_request", fake_github):
             response = self.client.get(f"{self._url()}statuses/")
+        listed = self.client.get(self._url())
 
         assert response.status_code == 200, response.json()
         assert response.json() == []
         assert sent_to_github == []
+        assert listed.status_code == 200, listed.json()
+        assert listed.json() == []
 
     @parameterized.expand(
         [
