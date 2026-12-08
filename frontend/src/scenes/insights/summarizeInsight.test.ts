@@ -147,6 +147,36 @@ describe('summarizing insights', () => {
             expect(result).toEqual("Random action count per user average & purchase's price sum")
         })
 
+        it('summarizes custom percentile series by their percentile', () => {
+            const query: TrendsQuery = {
+                kind: NodeKind.TrendsQuery,
+                series: [
+                    {
+                        kind: NodeKind.EventsNode,
+                        event: 'purchase',
+                        name: 'purchase',
+                        math: PropertyMathType.CustomPercentile,
+                        math_property: 'price',
+                        math_percentile: 80,
+                    },
+                    {
+                        kind: NodeKind.EventsNode,
+                        event: 'viewed video',
+                        name: 'viewed video',
+                        math: CountPerActorMathType.CustomPercentile,
+                        math_percentile: 99.9,
+                    },
+                ],
+            }
+
+            const result = summarizeInsight(
+                { kind: NodeKind.InsightVizNode, source: query } as InsightVizNode,
+                summaryContext
+            )
+
+            expect(result).toEqual("purchase's price 80th percentile & viewed video count per user 99.9th percentile")
+        })
+
         it('summarizes a Trends insight with no series', () => {
             const query: TrendsQuery = {
                 kind: NodeKind.TrendsQuery,

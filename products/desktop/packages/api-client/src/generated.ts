@@ -1594,7 +1594,8 @@ export namespace Schemas {
         | "p75"
         | "p90"
         | "p95"
-        | "p99";
+        | "p99"
+        | "custom_percentile";
     export type CountPerActorMathType =
         | "avg_count_per_actor"
         | "min_count_per_actor"
@@ -1603,7 +1604,8 @@ export namespace Schemas {
         | "p75_count_per_actor"
         | "p90_count_per_actor"
         | "p95_count_per_actor"
-        | "p99_count_per_actor";
+        | "p99_count_per_actor"
+        | "custom_percentile_count_per_actor";
     export type GroupMathType =
         | "unique_group"
         | "first_time_for_group"
@@ -1825,6 +1827,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -2026,6 +2029,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -2159,6 +2163,7 @@ export namespace Schemas {
         math_group_type_index: MathGroupTypeIndex | null;
         math_hogql: string | null;
         math_multiplier: number | null;
+        math_percentile: number | null;
         math_property: string | null;
         math_property_revenue_currency: RevenueCurrencyPropertyConfig | null;
         math_property_type: string | null;
@@ -2242,6 +2247,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -2552,6 +2558,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -2641,6 +2648,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -2799,6 +2807,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -3530,6 +3539,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -4001,6 +4011,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -6266,6 +6277,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -6359,6 +6371,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -6454,6 +6467,7 @@ export namespace Schemas {
         math_group_type_index?: (MathGroupTypeIndex | null) | undefined;
         math_hogql?: (string | null) | undefined;
         math_multiplier?: (number | null) | undefined;
+        math_percentile?: (number | null) | undefined;
         math_property?: (string | null) | undefined;
         math_property_revenue_currency?:
             | (RevenueCurrencyPropertyConfig | null)
@@ -14207,6 +14221,10 @@ export namespace Schemas {
         /**
          * A conversion goal counted from an action.
          */
+        math_percentile?: (number | null) | undefined;
+        /**
+         * A conversion goal counted from an action.
+         */
         math_property?: (string | null) | undefined;
         /**
          * A conversion goal counted from an action.
@@ -14322,6 +14340,10 @@ export namespace Schemas {
         /**
          * A conversion goal counted from events.
          */
+        math_percentile?: (number | null) | undefined;
+        /**
+         * A conversion goal counted from events.
+         */
         math_property?: (string | null) | undefined;
         /**
          * A conversion goal counted from events.
@@ -14423,6 +14445,10 @@ export namespace Schemas {
          * A conversion goal counted from a data warehouse table.
          */
         math_multiplier?: (number | null) | undefined;
+        /**
+         * A conversion goal counted from a data warehouse table.
+         */
+        math_percentile?: (number | null) | undefined;
         /**
          * A conversion goal counted from a data warehouse table.
          */

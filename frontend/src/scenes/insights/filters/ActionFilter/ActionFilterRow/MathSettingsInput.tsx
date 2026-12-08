@@ -1,0 +1,31 @@
+import { MathSettingsValues, isCustomPercentileMath } from 'lib/utils/mathSettings'
+
+import { CustomPercentileInput } from './CustomPercentileInput'
+
+interface MathSettingsInputProps {
+    math: string | null | undefined
+    settings: MathSettingsValues
+    index: number
+    onChange: (index: number, settings: MathSettingsValues) => void
+    disabled?: boolean
+}
+
+export function MathSettingsInput({
+    math,
+    settings,
+    index,
+    onChange,
+    disabled,
+}: MathSettingsInputProps): JSX.Element | null {
+    if (isCustomPercentileMath(math)) {
+        return (
+            <CustomPercentileInput
+                percentile={settings.math_percentile}
+                index={index}
+                onChange={(i, math_percentile) => onChange(i, { math_percentile })}
+                disabled={disabled}
+            />
+        )
+    }
+    return null
+}

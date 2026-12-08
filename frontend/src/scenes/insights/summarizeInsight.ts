@@ -3,6 +3,7 @@ import { useValues } from 'kea'
 import { PROPERTY_FILTER_TYPE_TO_TAXONOMIC_FILTER_GROUP_TYPE } from 'lib/components/PropertyFilters/utils'
 import { RETENTION_FIRST_OCCURRENCE_MATCHING_FILTERS } from 'lib/constants'
 import { getDisplayNameFromEntityFilter } from 'lib/insights/entityFilterNames'
+import { customPercentileName, isCustomPercentileMath } from 'lib/utils/mathSettings'
 import { alphabet, capitalizeFirstLetter } from 'lib/utils/strings'
 import { getDisplayNameFromEntityNode, humanizePathsEventTypes } from 'scenes/insights/utils'
 
@@ -116,20 +117,17 @@ export function summarizeInsightQuery(query: InsightQueryNode, context: SummaryC
             .map((s, index) => {
                 const mathType = apiValueToMathType(s.math, s.math_group_type_index)
                 const mathDefinition = context.mathDefinitions[mathType]
+                const mathShortName = isCustomPercentileMath(s.math)
+                    ? customPercentileName(s.math_percentile)
+                    : mathDefinition?.shortName
                 let series: string
                 if (mathDefinition?.category === MathCategory.EventCountPerActor) {
-                    series = `${getDisplayNameFromEntityNode(s)} count per user ${mathDefinition.shortName}`
+                    series = `${getDisplayNameFromEntityNode(s)} count per user ${mathShortName}`
                 } else if (mathDefinition?.category === MathCategory.PropertyValue) {
                     series = `${getDisplayNameFromEntityNode(s)}'s ${
                         CORE_FILTER_DEFINITIONS_BY_GROUP.event_properties[s.math_property as string]?.label ||
                         s.math_property
-                    } ${
-                        mathDefinition
-                            ? mathDefinition.shortName
-                            : s.math === 'unique_group'
-                              ? 'unique groups'
-                              : mathType
-                    }`
+                    } ${mathDefinition ? mathShortName : s.math === 'unique_group' ? 'unique groups' : mathType}`
                 } else {
                     series = `${getDisplayNameFromEntityNode(s)} ${
                         mathDefinition

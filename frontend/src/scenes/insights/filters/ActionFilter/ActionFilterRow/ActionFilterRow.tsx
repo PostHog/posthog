@@ -32,6 +32,7 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getEventNamesForAction } from 'lib/utils/events'
+import { MathSettingsValues } from 'lib/utils/mathSettings'
 import { databaseTableListLogic } from 'scenes/data-management/database/databaseTableListLogic'
 import {
     FEATURE_FLAG_CALLED_EVENT,
@@ -58,6 +59,7 @@ import {
 import { funnelDataLogic } from 'products/product_analytics/frontend/insights/funnels/funnelDataLogic'
 import {
     MathCategory,
+    mathSettingsForSelection,
     mathTypeToApiValues,
     mathsLogic,
 } from 'products/product_analytics/frontend/insights/trends/mathsLogic'
@@ -81,6 +83,7 @@ import { ActionFilterRowMenu } from './ActionFilterRowMenu'
 import { getValue, taxonomicGroupTypeToSeriesNodeKind } from './actionFilterRowUtils'
 import { HogQLMathEditorDropdown } from './HogQLMathEditor'
 import { MathSelector } from './MathSelector'
+import { MathSettingsInput } from './MathSettingsInput'
 import { getDefaultMathHogQLExpression } from './mathUtils'
 import { PropertyValueMathSelector } from './PropertyValueMathSelector'
 import { QuillActionFilterRowMenu } from './QuillActionFilterRowMenu'
@@ -408,6 +411,7 @@ export function ActionFilterRow({
                     : undefined
             mathProperties = {
                 ...mathTypeToApiValues(selectedMath),
+                ...mathSettingsForSelection(selectedMath, node),
                 math_property,
                 math_hogql,
                 math_property_type: mathPropertyType,
@@ -417,6 +421,7 @@ export function ActionFilterRow({
                 math_property: undefined,
                 math_property_type: undefined,
                 math_hogql: undefined,
+                ...mathSettingsForSelection(undefined, {}),
                 math_group_type_index: undefined,
                 math: undefined,
             }
@@ -443,6 +448,10 @@ export function ActionFilterRow({
             math_hogql: hogql,
             math_group_type_index: mathGroupTypeIndex,
         })
+    }
+
+    const onMathSettingsChange = (_: unknown, settings: MathSettingsValues): void => {
+        updateSeriesMath(index, settings)
     }
 
     const nodeKey = seriesNodeKey(node)
@@ -766,6 +775,15 @@ export function ActionFilterRow({
                                                     truncateText={{ maxWidthClass: 'max-w-full' }}
                                                 />
                                             </div>
+                                        )}
+                                        {!isBoxPlotContext && (
+                                            <MathSettingsInput
+                                                math={math}
+                                                settings={node}
+                                                index={index}
+                                                onChange={onMathSettingsChange}
+                                                disabled={readOnly}
+                                            />
                                         )}
                                         {(isBoxPlotContext ||
                                             mathDefinitions[math || BaseMathType.TotalCount]?.category ===

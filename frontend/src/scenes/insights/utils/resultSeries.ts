@@ -11,7 +11,10 @@ import { isInsightQueryWithSeries, isLifecycleQuery, isTrendsQuery } from '~/que
 import { InsightQueryNode } from '~/queries/schema/schema-general'
 import { BaseMathType, ChartDisplayType, IntervalType } from '~/types'
 
-export type ResultSeriesMath = Pick<SeriesNode, 'math' | 'math_property' | 'math_hogql' | 'math_group_type_index'>
+export type ResultSeriesMath = Pick<
+    SeriesNode,
+    'math' | 'math_property' | 'math_hogql' | 'math_percentile' | 'math_group_type_index'
+>
 
 export interface ResultSeries {
     /** The index of the row's query series, or of its formula on a formula row. */
@@ -157,6 +160,7 @@ function getRunnerMath(querySource: InsightQueryNode | null | undefined, node: S
         math: getTrendsRunnerMath(node.math, querySource.interval ?? 'day'),
         math_property: node.math_property,
         math_hogql: node.math_hogql,
+        math_percentile: node.math_percentile,
         math_group_type_index: node.math_group_type_index,
     }
 }

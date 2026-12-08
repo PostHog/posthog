@@ -12,6 +12,7 @@ from posthog.schema import (
     BreakdownFilter,
     BreakdownType,
     CompareFilter,
+    CountPerActorMathType,
     DataWarehouseNode,
     DateRange,
     EventsNode,
@@ -399,6 +400,59 @@ class TestRequirePropertyForPropertyMath(BaseTest):
             TrendsQueryRunner(query=query, team=self.team).validate()
 
         self.assertEqual(context.exception.get_codes(), ["property_math_requires_property"])
+
+
+class TestRequirePercentileForCustomPercentileMath(BaseTest):
+    @parameterized.expand(
+        [
+            ("property_math", PropertyMathType.CUSTOM_PERCENTILE, "price", 80),
+            ("property_math_decimal", PropertyMathType.CUSTOM_PERCENTILE, "price", 99.9),
+            ("property_math_lower_bound", PropertyMathType.CUSTOM_PERCENTILE, "price", 0),
+            ("property_math_upper_bound", PropertyMathType.CUSTOM_PERCENTILE, "price", 100),
+            ("count_per_actor_math", CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR, None, 80),
+            ("other_math_ignores_percentile", PropertyMathType.P99, "price", None),
+        ]
+    )
+    def test_allows(
+        self,
+        _name: str,
+        math: PropertyMathType | CountPerActorMathType,
+        math_property: str | None,
+        math_percentile: float | None,
+    ) -> None:
+        query = TrendsQuery(
+            series=[
+                EventsNode(event="$pageview", math=math, math_property=math_property, math_percentile=math_percentile)
+            ]
+        )
+
+        TrendsQueryRunner(query=query, team=self.team).validate()
+
+    @parameterized.expand(
+        [
+            ("property_math_missing", PropertyMathType.CUSTOM_PERCENTILE, "price", None),
+            ("property_math_below_range", PropertyMathType.CUSTOM_PERCENTILE, "price", -1),
+            ("property_math_above_range", PropertyMathType.CUSTOM_PERCENTILE, "price", 101),
+            ("count_per_actor_math_missing", CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR, None, None),
+        ]
+    )
+    def test_rejects(
+        self,
+        _name: str,
+        math: PropertyMathType | CountPerActorMathType,
+        math_property: str | None,
+        math_percentile: float | None,
+    ) -> None:
+        query = TrendsQuery(
+            series=[
+                EventsNode(event="$pageview", math=math, math_property=math_property, math_percentile=math_percentile)
+            ]
+        )
+
+        with self.assertRaises(ValidationError) as context:
+            TrendsQueryRunner(query=query, team=self.team).validate()
+
+        self.assertEqual(context.exception.get_codes(), ["custom_percentile_math_requires_percentile"])
 
 
 class TestTrendsQueryRunnerSeriesFanOut(BaseTest):

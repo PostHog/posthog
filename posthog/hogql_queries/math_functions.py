@@ -21,7 +21,11 @@ COUNT_PER_ACTOR_MATH_FUNCTIONS = {
     "p99_count_per_actor": "quantile(0.99)",
 }
 
+# Custom percentiles take their level from `math_percentile`, so they have no fixed function above
+CUSTOM_PERCENTILE_MATH_TYPES = ["custom_percentile", "custom_percentile_count_per_actor"]
+
 ALL_SUPPORTED_MATH_FUNCTIONS = [
     *list(PROPERTY_MATH_FUNCTIONS.keys()),
     *list(COUNT_PER_ACTOR_MATH_FUNCTIONS.keys()),
+    *CUSTOM_PERCENTILE_MATH_TYPES,
 ]

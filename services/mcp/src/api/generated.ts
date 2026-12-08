@@ -6891,6 +6891,7 @@ export namespace Schemas {
       P90: 'p90',
       P95: 'p95',
       P99: 'p99',
+      CustomPercentile: 'custom_percentile',
     } as const;
 
     export type CountPerActorMathType = typeof CountPerActorMathType[keyof typeof CountPerActorMathType];
@@ -6905,6 +6906,7 @@ export namespace Schemas {
       P90CountPerActor: 'p90_count_per_actor',
       P95CountPerActor: 'p95_count_per_actor',
       P99CountPerActor: 'p99_count_per_actor',
+      CustomPercentileCountPerActor: 'custom_percentile_count_per_actor',
     } as const;
 
     export type GroupMathType = typeof GroupMathType[keyof typeof GroupMathType];
@@ -7123,6 +7125,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -8118,6 +8122,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -8214,6 +8220,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -8240,6 +8248,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -8635,6 +8645,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -8663,6 +8675,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -8811,6 +8825,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -9507,6 +9523,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -9916,6 +9934,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -12469,6 +12489,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -12506,6 +12528,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -12544,6 +12568,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -35049,6 +35075,7 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -35082,6 +35109,7 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -35117,6 +35145,7 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -79153,6 +79182,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -79200,6 +79231,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;
@@ -79240,6 +79273,8 @@ export namespace Schemas {
       math_group_type_index?: MathGroupTypeIndex | null;
       math_hogql?: string | null;
       math_multiplier?: number | null;
+      /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+      math_percentile?: number | null;
       math_property?: string | null;
       math_property_revenue_currency?: RevenueCurrencyPropertyConfig | null;
       math_property_type?: string | null;

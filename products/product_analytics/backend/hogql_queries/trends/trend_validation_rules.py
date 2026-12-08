@@ -1,6 +1,6 @@
 from rest_framework.exceptions import ValidationError
 
-from posthog.schema import BreakdownType, MultipleBreakdownType, PropertyMathType, TrendsQuery
+from posthog.schema import BreakdownType, CountPerActorMathType, MultipleBreakdownType, PropertyMathType, TrendsQuery
 
 from posthog.hogql_queries.utils.breakdowns import has_breakdown_filter, has_multi_breakdown, has_single_breakdown
 from posthog.hogql_queries.utils.entities import has_data_warehouse_node
@@ -99,6 +99,25 @@ class RequirePropertyForPropertyMath:
                 raise ValidationError(
                     f"The {series.math} math type needs a property. "
                     "Choose a property for the series, or use a different math type.",
+                    code=self.code,
+                )
+
+
+class RequirePercentileForCustomPercentileMath:
+    """Custom percentile math reads its percentile from `math_percentile`, which must be between 0 and 100."""
+
+    code = "custom_percentile_math_requires_percentile"
+
+    def validate(self, context: QueryValidationContext[TrendsQuery]) -> None:
+        for series in context.query.series:
+            if series.math not in (
+                PropertyMathType.CUSTOM_PERCENTILE,
+                CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR,
+            ):
+                continue
+            if series.math_percentile is None or not 0 <= series.math_percentile <= 100:
+                raise ValidationError(
+                    "Custom percentile needs a percentile between 0 and 100.",
                     code=self.code,
                 )
 

@@ -3696,6 +3696,50 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
     def test_p99_filtering(self):
         self._test_math_property_aggregation(PropertyMathType.P99, values=range(101, 201), expected_value=199)
 
+    @parameterized.expand([(0, 101), (50, 150), (80, 180), (100, 200)])
+    def test_custom_percentile_filtering(self, math_percentile, expected_value):
+        sign_up_action = self._create_maths_events(range(101, 201))
+
+        series_kwargs = {
+            "math": PropertyMathType.CUSTOM_PERCENTILE,
+            "math_property": "some_number",
+            "math_percentile": math_percentile,
+        }
+        action_response = self._run_query(
+            TrendsQuery(series=[ActionsNode(id=sign_up_action.id, **series_kwargs)]), self.team
+        )
+        event_response = self._run_query(TrendsQuery(series=[EventsNode(event="sign up", **series_kwargs)]), self.team)
+
+        # :TRICKY: Work around clickhouse functions not being 100%
+        self.assertAlmostEqual(action_response[0]["data"][-1], expected_value, delta=0.5)
+        self.assertEntityResponseEqual(action_response, event_response)
+
+    @parameterized.expand(
+        [
+            (50, CountPerActorMathType.MEDIAN_COUNT_PER_ACTOR),
+            (75, CountPerActorMathType.P75_COUNT_PER_ACTOR),
+            (99, CountPerActorMathType.P99_COUNT_PER_ACTOR),
+        ]
+    )
+    def test_trends_count_per_user_custom_percentile_matches_fixed_percentile(self, math_percentile, fixed_math):
+        self._create_event_count_per_actor_events()
+
+        def run(**series_kwargs):
+            return self._run_query(
+                TrendsQuery(
+                    dateRange=DateRange(date_from="2020-01-01", date_to="2020-01-07"),
+                    series=[EventsNode(event="viewed video", name="viewed video", **series_kwargs)],
+                ),
+                self.team,
+            )
+
+        custom_response = run(
+            math=CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR, math_percentile=math_percentile
+        )
+        fixed_response = run(math=fixed_math)
+
+        assert custom_response[0]["data"] == fixed_response[0]["data"]
+
     @also_test_with_materialized_columns(["some_number"])
     def test_avg_filtering_non_number_resiliency(self):
         sign_up_action, person = self._create_events()

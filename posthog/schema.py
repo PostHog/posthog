@@ -11480,6 +11480,13 @@ class AssistantTrendsActionsNode(BaseModel):
         ),
     )
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_type: str | None = None
     name: str = Field(..., description="Action name from the plan.")
@@ -11543,6 +11550,13 @@ class AssistantTrendsEventsNode(BaseModel):
         ),
     )
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_type: str | None = None
     name: str | None = None
@@ -11601,6 +11615,13 @@ class AssistantTrendsGroupNode(BaseModel):
         description="Custom HogQL aggregation. When set, `math` must be `hogql`.",
     )
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_type: str | None = None
     name: str | None = Field(default=None, description="Display name for the combined series.")
@@ -32491,6 +32512,13 @@ class ConversionGoalFilter1(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -32567,6 +32595,13 @@ class ConversionGoalFilter2(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -32645,6 +32680,13 @@ class ConversionGoalFilter3(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -32858,6 +32900,13 @@ class DataWarehouseNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33018,6 +33067,13 @@ class EntityNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33212,6 +33268,13 @@ class EventsNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33315,6 +33378,13 @@ class ExperimentDataWarehouseNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33513,6 +33583,13 @@ class FunnelExclusionActionsNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33553,6 +33630,13 @@ class FunnelExclusionEventsNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33594,6 +33678,13 @@ class FunnelsDataWarehouseNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -33823,6 +33914,13 @@ class LifecycleDataWarehouseNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -36102,6 +36200,13 @@ class ActionsNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None
@@ -37739,6 +37844,13 @@ class GroupNode(BaseModel):
     math_group_type_index: MathGroupTypeIndex | None = None
     math_hogql: str | None = None
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_revenue_currency: RevenueCurrencyPropertyConfig | None = None
     math_property_type: str | None = None

@@ -5292,6 +5292,7 @@ export enum PropertyMathType {
     P90 = 'p90',
     P95 = 'p95',
     P99 = 'p99',
+    CustomPercentile = 'custom_percentile',
 }
 
 export enum CountPerActorMathType {
@@ -5303,6 +5304,7 @@ export enum CountPerActorMathType {
     P90 = 'p90_count_per_actor',
     P95 = 'p95_count_per_actor',
     P99 = 'p99_count_per_actor',
+    CustomPercentile = 'custom_percentile_count_per_actor',
 }
 
 export enum HogQLMathType {
