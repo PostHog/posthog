@@ -27,6 +27,7 @@ from posthog.api.test.test_personal_api_keys import PersonalAPIKeysBaseTest
 from posthog.constants import DEFAULT_SURVEY_APPEARANCE, AvailableFeature
 from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.file_system.file_system import FileSystem
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
@@ -9409,3 +9410,125 @@ class TestSurveyFeatureFlagScopeEnforcement(PersonalAPIKeysBaseTest, APIBaseTest
             format="json",
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+
+@patch("products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True)
+class TestSurveyTargetingFlagAccessControl(APIBaseTest):
+    QUESTIONS = [{"type": "open", "question": "Why's a hedgehog?"}]
+    FILTERS = {"groups": [{"properties": [], "rollout_percentage": 50}]}
+
+    def setUp(self):
+        super().setUp()
+        self.flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="checkout-redesign", filters=self.FILTERS, active=True
+        )
+        self.member = self._create_user("survey-member@example.com")
+
+    def _restrict_flags_to_viewer(self, flag: FeatureFlag | None = None) -> None:
+        AccessControl.objects.create(
+            team=self.team,
+            resource="feature_flag",
+            resource_id=str(flag.id) if flag else None,
+            access_level="viewer",
+        )
+
+    def _flag_state(self, flag: FeatureFlag) -> dict[str, Any]:
+        return FeatureFlag.objects.values("active", "filters", "deleted").get(id=flag.id)
+
+    @parameterized.expand([("standalone_key", "checkout-redesign"), ("survey_made_key", "survey-targeting-checkout")])
+    def test_adopting_a_flag_needs_editor_access_to_it(self, _name: str, key: str) -> None:
+        self.flag.key = key
+        self.flag.save()
+        self._restrict_flags_to_viewer(self.flag)
+        stored = Survey.objects.create(
+            team=self.team, created_by=self.member, name="stored", type="popover", questions=self.QUESTIONS
+        )
+        self.client.force_login(self.member)
+
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={"name": "new", "type": "popover", "questions": self.QUESTIONS, "targeting_flag_id": self.flag.id},
+            format="json",
+        )
+        edited = self.client.patch(
+            f"/api/projects/{self.team.id}/surveys/{stored.id}/",
+            data={"targeting_flag_id": self.flag.id},
+            format="json",
+        )
+
+        assert created.status_code == status.HTTP_403_FORBIDDEN, created.json()
+        assert edited.status_code == status.HTTP_403_FORBIDDEN, edited.json()
+        assert not Survey.objects.filter(targeting_flag=self.flag).exists()
+
+    @parameterized.expand(
+        [
+            ("launch", False, "post", "surveys/{survey_id}/launch/", None),
+            ("stop", True, "post", "surveys/{survey_id}/stop/", None),
+            ("archive", True, "patch", "surveys/{survey_id}/", {"archived": True}),
+            ("edit_filters", True, "patch", "surveys/{survey_id}/", {"targeting_flag_filters": {"groups": []}}),
+            ("remove_flag", True, "patch", "surveys/{survey_id}/", {"remove_targeting_flag": True}),
+            ("delete_survey", True, "delete", "surveys/{survey_id}/", None),
+            ("delete_from_file_tree", True, "delete", "file_system/{file_id}/", None),
+        ]
+    )
+    def test_a_survey_write_that_changes_an_adopted_flag_needs_editor_access_to_it(
+        self, _name: str, running: bool, method: str, path: str, data: dict[str, Any] | None
+    ) -> None:
+        self._restrict_flags_to_viewer(self.flag)
+        self.flag.active = running
+        self.flag.save()
+        survey = Survey.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="adopted",
+            type="popover",
+            questions=self.QUESTIONS,
+            targeting_flag=self.flag,
+            start_date=datetime(2024, 1, 1, tzinfo=UTC) if running else None,
+        )
+        flag_before = self._flag_state(self.flag)
+        file_id = FileSystem.objects.get(team=self.team, type="survey", ref=str(survey.id)).id
+        self.client.force_login(self.member)
+
+        response = getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/{path.format(survey_id=survey.id, file_id=file_id)}",
+            data=data,
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert self._flag_state(self.flag) == flag_before
+        survey.refresh_from_db()
+        assert (survey.start_date is not None, survey.end_date, survey.archived, survey.targeting_flag_id) == (
+            running,
+            None,
+            False,
+            self.flag.id,
+        )
+
+    def test_a_flag_the_survey_made_follows_survey_access(self) -> None:
+        self._restrict_flags_to_viewer()
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "new",
+                "type": "popover",
+                "questions": self.QUESTIONS,
+                "targeting_flag_filters": self.FILTERS,
+            },
+            format="json",
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        survey_url = f"/api/projects/{self.team.id}/surveys/{created.json()['id']}/"
+        flag_ids = [created.json()[field]["id"] for field in ("targeting_flag", "internal_targeting_flag")]
+        # The iteration task makes the internal flag with the survey id as its key.
+        FeatureFlag.objects.filter(id=flag_ids[1]).update(key=created.json()["id"])
+        self.client.force_login(self.member)
+
+        launched = self.client.post(f"{survey_url}launch/")
+        active_after_launch = list(FeatureFlag.objects.filter(id__in=flag_ids).values_list("active", flat=True))
+        deleted = self.client.delete(survey_url)
+
+        assert launched.status_code == status.HTTP_200_OK, launched.json()
+        assert active_after_launch == [True, True]
+        assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.content
