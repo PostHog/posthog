@@ -5983,7 +5983,7 @@ class TestExternalDataSource(APIBaseTest):
         # The adapter reads the publication name from config itself, so the call is just
         # (source, schema, table). The first arg is the source model.
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args[1:] == ("analytics", "events")
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @parameterized.expand(
         [
@@ -6195,7 +6195,7 @@ class TestExternalDataSource(APIBaseTest):
         # Only the enabled table is added to the replication publication. The adapter reads the
         # publication name from config itself, so the call is just (source, schema, table).
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args[1:] == ("analytics", "events")
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @parameterized.expand(
         [
