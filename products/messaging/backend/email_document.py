@@ -1,5 +1,7 @@
 import os
 import json
+import time
+import select
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -54,25 +56,10 @@ def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
     problem = document_size_problem(doc)
     if problem:
         raise InvalidEmailDocument([problem])
+    payload = json.dumps({"doc": doc, "siteUrl": settings.SITE_URL}).encode()
+    stdout = _run_renderer(payload)
     try:
-        result = subprocess.run(
-            RENDERER_COMMAND,
-            # Social icons link to images on this instance, and a server render has no page to take its address from.
-            input=json.dumps({"doc": doc, "siteUrl": settings.SITE_URL}).encode(),
-            capture_output=True,
-            # The renderer reads only stdin, so it gets none of the app's settings or credentials.
-            env={"PATH": os.environ.get("PATH", "")},
-            timeout=RENDER_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise EmailDocumentRenderError(f"The email renderer didn't run: {e}") from e
-    if result.returncode != 0:
-        raise EmailDocumentRenderError(result.stderr.decode(errors="replace").strip()[:500] or "unknown error")
-    if len(result.stdout) > MAX_RENDERED_BYTES:
-        raise InvalidEmailDocument([f"The email renders larger than {MAX_RENDERED_BYTES // 1_000_000} MB."])
-    try:
-        output = json.loads(result.stdout)
+        output = json.loads(stdout)
     except ValueError as e:
         raise EmailDocumentRenderError(f"The email renderer printed something other than JSON: {e}") from e
     if not isinstance(output, dict):
@@ -82,3 +69,54 @@ def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
     if not output.get("design") or not output.get("html"):
         raise InvalidEmailDocument(["The document has no content to send."])
     return RenderedEmailDocument(html=output["html"], text=output.get("text") or "", design=output["design"])
+
+
+def _run_renderer(payload: bytes) -> bytes:
+    """The renderer's output, read in chunks so an email rendering past the size cap is stopped rather than held in
+    memory. Its stderr can echo the document, so errors name only the exit code."""
+    try:
+        process = subprocess.Popen(
+            RENDERER_COMMAND,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            # The renderer reads only stdin, so it gets none of the app's settings or credentials.
+            env={"PATH": os.environ.get("PATH", "")},
+        )
+    except OSError as e:
+        raise EmailDocumentRenderError(f"The email renderer didn't run: {e}") from e
+    assert process.stdin is not None and process.stdout is not None
+    deadline = time.monotonic() + RENDER_TIMEOUT_SECONDS
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        try:
+            process.stdin.write(payload)
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise EmailDocumentRenderError("The email renderer didn't finish in time.")
+            ready, _, _ = select.select([process.stdout], [], [], remaining)
+            if not ready:
+                continue
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_RENDERED_BYTES:
+                raise InvalidEmailDocument([f"The email renders larger than {MAX_RENDERED_BYTES // 1_000_000} MB."])
+            chunks.append(chunk)
+        returncode = process.wait(timeout=max(deadline - time.monotonic(), 0.1))
+    except subprocess.TimeoutExpired as e:
+        raise EmailDocumentRenderError("The email renderer didn't finish in time.") from e
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+    if returncode != 0:
+        raise EmailDocumentRenderError(f"The email renderer exited with code {returncode}.")
+    return b"".join(chunks)
