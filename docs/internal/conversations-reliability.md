@@ -40,6 +40,7 @@ Widget writes stay synchronous in Postgres because the API must return ticket an
 
 The app fetches the unread ticket count when support is enabled and polls every 5 seconds while the browser tab is visible.
 Ticket actions can trigger an immediate refresh.
+Opening a ticket clears the team's unread count for ticket editors. Scoped API credentials also need `ticket:write` to clear it.
 Unrelated updates to the current team do not reset the count or trigger another request.
 Changing teams or toggling support resets the count and restarts polling when support is enabled.
 Failed requests retain the previous count and increase the polling interval.

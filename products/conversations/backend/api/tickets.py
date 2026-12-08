@@ -74,6 +74,7 @@ from posthog.permissions import (
     is_scout_sandbox_request,
     is_service_auth,
     request_subject,
+    scopes_caller_lacks,
 )
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.rate_limit import (
@@ -1585,10 +1586,15 @@ class TicketViewSet(
         instance = self.get_object()
         # Marking as read is a write to shared team state - gate it by editor access so a
         # viewer can't clear the team's unread indicator just by opening a ticket.
-        can_edit = authorization.check(
-            resource=resource_for_object(instance, team=self.team), action=Action.EDIT, subject=request_subject(request)
-        )
-        if can_edit and instance.unread_team_count > 0:
+        if (
+            instance.unread_team_count > 0
+            and not scopes_caller_lacks(request, ["ticket:write"])
+            and authorization.check(
+                resource=resource_for_object(instance, team=self.team),
+                action=Action.EDIT,
+                subject=request_subject(request),
+            )
+        ):
             instance.unread_team_count = 0
             instance.save(update_fields=["unread_team_count"])
             # Invalidate cache since unread count changed
@@ -1810,19 +1816,23 @@ class TicketViewSet(
         with transaction.atomic():
             tickets = list(self.get_queryset().filter(id__in=ticket_ids).select_for_update(of=("self",)))
             subject = request_subject(request)
-            access = self.user_access_control
-            access.preload_object_access_controls(tickets)
-            with authorization.authorization_session():
-                authorization.reuse_current_rules(access)
-                can_edit = authorization.check(
+            with authorization.authorization_session(fresh=True):
+                can_access_project, *can_edit = authorization.check(
                     [
-                        CheckRequest(
-                            resource=resource_for_object(ticket, team=self.team), action=Action.EDIT, subject=subject
-                        )
-                        for ticket in tickets
+                        CheckRequest(resource=Resource.project(self.team_id), action=Action.VIEW, subject=subject),
+                        *(
+                            CheckRequest(
+                                resource=resource_for_object(ticket, team=self.team),
+                                action=Action.EDIT,
+                                subject=subject,
+                            )
+                            for ticket in tickets
+                        ),
                     ]
                 )
-            tickets = [ticket for ticket, allowed in zip(tickets, can_edit, strict=True) if allowed]
+            tickets = [
+                ticket for ticket, allowed in zip(tickets, can_edit, strict=True) if can_access_project and allowed
+            ]
             for ticket in tickets:
                 old_status = ticket.status
                 if old_status == new_status:

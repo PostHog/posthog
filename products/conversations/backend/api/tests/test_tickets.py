@@ -1237,6 +1237,32 @@ class TestBulkUpdateStatus(APIBaseTest):
         self.assertEqual(response.json()["updated"], 2)
         self.assertNotIn(str(self.tickets[0].id), response.json()["ids"])
 
+    def test_skips_a_ticket_whose_edit_grant_changes_while_locking_it(self, mock_on_commit):
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save(update_fields=["available_product_features"])
+        ticket = self.tickets[0]
+        grant = AccessControl.objects.create(
+            resource="ticket",
+            resource_id=str(ticket.id),
+            organization_member=self.organization_membership,
+            team=self.team,
+            access_level="editor",
+        )
+
+        def revoke_after_lock(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if 'FOR UPDATE OF "posthog_conversations_ticket"' in sql:
+                AccessControl.objects.filter(pk=grant.pk).update(access_level="none")
+            return result
+
+        with connection.execute_wrapper(revoke_after_lock):
+            response = self.client.post(self._bulk_url(), {"ids": [str(ticket.id)], "status": "open"}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.data
+        assert response.data == {"updated": 0, "ids": []}
+        ticket.refresh_from_db()
+        assert ticket.status == Status.NEW
+
     def test_ignores_other_team_ids(self, mock_on_commit):
         other_org = Organization.objects.create(name="Other Org")
         other_team = self.create_team_with_organization(organization=other_org)
@@ -3029,6 +3055,18 @@ class TestTicketPersonalAPIKeyScopes(APIBaseTest):
 
         response = getattr(self.client, method)(url)
         assert response.status_code == expected_status, f"{_name}: {response.status_code} != {expected_status}"
+
+    @parameterized.expand([("read", 2), ("write", 0)])
+    def test_retrieving_a_ticket_requires_write_scope_to_clear_unread_count(self, scope, expected_unread):
+        self.ticket.unread_team_count = 2
+        self.ticket.save(update_fields=["unread_team_count"])
+        self._auth_with_scopes([f"ticket:{scope}"])
+
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/{self.ticket.id}/")
+
+        assert response.status_code == status.HTTP_200_OK, response.data
+        self.ticket.refresh_from_db()
+        assert self.ticket.unread_team_count == expected_unread
 
     @parameterized.expand(
         [
