@@ -11,8 +11,12 @@ from uuid import UUID
 
 from posthog.schema import DatabaseSerializedFieldType
 
+from posthog.hogql import ast
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.database.models import DatabaseField, ExpressionField, SavedQuery
+from posthog.hogql.database.models import DatabaseField, ExpressionField, Table
+from posthog.hogql.errors import BaseHogQLError
+from posthog.hogql.resolver import resolve_types
 
 from products.data_catalog.backend.facade import api as data_catalog_facade
 from products.data_catalog.backend.facade.enums import HOGQL_DEFINITION_KIND
@@ -24,6 +28,7 @@ from ..facade.contracts import MetricSubject, SelectableSubject
 from ..facade.enums import SubjectType
 from . import posthog_tables
 from .contracts import SubjectRef
+from .types.common import column, subject_source
 
 _WAREHOUSE_OBJECT_SUBJECT_TYPES = {
     WAREHOUSE_OBJECT_TABLE: SubjectType.TABLE,
@@ -238,14 +243,41 @@ def posthog_table_column_is_selectable(subject_uuid: str | UUID, column_name: st
     return not tail or column_type == DatabaseSerializedFieldType.JSON.value
 
 
-def reads_only_the_subject(database: Database, subject: SubjectRef, column_name: str) -> bool:
+def reads_only_the_subject(database: Database, team_id: int, subject: SubjectRef, column_name: str) -> bool:
     table = database.get_table(subject.queryable_name)
-    if isinstance(table, SavedQuery):
+    if _stored_subject_id(table, subject.subject_type) != subject.subject_uuid:
         return False
-    if not column_name:
-        return True
-    field = table.fields.get(column_name.split(".")[0])
-    return isinstance(field, DatabaseField) and not isinstance(field, ExpressionField)
+    return not column_name or _resolves_to_a_stored_field(database, team_id, subject, table, column_name)
+
+
+def _stored_subject_id(table: Table, subject_type: SubjectType) -> str | None:
+    stored_id = getattr(table, "saved_query_id" if subject_type == SubjectType.VIEW else "table_id", None)
+    return str(stored_id) if stored_id is not None else None
+
+
+def _resolves_to_a_stored_field(
+    database: Database, team_id: int, subject: SubjectRef, table: Table, column_name: str
+) -> bool:
+    query = ast.SelectQuery(select=[column(column_name)], select_from=subject_source(subject))
+    context = HogQLContext(
+        team_id=team_id, database=database, bypass_warehouse_access_control=True, enable_select_queries=True
+    )
+    try:
+        resolved_type = resolve_types(query, context, dialect="hogql").select[0].type
+    except BaseHogQLError:
+        return False
+    if isinstance(resolved_type, ast.FieldAliasType):
+        resolved_type = resolved_type.type
+    field_type = resolved_type.field_type if isinstance(resolved_type, ast.PropertyType) else resolved_type
+    if not isinstance(field_type, ast.FieldType):
+        return False
+    table_type = field_type.table_type
+    if isinstance(table_type, ast.TableAliasType):
+        table_type = table_type.table_type
+    if not isinstance(table_type, ast.TableType) or table_type.table is not table:
+        return False
+    stored_field = table.fields.get(field_type.name)
+    return isinstance(stored_field, DatabaseField) and not isinstance(stored_field, ExpressionField)
 
 
 def _missing(kind: SubjectType, subject_uuid: str | UUID) -> SubjectRef:

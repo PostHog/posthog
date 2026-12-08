@@ -445,6 +445,7 @@ class TestMetricSubjectAccess(BaseTest):
     @parameterized.expand(
         [
             ("join", "table", "revenue.amount"),
+            ("join_behind_a_table_qualifier", "table", "orders.revenue.amount"),
             ("saved_expression", "table", "revenue_amount"),
             ("view_source", "view", "amount"),
         ]
@@ -457,7 +458,10 @@ class TestMetricSubjectAccess(BaseTest):
             name="orders",
             format="Parquet",
             url_pattern="s3://bucket/orders",
-            columns={"amount": {"clickhouse": "Int64", "hogql": "integer"}},
+            columns={
+                "amount": {"clickhouse": "Int64", "hogql": "integer"},
+                "orders": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+            },
         )
         DataWarehouseJoin.objects.create(
             team=self.team,

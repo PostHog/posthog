@@ -172,17 +172,12 @@ def _needs_a_principal(check: DataQualityCheck, reads_only_its_subject: Callable
 
 
 def _reads_only_its_subject(
-    check: DataQualityCheck,
-    subject: SubjectRef,
-    team: Team,
-    staged: StagedSubjectOverride | None,
-    cache: "dict[Any, Database | None] | None",
+    check: DataQualityCheck, subject: SubjectRef, team: Team, service_database: "Database | None"
 ) -> bool:
-    database = _database(team, staged, SERVICE_AUTHORIZATION, cache)
-    if database is None:
+    if service_database is None:
         return False
     column_name = check.column_name if get_spec(check.check_type).requires_column else ""
-    return reads_only_the_subject(database, subject, column_name)
+    return reads_only_the_subject(service_database, team.pk, subject, column_name)
 
 
 def _database(
@@ -265,7 +260,11 @@ def _execute(
     check.subject_name = subject.name
 
     authorization = _authorize(
-        check, suite_run, lambda: _reads_only_its_subject(check, subject, team, staged, database_cache)
+        check,
+        suite_run,
+        lambda: _reads_only_its_subject(
+            check, subject, team, _database(team, staged, SERVICE_AUTHORIZATION, database_cache)
+        ),
     )
     if authorization is None:
         return CheckOutcome(
@@ -329,7 +328,7 @@ def _execute_compiled(
             raise
         database_cache.pop(_cache_key(authorization), None)
         fresh = _database(team, staged, authorization, database_cache)
-        if fresh is None:
+        if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
             raise
         response = _query(check, subject, compiled, team, authorization, staged, fresh)
     return _interpret(compiled, check.config, response.results, response.columns or [])

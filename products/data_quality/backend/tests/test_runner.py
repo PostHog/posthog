@@ -422,6 +422,25 @@ class TestCheckRunner(BaseTest):
         assert query.call_args.kwargs["bypass_warehouse_access_control"] is not runs_as_author
         assert query.call_args.kwargs["user"] == (self.user if runs_as_author else None)
 
+    def test_an_automated_check_on_a_view_shadowed_by_a_same_name_table_runs_as_its_author(self) -> None:
+        self._materialize_view()
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://bucket/synced_orders",
+            columns={"customer_id": "String"},
+        )
+        suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
+            team=self.team, trigger=SuiteRunTrigger.SCHEDULED
+        )
+        check = self._check(created_by=self.user)
+
+        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
+            run_check(check, suite_run, self.team)
+
+        assert query.call_args.kwargs["user"] == self.user
+
     @parameterized.expand([("custom_sql", CheckType.CUSTOM_SQL), ("relationships", CheckType.RELATIONSHIPS)])
     def test_a_manual_referencing_check_without_an_initiator_never_reaches_the_warehouse(
         self, _name, check_type: CheckType
