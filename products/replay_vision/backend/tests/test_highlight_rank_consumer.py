@@ -198,11 +198,8 @@ class TestHighlightRankConsumer(BaseTest):
         consumer = MagicMock(**{"store_offsets.side_effect": store_error})
 
         with (
-            patch.object(
-                HighlightRankConsumer,
-                "_handle_team",
-                AsyncMock(side_effect=lambda requests, _: [outcome] * len(requests)),
-            ),
+            patch.object(HighlightRankConsumer, "_rank_together", AsyncMock(return_value=None)),
+            patch.object(HighlightRankConsumer, "_handle_request", AsyncMock(return_value=outcome)),
             patch(f"{_CONSUMER}.close_old_connections"),
         ):
             async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(consumer, messages)
@@ -322,7 +319,7 @@ class TestHighlightRankConsumer(BaseTest):
         centres = ReplayScannerSemanticCenter.objects.for_team(self.team.id)
         assert list(centres.values_list("scanner_id", "member_count")) == [(owner.id, 1)]
 
-    def test_a_deferral_in_one_team_rewinds_from_the_first_unhandled_message(self) -> None:
+    def test_a_failing_team_retries_in_poll_order_behind_other_teams(self) -> None:
         other_team = Team.objects.create(organization=self.organization, project=self.team.project)
         observations = [
             self._observation(self._scanner("a"), "sess-a0"),
@@ -332,18 +329,21 @@ class TestHighlightRankConsumer(BaseTest):
         messages = self._kafka_messages(observations)
         kafka = MagicMock()
 
-        async def handle_team(requests: Any, _deadline: float) -> list[str]:
-            return ["ranked", "deferred"] if requests[0].team_id == self.team.id else ["ranked"]
+        last = str(observations[2].id)
+
+        async def handle_request(request: RankRequest, _deadline: float) -> str:
+            return "deferred" if request.observation_id == last else "ranked"
 
         with (
-            patch.object(HighlightRankConsumer, "_handle_team", side_effect=handle_team),
+            patch.object(HighlightRankConsumer, "_rank_together", AsyncMock(return_value=None)),
+            patch.object(HighlightRankConsumer, "_handle_request", side_effect=handle_request),
             patch(f"{_CONSUMER}.close_old_connections"),
         ):
             async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(kafka, messages)
 
-        assert [c.kwargs["message"] for c in kafka.store_offsets.call_args_list] == [messages[0]]
+        assert [c.kwargs["message"] for c in kafka.store_offsets.call_args_list] == messages[:2]
         (seek,) = kafka.seek.call_args_list
-        assert seek.args[0].offset == 1
+        assert seek.args[0].offset == 2
 
     def test_a_deferred_failure_keeps_its_retry_window_in_the_next_batch(self) -> None:
         consumer = HighlightRankConsumer(MagicMock())

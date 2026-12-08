@@ -272,26 +272,16 @@ class HighlightRankConsumer:
             await self._replace_connection()
             backoff = min(backoff * 2, _RETRY_BACKOFF_MAX_S)
 
-    async def _handle_team(self, requests: Sequence[RankRequest], batch_deadline: float) -> list[Outcome]:
-        """Outcomes for one team's requests in order, up to the first deferred or interrupted one."""
-        if len(requests) > 1:
-            try:
-                outcomes = await self._rank_team(requests)
-            except Exception:
-                # Each request then retries alone, so one bad message holds back only itself.
-                logger.exception("replay_vision.highlight_rank_consumer.team_failed", team_id=requests[0].team_id)
-                await self._replace_connection()
-            else:
-                for request in requests:
-                    self._first_failed_at.pop(request.observation_id, None)
-                return outcomes
-        outcomes = []
+    async def _rank_together(self, requests: Sequence[RankRequest]) -> list[Outcome] | None:
+        """Outcomes for one team's requests ranked as one write, or None when that write failed."""
+        try:
+            outcomes = await self._rank_team(requests)
+        except Exception:
+            logger.exception("replay_vision.highlight_rank_consumer.team_failed", team_id=requests[0].team_id)
+            await self._replace_connection()
+            return None
         for request in requests:
-            outcome = await self._handle_request(request, batch_deadline)
-            self._liveness.record_heartbeat()
-            outcomes.append(outcome)
-            if outcome in ("deferred", "interrupted"):
-                break
+            self._first_failed_at.pop(request.observation_id, None)
         return outcomes
 
     async def _rank_team(self, requests: Sequence[RankRequest]) -> list[Outcome]:
@@ -399,7 +389,8 @@ class HighlightRankConsumer:
                 return
 
     async def _rank_batch(self, requests: Sequence[RankRequest | None]) -> dict[int, Outcome]:
-        """Outcomes by message index, one team at a time, stopping at shutdown or the first deferred team."""
+        """Outcomes by message index: each team's requests as one write, then any left over one at a time in poll
+        order, stopping at shutdown or the first deferred request."""
         batch_deadline = time.monotonic() + _BATCH_BUDGET_S
         by_team: dict[int, list[tuple[int, RankRequest]]] = defaultdict(list)
         for index, request in enumerate(requests):
@@ -408,13 +399,26 @@ class HighlightRankConsumer:
         outcomes: dict[int, Outcome] = {}
         if by_team:
             await self._replace_connection()
+        alone: list[tuple[int, RankRequest]] = []
         for team_requests in by_team.values():
             if self._stop.is_set():
+                return outcomes
+            team_outcomes = None
+            if len(team_requests) > 1:
+                team_outcomes = await self._rank_together([request for _, request in team_requests])
+                self._liveness.record_heartbeat()
+            if team_outcomes is None:
+                alone.extend(team_requests)
+            else:
+                outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
+        # Retrying alone in poll order keeps one bad message from holding back other teams or the rest of its own.
+        for index, request in sorted(alone, key=lambda pair: pair[0]):
+            if self._stop.is_set():
                 break
-            team_outcomes = await self._handle_team([request for _, request in team_requests], batch_deadline)
+            outcome = await self._handle_request(request, batch_deadline)
             self._liveness.record_heartbeat()
-            outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
-            if team_outcomes[-1] in ("deferred", "interrupted"):
+            outcomes[index] = outcome
+            if outcome in ("deferred", "interrupted"):
                 break
         return outcomes
 
