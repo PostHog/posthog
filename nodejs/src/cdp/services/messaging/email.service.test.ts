@@ -1918,6 +1918,7 @@ describe('EmailService', () => {
 
                 await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
 
+                expect(ses.sent.at(-1)?.cc).toHaveLength(25)
                 expect(await tokensLeft(30)).toBe(10)
                 expect(await tokens('charged')).toBe(chargedBefore + 20)
                 expect(await tokens('clamped')).toBe(clampedBefore + 5)

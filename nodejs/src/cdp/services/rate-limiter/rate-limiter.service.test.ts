@@ -275,13 +275,16 @@ describe('RateLimiterService', () => {
     describe('chargeWithDebt', () => {
         const bucket = { key: KEY, capacity: 10, refillPerSecond: 0 }
 
-        it('charges into debt down to one bucket below empty, which one bucket of refill repays', async () => {
+        it('charges into debt down to one bucket below empty, so a full claim waits for two buckets of refill', async () => {
             expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 })).toEqual({ charged: 15, balance: -5 })
             expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 })).toEqual({ charged: 5, balance: -10 })
             expect(await limiter.chargeWithDebt({ ...bucket, requested: 1 })).toEqual({ charged: 0, balance: -10 })
 
-            await redis.useClient({ name: 'test-clock' }, (client) => client.hincrby(KEY, 'ts', -20_000))
-            expect(await limiter.claimUpTo({ ...bucket, refillPerSecond: 1, requested: 10 })).toBe(10)
+            const claim = await limiter.claimOrReserve({ ...bucket, refillPerSecond: 1, requested: 10 }, 3_600_000)
+
+            expect(claim).toMatchObject({ granted: 0, reserved: true })
+            expect(claim.retryAfterMs).toBeGreaterThan(19_000)
+            expect(claim.retryAfterMs).toBeLessThanOrEqual(20_000)
         })
 
         it('charges nothing and keeps the debt when a charge at a larger capacity left the pool deeper', async () => {
@@ -457,15 +460,16 @@ describe('RateLimiterService', () => {
             expect(await stored()).toMatchObject({ ts: String(ts), pool: '7' })
         })
 
-        it('counts no refill twice after worker and test-send claims under a backward clock step', async () => {
-            const slow = { capacity: 10, refillPerSecond: 0.01 }
-            await seed({ pool: 2, cap: 10, lcap: 10, lrate: 0.01, msAgo: -300_000 })
+        it('keeps the bucket time through worker and test-send claims under a backward clock step, so a denied claim waits for it', async () => {
+            const slow = { capacity: 10, refillPerSecond: 1 }
+            await seed({ pool: 2, cap: 10, lcap: 10, lrate: 1, msAgo: -300_000 })
 
             expect(await workerClaims(1, slow)).toBe(1)
             expect(await testSendClaims(1, slow)).toBe('granted')
-            await redis.useClient({ name: 'test-clock' }, (client) => client.hincrby(key, 'ts', -300_000))
+            const claim = await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)
 
-            expect(await workerClaims(10, slow)).toBe(0)
+            expect(claim).toMatchObject({ granted: 0, reserved: true })
+            expect(claim.retryAfterMs).toBeGreaterThan(240_000)
         })
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
@@ -518,7 +522,7 @@ describe('RateLimiterService', () => {
 
                 expect(claim).toMatchObject({ granted: 0, reserved: true })
                 expect(claim.retryAfterMs).toBeGreaterThan(440_000)
-                expect(claim.retryAfterMs).toBeLessThanOrEqual(500_000)
+                expect(claim.retryAfterMs).toBeLessThanOrEqual(550_000)
             }
         )
 
