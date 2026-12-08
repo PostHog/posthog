@@ -265,6 +265,16 @@ tools:
             with cdp-functions-discard-draft. To test a staged config before publishing, call
             cdp-functions-invocations-create with 'use_draft: true'. Optionally pass 'base_updated_at' (the
             draft_updated_at or updated_at you last read) to fail with 409 instead of overwriting a concurrent edit.
+
+            Insight alert destinations: a destination whose message someone customized sends through functions. Find
+            them with alert-destinations-list, where message_customized is true and hog_function_ids names the
+            functions. Change only the message inputs (Slack text and blocks, Discord content, webhook body). Leave the
+            filters as they are, because the alert finds its destinations by them. Message templates can read these
+            $insight_alert_firing properties: alert_id, alert_name, insight_name, insight_id (the insight's short id),
+            breaches (one line per breach, for example "Series A is below 1000"), last_checked_at, and alert_mode.
+            insight_chart_url and investigation_notebook_url are present only on some firings, so a template that uses
+            them needs a fallback. Project context is {project.url} (includes /project/<id>), {project.id} and
+            {project.name}. The event carries no value, threshold, or insight_url property.
         exclude_params:
             - _create_in_folder
             - batch_export_id
