@@ -131,7 +131,7 @@ fn parse_request(params: HashMap<String, String>) -> Params {
         })
         .unwrap_or_default();
     for field in sf_overrides {
-        if !field.is_empty() {
+        if SEARCHABLE_FIELDS.contains(&field.as_str()) {
             search_fields.insert(field);
         }
     }
@@ -301,5 +301,27 @@ pub struct PropertyDefinition {
     verified: Option<bool>,
     verified_at: Option<DateTime<Utc>>,
     verified_by_id: Option<i64>,
+    // Tags live in Django's tagged items, which this query doesn't read
+    #[sqlx(default)]
     tags: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_fields_keep_only_searchable_columns() {
+        let params = HashMap::from([(
+            "search_fields".to_string(),
+            "property_type name)or(name=any(array['a'])) unknown_column".to_string(),
+        )]);
+
+        let parsed = parse_request(params);
+
+        assert_eq!(
+            parsed.search_fields,
+            HashSet::from(["name".to_string(), "property_type".to_string()])
+        );
+    }
 }
