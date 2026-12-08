@@ -1,7 +1,7 @@
 import { urls } from 'scenes/urls'
 
 import {
-    BillingAlertConfigurationStateEnumApi as PlatformAlertStateApi,
+    PlatformAlertStateEnumApi as PlatformAlertStateApi,
     CalendarUnitEnumApi,
     PlatformAlertApi,
     PlatformAlertConfigurationApi,
