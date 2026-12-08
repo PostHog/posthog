@@ -24,9 +24,15 @@ from posthog.hogql.escape_sql import backquote_escape_chars_map
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
-from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_variables_to_dict, dashboard_filter_from_dict
+from posthog.hogql_queries.apply_dashboard_filters import (
+    apply_dashboard_filters_to_dict,
+    apply_dashboard_variables_to_dict,
+    dashboard_filter_from_dict,
+    resolve_effective_dashboard_filters,
+)
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
+from posthog.schema_migrations.upgrade import upgrade
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, extract_referenced_insight_short_ids
@@ -52,6 +58,9 @@ class GatedDashboard(Protocol):
 
     @property
     def variables(self) -> dict[str, Any] | None: ...
+
+    @property
+    def filters(self) -> dict[str, Any]: ...
 
 
 def dashboard_shared_or_subscribed(dashboard: GatedDashboard) -> str | None:
@@ -107,23 +116,26 @@ def insight_query_access_error(
     exposure = insight_shared_or_subscribed(insight)
     if exposure is None:
         return None
-    # A shared or subscribed dashboard renders the insight with the dashboard's saved variable values.
-    variable_sets = [
-        tile.dashboard.variables
+    # A shared or subscribed dashboard renders the insight with its own filters, the tile's overrides and its
+    # saved variable values.
+    exposing_tiles = [
+        tile
         for tile in insight.dashboard_tiles.exclude(deleted=True)
         .filter(dashboard__deleted=False)
         .select_related("dashboard")
-        if tile.dashboard.variables and dashboard_shared_or_delivered(tile.dashboard)
+        if (tile.dashboard.variables or tile.dashboard.filters or tile.filters_overrides)
+        and dashboard_shared_or_delivered(tile.dashboard)
     ]
     queries = [query]
-    if variable_sets:
-        team_variables = insight_variables_for_team(insight.team_id)
-        for variables in variable_sets:
-            queries += [
-                render
-                for render in _as_dashboard_renders([query], variables, insight.team, team_variables)
-                if render not in queries
-            ]
+    for tile in exposing_tiles:
+        for render in dashboard_tile_renders(
+            insight.team,
+            [DashboardTileQuery(query=query, filters_overrides=tile.filters_overrides)],
+            filters=tile.dashboard.filters,
+            variables=tile.dashboard.variables,
+        ):
+            if render not in queries:
+                queries.append(render)
     denied_resources = denied_query_resources(user, insight.team, queries)
     if not denied_resources:
         return None
@@ -156,7 +168,13 @@ def check_can_add_insight_to_dashboard(
     if not isinstance(query, dict):
         return
     denial = _dashboard_render_denial(
-        user, dashboard, lambda: [query], dashboard.variables, user_access_control, dashboard_shared_or_subscribed
+        user,
+        dashboard,
+        lambda: [DashboardTileQuery(query=query)],
+        dashboard.filters,
+        dashboard.variables,
+        user_access_control,
+        dashboard_shared_or_subscribed,
     )
     if denial is not None:
         raise serializers.ValidationError(
@@ -173,7 +191,8 @@ def check_can_save_dashboard_variables(
     denial = _dashboard_render_denial(
         user,
         dashboard,
-        lambda: _dashboard_tile_queries(dashboard),
+        lambda: dashboard_tile_queries(dashboard.id),
+        dashboard.filters,
         variables,
         user_access_control,
         dashboard_shared_or_delivered,
@@ -181,6 +200,40 @@ def check_can_save_dashboard_variables(
     if denial is not None:
         raise serializers.ValidationError(
             f"Can't save these variables: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
+        )
+
+
+def check_can_save_dashboard_filters(
+    user: User,
+    dashboard: GatedDashboard,
+    filters: Any,
+    tile_filters_overrides: dict[int, Any],
+    variables: Any,
+    user_access_control: UserAccessControl | None = None,
+) -> None:
+    """Raise if the dashboard's tiles, rendered with these filters, tile overrides and variable values, read what the
+    editor can't, while the dashboard is shared or delivered by any subscription. A filter can name a variable, so
+    the filters are only checked together with the variable values that the render binds. No-op when the org lacks
+    the access control entitlement or the editor is an org admin."""
+
+    def tiles() -> list[DashboardTileQuery]:
+        return [
+            DashboardTileQuery(
+                query=tile.query,
+                filters_overrides=tile_filters_overrides.get(tile.tile_id, tile.filters_overrides)
+                if tile.tile_id is not None
+                else tile.filters_overrides,
+                tile_id=tile.tile_id,
+            )
+            for tile in dashboard_tile_queries(dashboard.id)
+        ]
+
+    denial = _dashboard_render_denial(
+        user, dashboard, tiles, filters, variables, user_access_control, dashboard_shared_or_delivered
+    )
+    if denial is not None:
+        raise serializers.ValidationError(
+            f"Can't save these filters: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
         )
 
 
@@ -193,14 +246,15 @@ class _DashboardDenial:
 def _dashboard_render_denial(
     user: User,
     dashboard: GatedDashboard,
-    queries: Callable[[], list[dict[str, Any]]],
+    tiles: Callable[[], list["DashboardTileQuery"]],
+    filters: Any,
     variables: Any,
     user_access_control: UserAccessControl | None,
     exposure_of: Callable[[GatedDashboard], str | None],
 ) -> "_DashboardDenial | None":
-    """Why the dashboard may not show the queries rendered with these variable values: the editor can't read what
-    they read, and `exposure_of` names how the dashboard reaches readers. None when the check doesn't apply or
-    passes."""
+    """Why the dashboard may not show the tiles rendered with these filters and variable values: the editor can't
+    read what they read, and `exposure_of` names how the dashboard reaches readers. None when the check doesn't
+    apply or passes."""
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
@@ -211,37 +265,90 @@ def _dashboard_render_denial(
     exposure = exposure_of(dashboard)
     if exposure is None:
         return None
-    denied_resources = denied_query_resources(user, team, _as_dashboard_renders(queries(), variables, team))
+    renders = dashboard_tile_renders(team, tiles(), filters=filters, variables=variables)
+    denied_resources = denied_query_resources(user, team, renders)
     if not denied_resources:
         return None
     return _DashboardDenial(denied_names=", ".join(f"`{name}`" for name in denied_resources), exposure=exposure)
 
 
-def _dashboard_tile_queries(dashboard: GatedDashboard) -> list[dict[str, Any]]:
-    return [
-        query
-        for query in Insight.objects.filter(
+@dataclass(frozen=True)
+class DashboardTileQuery:
+    query: dict[str, Any]
+    filters_overrides: Any = None
+    tile_id: int | None = None
+
+
+def dashboard_tile_queries(dashboard_id: int, *, deleted_tiles: bool = False) -> list[DashboardTileQuery]:
+    """The insight query and filter overrides of each tile on the dashboard. `deleted_tiles` selects the tiles that
+    a dashboard restore brings back, including their soft-deleted insights."""
+    fields = ("dashboard_tiles__id", "query", "dashboard_tiles__filters_overrides")
+    if deleted_tiles:
+        rows = Insight.objects_including_soft_deleted.filter(
+            dashboard_tiles__dashboard_id=dashboard_id, dashboard_tiles__deleted=True
+        ).values_list(*fields)
+    else:
+        rows = Insight.objects.filter(
             Q(dashboard_tiles__deleted__isnull=True) | Q(dashboard_tiles__deleted=False),
-            dashboard_tiles__dashboard_id=dashboard.id,
+            dashboard_tiles__dashboard_id=dashboard_id,
             deleted=False,
-        ).values_list("query", flat=True)
+        ).values_list(*fields)
+    return [
+        DashboardTileQuery(query=query, filters_overrides=overrides, tile_id=tile_id)
+        for tile_id, query, overrides in rows
         if isinstance(query, dict)
     ]
 
 
-def _as_dashboard_renders(
-    queries: list[dict[str, Any]],
-    variables: Any,
-    team: Team,
-    team_variables: list[InsightVariableDefinition] | None = None,
+def dashboard_tile_renders(
+    team: Team, tiles: list[DashboardTileQuery], *, filters: Any, variables: Any
 ) -> list[dict[str, Any]]:
-    """The queries with a dashboard's saved variable values applied, as its shared and delivered renders apply them."""
-    if not isinstance(variables, dict) or not variables:
-        return queries
-    if team_variables is None:
-        team_variables = insight_variables_for_team(team.pk)
-    overrides = map_stale_to_latest(variables, team_variables)
-    return [apply_dashboard_variables_to_dict(copy.deepcopy(query), overrides, team) for query in queries]
+    """Each tile's query as a shared or delivered dashboard renders it: the insight's variables mapped to the team's
+    current variable ids, then the dashboard filters merged with the tile's overrides, then the dashboard's
+    variable values."""
+    if not tiles:
+        return []
+    team_variables = insight_variables_for_team(team.pk)
+    overrides = map_stale_to_latest(variables, team_variables) if isinstance(variables, dict) and variables else {}
+    return [
+        _dashboard_tile_render(tile, filters if isinstance(filters, dict) else {}, overrides, team, team_variables)
+        for tile in tiles
+    ]
+
+
+def _dashboard_tile_render(
+    tile: DashboardTileQuery,
+    filters: dict[str, Any],
+    variable_overrides: dict[str, Any],
+    team: Team,
+    team_variables: list[InsightVariableDefinition],
+) -> dict[str, Any]:
+    query = _with_current_variable_ids(upgrade(copy.deepcopy(tile.query)), team_variables)
+    tile_overrides = tile.filters_overrides if isinstance(tile.filters_overrides, dict) else None
+    try:
+        effective = resolve_effective_dashboard_filters(query, filters, tile_overrides)
+        if effective.filters:
+            query = apply_dashboard_filters_to_dict(effective.query, effective.filters, team)
+    except (PydanticValidationError, ValueError, TypeError):
+        # A render that can't apply the filters fails, so it shows no more than the query without them.
+        pass
+    return apply_dashboard_variables_to_dict(query, variable_overrides, team)
+
+
+def _with_current_variable_ids(
+    query: dict[str, Any], team_variables: list[InsightVariableDefinition]
+) -> dict[str, Any]:
+    """The insight's saved variables keyed by the team's current variable ids, as the insight serializer maps them
+    before a dashboard's variable values apply."""
+    source = query.get("source")
+    if (
+        query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
+        and isinstance(source, dict)
+        and isinstance(source.get("variables"), dict)
+        and source["variables"]
+    ):
+        return {**query, "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)}}
+    return query
 
 
 def denied_resources_in_share(user: User, team: Team, config: SharingConfiguration) -> list[str]:
@@ -251,9 +358,15 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     the same resolution the read path uses. Non-access compile errors don't gate.
     Empty list = safe to publish.
     """
-    queries = _queries_exposed_by(config)
     if config.dashboard is not None:
-        queries = _as_dashboard_renders(queries, config.dashboard.variables, team)
+        queries = dashboard_tile_renders(
+            team,
+            dashboard_tile_queries(config.dashboard.id),
+            filters=config.dashboard.filters,
+            variables=config.dashboard.variables,
+        )
+    else:
+        queries = _queries_exposed_by(config)
     denied_resources = denied_query_resources(user, team, queries)
     # A dashboard's own filters and tile overrides run inside every tile, and they could have
     # been saved before the dashboard was shared, when the save-time check did not apply.

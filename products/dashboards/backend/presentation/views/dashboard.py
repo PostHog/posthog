@@ -71,9 +71,12 @@ from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
 from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
+    check_can_save_dashboard_filters,
     check_can_save_dashboard_variables,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
+    dashboard_tile_queries,
+    dashboard_tile_renders,
     is_publicly_shared,
 )
 from posthog.api.streaming import sse_streaming_response
@@ -2663,6 +2666,23 @@ class DashboardSerializer(DashboardMetadataSerializer):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
+        request_filters = request_data.get("filters")
+        request_variables = request_data.get("variables")
+        check_can_save_dashboard_filters(
+            user,
+            dashboard,
+            DashboardSerializer._validated_filters(request_filters)
+            if isinstance(request_filters, dict)
+            else dashboard.filters,
+            {
+                tile["id"]: DashboardSerializer._validated_filters(tile["filters_overrides"])
+                for tile in (tiles if isinstance(tiles, list) else [])
+                if isinstance(tile, dict)
+                and isinstance(tile.get("id"), int)
+                and isinstance(tile.get("filters_overrides"), dict)
+            },
+            request_variables if isinstance(request_variables, dict) else dashboard.variables,
+        )
 
     @staticmethod
     def _extract_display_defaults(tile_data: dict, existing_layouts: dict | None = None) -> dict:
@@ -3076,15 +3096,14 @@ class DashboardSerializer(DashboardMetadataSerializer):
         exposure = dashboard_shared_or_subscribed(instance)
         if exposure is None:
             return
-        queries = [
-            query
-            for query in Insight.objects_including_soft_deleted.filter(
-                dashboard_tiles__dashboard_id=instance.id, dashboard_tiles__deleted=True
-            )
-            .distinct()
-            .values_list("query", flat=True)
-            if isinstance(query, dict)
-        ]
+        # The restored tiles render with the dashboard's current filters and variable values, which can change while
+        # the tiles are deleted and no tile query is checked.
+        queries = dashboard_tile_renders(
+            instance.team,
+            dashboard_tile_queries(instance.id, deleted_tiles=True),
+            filters=instance.filters,
+            variables=instance.variables,
+        )
         if denied_resources := denied_query_resources(user, instance.team, queries):
             denied_names = ", ".join(f"`{name}`" for name in denied_resources)
             raise serializers.ValidationError(

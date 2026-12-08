@@ -851,6 +851,10 @@ class DataWarehouseSavedQuerySerializer(
             before_update = copy.copy(locked_instance)
 
             query_changed = "query" in validated_data and validated_data["query"] != locked_instance.query
+            compiled = getattr(self, "_compiled_query_context", None)
+            if query_changed and compiled is not None and locked_instance.is_materialized:
+                # Validation read the view before this lock, so a materialize request may have landed since.
+                assert_reads_no_hidden_cohort(compiled)
 
             if query_changed and not soft_update and locked_instance.query_revision is not None:
                 if _as_uuid(edited_history_id) != locked_instance.query_revision:

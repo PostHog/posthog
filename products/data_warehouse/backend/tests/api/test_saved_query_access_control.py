@@ -19,6 +19,7 @@ from products.data_modeling.backend.facade.api import mark_node_suspended, set_d
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
+from products.data_warehouse.backend.presentation.views.saved_query.editing import DataWarehouseSavedQuerySerializer
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
@@ -621,6 +622,34 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         assert response.status_code == expected_status, response.content
         view.refresh_from_db()
         assert ((view.query or {}).get("query") == sql) == (expected_status == status.HTTP_200_OK)
+
+    def test_query_edit_is_denied_when_the_view_materializes_after_validation(self):
+        view = self._view("SELECT 1 AS one")
+        sql = self._hidden_read("membership_table")
+
+        def materialize_lands_after_validation(_serializer, _attrs, _incremental):
+            DataWarehouseSavedQuery.objects.filter(pk=view.pk).update(is_materialized=True)
+            return False
+
+        with patch.object(
+            DataWarehouseSavedQuerySerializer,
+            "_changes_what_materializes",
+            autospec=True,
+            side_effect=materialize_lands_after_validation,
+        ):
+            response = self.client.patch(
+                f"{self._url(view)}/",
+                {
+                    "query": {"kind": "HogQLQuery", "query": sql},
+                    "types": [["person_id", "UUID"]],
+                    "edited_history_id": str(view.query_revision),
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        view.refresh_from_db()
+        assert (view.query or {}).get("query") != sql
 
     def test_query_edit_reading_a_hidden_cohort_is_denied_on_a_view_a_materialized_view_reads(self):
         upstream = self._view("SELECT 1 AS person_id")

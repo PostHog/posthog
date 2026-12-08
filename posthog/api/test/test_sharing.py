@@ -3510,6 +3510,9 @@ class TestCohortPublishGate(APIBaseTest):
                 "add_insight",
                 "insight_edit",
                 "insight_edit_unshared_dashboard",
+                "restore",
+                "share_stale_variable_id",
+                "filters_save_naming_a_variable",
             )
             for reference in ("hidden", "visible")
         ]
@@ -3519,14 +3522,18 @@ class TestCohortPublishGate(APIBaseTest):
     ):
         variable = InsightVariable.objects.create(team=self.team, name="Target", code_name="target", type="Number")
         variable_id = str(variable.id)
+        saved_id = "00000000-0000-0000-0000-000000000000" if path == "share_stale_variable_id" else variable_id
+        sql = (
+            "SELECT event FROM events WHERE {filters}"
+            if path == "filters_save_naming_a_variable"
+            else "SELECT id FROM persons WHERE id IN COHORT {variables.target}"
+        )
         query = {
-            "kind": "DataTableNode",
+            "kind": "DataVisualizationNode",
             "source": {
                 "kind": "HogQLQuery",
-                "query": "SELECT id FROM persons WHERE id IN COHORT {variables.target}",
-                "variables": {
-                    variable_id: {"variableId": variable_id, "code_name": "target", "value": self.visible.pk}
-                },
+                "query": sql,
+                "variables": {saved_id: {"variableId": saved_id, "code_name": "target", "value": self.visible.pk}},
             },
         }
         overrides = {
@@ -3536,20 +3543,23 @@ class TestCohortPublishGate(APIBaseTest):
             team=self.team, query=None if path.startswith("insight_edit") else query, created_by=self.user
         )
         dashboard = Dashboard.objects.create(
-            team=self.team, created_by=self.user, variables={} if path.startswith("variables_save") else overrides
+            team=self.team,
+            created_by=self.user,
+            variables={} if path.startswith("variables_save") else overrides,
+            deleted=path == "restore",
         )
         if path != "add_insight":
-            DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+            DashboardTile.objects.create(dashboard=dashboard, insight=insight, deleted=path == "restore")
         if path == "insight_edit_unshared_dashboard":
             SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
         elif path == "variables_save_partial_subscription":
             create_subscription(
                 team_id=self.team.id, dashboard_id=dashboard.id, dashboard_export_insight_ids=[insight.id]
             )
-        elif path != "share":
+        elif not path.startswith("share"):
             SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
 
-        if path == "share":
+        if path.startswith("share"):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"enabled": True}
             )
@@ -3560,6 +3570,16 @@ class TestCohortPublishGate(APIBaseTest):
         elif path == "add_insight":
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/insights/{insight.id}", {"dashboards": [dashboard.id]}, format="json"
+            )
+        elif path == "restore":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"deleted": False}, format="json"
+            )
+        elif path == "filters_save_naming_a_variable":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"filters": {"properties": [{"type": "hogql", "key": "person_id IN COHORT {variables.target}"}]}},
+                format="json",
             )
         else:
             response = self.client.patch(

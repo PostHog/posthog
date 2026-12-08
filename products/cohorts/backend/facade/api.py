@@ -25,8 +25,8 @@ from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_st
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
 from products.cohorts.backend.models.util import (
-    hidden_reads_in_cohort_query as _hidden_reads_in_cohort_query,
     get_nested_cohort_ids,
+    hidden_reads_in_cohort_query as _hidden_reads_in_cohort_query,
     list_cohort_member_ids,
     remove_static_cohort_members,
 )

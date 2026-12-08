@@ -183,7 +183,16 @@ def _enable_materialization(
     previous_incremental_config = saved_query.incremental_config
     if incremental_config is not KEEP_INCREMENTAL_CONFIG:
         _store_incremental_config(saved_query, incremental_config, user)
-    _save_materialization(saved_query, is_materialized=True)
+    # The read check above passed for the query read before it. A query edit holds the same row lock and rechecks
+    # its query when the view is materialized, so the edit either lands first and refuses this enable, or follows it.
+    with transaction.atomic():
+        unchanged = _unchanged_since_read(saved_query).select_for_update(no_key=True).exists()
+        if unchanged:
+            _save_materialization(saved_query, is_materialized=True)
+    if not unchanged:
+        if incremental_config is not KEEP_INCREMENTAL_CONFIG:
+            _restore_incremental_config(saved_query, previous_incremental_config)
+        raise MaterializationRefusedError(VIEW_CHANGED_REFUSAL)
 
     def restore_previous_state() -> None:
         _save_materialization(saved_query, is_materialized=previously_materialized)

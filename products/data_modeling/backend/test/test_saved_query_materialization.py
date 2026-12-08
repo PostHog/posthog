@@ -21,6 +21,7 @@ from products.data_modeling.backend.facade.contracts import (
 )
 from products.data_modeling.backend.logic.node_frequency import get_declared_target, set_declared_target
 from products.data_modeling.backend.logic.read_access import assert_user_can_read_saved_query
+from products.data_modeling.backend.logic.saved_query_materialization import VIEW_CHANGED_REFUSAL
 from products.data_modeling.backend.models.dag import DAG
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.edge import Edge
@@ -225,6 +226,32 @@ class TestEnableSavedQueryMaterialization(BaseTest):
         self.saved_query.refresh_from_db()
         schedule_materialization.assert_not_called()
         assert self.saved_query.incremental_config == edited_config
+
+    def test_a_query_edited_after_the_read_check_refuses_the_enable(self) -> None:
+        edited_query = {"kind": "HogQLQuery", "query": DAILY_COUNTS}
+
+        def edit_query_concurrently(*_args: object, **_kwargs: object) -> None:
+            DataWarehouseSavedQuery.objects.filter(id=self.saved_query.id).update(query=edited_query)
+
+        with (
+            patch(READ_ACCESS_CHECK, side_effect=edit_query_concurrently),
+            patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
+            self.assertRaises(api.MaterializationRefusedError) as refusal,
+        ):
+            # The materialize action keeps the stored refresh mode, so no incremental config is passed.
+            api.enable_saved_query_materialization(
+                self.team.id,
+                self.saved_query.id,
+                user=self.user,
+                frequency_target=timedelta(hours=1),
+                visible_blocker_names=_name_no_blockers,
+                was_impersonated=False,
+            )
+
+        assert str(refusal.exception) == VIEW_CHANGED_REFUSAL
+        self.saved_query.refresh_from_db()
+        schedule_materialization.assert_not_called()
+        assert not self.saved_query.is_materialized
 
     @parameterized.expand(
         [
