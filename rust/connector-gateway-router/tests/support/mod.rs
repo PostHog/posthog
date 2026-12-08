@@ -16,10 +16,6 @@ use common_worker_routing::{
     WorkerId, WorkerRegistry,
 };
 use connector_gateway_router::attempt::REFUSAL_MARKER;
-use connector_gateway_router::auth::{body_sha256, unix_now, SigningKeys, TokenVerifier};
-use connector_gateway_router::contract::CONTRACT_VERSION;
-use connector_gateway_router::gate::{CallGate, TokenGate};
-use connector_gateway_router::limits::{TeamCapOverrides, TeamLimits};
 use connector_gateway_router::pool::{Backends, ChannelSettings, WorkerPool};
 use connector_gateway_router::proto::flight_service_client::FlightServiceClient;
 use connector_gateway_router::proto::flight_service_server::{FlightService, FlightServiceServer};
@@ -30,7 +26,7 @@ use connector_gateway_router::proto::{
 use connector_gateway_router::service::{ConnectorRouter, RouterSettings};
 use connector_gateway_router::tls::{self, HandshakeLimits};
 use futures::future::BoxFuture;
-use futures::{Stream, StreamExt};
+use futures::Stream;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_rustls::rustls::ServerConfig as RustlsServerConfig;
@@ -42,28 +38,6 @@ use tonic::transport::{
     Certificate, Channel, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig,
 };
 use tonic::{Code, Request, Response, Status};
-
-/// The action of [`Harness::action`]. Idempotent in the contract.
-pub const DEFAULT_ACTION: &str = "source.discover_schemas";
-
-/// The smallest request body of `action` that the router accepts: the
-/// contract version and the action.
-pub fn contract_body(action: &str) -> Vec<u8> {
-    format!(r#"{{"contract_version":{CONTRACT_VERSION},"action":"{action}"}}"#).into_bytes()
-}
-
-/// [`contract_body`] of [`DEFAULT_ACTION`].
-pub fn body() -> Vec<u8> {
-    contract_body(DEFAULT_ACTION)
-}
-
-/// A body of [`DEFAULT_ACTION`] of exactly `len` bytes.
-pub fn padded_body(len: usize) -> Vec<u8> {
-    let head =
-        format!(r#"{{"contract_version":{CONTRACT_VERSION},"action":"{DEFAULT_ACTION}","pad":""#);
-    let pad = len - head.len() - 2;
-    format!("{head}{}\"}}", "x".repeat(pad)).into_bytes()
-}
 
 /// What a fake worker does with a `DoAction` call.
 #[derive(Clone, Debug)]
@@ -81,17 +55,8 @@ pub enum Behavior {
     Hold,
     /// Send one result, then never finish the stream.
     FirstThenHang,
-    /// Send one result, then wait for [`FakeWorker::release`] and finish.
-    FirstThenHold,
-    /// Send one result, wait for [`FakeWorker::release`], then send `count`
-    /// results of `size` bytes each.
-    FirstThenHoldThenBig { count: usize, size: usize },
     /// Send `count` results of `size` bytes each.
     Big { count: usize, size: usize },
-    /// Wait, then answer with this status.
-    SlowFail(Duration, Code),
-    /// Wait, then refuse the call with the refusal marker and this reason.
-    SlowRefuse(Duration, &'static str),
 }
 
 pub struct FakeState {
@@ -160,47 +125,9 @@ impl FlightService for FakeService {
                 futures::stream::iter([Ok(result(name))]),
                 futures::stream::pending(),
             )),
-            Behavior::FirstThenHold => {
-                let first = result(name);
-                let rest = futures::stream::once(async move {
-                    state.release.acquire().await.unwrap().forget();
-                    Err::<proto::Result, Status>(Status::ok("unreachable"))
-                })
-                .filter_map(|_| async { None });
-                Box::pin(futures::StreamExt::chain(
-                    futures::stream::iter([Ok(first)]),
-                    rest,
-                ))
-            }
-            Behavior::FirstThenHoldThenBig { count, size } => {
-                let first = result(name);
-                let rest = futures::stream::once(async move {
-                    state.release.acquire().await.unwrap().forget();
-                    futures::stream::iter((0..count).map(move |_| Ok(result(vec![b'x'; size]))))
-                })
-                .flatten();
-                Box::pin(futures::StreamExt::chain(
-                    futures::stream::iter([Ok(first)]),
-                    rest,
-                ))
-            }
             Behavior::Big { count, size } => Box::pin(futures::stream::iter(
                 (0..count).map(move |_| Ok(result(vec![b'x'; size]))),
             )),
-            Behavior::SlowRefuse(wait, reason) => {
-                tokio::time::sleep(wait).await;
-                let mut details = REFUSAL_MARKER.to_vec();
-                details.extend_from_slice(reason.as_bytes());
-                return Err(Status::with_details(
-                    Code::Unavailable,
-                    format!("{name} is {reason}"),
-                    details.into(),
-                ));
-            }
-            Behavior::SlowFail(wait, code) => {
-                tokio::time::sleep(wait).await;
-                return Err(Status::new(code, format!("{name} failed")));
-            }
         };
         Ok(Response::new(stream))
     }
@@ -330,63 +257,6 @@ impl FakeWorker {
 impl Drop for FakeWorker {
     fn drop(&mut self) {
         self.shutdown.cancel();
-    }
-}
-
-/// A fake worker behind a TCP proxy. [`CrashableWorker::crash`] cuts every
-/// connection and stops listening, as when the worker process dies with a
-/// call in flight.
-pub struct CrashableWorker {
-    pub worker: FakeWorker,
-    /// The proxy's URL, the one the router dials.
-    pub url: String,
-    crashed: CancellationToken,
-}
-
-impl CrashableWorker {
-    pub async fn start(name: &str) -> Self {
-        let worker = FakeWorker::start(name).await;
-        let upstream = worker.url.trim_start_matches("http://").to_string();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let crashed = CancellationToken::new();
-        let token = crashed.clone();
-        tokio::spawn(async move {
-            loop {
-                let (mut inbound, _) = tokio::select! {
-                    accepted = listener.accept() => accepted.unwrap(),
-                    () = token.cancelled() => return,
-                };
-                let upstream = upstream.clone();
-                let token = token.clone();
-                tokio::spawn(async move {
-                    let mut outbound = tokio::net::TcpStream::connect(upstream).await.unwrap();
-                    tokio::select! {
-                        _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound) => {}
-                        () = token.cancelled() => {}
-                    }
-                });
-            }
-        });
-        Self {
-            worker,
-            url,
-            crashed,
-        }
-    }
-
-    pub fn id(&self) -> WorkerId {
-        WorkerId::from(self.url.as_str())
-    }
-
-    pub fn crash(&self) {
-        self.crashed.cancel();
-    }
-}
-
-impl Drop for CrashableWorker {
-    fn drop(&mut self) {
-        self.crashed.cancel();
     }
 }
 
@@ -546,30 +416,23 @@ impl Harness {
         reconcile_membership(&self.registry, &desired);
     }
 
-    pub fn set_members_and_urls(&self, workers: &[&FakeWorker], urls: &[&str]) {
-        let desired: HashSet<WorkerId> = workers
-            .iter()
-            .map(|w| w.id())
-            .chain(urls.iter().map(|u| WorkerId::from(*u)))
-            .collect();
-        reconcile_membership(&self.registry, &desired);
-    }
-
     pub fn set_member_urls(&self, urls: &[&str]) {
         let desired: HashSet<WorkerId> = urls.iter().map(|u| WorkerId::from(*u)).collect();
         reconcile_membership(&self.registry, &desired);
     }
 
-    /// A `DoAction` call of [`DEFAULT_ACTION`] with the headers a Django
-    /// caller sends.
+    /// A `DoAction` call with the headers a Django caller sends.
     pub fn action(&self, body: Vec<u8>) -> Request<Action> {
         let mut request = Request::new(Action {
-            r#type: DEFAULT_ACTION.to_string(),
+            r#type: "source.discover_schemas".to_string(),
             body,
         });
         let md = request.metadata_mut();
         md.insert("authorization", "Bearer service-token".parse().unwrap());
-        md.insert("x-connector-action", DEFAULT_ACTION.parse().unwrap());
+        md.insert(
+            "x-connector-action",
+            "source.discover_schemas".parse().unwrap(),
+        );
         md.insert("x-connector-idempotent", "true".parse().unwrap());
         md.insert("x-request-id", "req-123".parse().unwrap());
         request
@@ -588,7 +451,7 @@ impl Harness {
 
     /// The name of the worker that served a plain call.
     pub async fn served_by(&self) -> String {
-        let bodies = self.call(self.action(body())).await.unwrap();
+        let bodies = self.call(self.action(b"{}".to_vec())).await.unwrap();
         bodies.into_iter().next().unwrap()
     }
 }
@@ -668,63 +531,5 @@ impl TestPki {
         ClientTlsConfig::new()
             .ca_certificate(Certificate::from_pem(&self.ca_pem))
             .domain_name(name.to_string())
-    }
-}
-
-/// The key of the token gate that [`token_gate`] builds.
-pub const TOKEN_KEY: &str = "router-test-key";
-
-/// A token for `claims`, signed with [`TOKEN_KEY`].
-pub fn sign(claims: &serde_json::Value) -> String {
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        claims,
-        &jsonwebtoken::EncodingKey::from_secret(TOKEN_KEY.as_bytes()),
-    )
-    .unwrap()
-}
-
-/// A `DoAction` call of `action` with `body` for team 7, with the headers
-/// and the signed token that Django sends.
-pub fn signed_action(action: &str, body: &[u8]) -> Request<Action> {
-    let token = sign(&serde_json::json!({
-        "team_id": 7,
-        "action": action,
-        "request_id": "req-123",
-        "body_sha256": body_sha256(body),
-        "exp": unix_now() as i64 + 60,
-        "aud": "posthog:connector_gateway",
-    }));
-    let mut request = Request::new(Action {
-        r#type: action.to_string(),
-        body: body.to_vec(),
-    });
-    let md = request.metadata_mut();
-    md.insert("authorization", format!("Bearer {token}").parse().unwrap());
-    md.insert("x-connector-action", action.parse().unwrap());
-    md.insert("x-request-id", "req-123".parse().unwrap());
-    request
-}
-
-/// The production gate, with [`TOKEN_KEY`] and the team caps in `limits`.
-pub fn token_gate(limits: Arc<TeamLimits>) -> Arc<dyn CallGate> {
-    let keys = SigningKeys::new([TOKEN_KEY.to_string()]);
-    Arc::new(TokenGate::new(TokenVerifier::new(&keys), limits))
-}
-
-/// Team caps that no test reaches.
-pub fn no_team_caps() -> Arc<TeamLimits> {
-    Arc::new(TeamLimits::new(1000, &TeamCapOverrides::default(), 1))
-}
-
-impl Harness {
-    /// A router with the production gate and no reachable team caps.
-    pub async fn start_with_token_gate(workers: &[&FakeWorker]) -> Self {
-        let gate = token_gate(no_team_caps());
-        let options = Options {
-            customize: Box::new(move |router| router.with_gate(gate)),
-            ..Options::default()
-        };
-        Self::start_with(workers, options).await
     }
 }
