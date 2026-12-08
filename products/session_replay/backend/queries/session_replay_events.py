@@ -130,8 +130,10 @@ def _mask(value: Any, rules: list[tuple[str, ...]], path: tuple[str, ...]) -> An
     kept = {}
     for key, child in value.items():
         child_path = (*path, *str(key).replace("%2E", ".").split("."))
-        if not any(child_path[: len(rule)] == rule for rule in rules):
-            kept[key] = _mask(child, rules, child_path)
+        if any(child_path[: len(rule)] == rule for rule in rules):
+            continue
+        descendant_rules = [rule for rule in rules if rule[: len(child_path)] == child_path]
+        kept[key] = _mask(child, descendant_rules, child_path) if descendant_rules else child
     return kept
 
 
