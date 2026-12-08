@@ -52,6 +52,7 @@ from products.access_control.backend.activity_logging import (
 from products.access_control.backend.models.role import Role, RoleMembership
 from products.event_definitions.backend.models import PropertyDefinition, effective_project_id_expr
 
+from .. import logic
 from ..models.access_control import AccessControl
 from ..models.property_access_control import PropertyAccessControl
 from ..models.team_access_control_config import TeamAccessControlConfig
@@ -1128,6 +1129,36 @@ def set_object_access_control(
         create_defaults={"access_level": input.access_level, "created_by_id": input.created_by_id},
     )
     return _to_object_rule(rule)
+
+
+def set_resource_access_rule(
+    *,
+    team_id: int,
+    resource: str,
+    access_level: str,
+    organization_member_id: UUID | None = None,
+) -> None:
+    """Set the resource-wide rule of one member on `resource`, or the default rule for everyone when no member is named.
+
+    The resource-level counterpart of `set_object_access_control`, for code that sets up access without a
+    request, such as a backfill. It writes the rule only, and the caller decides whether the change is allowed.
+    An inheriting resource takes the rule on its parent, because resolution reads the rules of the parent.
+    """
+    team = Team.objects.only("id", "organization_id").get(id=team_id)
+    scoped_resource = _validate_resource_access_level(resource, access_level)
+    if (
+        organization_member_id is not None
+        and not OrganizationMembership.objects.filter(
+            id=organization_member_id, organization_id=team.organization_id
+        ).exists()
+    ):
+        raise InvalidObjectAccessControlError("organization_member does not belong to this team's organization.")
+    logic.set_resource_access_rule(
+        team_id=team_id,
+        resource=RESOURCE_INHERITANCE_MAP.get(scoped_resource, scoped_resource),
+        access_level=access_level,
+        organization_member_id=organization_member_id,
+    )
 
 
 # --- Convenience for external callers (avoids importing UUID type at call sites) ---

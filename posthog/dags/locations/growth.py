@@ -1,5 +1,7 @@
 import dagster
 
+from posthog.dags import workload_trust_policy_service_accounts
+
 from products.growth.dags import (
     ai_enrichment,
     custom_product_push_campaigns,
@@ -9,7 +11,6 @@ from products.growth.dags import (
     product_push_campaigns,
     sdk_versions_rollup,
     team_production_event_activation,
-    workload_trust_policy_service_accounts,
 )
 
 from . import loggers, resources

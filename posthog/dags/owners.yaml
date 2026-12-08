@@ -12,3 +12,7 @@ rules:
           - '/tests/test_flag_evaluations_backfill.py'
           - '/tests/test_hogql_event_deletion_flag_calls.py'
       owners: team-feature-flags
+    - match:
+          - '/workload_trust_policy_service_accounts.py'
+          - '/tests/test_workload_trust_policy_service_accounts.py'
+      owners: team-growth

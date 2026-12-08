@@ -4,16 +4,20 @@ from posthog.test.base import BaseTest
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
+from posthog.dags.workload_trust_policy_service_accounts import backfill_workload_trust_policy_service_accounts_job
 from posthog.models import OrganizationMembership
 from posthog.models.user import UserType
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy
 from posthog.service_accounts.operations import create_service_account
 from posthog.workload_identity.test.fixtures import FAKE_WORKLOAD_PROVIDER, with_fake_workload_provider
 
-from products.access_control.backend.models.access_control import AccessControl
-from products.growth.dags.workload_trust_policy_service_accounts import (
-    backfill_workload_trust_policy_service_accounts_job,
+from products.access_control.backend.facade.api import (
+    access_rules,
+    replace_object_access_rules,
+    set_resource_access_rule,
 )
+from products.access_control.backend.facade.contracts import ObjectAccessRuleInput
 
 OP_NAME = "backfill_workload_trust_policy_service_accounts_op"
 
@@ -31,6 +35,15 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
             **overrides,
         }
         return WorkloadTrustPolicy.objects.for_team(self.team.id).create(team=self.team, **fields)
+
+    def _account_rules(self, policy: WorkloadTrustPolicy) -> list[tuple[str, str | None, str]]:
+        membership = OrganizationMembership.objects.get(user=policy.service_account)
+        rules = access_rules(team_id=self.team.id, resources=["project", "feature_flag", "dashboard", "notebook"])
+        return sorted(
+            (rule.resource, rule.resource_id, rule.access_level)
+            for rule in rules
+            if rule.organization_member_id == membership.id
+        )
 
     def _run(self, **config: Any) -> None:
         result = backfill_workload_trust_policy_service_accounts_job.execute_in_process(
@@ -76,15 +89,38 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
     @parameterized.expand([("private_project", "none", True), ("open_project", None, False)])
     def test_keeps_access_to_a_private_project(self, _case: str, default_level: str | None, expect_rule: bool) -> None:
         if default_level:
-            AccessControl.objects.create(
-                team=self.team, resource="project", resource_id=str(self.team.id), access_level=default_level
+            replace_object_access_rules(
+                team_id=self.team.id,
+                resource="project",
+                resource_id=str(self.team.id),
+                rules=[ObjectAccessRuleInput(access_level=default_level)],
             )
         policy = self._policy()
 
         self._run(dry_run=False)
 
         policy.refresh_from_db()
-        rules = AccessControl.objects.filter(
-            team=self.team, resource="project", organization_member__user=policy.service_account
+        assert self._account_rules(policy) == ([("project", str(self.team.id), "member")] if expect_rule else [])
+
+    def test_keeps_access_to_scoped_resources_that_rules_restrict(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"}
+        ]
+        self.organization.save()
+        set_resource_access_rule(team_id=self.team.id, resource="feature_flag", access_level="none")
+        set_resource_access_rule(team_id=self.team.id, resource="notebook", access_level="none")
+        replace_object_access_rules(
+            team_id=self.team.id,
+            resource="dashboard",
+            resource_id="7",
+            rules=[ObjectAccessRuleInput(access_level="none")],
         )
-        assert [rule.access_level for rule in rules] == (["member"] if expect_rule else [])
+        policy = self._policy(scopes=["feature_flag:write", "dashboard:read"])
+
+        self._run(dry_run=False)
+
+        policy.refresh_from_db()
+        assert self._account_rules(policy) == [
+            ("dashboard", "7", "viewer"),
+            ("feature_flag", None, "editor"),
+        ]
