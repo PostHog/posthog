@@ -8,7 +8,10 @@ use std::time::Duration;
 use common_worker_routing::{DiscoveryMode, HealthConfig};
 use envconfig::Envconfig;
 
+use crate::auth::SigningKeys;
+use crate::contract;
 use crate::deadline::DeadlinePolicy;
+use crate::limits::{TeamCapOverrides, TeamLimits};
 use crate::pool::ChannelSettings;
 use crate::service::RouterSettings;
 
@@ -116,8 +119,8 @@ pub struct Config {
     #[envconfig(default = "1000")]
     pub worker_min_state_duration_ms: u64,
 
-    /// How long a worker that left the pool may finish its calls. Above
-    /// `MAX_DEADLINE_MS`.
+    /// How long a worker that left the pool may finish its calls. At least
+    /// the largest call budget, the longest hard cap of the contract table.
     #[envconfig(default = "115000")]
     pub worker_drain_timeout_ms: u64,
 
@@ -134,25 +137,27 @@ pub struct Config {
     #[envconfig(default = "10")]
     pub worker_keepalive_timeout_secs: u64,
 
-    /// Budget of a call that sends neither `grpc-timeout` nor
-    /// `x-connector-deadline-ms`.
+    /// Budget of a `ListActions` call that sends neither `grpc-timeout` nor
+    /// `x-connector-deadline-ms`. A `DoAction` call uses its action's default
+    /// timeout from the contract table.
     #[envconfig(default = "30000")]
     pub default_deadline_ms: u64,
 
-    /// Largest budget the router accepts from a caller: the longest hard cap
-    /// of the connector contract, 110 s. The contract's per-action limits are
-    /// checked elsewhere; the router only bounds the call.
-    #[envconfig(default = "110000")]
-    pub max_deadline_ms: u64,
+    /// Lowers the largest budget the router accepts from a caller. Unset, it
+    /// is the longest hard cap of the contract table, so the two cannot
+    /// drift. It may only lower that value.
+    pub max_deadline_ms: Option<u64>,
 
     /// Time kept back from the caller's budget, so the router's
     /// `DEADLINE_EXCEEDED` reaches the caller first.
     #[envconfig(default = "50")]
     pub deadline_margin_ms: u64,
 
+    /// At most `MAX_REQUEST_BYTES` of the contract table, its default.
     #[envconfig(default = "1048576")]
     pub max_request_bytes: usize,
 
+    /// At most `MAX_RESPONSE_BYTES` of the contract table, its default.
     #[envconfig(default = "16777216")]
     pub max_response_bytes: usize,
 
@@ -169,7 +174,7 @@ pub struct Config {
     pub grpc_keepalive_timeout_secs: u64,
 
     /// Time the Flight server has to finish its calls after shutdown starts.
-    /// Above `MAX_DEADLINE_MS`.
+    /// At least the largest call budget.
     #[envconfig(default = "115")]
     pub grpc_graceful_shutdown_secs: u64,
 
@@ -177,6 +182,25 @@ pub struct Config {
     /// grace period.
     #[envconfig(default = "125")]
     pub global_shutdown_timeout_secs: u64,
+
+    /// Keys that verify the call tokens: comma-separated, newest first. The
+    /// same value as Django's and the worker's. Required unless
+    /// `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    #[envconfig(default = "")]
+    pub connector_gateway_jwt_secrets: SigningKeys,
+
+    /// Calls one team may have in flight in the region, over all router
+    /// replicas. Each replica enforces this divided by `ROUTER_REPLICAS`.
+    #[envconfig(default = "60")]
+    pub team_concurrency_cap: usize,
+
+    /// Router replicas in the region, to divide the team caps.
+    #[envconfig(default = "3")]
+    pub router_replicas: usize,
+
+    /// Regional caps of single teams: `team_id:cap` pairs, comma-separated.
+    #[envconfig(default = "")]
+    pub team_concurrency_overrides: TeamCapOverrides,
 
     /// PEM certificate chain of the Flight server. With the key, the
     /// listener serves TLS; with neither, plaintext.
@@ -227,6 +251,18 @@ fn non_zero(secs: u64) -> Option<Duration> {
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if self.max_request_bytes > contract::MAX_REQUEST_BYTES {
+            return Err(format!(
+                "MAX_REQUEST_BYTES must not be above the contract's {}",
+                contract::MAX_REQUEST_BYTES
+            ));
+        }
+        if self.max_response_bytes > contract::MAX_RESPONSE_BYTES {
+            return Err(format!(
+                "MAX_RESPONSE_BYTES must not be above the contract's {}",
+                contract::MAX_RESPONSE_BYTES
+            ));
+        }
         if self.worker_discovery_mode == DiscoveryMode::Static
             && self.static_worker_urls().is_empty()
         {
@@ -237,18 +273,50 @@ impl Config {
         {
             return Err("WORKER_SERVICE_NAME is required for endpointslice discovery".to_string());
         }
-        if self.default_deadline_ms > self.max_deadline_ms {
+        if let Some(max) = self.max_deadline_ms {
+            if max > contract::max_action_timeout().as_millis() as u64 {
+                return Err(format!(
+                    "MAX_DEADLINE_MS may only lower the contract's longest hard cap of {} ms",
+                    contract::max_action_timeout().as_millis()
+                ));
+            }
+        }
+        let max_deadline_ms = self.max_deadline().as_millis() as u64;
+        if self.default_deadline_ms > max_deadline_ms {
             return Err("DEFAULT_DEADLINE_MS must not be above MAX_DEADLINE_MS".to_string());
         }
         // A call admitted just before shutdown, or sent to a worker just
         // before it left the pool, must be able to run to its deadline.
-        if self.max_deadline_ms > self.grpc_graceful_shutdown_secs * 1000 {
+        if max_deadline_ms > self.grpc_graceful_shutdown_secs * 1000 {
             return Err(
                 "MAX_DEADLINE_MS must not be above GRPC_GRACEFUL_SHUTDOWN_SECS".to_string(),
             );
         }
-        if self.max_deadline_ms > self.worker_drain_timeout_ms {
+        if max_deadline_ms > self.worker_drain_timeout_ms {
             return Err("MAX_DEADLINE_MS must not be above WORKER_DRAIN_TIMEOUT_MS".to_string());
+        }
+        if self.router_replicas == 0 {
+            return Err("ROUTER_REPLICAS must be at least 1".to_string());
+        }
+        // Each replica enforces at least 1 for a positive cap, so a cap below
+        // the replica count would admit more calls in the region than it says.
+        let caps = std::iter::once((
+            "TEAM_CONCURRENCY_CAP".to_string(),
+            self.team_concurrency_cap,
+        ))
+        .chain(
+            self.team_concurrency_overrides
+                .0
+                .iter()
+                .map(|(team, cap)| (format!("the override of team {team}"), *cap)),
+        );
+        for (name, cap) in caps {
+            if cap > 0 && cap < self.router_replicas {
+                return Err(format!(
+                    "{name} is {cap}, below ROUTER_REPLICAS ({}): use 0 or at least {}",
+                    self.router_replicas, self.router_replicas
+                ));
+            }
         }
         if self.grpc_graceful_shutdown_secs >= self.global_shutdown_timeout_secs {
             return Err(
@@ -313,12 +381,44 @@ impl Config {
         RouterSettings {
             deadline: DeadlinePolicy {
                 default: Duration::from_millis(self.default_deadline_ms),
-                max: Duration::from_millis(self.max_deadline_ms),
+                max: self.max_deadline(),
                 margin: Duration::from_millis(self.deadline_margin_ms),
             },
             max_request_bytes: self.max_request_bytes,
             max_response_bytes: self.max_response_bytes,
         }
+    }
+
+    /// The largest budget of a call: `MAX_DEADLINE_MS` when set, else the
+    /// longest hard cap of the contract table.
+    pub fn max_deadline(&self) -> Duration {
+        match self.max_deadline_ms {
+            Some(ms) => Duration::from_millis(ms),
+            None => contract::max_action_timeout(),
+        }
+    }
+
+    /// A warning for the startup log when `MAX_DEADLINE_MS` lowers the
+    /// contract's longest hard cap, so some actions get less than their cap.
+    pub fn max_deadline_warning(&self) -> Option<String> {
+        let table = contract::max_action_timeout();
+        (self.max_deadline() < table).then(|| {
+            format!(
+                "MAX_DEADLINE_MS is {} ms, below the contract's longest hard cap of {} ms; \
+                 actions with a larger cap get less time",
+                self.max_deadline().as_millis(),
+                table.as_millis()
+            )
+        })
+    }
+
+    /// The per-team caps this replica enforces.
+    pub fn team_limits(&self) -> TeamLimits {
+        TeamLimits::new(
+            self.team_concurrency_cap,
+            &self.team_concurrency_overrides,
+            self.router_replicas,
+        )
     }
 
     pub fn grpc_max_connection_age(&self) -> Option<Duration> {
@@ -365,23 +465,88 @@ mod tests {
         assert_eq!(c.health_probe_port, 8001);
         assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
-        assert_eq!(c.router_settings().max_request_bytes, 1024 * 1024);
-        // The longest hard cap of the connector contract.
-        assert_eq!(c.router_settings().deadline.max, Duration::from_secs(110));
-        assert_eq!(c.router_settings().max_response_bytes, 16 * 1024 * 1024);
+        assert_eq!(
+            c.router_settings().max_request_bytes,
+            contract::MAX_REQUEST_BYTES
+        );
+        assert_eq!(
+            c.router_settings().max_response_bytes,
+            contract::MAX_RESPONSE_BYTES
+        );
+        assert_eq!(c.team_limits().cap(1), 20);
+    }
+
+    #[test]
+    fn test_max_deadline_comes_from_the_contract_table() {
+        let table = contract::max_action_timeout();
+        assert_eq!(table, Duration::from_secs(110));
+
+        // Unset: the longest hard cap, so a 110 s action gets its full cap.
+        let c = config(&[]).unwrap();
+        assert!(c.validate().is_ok());
+        assert_eq!(c.max_deadline(), table);
+        assert_eq!(c.max_deadline_warning(), None);
+        let longest = contract::ACTIONS
+            .iter()
+            .find(|spec| spec.max_timeout() == table)
+            .unwrap();
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        metadata.insert(crate::deadline::DEADLINE_HEADER, "200000".parse().unwrap());
+        let policy = c.router_settings().deadline.for_action(longest);
+        assert_eq!(policy.budget(&metadata).0, table, "{}", longest.name);
+
+        // The variable may lower it, with a startup warning.
+        let c = config(&[("MAX_DEADLINE_MS", "60000")]).unwrap();
+        assert!(c.validate().is_ok());
+        assert_eq!(c.max_deadline(), Duration::from_secs(60));
+        assert!(c.max_deadline_warning().is_some());
+        let policy = c.router_settings().deadline.for_action(longest);
+        assert_eq!(policy.budget(&metadata).0, Duration::from_secs(60));
+
+        let c = config(&[("MAX_DEADLINE_MS", "110000")]).unwrap();
+        assert!(c.validate().is_ok());
+        assert_eq!(c.max_deadline_warning(), None);
+    }
+
+    #[test]
+    fn test_team_caps_are_divided_by_the_replicas() {
+        let c = config(&[
+            ("TEAM_CONCURRENCY_CAP", "100"),
+            ("ROUTER_REPLICAS", "4"),
+            ("TEAM_CONCURRENCY_OVERRIDES", "2:400,9:4,5:0"),
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", "test-key"),
+        ])
+        .unwrap();
+        assert!(c.validate().is_ok());
+        let limits = c.team_limits();
+        assert_eq!(limits.cap(1), 25);
+        assert_eq!(limits.cap(2), 100);
+        assert_eq!(limits.cap(9), 1);
+        assert_eq!(limits.cap(5), 0);
+        assert_eq!(
+            format!("{:?}", c.connector_gateway_jwt_secrets),
+            "SigningKeys(1 keys)"
+        );
     }
 
     #[test]
     fn test_validate_rejects() {
-        let cases: [&[(&str, &str)]; 7] = [
+        let cases: [&[(&str, &str)]; 13] = [
+            // Above the contract's longest hard cap.
+            &[("MAX_DEADLINE_MS", "110001")],
+            &[("MAX_REQUEST_BYTES", "1048577")],
+            &[("MAX_RESPONSE_BYTES", "16777217")],
+            &[("ROUTER_REPLICAS", "0")],
+            &[("TEAM_CONCURRENCY_CAP", "2")],
+            &[("TEAM_CONCURRENCY_OVERRIDES", "7:2")],
             &[("WORKER_DISCOVERY_MODE", "static")],
             &[("WORKER_DISCOVERY_MODE", "static"), ("WORKER_URLS", " , ")],
             &[("WORKER_SERVICE_NAME", "")],
             &[("DEFAULT_DEADLINE_MS", "120000")],
-            &[("GRPC_GRACEFUL_SHUTDOWN_SECS", "130")],
+            &[("GRPC_GRACEFUL_SHUTDOWN_SECS", "80")],
             &[
-                ("MAX_DEADLINE_MS", "120000"),
-                ("WORKER_DRAIN_TIMEOUT_MS", "150000"),
+                ("MAX_DEADLINE_MS", "100000"),
+                ("WORKER_DRAIN_TIMEOUT_MS", "90000"),
             ],
             &[
                 ("MAX_DEADLINE_MS", "110000"),
@@ -395,8 +560,10 @@ mod tests {
 
     #[test]
     fn test_parse_errors() {
-        let cases: [&[(&str, &str)]; 3] = [
+        let cases: [&[(&str, &str)]; 5] = [
             &[("WORKER_SLOTS", "0")],
+            &[("TEAM_CONCURRENCY_OVERRIDES", "2=10")],
+            &[("TEAM_CONCURRENCY_CAP", "-1")],
             &[("HEALTH_PROBE_MODE", "tcp")],
             &[("WORKER_DISCOVERY_MODE", "dns")],
         ];
