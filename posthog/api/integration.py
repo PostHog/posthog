@@ -2837,10 +2837,10 @@ class IntegrationViewSet(
             )
         )
 
-    def _refuse_restricted_token_github_flow(self, request: Request) -> None:
+    def _require_session_for_github_flow(self, request: Request) -> None:
         # The callback that completes these flows runs later under the user's session, which can't see
-        # a token's limits, so only a session may start them.
-        if get_request_reachable_organization_ids(request) is not None:
+        # a token's limits or scopes, so only a session may start them.
+        if not isinstance(request.successful_authenticator, SessionAuthentication):
             raise ValidationError(
                 "This token can't start a GitHub authorization. Sign in to PostHog to connect GitHub."
             )
@@ -2861,7 +2861,7 @@ class IntegrationViewSet(
         installation_id = str(serializer.validated_data.get("installation_id") or "") or None
         if installation_id is not None and not is_valid_github_installation_id(installation_id):
             raise ValidationError("Invalid installation_id")
-        self._refuse_restricted_token_github_flow(request)
+        self._require_session_for_github_flow(request)
         token = os.urandom(33).hex()
         github_callback_state.store_unified_authorize_state(
             GitHubAuthorizeState(
@@ -2966,7 +2966,7 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=False, url_path="github/oauth_authorize")
     def github_oauth_authorize(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Mint a User OAuth URL to bootstrap a fresh `code` when the install flow returns without one."""
-        self._refuse_restricted_token_github_flow(request)
+        self._require_session_for_github_flow(request)
         oauth_url = build_team_oauth_authorize_url(
             user_id=cast(User, request.user).id,
             team_id=self.team_id,

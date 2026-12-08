@@ -5971,18 +5971,19 @@ class TestGitHubTeamIntegrationComplete:
         mock_verify.assert_not_called()
         mock_from_install.assert_not_called()
 
+    @pytest.mark.parametrize("key_scope", ["project", "unrestricted"])
     @pytest.mark.parametrize("action", ["prepare_callback", "oauth_authorize"])
     @override_settings(GITHUB_APP_CLIENT_ID="test-client-id")
-    def test_scoped_key_cannot_start_github_callback_flow(self, action, client: HttpClient):
-        # The callback finishes later under the owner's session, which can't recheck the key's limits,
-        # so even an installation inside the key's project is refused.
+    def test_api_key_cannot_start_github_callback_flow(self, action, key_scope, client: HttpClient):
+        # The callback finishes later under the owner's session, which can't recheck the key's limits
+        # or scopes, so even an installation inside the key's project is refused.
         self._team_github_integration(installation_id="777")
 
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations/github/{action}/",
             {"installation_id": "777"},
             content_type="application/json",
-            HTTP_AUTHORIZATION=self._scoped_key("project"),
+            HTTP_AUTHORIZATION=self._scoped_key(key_scope),
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
