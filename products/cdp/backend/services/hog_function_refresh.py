@@ -167,7 +167,7 @@ def refresh_code(hog_function: HogFunction) -> Refresh:
                     "hog_function_code_no_longer_compiles",
                     hog_function_id=str(hog_function.id),
                     team_id=hog_function.team_id,
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
     masking = hog_function.masking
     if isinstance(masking, dict) and isinstance(masking.get("hash"), str):
@@ -180,7 +180,7 @@ def refresh_code(hog_function: HogFunction) -> Refresh:
                 "hog_function_masking_no_longer_compiles",
                 hog_function_id=str(hog_function.id),
                 team_id=hog_function.team_id,
-                error=str(e),
+                error_type=type(e).__name__,
             )
     return Refresh(stamped=stamped, skipped=skipped, unstamped=0)
 
