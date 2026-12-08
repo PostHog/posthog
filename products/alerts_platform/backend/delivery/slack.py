@@ -152,7 +152,11 @@ def blocks_for(message: AlertMessage) -> list[dict[str, Any]]:
         # Its own element, so a clipped context line never cuts the link in half.
         elements.append(f"Project: <{message.project.url}|{escape_slack_mrkdwn(message.project.label)}>")
     if elements:
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": text} for text in elements]})
+        # Verbatim, so a bare `@here` in a group label cannot become a broadcast. The project link is
+        # explicit markup, which verbatim still renders.
+        blocks.append(
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": text, "verbatim": True} for text in elements]}
+        )
     if message.image is not None:
         blocks.append(image_block(message.image.url, message.image.alt_text))
     actions = actions_block([SlackButton(text=link.label, url=link.url) for link in message.links])
