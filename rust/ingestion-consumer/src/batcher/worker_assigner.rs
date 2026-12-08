@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::routing::{Candidate, Router, WorkerLoad};
-use crate::worker_registry::WorkerId;
+use common_worker_routing::routing::{Candidate, Router, WorkerLoad};
+use common_worker_routing::worker_registry::WorkerId;
 
 pub struct WorkerAssigner {
     router: Router,
@@ -107,7 +107,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use super::*;
-    use crate::routing::RoutingStrategy;
+    use common_worker_routing::routing::RoutingStrategy;
 
     fn wid(s: &str) -> WorkerId {
         WorkerId::from(s)

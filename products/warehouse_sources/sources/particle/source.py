@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from products.warehouse_sources.sources.sdk import HogFunctionTemplateDC
 
 
-PRODUCT_ONLY_TABLE_REASON = "Device groups exist only in a Particle product. Add a product ID to sync this table."
+PRODUCT_ONLY_TABLE_REASON = "This table exists only in a Particle product. Add a product ID to sync it."
 
 
 def _incremental_fields(endpoint: str) -> list[IncrementalField]:
@@ -96,9 +96,9 @@ class ParticleSource(
 For **product devices**, use an **API user** token. In the Particle console, open your product → **Team** → **Add API user**, and give it these scopes:
 - `devices:list` to sync your device list
 - `integrations:list`, `integrations:create` and `integrations:remove` so PostHog can manage its webhooks
-- Optional, for the matching tables: `sims:list` (SIM cards), `sims.usage:get` (SIM data usage), `devices.diagnostics:get` (device vitals) and `groups:list` (device groups)
+- Optional, for the matching tables: `sims:list` (SIM cards), `sims.usage:get` (SIM data usage), `devices.diagnostics:get` (device vitals), `groups:list` (device groups), `firmware:list` (product firmware), `locations:get` (device locations), `customers:list` (customers), `logic.functions:list` (Logic functions) and `logic.runs:list` (Logic runs)
 
-For **sandbox devices**, Particle has no API users, so use a personal access token for your account (`particle token create --never-expires` in the Particle CLI) and leave **Product ID** empty. Device groups exist only in a product.
+For **sandbox devices**, Particle has no API users, so use a personal access token for your account (`particle token create --never-expires` in the Particle CLI) and leave **Product ID** empty. Device groups, product firmware, device locations and customers exist only in a product.
 """,
             iconPath="/static/services/particle.png",
             docsUrl="https://posthog.com/docs/cdp/sources/particle",

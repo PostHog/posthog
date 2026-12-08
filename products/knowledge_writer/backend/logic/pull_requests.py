@@ -27,6 +27,7 @@ from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.contracts import TaskRunDTO
 
 from ..facade.contracts import DocsRequest
+from ..facade.enums import DocsRequestSource
 from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
 from ..settings import WriterSettings, configured_writer_user_id, docs_source_for, writer_settings
 from .docs_pages import (
@@ -44,8 +45,8 @@ from .docs_pages import (
     is_companion_path,
     is_editable_base_mode,
 )
-from .grounding import MAX_GROUNDED_LINES, GroundingResult, ground_draft
-from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
+from .grounding import GROUNDING_NOT_RUN, MAX_GROUNDED_LINES, GroundingResult, ground_draft
+from .launch import HEAD_BRANCH_PREFIX, is_docs_feedback_head_branch, replace_entry_with
 from .records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
@@ -153,13 +154,14 @@ AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
 AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
 NO_HUMAN_AUTHOR = "no_human_author"
 REVIEW_REQUEST_FAILED = "review_request_failed"
+PAGE_LEFT_UNCHANGED = "page_left_unchanged"
 REVIEW_REQUEST_REJECTED = "review_request_rejected"
 STACKED_PULL_REQUEST_CLOSED = "stacked_pull_request_closed"
 STACKED_PULL_REQUEST_MOVED = "stacked_pull_request_moved"
 STACK_REFUSALS = (STACKED_PULL_REQUEST_CLOSED, STACKED_PULL_REQUEST_MOVED)
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 TITLE_PAGE_STATUSES = frozenset({"added", "modified", "removed"})
-DraftOutcome = Literal["refused", "logged", "opened", "joined", "failed"]
+DraftOutcome = Literal["refused", "logged", "opened", "joined", "failed", "left"]
 STALE_AFTER = timedelta(days=7)
 CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale", "closed_to_rerun"]
 MAX_LISTED_UNSUPPORTED_LINES = 50
@@ -201,16 +203,26 @@ def pull_request_body(requests: Sequence[DocsRequest], flags: DraftFlags) -> str
 def introduction(requests: Sequence[DocsRequest]) -> list[str]:
     requesters = dict.fromkeys(request.requested_by for request in requests if request.requested_by)
     requester = f" for {', '.join(requesters)}" if requesters else ""
+    is_from_reader_feedback = has_docs_feedback(requests)
+    hero = [] if is_from_reader_feedback else [f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">']
+    origin = (
+        "Readers reported a problem with the docs page linked below. Knowledge Writer checked the report"
+        if is_from_reader_feedback
+        else "Knowledge Writer read the merged code linked below"
+    )
     return [
-        f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">',
+        *hero,
         "## 🦔 Don't forget about me!",
-        f"Knowledge Writer read the merged code linked below and drafted this docs update{requester}. "
-        "Your mission, should you choose to accept it:",
+        f"{origin} and drafted this docs update{requester}. Your mission, should you choose to accept it:",
         "1. Check that the docs match what the code does.\n2. Fix anything it got wrong.\n3. Approve and merge.",
         "Knowledge Writer never merges its own pull requests, so nothing ships until someone merges this one, "
         f"and it closes itself after {STALE_AFTER.days} days without an approval.",
         "*Docs don't ship themselves. Well... actually.* ✨",
     ]
+
+
+def has_docs_feedback(requests: Sequence[DocsRequest]) -> bool:
+    return any(request.source == DocsRequestSource.DOCS_FEEDBACK for request in requests)
 
 
 def listed_companion_flags(flags: DraftFlags) -> tuple[str, ...]:
@@ -614,6 +626,7 @@ def open_pull_request_page_claim(
     open_pull_requests: Sequence[OpenDocsPullRequest],
     docs_folders: tuple[str, ...],
     source_urls: list[str],
+    is_docs_feedback: bool,
 ) -> PageClaim:
     overlapping = [
         listed
@@ -622,7 +635,7 @@ def open_pull_request_page_claim(
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
-    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls):
+    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls, is_docs_feedback):
         return joining_claim(writer_overlapping[0], open_pull_requests)
     stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
     if len(stackable_overlapping) == 1 and not stackable_overlapping[0].has_unlisted_paths:
@@ -630,8 +643,15 @@ def open_pull_request_page_claim(
     return FREE_PAGES
 
 
-def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str]) -> bool:
-    return not listed.is_approved and not listed.has_unlisted_paths and has_room_to_join(listed.body, source_urls)
+def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str], is_docs_feedback: bool) -> bool:
+    if listed.writer_pull_request is None:
+        return False
+    return (
+        not listed.is_approved
+        and not listed.has_unlisted_paths
+        and has_room_to_join(listed.body, source_urls)
+        and is_docs_feedback_head_branch(listed.writer_pull_request.head_branch) == is_docs_feedback
+    )
 
 
 def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[OpenDocsPullRequest]) -> PageClaim:
@@ -931,6 +951,11 @@ def publish_change(
     if change is None:
         fail_draft(draft, "no_writer_change")
         return None
+    is_docs_feedback = has_docs_feedback(requests)
+    if not change.paths and is_docs_feedback:
+        capture_draft(draft, outcome="left")
+        record_pull_request_failure(task_id, team_id, PAGE_LEFT_UNCHANGED)
+        return None
     if not change.paths:
         refuse_draft(draft, "no_changes")
         return None
@@ -951,14 +976,24 @@ def publish_change(
     if publication.refusal is not None:
         refuse_draft(draft, publication.refusal)
         return None
+    routed_keys = routed_page_keys(task_id, team_id)
     flags = DraftFlags(
-        grounding=ground_draft(source_github_by_change(team_id, requests, writer.docs_repository), changed_files),
-        extra_pages=extra_pages(changed_files, docs_folders, routed_page_keys(task_id, team_id)),
+        grounding=(
+            GROUNDING_NOT_RUN
+            if is_docs_feedback
+            else ground_draft(source_github_by_change(team_id, requests, writer.docs_repository), changed_files)
+        ),
+        extra_pages=extra_pages(changed_files, docs_folders, routed_keys),
         companion_flags=publication.flags,
         rules_flags=publication.rules_flags,
         unrun_enforcers=change.unrun_enforcers,
     )
     draft = replace(draft, flags=flags)
+    if is_docs_feedback and (
+        flags.rules_flags or changes_more_than_routed_pages(changed_files, docs_folders, routed_keys)
+    ):
+        refuse_draft(draft, "docs_feedback_beyond_its_page")
+        return None
     store_draft_content(draft)
     is_opening_pull_requests = open_pull_requests_flag_state(Team.objects.get(id=team_id))
     if is_opening_pull_requests is None:
@@ -967,7 +1002,7 @@ def publish_change(
         capture_draft(draft, outcome="logged")
         record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
         return None
-    is_author_opted_in = authors_opt_in_state(source_authors_of(requests))
+    is_author_opted_in = True if is_docs_feedback else authors_opt_in_state(source_authors_of(requests))
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:
@@ -1312,6 +1347,16 @@ def is_absent_or_directory(entry: BaseEntry | None) -> bool:
 
 def head_texts(change: WriterChange) -> dict[str, str | None]:
     return {path: decoded_text(content) for path, content in change.written.items()}
+
+
+def changes_more_than_routed_pages(
+    changed_files: list[dict], docs_folders: tuple[str, ...], routed_keys: frozenset[str]
+) -> bool:
+    return any(
+        changed_file.get("status") != "modified"
+        or docs_folder_page_key(changed_file["filename"], docs_folders) not in routed_keys
+        for changed_file in changed_files
+    )
 
 
 def refuse_draft(draft: DraftAttempt, refusal: str) -> None:

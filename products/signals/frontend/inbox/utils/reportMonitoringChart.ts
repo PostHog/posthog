@@ -1,13 +1,19 @@
 import type { GoalLineConfig, ReferenceLineProps } from '@posthog/quill-charts'
 
 import { dayjs } from 'lib/dayjs'
+import { dateStringToDayJs } from 'lib/utils/dateFilters'
 
 import type { TrendsQuery } from '~/queries/schema/schema-general'
 import { PropertyMathType } from '~/types'
 
 import type { MonitoringMetricConfigApi, ReportMetricApi } from 'products/signals/frontend/generated/api.schemas'
 
-import { asReportMetricTrendsQuery, formatReportMetricParts, type ReportMetricSeriesPoints } from './reportMetrics'
+import {
+    asReportMetricTrendsQuery,
+    formatReportMetricParts,
+    formatReportMetricValue,
+    type ReportMetricSeriesPoints,
+} from './reportMetrics'
 
 export interface ReportMonitoringChartWindow {
     referencePeriodMinutes: number
@@ -72,6 +78,40 @@ export function monitoringChartQuery(
         },
         compareFilter: undefined,
         interval: monitoringChartInterval(from, to),
+    }
+}
+
+/**
+ * The metric's chart query for the Measure stage: from a lead-in before monitoring started through now.
+ * The stored range is relative to when the report was written, so on its own it can start after the
+ * fix merged and drop the first days the outcome counts. Smoothing is off, because the outcome adds
+ * the buckets up and a moving average spreads events from before the fix into the buckets after it.
+ */
+export function monitoringOutcomeQuery(
+    query: TrendsQuery,
+    startedAt: string,
+    now: number,
+    timezone: string
+): TrendsQuery {
+    const unsmoothed: TrendsQuery = { ...query, trendsFilter: { ...query.trendsFilter, smoothingIntervals: 1 } }
+    const started = Date.parse(startedAt)
+    if (!Number.isFinite(started)) {
+        return unsmoothed
+    }
+    const storedFrom = dateStringToDayJs(query.dateRange?.date_from ?? null, timezone)?.valueOf()
+    let from = storedFrom
+    if (from === undefined || from > started) {
+        // The stored window's length leads in to the release, so the chart keeps the baseline the report saw.
+        from =
+            from !== undefined && from < now
+                ? started - (now - from)
+                : dayjs(started)
+                      .subtract(7, query.interval ?? 'day')
+                      .valueOf()
+    }
+    return {
+        ...unsmoothed,
+        dateRange: { ...query.dateRange, date_from: new Date(from).toISOString(), date_to: undefined },
     }
 }
 
@@ -288,4 +328,78 @@ export function monitoringChartTargetLines({
             },
         ]
     })
+}
+
+export interface MonitoringOutcome {
+    value: number
+    /** The start of the first bucket that began after monitoring started. */
+    from: string
+    /** A total for buckets that add up, otherwise the mean of the complete buckets. */
+    aggregation: 'total' | 'average'
+}
+
+/**
+ * The metric since monitoring started, read from the chart buckets. Only counts and sums add up across
+ * buckets. A rate, an average, or a distinct-user count would be wrong as a total, because a person
+ * active on two days counts twice, so those take the mean of the buckets that have ended.
+ */
+export function monitoringOutcome({
+    metric,
+    points,
+    startedAt,
+    interval,
+    now,
+    timezone,
+}: {
+    metric: Pick<ReportMetricApi, 'query'>
+    points: ReportMetricSeriesPoints
+    startedAt: string
+    interval: NonNullable<TrendsQuery['interval']>
+    now: number
+    timezone: string
+}): MonitoringOutcome | null {
+    const started = Date.parse(startedAt)
+    const starts = points.labels.map((label) => bucketTimestamp(label, timezone))
+    const firstAfter = starts.findIndex((start) => start > started)
+    if (!Number.isFinite(started) || firstAfter === -1) {
+        return null
+    }
+    const from = points.labels[firstAfter]
+    const source = asReportMetricTrendsQuery(metric.query)?.source
+    const onlySeries = source ? singleMetricSeries(source) : null
+
+    if (onlySeries && isAdditiveMetricSeries(onlySeries)) {
+        const value = points.values
+            .slice(firstAfter)
+            .reduce((sum, bucket) => sum + (Number.isFinite(bucket) ? bucket : 0), 0)
+        return { value, from, aggregation: 'total' }
+    }
+
+    // A bucket still in progress holds part of an interval, which reads low for a distinct-user count.
+    const complete = points.values.filter(
+        (bucket, index) =>
+            index >= firstAfter &&
+            Number.isFinite(bucket) &&
+            dayjs(starts[index]).tz(timezone).add(1, interval).valueOf() <= now
+    )
+    if (!complete.length) {
+        return null
+    }
+    const value = complete.reduce((sum, bucket) => sum + bucket, 0) / complete.length
+    return { value, from, aggregation: 'average' }
+}
+
+/**
+ * The outcome figure with its unit. An average of a count can be a fraction, such as one person over
+ * three days, so it keeps the decimals that a count would round away.
+ */
+export function formatMonitoringOutcome(
+    metric: Pick<ReportMetricApi, 'unit' | 'value_format'>,
+    outcome: MonitoringOutcome
+): string {
+    const formatting =
+        outcome.aggregation === 'average' && metric.value_format === 'count'
+            ? { ...metric, value_format: 'number' as const }
+            : metric
+    return formatReportMetricValue(formatting, outcome.value) ?? String(outcome.value)
 }

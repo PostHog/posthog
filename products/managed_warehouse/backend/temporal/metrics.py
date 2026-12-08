@@ -151,8 +151,12 @@ def _activity_meter() -> MetricMeter:
     return activity.metric_meter() if activity.in_activity() else MetricMeter.noop
 
 
-def _registration_attributes(team_id: int, schema_id: str) -> dict[str, str]:
-    return {"team_id": str(team_id), "schema_id": schema_id}
+def _registration_attributes(team_id: int, schema_id: str, destination: str | None = None) -> dict[str, str]:
+    # A shadow run carries its own label so its series never mix with the primary registration's series.
+    attributes = {"team_id": str(team_id), "schema_id": schema_id}
+    if destination is not None:
+        attributes["destination"] = destination
+    return attributes
 
 
 def _copy_data_imports_attributes(team_id: int, schema_id: str | None = None) -> dict[str, str]:
@@ -297,8 +301,10 @@ def get_ducklake_copy_data_imports_bytes_metric(*, team_id: int, schema_id: str)
     return _histogram_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_finished_metric(*, team_id: int, schema_id: str, status: str) -> MetricCounter:
-    attributes = {**_registration_attributes(team_id, schema_id), "status": status}
+def get_ducklake_register_data_imports_finished_metric(
+    *, team_id: int, schema_id: str, status: str, destination: str | None = None
+) -> MetricCounter:
+    attributes = {**_registration_attributes(team_id, schema_id, destination), "status": status}
     metric = (
         workflow.metric_meter()
         .with_additional_attributes(attributes)
@@ -311,9 +317,9 @@ def get_ducklake_register_data_imports_finished_metric(*, team_id: int, schema_i
 
 
 def get_ducklake_register_data_imports_duration_metric(
-    *, team_id: int, schema_id: str, status: str
+    *, team_id: int, schema_id: str, status: str, destination: str | None = None
 ) -> MetricHistogramFloat:
-    attributes = {**_registration_attributes(team_id, schema_id), "status": status}
+    attributes = {**_registration_attributes(team_id, schema_id, destination), "status": status}
     metric = (
         workflow.metric_meter()
         .with_additional_attributes(attributes)
@@ -326,8 +332,10 @@ def get_ducklake_register_data_imports_duration_metric(
     return _histogram_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_started_metric(*, team_id: int, schema_id: str) -> MetricCounter:
-    attributes = _registration_attributes(team_id, schema_id)
+def get_ducklake_register_data_imports_started_metric(
+    *, team_id: int, schema_id: str, destination: str | None = None
+) -> MetricCounter:
+    attributes = _registration_attributes(team_id, schema_id, destination)
     metric = (
         workflow.metric_meter()
         .with_additional_attributes(attributes)
@@ -339,8 +347,10 @@ def get_ducklake_register_data_imports_started_metric(*, team_id: int, schema_id
     return _counter_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_last_success_metric(*, team_id: int, schema_id: str) -> MetricGaugeFloat:
-    attributes = _registration_attributes(team_id, schema_id)
+def get_ducklake_register_data_imports_last_success_metric(
+    *, team_id: int, schema_id: str, destination: str | None = None
+) -> MetricGaugeFloat:
+    attributes = _registration_attributes(team_id, schema_id, destination)
     metric = (
         workflow.metric_meter()
         .with_additional_attributes(attributes)
@@ -353,8 +363,10 @@ def get_ducklake_register_data_imports_last_success_metric(*, team_id: int, sche
     return _gauge_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_stale_metric(*, team_id: int, schema_id: str, stage: str) -> MetricCounter:
-    attributes = {**_registration_attributes(team_id, schema_id), "stage": stage}
+def get_ducklake_register_data_imports_stale_metric(
+    *, team_id: int, schema_id: str, stage: str, destination: str | None = None
+) -> MetricCounter:
+    attributes = {**_registration_attributes(team_id, schema_id, destination), "stage": stage}
     metric = (
         _activity_meter()
         .with_additional_attributes(attributes)
@@ -379,8 +391,10 @@ def get_ducklake_register_data_imports_skipped_metric(*, team_id: int, reason: s
     return _counter_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_files_metric(*, team_id: int, schema_id: str) -> MetricHistogramFloat:
-    attributes = _registration_attributes(team_id, schema_id)
+def get_ducklake_register_data_imports_files_metric(
+    *, team_id: int, schema_id: str, destination: str | None = None
+) -> MetricHistogramFloat:
+    attributes = _registration_attributes(team_id, schema_id, destination)
     metric = (
         _activity_meter()
         .with_additional_attributes(attributes)
@@ -392,8 +406,10 @@ def get_ducklake_register_data_imports_files_metric(*, team_id: int, schema_id: 
     return _histogram_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_rows_metric(*, team_id: int, schema_id: str) -> MetricHistogramFloat:
-    attributes = _registration_attributes(team_id, schema_id)
+def get_ducklake_register_data_imports_rows_metric(
+    *, team_id: int, schema_id: str, destination: str | None = None
+) -> MetricHistogramFloat:
+    attributes = _registration_attributes(team_id, schema_id, destination)
     metric = (
         _activity_meter()
         .with_additional_attributes(attributes)
@@ -405,8 +421,10 @@ def get_ducklake_register_data_imports_rows_metric(*, team_id: int, schema_id: s
     return _histogram_twin(metric, attributes)
 
 
-def get_ducklake_register_data_imports_bytes_metric(*, team_id: int, schema_id: str) -> MetricHistogramFloat:
-    attributes = _registration_attributes(team_id, schema_id)
+def get_ducklake_register_data_imports_bytes_metric(
+    *, team_id: int, schema_id: str, destination: str | None = None
+) -> MetricHistogramFloat:
+    attributes = _registration_attributes(team_id, schema_id, destination)
     metric = (
         _activity_meter()
         .with_additional_attributes(attributes)

@@ -373,13 +373,22 @@ class TestVisionAlertDestinations(_VisionAlertAPITestCase):
             (set(ids), "webhook", "https://example.com")
         ]
 
-    @parameterized.expand([("main_environment", False), ("child_environment", True)])
-    def test_destroy_soft_deletes_destinations(self, _name: str, in_child: bool) -> None:
+    @parameterized.expand(
+        [
+            ("alert_in_main_environment", False, "alert"),
+            ("alert_in_child_environment", True, "alert"),
+            ("scanner_in_main_environment", False, "scanner"),
+            ("scanner_in_child_environment", True, "scanner"),
+        ]
+    )
+    def test_destroy_soft_deletes_destinations(self, _name: str, in_child: bool, deleted: str) -> None:
         self._sync_destination_templates()
+        team_id = self.team.id
         if in_child:
             child = Team.objects.create(
                 organization=self.organization, project=self.team.project, parent_team=self.team
             )
+            team_id = child.id
             self.scanner = self._create_scanner(team=child)
             self.base_url = f"/api/environments/{child.id}/vision/alerts/"
         created = self._create_via_api(self._match_payload())
@@ -389,7 +398,10 @@ class TestVisionAlertDestinations(_VisionAlertAPITestCase):
             format="json",
         )
         ids = response.json()["hog_function_ids"]
-        response = self.client.delete(f"{self.base_url}{created['id']}/")
+        if deleted == "alert":
+            response = self.client.delete(f"{self.base_url}{created['id']}/")
+        else:
+            response = self.client.delete(f"/api/environments/{team_id}/vision/scanners/{self.scanner.id}/")
         assert response.status_code == 204
         assert not VisionAlertConfiguration.objects.for_team(self.team.id).filter(id=created["id"]).exists()
         assert set(HogFunction.objects.filter(id__in=ids).values_list("deleted", flat=True)) == {True}

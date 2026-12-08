@@ -231,6 +231,7 @@ class TestGetRowsRequestParams:
             ("earnings",),
             ("splits",),
             ("historical_market_capitalization",),
+            ("analyst_estimates",),
         ]
     )
     def test_requests_the_maximum_page_size(self, endpoint: str) -> None:
@@ -247,6 +248,9 @@ class TestGetRowsRequestParams:
             ("key_metrics_ttm",),
             ("splits",),
             ("market_capitalization",),
+            ("insider_trades",),
+            ("analyst_estimates",),
+            ("revenue_product_segmentation",),
         ]
     )
     def test_no_date_window_is_sent(self, endpoint: str) -> None:
@@ -313,6 +317,69 @@ class TestGetRowsQuarterFanOut:
         manager = _FakeResumableManager()
         self._requests_for("institutional_positions_summary", ["AAPL", "MSFT", "GOOGL"], manager)
         assert [state.symbol_index for state in manager.saved] == [1, 2]
+
+
+class TestGetRowsPaged:
+    def _walk(self, pages_by_symbol: dict[str, list[list[dict[str, Any]]]]) -> tuple[list[dict], list[tuple[str, int]]]:
+        requests_made: list[tuple[str, int]] = []
+
+        def fake_fetch(session: Any, path: str, params: dict[str, Any], api_key: str, logger: Any) -> Any:
+            assert params["limit"] == 1000
+            requests_made.append((params["symbol"], params["page"]))
+            pages = pages_by_symbol[params["symbol"]]
+            return pages[params["page"]] if params["page"] < len(pages) else []
+
+        rows: list[dict] = []
+        with patch.object(financial_modelling, "_fetch_page", fake_fetch):
+            for table in get_rows(
+                api_key="k",
+                endpoint="insider_trades",
+                symbols=list(pages_by_symbol),
+                logger=MagicMock(),
+                resumable_source_manager=_FakeResumableManager(),  # type: ignore[arg-type]
+            ):
+                rows.extend(table.to_pylist())
+        return rows, requests_made
+
+    @staticmethod
+    def _page(count: int, start: int = 0) -> list[dict[str, Any]]:
+        return [{"filingDate": "2024-01-02", "securitiesTransacted": start + i} for i in range(count)]
+
+    @parameterized.expand(
+        [
+            ("empty_first_page", [[]], 1, 0),
+            ("short_first_page", [[*range(3)]], 1, 3),
+            ("full_then_short", [[*range(1000)], [*range(1000, 1004)]], 2, 1004),
+            ("full_then_empty", [[*range(1000)], [*range(1000, 2000)], []], 3, 2000),
+        ]
+    )
+    def test_walks_pages_until_a_short_page(
+        self, _name: str, page_layout: list[list[int]], expected_requests: int, expected_rows: int
+    ) -> None:
+        pages = [[{"filingDate": "2024-01-02", "securitiesTransacted": n} for n in page] for page in page_layout]
+        rows, requests_made = self._walk({"AAPL": pages})
+        assert requests_made == [("AAPL", page) for page in range(expected_requests)]
+        assert len(rows) == expected_rows
+        assert len({row["trade_key"] for row in rows}) == expected_rows
+
+    def test_stops_at_the_page_cap(self) -> None:
+        with patch.object(financial_modelling, "FINANCIAL_MODELLING_MAX_PAGES", 3):
+            _, requests_made = self._walk({"AAPL": [self._page(1000, 1000 * n) for n in range(10)]})
+        assert requests_made == [("AAPL", 0), ("AAPL", 1), ("AAPL", 2)]
+
+    def test_identical_trades_get_distinct_keys_that_repeat_across_runs(self) -> None:
+        trade = {"filingDate": "2024-01-02", "reportingCik": "1", "price": 10, "securitiesTransacted": 5}
+
+        def pages() -> dict[str, list[list[dict[str, Any]]]]:
+            return {"AAPL": [[dict(trade), dict(trade)]], "MSFT": [[dict(trade)]]}
+
+        first_rows, _ = self._walk(pages())
+        second_rows, _ = self._walk(pages())
+
+        aapl_keys = [row["trade_key"] for row in first_rows if row["symbol"] == "AAPL"]
+        assert len(set(aapl_keys)) == 2
+        assert [row["trade_key"] for row in first_rows] == [row["trade_key"] for row in second_rows]
+        assert len({row["trade_key"] for row in first_rows}) == 3
 
 
 class TestGetRowsMarketWide:

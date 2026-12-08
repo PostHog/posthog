@@ -25,8 +25,7 @@ from products.experiments.backend.models.team_experiments_config import TeamExpe
 from products.experiments.backend.replay_linkage import ACTIVATION_LIVE_SCAN_MAX_MEMORY_BYTES
 from products.experiments.backend.session_event_deltas import _EnrollmentMinute, _plan_compared_enrollment, _TimeRange
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.session_replay.backend.facade.testing import produce_replay_summary
-from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.facade.testing import create_recording_row, produce_replay_summary
 
 from ee.api.test.base import APILicensedTest
 
@@ -1208,7 +1207,7 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         allowed = self._session(variants=["test"], events=["pricing_faq"])
         self._session(variants=["control"], events=[])
         # Object-level controls can only target a recording that has a Postgres row.
-        SessionRecording.objects.create(team=self.team, session_id=denied)
+        create_recording_row(team_id=self.team.id, session_id=denied)
         flush_persons_and_events()
 
         with patch(
@@ -1249,7 +1248,7 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         denied = [self._session(variants=["test"], events=["pricing_faq", "purchase"]) for _ in range(2)]
         # Object-level controls can only target a recording that has a Postgres row.
         for session_id in denied:
-            SessionRecording.objects.create(team=self.team, session_id=session_id)
+            create_recording_row(team_id=self.team.id, session_id=session_id)
         flush_persons_and_events()
 
         with patch(
@@ -1274,7 +1273,7 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         expanded_only = self._session(variants=["test"], events=["faq_expanded"])
         # Object-level controls can only target a recording that has a Postgres row.
         for session_id in shared:
-            SessionRecording.objects.create(team=self.team, session_id=session_id)
+            create_recording_row(team_id=self.team.id, session_id=session_id)
         flush_persons_and_events()
 
         # This viewer may open neither card's shared recordings, which is what leaves the two cards

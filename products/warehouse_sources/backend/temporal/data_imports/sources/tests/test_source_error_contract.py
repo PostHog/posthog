@@ -140,6 +140,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "PinterestAds": "database",
     "PlanetScaleMySQL": "driver",
     "PlanetScalePostgres": "driver",
+    "PocketBase": "schemas",
     "Postgres": "driver",
     "ProofpointTap": "no-request",
     "R2DataCatalog": "schemas",
@@ -489,13 +490,15 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
         ("Marketo", "Marketo authentication failed: status=401, body={}"),
         ("Marketo", "Marketo authentication failed: status=401, path=/rest/v1/leads.json, body={}"),
         ("Marketo", "Marketo authentication failed: no access token in response ({})"),
-        # FreeTDS 1.5 says "TDS server" where older builds say "Adaptive Server" in DB-Lib errors 20009 and 20002.
         (
             "MSSQL",
-            "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is unavailable or does not "
-            "exist (db.example.com)",
+            "Could not open a TCP connection to SQL Server (db.example.com:1433): [Errno 111] Connection refused",
         ),
-        ("MSSQL", "DB-Lib error message 20002, severity 9:\nTDS server connection failed (db.example.com)"),
+        (
+            "MSSQL",
+            "SQL Server connection failed during the login (db.example.com:1433): ConnectionResetError: [Errno 104] "
+            "Connection reset by peer",
+        ),
         # Zoho (and some other vendors, over HTTP/2) send no reason phrase on some responses, so
         # `requests.raise_for_status()` renders a blank one instead of "Unauthorized"/"Forbidden".
         ("ZohoCRM", "401 Client Error:  for url: https://www.zohoapis.com/crm/v8/Leads?page=1"),

@@ -1,48 +1,34 @@
 import './ChartOptions.css'
 
-import { useId } from 'react'
-
-import { Field, FieldLabel, Switch } from '@posthog/quill'
-
-import type { ChartFormField } from '../chartOptionFields'
-import { ChartOptionChoice } from './ChartOptionChoice'
+import { type ChartOptionField, optionAt } from '../chartOptionFields'
+import type { OptionValue, VizDefinition, VizOptions } from '../vizTypes'
+import { ChartOption } from './ChartOption'
 
 export function ChartOptions({
     fields,
     values,
+    editors,
+    accepts,
     onChange,
 }: {
-    fields: ChartFormField[]
-    values: Record<string, unknown>
-    onChange: (key: string, value: unknown) => void
+    fields: ChartOptionField[]
+    values: VizOptions
+    editors: VizDefinition['optionEditors']
+    accepts: (key: string, value: OptionValue | undefined) => boolean
+    onChange: (key: string, value: OptionValue | undefined) => void
 }): JSX.Element {
-    const id = useId()
     return (
         <div className="ChartOptions">
-            {fields.map((field) => {
-                const controlId = `${id}-${field.key}`
-                return (
-                    <Field key={field.key} orientation="horizontal" className="ChartOptions__row">
-                        <FieldLabel htmlFor={controlId}>{field.label}</FieldLabel>
-                        {field.control === 'switch' ? (
-                            <Switch
-                                id={controlId}
-                                data-attr={`dashboard-v2-chart-editor-option-${field.key}`}
-                                checked={values[field.key] === true}
-                                onCheckedChange={(checked) => onChange(field.key, checked)}
-                            />
-                        ) : (
-                            <ChartOptionChoice
-                                id={controlId}
-                                optionKey={field.key}
-                                choices={field.choices}
-                                value={values[field.key]}
-                                onChange={(value) => onChange(field.key, value)}
-                            />
-                        )}
-                    </Field>
-                )
-            })}
+            {fields.map((field) => (
+                <ChartOption
+                    key={field.key}
+                    field={field}
+                    value={optionAt(values, field.key)}
+                    Editor={editors?.[field.key]}
+                    accepts={(value) => accepts(field.key, value)}
+                    onChange={(value) => onChange(field.key, value)}
+                />
+            ))}
         </div>
     )
 }

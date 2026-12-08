@@ -513,10 +513,12 @@ class TestFlagDependencyVersionSync(BaseTest):
         original_filters = dependent.get_filters()
         activity_storage.set_user(self.user)
         self.addCleanup(activity_storage.clear_all)
+        last_edit = FeatureFlag.objects.values_list("last_modified_by_id", "updated_at").get(pk=dependent.pk)
 
         base.filters = {"groups": [{"properties": [], "rollout_percentage": 25}]}
         base.save()
 
+        assert FeatureFlag.objects.values_list("last_modified_by_id", "updated_at").get(pk=dependent.pk) == last_edit
         (entry,) = _updated_entries(dependent)
         assert entry.user == self.user
         detail = entry.detail

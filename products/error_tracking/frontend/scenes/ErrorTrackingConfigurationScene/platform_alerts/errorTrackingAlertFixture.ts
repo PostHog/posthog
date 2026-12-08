@@ -38,4 +38,5 @@ export const ISSUE_ALERT: PlatformAlertConfigurationApi = {
     check_status: 'ok',
     alerts: [],
     destination_types: [],
+    managed_via: {},
 }
