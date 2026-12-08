@@ -1597,7 +1597,10 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 try {
                     await api.externalDataSchemas.resync(schema.id)
 
-                    posthog.capture('schema resynced', { sourceType: clonedSource.source_type })
+                    posthog.capture('schema resynced', {
+                        sourceType: clonedSource.source_type,
+                        resyncHistoryLimitDays: schema.resync_history_limit_days ?? null,
+                    })
                 } catch (e: any) {
                     if (e.message) {
                         lemonToast.error(e.message)
@@ -1751,6 +1754,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 posthog.capture('schemas bulk resynced', {
                     sourceType: values.source?.source_type,
                     count: schemas.length,
+                    historyLimitedCount: schemas.filter((schema) => schema.resync_history_limit_days != null).length,
                 })
                 reportBulkResult('Resyncing', schemas.length, failed, 0)
             },

@@ -14,6 +14,7 @@ jest.mock('../generated/api', () => ({
 }))
 
 const NO_SEARCH: AEOEngineSettingApi = {
+    notice: null,
     engine: 'openai-no-search',
     mode: 'no_search',
     available: true,

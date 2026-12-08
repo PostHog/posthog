@@ -17,8 +17,8 @@ from posthog.test.persons import create_person
 
 from products.actions.backend.facade.testing import create_action
 from products.event_definitions.backend.models import EventProperty
+from products.session_replay.backend.facade.contracts import SessionRecordingQueryResult
 from products.session_replay.backend.facade.testing import produce_replay_summary
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingQueryResult
 from products.session_replay.backend.queries.test.listing_recordings.test_utils import (
     assert_query_matches_session_ids,
     create_event,

@@ -8,11 +8,13 @@
         },
         "date_from": {
             "description": "Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.",
+            "maxLength": 64,
             "minLength": 1,
             "type": "string"
         },
         "date_to": {
             "description": "Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.",
+            "maxLength": 64,
             "minLength": 1,
             "type": "string"
         },

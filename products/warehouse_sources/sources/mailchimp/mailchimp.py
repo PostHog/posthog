@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
 from requests import Request, Response, Session
-from requests.exceptions import HTTPError, RequestException
+from requests.exceptions import ChunkedEncodingError, HTTPError, RequestException
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 from urllib3 import exceptions as urllib3_exceptions
 
@@ -45,6 +45,9 @@ class MailchimpRetryableError(Exception):
     pass
 
 
+MAILCHIMP_CONNECTION_DROPPED_ERROR = "Connection broken: the response ended before Mailchimp finished sending it"
+
+
 @retry(
     retry=retry_if_exception_type(MailchimpRetryableError),
     stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
@@ -56,7 +59,18 @@ def _get_with_retry(
 ) -> Response:
     # Mailchimp's account-level rate limit windows can outlast the transport-level retry
     # already in `make_tracked_session`, so back off further here on 429/5xx.
-    response = session.get(url, params=params, timeout=timeout)
+    try:
+        response = session.get(url, params=params, timeout=timeout)
+    except ChunkedEncodingError as e:
+        # `stream` is never passed, so `requests` reads the whole body inside `session.get`
+        # itself: a connection dropped mid-chunk surfaces here. It's a bare `RequestException`,
+        # not a `ConnectionError` subclass, so neither the tracked adapter's retry nor the
+        # `HTTPError` handling below ever sees it. Transient like a 5xx, so retry it the same way.
+        # `str(e)` can carry raw bytes read off the wire (a malformed chunk-size line), and
+        # Mailchimp responses hold subscriber PII and campaign content that capture=False keeps
+        # out of samples for the same reason — so a fixed, matchable message replaces it, and
+        # `from None` drops the chain, to keep those bytes out of sync logs and error tracking.
+        raise MailchimpRetryableError(f"{MAILCHIMP_CONNECTION_DROPPED_ERROR} ({type(e).__name__})") from None
 
     try:
         response.raise_for_status()

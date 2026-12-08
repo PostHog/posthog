@@ -22,7 +22,7 @@ from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, connection, models, transaction
+from django.db import DatabaseError, connection, models, router, transaction
 from django.db.models.fields.json import KeyTransform
 from django.utils import timezone as django_timezone
 
@@ -76,6 +76,7 @@ from products.tasks.backend.feature_flags import (
     is_task_run_stream_thin_tail,
     run_stream_presence_gated,
 )
+from products.tasks.backend.github_api_resume import supports_github_api_resume
 from products.tasks.backend.logic.model_access import resolve_model_access
 from products.tasks.backend.logic.stream.redis_stream import publish_task_run_stream_event
 from products.tasks.backend.metrics import (
@@ -259,6 +260,11 @@ class TaskOwnershipChangedError(RuntimeError):
 
 class InvalidTaskOriginError(ValueError):
     pass
+
+
+class TaskGitHubApiResumeError(ValueError):
+    def __init__(self) -> None:
+        super().__init__("Scoped GitHub API runs cannot be resumed into a successor")
 
 
 class TaskRunAlreadyLiveError(ValueError):
@@ -1313,6 +1319,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 resume_source = TaskRun.objects.filter(id=resume_from_run_id, task_id=task.id).only("state").first()
                 if resume_source is None or not resume_source.matches_task_ownership(task):
                     raise TaskOwnershipChangedError("The resume source belongs to a previous task owner")
+                if not resume_source.supports_github_api_resume(reserve_successor=True):
+                    raise TaskGitHubApiResumeError()
                 if "analytics_query_context" in (resume_source.state or {}):
                     state["analytics_query_context"] = resume_source.state["analytics_query_context"]
                 if resume_source.task_summary:
@@ -2822,6 +2830,7 @@ class TaskRun(models.Model):
         blank=True,
         help_text="Run state data for resuming or tracking execution state",
     )
+    github_api_read_access = models.JSONField(null=True, editable=False)
 
     # Local url-based MCP servers imported from the creating client (PostHog Desktop),
     # merged into the sandbox agent server's --mcpServers at spawn. Encrypted because
@@ -3032,12 +3041,11 @@ class TaskRun(models.Model):
             run = cls.objects.select_for_update().filter(id=run_id).only("id", "team_id").first()
             if run is None:
                 return 0
-            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(
-                task_run_id=run.id, revoked=False
-            )
+            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(task_run_id=run.id)
             if sandbox_id is not None:
                 registrations = registrations.filter(sandbox_id=sandbox_id)
-            return registrations.update(
+            registrations.filter(revoked=True).update(git_read_grant=None, github_api_read_grant=None)
+            return registrations.filter(revoked=False).update(
                 revoked=True,
                 revoked_at=django_timezone.now(),
                 revoked_by="tasks-worker",
@@ -3352,6 +3360,15 @@ class TaskRun(models.Model):
     def get_artifact_s3_prefix(self) -> str:
         """Base prefix for storing artifacts in S3."""
         return f"{team_task_artifacts_s3_prefix(self.team_id)}task_{self.task_id}/run_{self.id}"
+
+    def supports_github_api_resume(self, *, reserve_successor: bool = False) -> bool:
+        return supports_github_api_resume(
+            run_id=self.id,
+            task_id=self.task_id,
+            team_id=self.team_id,
+            database=router.db_for_write(TaskRun),
+            reserve_successor=reserve_successor,
+        )
 
     def get_resume_chain(self, max_depth: int = 10) -> list["TaskRun"]:
         """Walk `state.resume_from_run_id` from this run upward.
