@@ -387,7 +387,14 @@ class TestWorkflowProposals(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "base_version" in str(response.json())
 
-    def test_a_secret_input_in_a_patch_is_not_stored(self):
+    @parameterized.expand(
+        [
+            ("secret_value_in_the_patch", {"inputs": {"api_key": {"value": "sk-live-not-a-real-key"}}}),
+            ("patch_of_only_compiled_code", {"bytecode": ["_H", 1, 32, "client-compiled"]}),
+            ("input_of_only_compiled_code", {"inputs": {"api_key": {"bytecode": ["_H", 1, 32, "client-compiled"]}}}),
+        ]
+    )
+    def test_a_secret_input_in_a_patch_is_not_stored(self, _name: str, config_patch: dict):
         # The patch carries no template_id, so the secret is only knowable from the step it patches.
         secret_template = {
             **webhook_template,
@@ -413,17 +420,17 @@ class TestWorkflowProposals(APIBaseTest):
             HTTP_X_POSTHOG_CLIENT="mcp",
         )
         self._publish(flow_id)
+        flow = HogFlow.objects.get(pk=flow_id)
+        flow.encrypted_inputs = {"action_1": {"api_key": {"value": "sk-live-stored-not-a-real-key"}}}
+        flow.save(update_fields=["encrypted_inputs"])
 
-        proposal = self._propose(
-            flow_id,
-            content={
-                "actions": [{"id": "action_1", "config": {"inputs": {"api_key": {"value": "sk-live-not-a-real-key"}}}}]
-            },
-        )
+        proposal = self._propose(flow_id, content={"actions": [{"id": "action_1", "config": config_patch}]})
 
         stored = WorkflowProposal.objects.for_team(self.team.id).get(id=proposal["id"])
-        assert "api_key" not in stored.content["actions"][0]["config"]["inputs"]
-        assert "sk-live-not-a-real-key" not in json.dumps(proposal)
+        for value in (json.dumps(stored.content), json.dumps(proposal)):
+            assert "sk-live-not-a-real-key" not in value
+            assert "sk-live-stored-not-a-real-key" not in value
+            assert "client-compiled" not in value
 
     def test_a_secret_on_a_step_the_suggestion_adds_is_not_returned(self):
         secret_template = {

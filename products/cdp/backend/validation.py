@@ -1625,6 +1625,44 @@ def require_viewer_access_to_added_actions(context: dict[str, Any], submitted: A
 _EMPTY_LOG_FILTER_GROUP = {"type": "AND", "values": [{"type": "AND", "values": []}]}
 
 
+# Only server compilation writes these. The CDP worker runs any compiled code it finds, so a copy sent by a
+# client must never be stored or forwarded, including on raw values that a lenient save keeps unvalidated.
+COMPILED_KEYS = ("bytecode", "bytecode_sig", "bytecode_error", "bytecode_contract", "transpiled", "input_deps")
+
+
+def strip_compiled_keys(item: Any) -> None:
+    """Drop compiled output from one filters object or one input in place."""
+    if isinstance(item, dict):
+        for key in COMPILED_KEYS:
+            item.pop(key, None)
+
+
+def strip_compiled_filter_keys(filters: Any) -> None:
+    """Drop compiled output from a filters object and from every entry and property filter nested in it, in place."""
+    # A loop rather than recursion, so a deeply nested request can't exhaust the stack.
+    pending = [filters]
+    while pending:
+        item = pending.pop()
+        if not isinstance(item, dict):
+            continue
+        strip_compiled_keys(item)
+        for key in ("events", "actions", "data_warehouse", "properties", "values"):
+            entries = item.get(key)
+            if isinstance(entries, list):
+                pending.extend(entries)
+            # A property group, such as {"type": "AND", "values": [...]}, is an object rather than a list.
+            elif isinstance(entries, dict):
+                pending.append(entries)
+        pending.append(item.get("filter_group"))
+
+
+def strip_compiled_input_keys(inputs: Any) -> None:
+    """Drop compiled output from every input in place. A stored list of inputs still runs, as numbered inputs."""
+    items = inputs.values() if isinstance(inputs, dict) else inputs if isinstance(inputs, list) else []
+    for item in items:
+        strip_compiled_keys(item)
+
+
 class HogFunctionFiltersSerializer(serializers.Serializer):
     source = serializers.ChoiceField(
         choices=["events", "internal-events", "person-updates", *DATA_WAREHOUSE_SOURCES],
@@ -1645,7 +1683,10 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
     bytecode_error = serializers.CharField(required=False)
     bytecode_contract = serializers.CharField(required=False)
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> Any:
+        if isinstance(data, dict):
+            data = dict(data)
+            strip_compiled_filter_keys(data)
         # Weirdly nested serializers don't get this set...
         self.initial_data = data
         return super().to_internal_value(data)
@@ -1656,9 +1697,6 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
 
         # Ensure data is initialized as an empty dict if it's None
         data = data or {}
-
-        # The compiler writes the stamp below, so a value a client echoes back is never kept.
-        data.pop("bytecode_contract", None)
 
         if _contains_behavioral_property(data):
             raise serializers.ValidationError(
