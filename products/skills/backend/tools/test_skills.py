@@ -24,7 +24,7 @@ from products.skills.backend.tools.skills import (
     UpdateSkillArgs,
 )
 
-from ee.hogai.tool_errors import MaxToolAccessDeniedError, MaxToolFatalError, MaxToolRetryableError
+from ee.hogai.tool_errors import MaxToolFatalError, MaxToolRetryableError
 
 
 def _run(tool, **kwargs):
@@ -359,16 +359,24 @@ class TestSkillToolsObjectAccess(BaseTest):
 
     @parameterized.expand(
         [
-            ("get", GetLLMSkillTool, {}),
-            ("get_file", GetLLMSkillFileTool, {"file_path": "notes.md"}),
-            ("update", UpdateLLMSkillTool, {"base_version": 1, "body": "overwritten"}),
-            ("archive", ArchiveLLMSkillTool, {}),
+            ("get", GetLLMSkillTool, {}, None),
+            ("get_file", GetLLMSkillFileTool, {"file_path": "notes.md"}, None),
+            ("update", UpdateLLMSkillTool, {"base_version": 1, "body": "overwritten"}, MaxToolFatalError),
+            ("archive", ArchiveLLMSkillTool, {}, MaxToolFatalError),
         ]
     )
-    def test_denied_skill_is_neither_read_nor_changed(self, _name, tool_class, kwargs):
-        with self.assertRaises(MaxToolAccessDeniedError):
-            _run(tool_class(team=self.team, user=self.member), skill_name="restricted-skill", **kwargs)
+    def test_denied_skill_is_neither_read_nor_changed(self, _name, tool_class, kwargs, raised):
+        tool = tool_class(team=self.team, user=self.member)
+        if raised is None:
+            result, _ = _run(tool, skill_name="restricted-skill", **kwargs)
+        else:
+            with self.assertRaises(raised) as caught:
+                _run(tool, skill_name="restricted-skill", **kwargs)
+            result = str(caught.exception)
 
+        # A denied skill answers exactly like a missing one, so its existence is not confirmed.
+        assert "was not found" in result
+        assert "restricted" not in result.replace("restricted-skill", "")
         live = LLMSkill.objects.get(team=self.team, name="restricted-skill", deleted=False)
         assert (live.id, live.body) == (self.restricted.id, "restricted body")
 
@@ -377,8 +385,8 @@ class TestSkillToolsObjectAccess(BaseTest):
 
         listed, _ = _run(ListLLMSkillsTool(team=self.team, user=self.member))
         assert "restricted-skill" not in listed
-        with self.assertRaises(MaxToolAccessDeniedError):
-            _run(GetLLMSkillTool(team=self.team, user=self.member), skill_name="restricted-skill")
+        result, _ = _run(GetLLMSkillTool(team=self.team, user=self.member), skill_name="restricted-skill")
+        assert "was not found" in result
 
     @parameterized.expand(
         [
@@ -399,8 +407,11 @@ class TestSkillToolsObjectAccess(BaseTest):
         )
         LLMSkillFile.objects.create(skill=older, path="notes.md", content="older file")
 
-        with self.assertRaises(MaxToolAccessDeniedError):
-            _run(tool_class(team=self.team, user=self.member), skill_name="restricted-skill", version=1, **kwargs)
+        result, _ = _run(
+            tool_class(team=self.team, user=self.member), skill_name="restricted-skill", version=1, **kwargs
+        )
+        assert "was not found" in result
+        assert "older" not in result
 
 
 class TestSkillToolDescriptionCap(TestCase):

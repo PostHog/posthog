@@ -33,7 +33,7 @@ from products.skills.backend.api.skill_services import (
 from products.skills.backend.models.skills import LLMSkill, LLMSkillFile
 
 from ee.hogai.tool import MaxTool
-from ee.hogai.tool_errors import MaxToolFatalError, MaxToolRetryableError
+from ee.hogai.tool_errors import MaxToolAccessDeniedError, MaxToolFatalError, MaxToolRetryableError
 
 MAX_LIST_RESULTS = 50
 
@@ -289,23 +289,28 @@ def _publish_error_message(err: Exception, skill_name: str) -> str:
     return str(err)
 
 
+async def _can_view_skill(tool: MaxTool, skill: LLMSkill, version: int | None) -> bool:
+    # A denied skill reads exactly like a missing one, so the assistant cannot confirm a guessed name.
+    try:
+        await tool.check_object_access(skill, "viewer", resource="llm_skill", action="read")
+        # Rules sit on one version's row, so a pinned older version must also pass the live version's rule.
+        if version is not None:
+            latest = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill.name)
+            if latest is not None and latest.id != skill.id:
+                await tool.check_object_access(latest, "viewer", resource="llm_skill", action="read")
+    except MaxToolAccessDeniedError:
+        return False
+    return True
+
+
 async def _checked_skill_for_edit(tool: MaxTool, skill_name: str) -> LLMSkill:
     skill = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill_name)
-    if skill is None:
+    if skill is None or not await _can_view_skill(tool, skill, None):
         raise MaxToolFatalError(
             f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills."
         )
     await tool.check_object_access(skill, "editor", resource="llm_skill", action="edit")
     return skill
-
-
-async def _check_skill_viewer_access(tool: MaxTool, skill: LLMSkill, version: int | None) -> None:
-    await tool.check_object_access(skill, "viewer", resource="llm_skill", action="read")
-    # Rules sit on one version's row, so a pinned older version must also pass the live version's rule.
-    if version is not None:
-        latest = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill.name)
-        if latest is not None and latest.id != skill.id:
-            await tool.check_object_access(latest, "viewer", resource="llm_skill", action="read")
 
 
 class ListLLMSkillsTool(MaxTool):
@@ -355,12 +360,11 @@ class GetLLMSkillTool(MaxTool):
 
     async def _arun_impl(self, skill_name: str, version: int | None = None) -> tuple[str, None]:
         skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
-        if skill is None:
+        if skill is None or not await _can_view_skill(self, skill, version):
             return (
                 f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills.",
                 None,
             )
-        await _check_skill_viewer_access(self, skill, version)
         files = await database_sync_to_async(self._fetch_files)(skill)
         return _format_skill_detail(skill, files), None
 
@@ -394,8 +398,7 @@ class GetLLMSkillFileTool(MaxTool):
 
         skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
         skill_file = None
-        if skill is not None:
-            await _check_skill_viewer_access(self, skill, version)
+        if skill is not None and await _can_view_skill(self, skill, version):
             skill_file = await database_sync_to_async(self._fetch_file)(skill, normalized)
         if skill_file is None:
             return (
