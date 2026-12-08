@@ -174,20 +174,15 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
 
 const QUOTE_FIELD = /(?:"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
 
-const credentialAfterQuote = (text: string, start: number, end: number): number => {
-    const base = Math.max(0, start - 1)
-    const window = text.slice(base, end + 128)
-    QUOTE_FIELD.lastIndex = start - base
-    for (let field = QUOTE_FIELD.exec(window); field; field = QUOTE_FIELD.exec(window)) {
-        const quote = base + field.index + field[0].indexOf("'")
-        if (quote >= end) {
-            break
-        }
+// Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
+const nextCredentialQuote = (text: string, start: number): [number, number] => {
+    QUOTE_FIELD.lastIndex = start
+    for (let field = QUOTE_FIELD.exec(text); field; field = QUOTE_FIELD.exec(text)) {
         if (isCredentialName(field[2])) {
-            return quote
+            return [field.index, field.index + field[0].indexOf("'")]
         }
     }
-    return end
+    return [text.length, text.length]
 }
 
 const cookieEnd = (
@@ -195,12 +190,15 @@ const cookieEnd = (
     valueStart: number,
     from: number,
     rewind: boolean,
-    quoted: boolean
+    quoted: boolean,
+    quote: number
 ): [number, number] => {
     const rest = quoted ? QUOTED_COOKIE_REST : COOKIE_REST
-    rest.lastIndex = from
-    rest.test(text)
-    const end = credentialAfterQuote(text, valueStart, rest.lastIndex)
+    const base = quote < text.length ? valueStart - 1 : 0
+    const window = quote < text.length ? text.slice(base, quote + 128) : text
+    rest.lastIndex = from - base
+    rest.test(window)
+    const end = Math.min(base + rest.lastIndex, quote)
     return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
 }
 
@@ -255,6 +253,7 @@ const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
     let rewoundEnd = 0
+    let cut: [number, number] = [-1, -1]
     NAME_RUN.lastIndex = 0
     for (let run = NAME_RUN.exec(text); run; run = NAME_RUN.exec(text)) {
         const runEnd = NAME_RUN.lastIndex
@@ -288,12 +287,16 @@ const redactAssignments = (text: string): string => {
             valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
         } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
             // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
+            if (cut[0] < end) {
+                cut = nextCredentialQuote(text, end)
+            }
             const [cookieValueEnd, scanned] = cookieEnd(
                 text,
                 end,
                 VALUE.lastIndex,
                 end >= rewoundEnd,
-                text[start - 1] === "'" && text[runEnd] !== "'"
+                text[start - 1] === "'" && text[runEnd] !== "'",
+                cut[1]
             )
             if (cookieValueEnd < scanned) {
                 rewoundEnd = scanned

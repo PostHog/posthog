@@ -181,9 +181,10 @@ pub fn scrub_log_text(text: &str) -> String {
     }
     if text.contains(['=', ':']) || text.contains("%3") {
         let mut rewound_end = 0;
+        let mut cut = None;
         text = Cow::Owned(
             rewrite(&text, &ASSIGNMENT, |text, found| {
-                assignment(text, found, &mut rewound_end)
+                assignment(text, found, &mut rewound_end, &mut cut)
             })
             .into_owned(),
         );
@@ -284,6 +285,7 @@ fn assignment(
     text: &str,
     found: &Captures,
     rewound_end: &mut usize,
+    cut: &mut Option<(usize, usize)>,
 ) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
@@ -329,15 +331,20 @@ fn assignment(
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
         // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        let scanned = credential_after_quote(
-            text,
-            value_start,
-            cookie_pairs_end(
-                text,
-                end,
-                text[..name.start()].ends_with('\'') && !text[name.end()..].starts_with('\''),
-            ),
-        );
+        if cut.is_none_or(|(field, _)| field < value_start) {
+            *cut = Some(next_credential_quote(text, value_start));
+        }
+        let quote = cut.map_or(text.len(), |(_, quote)| quote);
+        let mut bound = (quote + 128).min(text.len());
+        while !text.is_char_boundary(bound) {
+            bound += 1;
+        }
+        let scanned = cookie_pairs_end(
+            &text[..bound],
+            end,
+            text[..name.start()].ends_with('\'') && !text[name.end()..].starts_with('\''),
+        )
+        .min(quote);
         end = if value_start >= *rewound_end {
             open_pair_start(text, value_start, scanned).unwrap_or(scanned)
         } else {
@@ -510,20 +517,29 @@ fn field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> Option<(
     .then_some((lead, lead + name))
 }
 
-fn credential_after_quote(text: &str, from: usize, to: usize) -> usize {
+// Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
+fn next_credential_quote(text: &str, from: usize) -> (usize, usize) {
     let bytes = text.as_bytes();
-    (from..to)
-        .find(|&at| {
-            bytes[at] == b'\''
-                && (text[..at].ends_with('"')
-                    || text[..at].strip_suffix(REDACTED).is_some_and(|before| {
-                        before.ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
-                    }))
+    (from..text.len())
+        .find_map(|at| {
+            if bytes[at] != b'\'' {
+                return None;
+            }
+            let field = if text[..at].ends_with('"') {
+                at - 1
+            } else {
+                let before = text[..at].strip_suffix(REDACTED)?;
+                before
+                    .ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
+                    .then_some(before.len())?
+            };
+            (field >= from
                 && field_name(&bytes[at + 1..], 0, true).is_some_and(|(start, end)| {
                     is_credential_name(&text[at + 1 + start..at + 1 + end])
-                })
+                }))
+            .then_some((field, at))
         })
-        .unwrap_or(to)
+        .unwrap_or((text.len(), text.len()))
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.

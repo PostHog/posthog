@@ -111,6 +111,7 @@ def _redact_assignments(text: str) -> str:
     parts: list[str] = []
     position = 0
     rewound_end = 0
+    cut = (-1, -1)
     while (match := _ASSIGNMENT.search(text, position)) is not None:
         parts.append(text[position : match.end()])
         position = match.end()
@@ -134,8 +135,12 @@ def _redact_assignments(text: str) -> str:
                 text[match.end("name") : match.end("name") + 1],
             )
             quoted = before == "'" and after != "'"
-            rest = (_QUOTED_COOKIE_REST if quoted else _COOKIE_REST).match(text, value.end())
-            scanned = _credential_after_quote(text, position, rest.end() if rest else value.end())
+            if cut[0] < position:
+                cut = _next_credential_quote(text, position)
+            rest = (_QUOTED_COOKIE_REST if quoted else _COOKIE_REST).match(
+                text, value.end(), min(len(text), cut[1] + 128)
+            )
+            scanned = min(rest.end() if rest else value.end(), cut[1])
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
             end = scanned if pair_start is None else pair_start
             if end < scanned:
@@ -174,13 +179,12 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
     return value_start + len(text[value_start:separator].rstrip("; \t"))
 
 
-def _credential_after_quote(text: str, start: int, end: int) -> int:
-    for field in _QUOTE_FIELD.finditer(text, start, min(len(text), end + 128)):
-        if field.start(1) >= end:
-            break
+# Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
+def _next_credential_quote(text: str, start: int) -> tuple[int, int]:
+    for field in _QUOTE_FIELD.finditer(text, start):
         if is_credential_name(field[2]):
-            return field.start(1)
-    return end
+            return field.start(), field.start(1)
+    return len(text), len(text)
 
 
 def _starts_credential_field(value: str) -> bool:

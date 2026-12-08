@@ -117,6 +117,7 @@ class TestScrubLogText(SimpleTestCase):
             ("hyphen_joined_letters", "a-" * 50_000),
             ("name_then_spaces", "token" + " " * 50_000 + "x"),
             ("chained_assignments", "a=" * 10_000),
+            ("credential_fields_after_quoted_cookies", 'a="x"\'Cookie:y;' * 2_000),
         ]
     )
     def test_scans_adversarial_text_in_linear_time(self, _name: str, text: str) -> None:

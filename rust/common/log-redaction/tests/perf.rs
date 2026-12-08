@@ -75,6 +75,7 @@ fn scrubbing_time_grows_linearly_with_chain_length() {
         "password=",
         "Bearer aB1",
         "authorization=a  ",
+        "a=\"x\"'Cookie:y;",
     ] {
         let short = fastest_of_three(&unit.repeat(2_000));
         let long = fastest_of_three(&unit.repeat(8_000));
