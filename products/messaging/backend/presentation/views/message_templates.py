@@ -1697,6 +1697,9 @@ class MessageTemplatesViewSet(
     def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         partial = kwargs.pop("partial", False)
         template = self.get_object()
+        # Content can render a document, so a caller the locked check below would refuse never starts a render.
+        if template.transactional_hog_flow_id and "content" in request.data:
+            self._require_workflow_editor(template.transactional_hog_flow_id)
         serializer = self.get_serializer(self._with_creators([template])[0], data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
@@ -1776,6 +1779,8 @@ class MessageTemplatesViewSet(
 
         # Authorize + team-scope via the normal lookup, then re-read FOR UPDATE inside the transaction.
         template = self.get_object()
+        if template.transactional_hog_flow_id:
+            self._require_workflow_editor(template.transactional_hog_flow_id)
         unlocked_email = template.content.get("email") if isinstance(template.content, dict) else None
         # Rendering a document starts a node process, so it runs before the row lock is taken.
         edited = (
