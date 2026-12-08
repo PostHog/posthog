@@ -12,7 +12,6 @@ from posthog.schema import HogQLQuery
 
 from posthog.hogql.escape_sql import escape_clickhouse_identifier
 from posthog.hogql.printer.events_json_document import json_document_sql, json_value_sql
-from posthog.hogql.restricted_properties import restricted_key_path
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
@@ -114,15 +113,25 @@ def _filter_to_diagnostic_properties(properties: dict) -> dict:
     }
 
 
-def _without_restricted_paths(value: Any, restricted: set[str], path: tuple[str, ...] = ()) -> Any:
-    # Mirrors HogQL's masking: a rule on `a.b` hides `b` inside `a`, and a rule on `a` hides the flat key `a.b`.
+def _without_restricted_paths(value: Any, restricted: set[str]) -> Any:
+    # Mirrors HogQL's masking: a rule on `a.b` hides `b` inside `a` and inside each element of an `a` array, and a rule
+    # on `a` hides the flat key `a.b`. The native JSON column stores a flat dotted key as `a%2Eb`, so decode it first.
+    if not restricted:
+        return value
+    rules = [tuple(rule.split(".")) for rule in restricted]
+    return _mask(value, rules, ())
+
+
+def _mask(value: Any, rules: list[tuple[str, ...]], path: tuple[str, ...]) -> Any:
+    if isinstance(value, list):
+        return [_mask(item, rules, path) for item in value]
     if not isinstance(value, dict):
         return value
     kept = {}
     for key, child in value.items():
-        child_path = (*path, *str(key).split("."))
-        if restricted_key_path(child_path, restricted) is None:
-            kept[key] = _without_restricted_paths(child, restricted, child_path)
+        child_path = (*path, *str(key).replace("%2E", ".").split("."))
+        if not any(child_path[: len(rule)] == rule for rule in rules):
+            kept[key] = _mask(child, rules, child_path)
     return kept
 
 

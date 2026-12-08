@@ -549,7 +549,13 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
         }
 
     def test_native_schema_filters_restricted_diagnostic_properties(self) -> None:
-        restricted = {"$recording_status", "$sdk_debug_secret", "$sdk_debug_config.token", "$sdk_debug_flat"}
+        restricted = {
+            "$recording_status",
+            "$sdk_debug_secret",
+            "$sdk_debug_config.token",
+            "$sdk_debug_flat",
+            "$sdk_debug_list.token",
+        }
         temporary_properties = json.dumps(
             {
                 "$recording_status": "hidden",
@@ -557,6 +563,8 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
                 "$sdk_debug_visible": "visible",
                 "$sdk_debug_config": {"token": "hidden", "endpoint": "visible"},
                 "$sdk_debug_flat.inner": "hidden",
+                "$sdk_debug_config%2Etoken": "hidden",
+                "$sdk_debug_list": [{"token": "hidden", "endpoint": "visible"}],
             }
         )
         with (
@@ -574,7 +582,11 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
         ):
             properties = get_latest_session_event_properties("session-id", self.team, self.user)
 
-        assert properties == {"$sdk_debug_visible": "visible", "$sdk_debug_config": {"endpoint": "visible"}}
+        assert properties == {
+            "$sdk_debug_visible": "visible",
+            "$sdk_debug_config": {"endpoint": "visible"},
+            "$sdk_debug_list": [{"endpoint": "visible"}],
+        }
         assert "properties.`$recording_status`" not in execute.call_args.args[0]
 
     def test_returns_none_when_session_has_no_events(self) -> None:
