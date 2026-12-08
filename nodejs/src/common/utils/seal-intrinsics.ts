@@ -1,3 +1,5 @@
+'use strict'
+
 const SEALED_PROTOTYPES: readonly object[] = [
     Object.prototype,
     Array.prototype,
@@ -54,7 +56,7 @@ const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey
             'unshift',
         ],
     ],
-    [Promise.prototype, ['then', 'catch', 'finally']],
+    [Promise.prototype, ['catch', 'finally']],
 ]
 
 const READONLY_DATA_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey[]])[] = [

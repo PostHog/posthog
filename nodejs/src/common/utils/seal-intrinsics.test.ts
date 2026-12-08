@@ -91,7 +91,7 @@ describe('seal-intrinsics', () => {
                 ['Function', Function.prototype, ['call', 'apply', 'bind']],
                 ['Array', Array.prototype, ['concat', 'filter', 'includes', 'join', 'map', 'pop', 'push', 'reduce', 'slice', 'splice']],
                 ['String', String.prototype, ['includes', 'indexOf', 'match', 'replace', 'replaceAll', 'slice', 'split', 'startsWith', 'toLowerCase', 'trim']],
-                ['Promise', Promise.prototype, ['then', 'catch', 'finally']],
+                ['Promise', Promise.prototype, ['catch', 'finally']],
             ];
             const unlocked = [];
             for (const [name, proto, keys] of requiredLocks) {
@@ -113,7 +113,8 @@ describe('seal-intrinsics', () => {
                 ['delete', () => { delete Object.prototype.isPrototypeOf; }],
                 ['proxy', () => { new Proxy(Object.prototype, {}).toString = () => 'x'; }],
                 ['frozen-instance', () => { Object.freeze({}).isPrototypeOf = 'x'; }],
-                ['primitive-receiver', () => { 'abc'.slice = () => 'x'; }],
+                ['primitive-data-receiver', () => { 'abc'.slice = () => 'x'; }],
+                ['primitive-accessor-receiver', () => { 'abc'.toString = () => 'x'; }],
             ]) {
                 try {
                     fn();
@@ -155,15 +156,7 @@ describe('seal-intrinsics', () => {
             requestFn.call = 'custom-call';
             requestFn.bind = () => 'custom-bind';
             const promise = Promise.resolve(1);
-            promise.then = () => 'custom-then';
             promise.catch = () => 'custom-catch';
-            function SubRegExp(pattern, flags) {
-                return Reflect.construct(RegExp, [pattern, flags], SubRegExp);
-            }
-            SubRegExp.prototype = Object.create(RegExp.prototype);
-            SubRegExp.prototype.exec = function customExec(input) {
-                return RegExp.prototype.exec.call(this, input);
-            };
             process.stdout.write(JSON.stringify({
                 plainStr: String(plain),
                 plainVal: Number(plain),
@@ -175,9 +168,7 @@ describe('seal-intrinsics', () => {
                 otherMap: [1, 2].map((x) => x * 2).join(','),
                 fnCall: requestFn.call,
                 fnBind: requestFn.bind(),
-                promiseThen: promise.then(),
                 promiseCatch: promise.catch(),
-                subMatch: new SubRegExp('(?<word>hi)').exec('hi')?.groups?.word,
             }));
             `
         )
@@ -194,41 +185,87 @@ describe('seal-intrinsics', () => {
             otherMap: '2,4',
             fnCall: 'custom-call',
             fnBind: 'custom-bind',
-            promiseThen: 'custom-then',
             promiseCatch: 'custom-catch',
-            subMatch: 'hi',
         })
     })
 
-    it('keeps get-intrinsic, @google-cloud/storage, and ent working after sealing', () => {
+    it('preserves RegExp subclass exec dispatch after sealing', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
+            await import(${JSON.stringify(modulePath)});
+            function SubRegExp(pattern, flags) {
+                return Reflect.construct(RegExp, [pattern, flags], SubRegExp);
+            }
+            SubRegExp.prototype = Object.create(RegExp.prototype);
+            SubRegExp.prototype.exec = function customExec(input) {
+                return RegExp.prototype.exec.call(this, input);
+            };
+            process.stdout.write(JSON.stringify({
+                subMatch: new SubRegExp('(?<word>hi)').exec('hi')?.groups?.word,
+            }));
+            `
+        )
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe('')
+        expect(parseJSON(result.stdout)).toEqual({ subMatch: 'hi' })
+    })
+
+    it('loads @google-cloud/storage cleanly after sealing', () => {
         const result = runInFreshProcess(
             { NODE_ENV: 'production' },
             `
             await import(${JSON.stringify(modulePath)});
             const { createRequire } = await import('module');
             const req = createRequire(${JSON.stringify(modulePath)});
-            const storageModule = req('@google-cloud/storage');
-            const entModule = req(req.resolve('ent', { paths: [req.resolve('@google-cloud/storage')] }));
-            const getIntrinsic = req('get-intrinsic');
-            const arrayMap = getIntrinsic('%Array.prototype.map%');
-            const fnCall = getIntrinsic('%Function.prototype.call%');
-            const objHasOwn = getIntrinsic('%Object.prototype.hasOwnProperty%');
+            const { Storage } = req('@google-cloud/storage');
+            const client = new Storage({ projectId: 'test-project' });
             process.stdout.write(JSON.stringify({
-                gcsLoaded: typeof storageModule.Storage === 'function',
-                entDecoded: entModule.decode('a&amp;b'),
-                mapped: fnCall.call(arrayMap, [1, 2, 3], (x) => x + 1),
-                hasOwn: fnCall.call(objHasOwn, { a: 1 }, 'a'),
+                bucketName: client.bucket('sample-bucket').name,
             }));
             `
         )
         expect(result.status).toBe(0)
         expect(result.stderr).toBe('')
-        expect(parseJSON(result.stdout)).toEqual({
-            gcsLoaded: true,
-            entDecoded: 'a&b',
-            mapped: [2, 3, 4],
-            hasOwn: true,
-        })
+        expect(parseJSON(result.stdout)).toEqual({ bucketName: 'sample-bucket' })
+    })
+
+    it('decodes HTML entities via @google-cloud/storage dependency ent after sealing', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
+            await import(${JSON.stringify(modulePath)});
+            const { createRequire } = await import('module');
+            const req = createRequire(${JSON.stringify(modulePath)});
+            const storageReq = createRequire(req.resolve('@google-cloud/storage'));
+            const entModule = storageReq('ent');
+            process.stdout.write(JSON.stringify({
+                decoded: entModule.decode('a&amp;b&lt;c&gt;'),
+            }));
+            `
+        )
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe('')
+        expect(parseJSON(result.stdout)).toEqual({ decoded: 'a&b<c>' })
+    })
+
+    it('parses nested query strings via express dependency chain that uses get-intrinsic after sealing', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
+            await import(${JSON.stringify(modulePath)});
+            const { createRequire } = await import('module');
+            const req = createRequire(${JSON.stringify(modulePath)});
+            const expressReq = createRequire(req.resolve('express'));
+            const qs = expressReq('qs');
+            process.stdout.write(JSON.stringify({
+                parsed: qs.parse('a[b]=1&list[0]=x&list[1]=y'),
+            }));
+            `
+        )
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe('')
+        expect(parseJSON(result.stdout)).toEqual({ parsed: { a: { b: '1' }, list: ['x', 'y'] } })
     })
 
     describe('ingestion property updates with locked Object.prototype keys', () => {
