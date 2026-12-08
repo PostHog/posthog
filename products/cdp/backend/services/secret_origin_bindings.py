@@ -88,7 +88,7 @@ def secret_inputs_changed(before: Any, after: Any, *, by_step: bool = False) -> 
             normalized = {step: _authored_entries(step_inputs) for step, step_inputs in inputs.items()}
         else:
             normalized = _authored_entries(inputs or {})
-        return json.dumps(normalized, sort_keys=True, default=str)
+        return json.dumps(normalized, sort_keys=True)
 
     return authored(before) != authored(after)
 
