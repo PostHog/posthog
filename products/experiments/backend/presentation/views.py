@@ -71,7 +71,6 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.experiments.backend.facade import (
     experiments as experiments_facade,
     lifecycle,
-    saved_metrics as saved_metrics_facade,
 )
 from products.experiments.backend.facade.api import (
     RECALCULATION_TRIGGER_AGENT_MCP,
@@ -586,7 +585,7 @@ class EnterpriseExperimentsViewSet(
     def _list_access(
         self, resource: Literal["experiment", "experiment_saved_metric"], *, include_all_if_admin: bool = False
     ) -> ListAccess | None:
-        return saved_metrics_facade.list_access(
+        return experiments_facade.list_access(
             resource,
             team_id=self.team.pk,
             subject=request_subject(self.request),

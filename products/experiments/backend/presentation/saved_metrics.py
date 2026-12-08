@@ -18,7 +18,10 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.experiments.backend.facade import saved_metrics as saved_metrics_facade
+from products.experiments.backend.facade import (
+    experiments as experiments_facade,
+    saved_metrics as saved_metrics_facade,
+)
 from products.experiments.backend.facade.contracts import (
     ListAccess,
     SavedMetric,
@@ -122,7 +125,7 @@ class ExperimentSavedMetricSerializer(UserAccessControlSerializerMixin, serializ
             return []
         # Experiments carry object-level access controls; drop the ones this user cannot view
         access = (
-            saved_metrics_facade.list_access(
+            experiments_facade.list_access(
                 "experiment",
                 team_id=self.context["get_team"]().id,
                 subject=request_subject(self.context["request"]),
@@ -184,7 +187,7 @@ class ExperimentSavedMetricViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetM
         """The access control narrowing a queryset list gets from TeamAndOrgViewSetMixin, with the same gates."""
         if is_service_auth(self.request):
             return None
-        return saved_metrics_facade.list_access(
+        return experiments_facade.list_access(
             "experiment_saved_metric",
             team_id=self.team.pk,
             subject=request_subject(self.request),
