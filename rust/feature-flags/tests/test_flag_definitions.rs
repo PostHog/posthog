@@ -4396,15 +4396,18 @@ async fn test_personal_api_key_access_control(
 /// does not hold the flag. A deleted or encrypted flag still refuses, because a payload built
 /// before the flag changed can still hold it.
 #[rstest::rstest]
-#[case::denied(false, false, false, false)]
-#[case::created_by_caller(true, false, false, true)]
-#[case::deleted(false, true, false, false)]
-#[case::encrypted(false, false, true, false)]
+#[case::denied(false, false, false, false, false)]
+#[case::created_by_caller(true, false, false, false, true)]
+#[case::deleted(false, true, false, false, false)]
+#[case::encrypted(false, false, true, false, false)]
+#[case::denied_through_child_team(false, false, false, true, false)]
+#[case::created_by_caller_through_child_team(true, false, false, true, true)]
 #[tokio::test]
 async fn test_personal_api_key_private_flag(
     #[case] created_by_caller: bool,
     #[case] deleted: bool,
     #[case] has_encrypted_payloads: bool,
+    #[case] token_names_child_team: bool,
     #[case] allowed: bool,
 ) {
     use feature_flags::{config::Config, utils::test_utils::TestContext};
@@ -4441,14 +4444,32 @@ async fn test_personal_api_key_private_flag(
     )
     .await;
 
+    let token_team = if token_names_child_team {
+        let org_id = context.get_organization_id_for_team(&team).await.unwrap();
+        let child = context
+            .insert_new_team_with_org(None, &org_id.to_string())
+            .await
+            .unwrap();
+        let mut conn = context.get_non_persons_connection().await.unwrap();
+        sqlx::query("UPDATE posthog_team SET project_id = $1 WHERE id = $2")
+            .bind(i64::from(team.id))
+            .bind(child.id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        child
+    } else {
+        team
+    };
+
     context
-        .populate_cache_for_team_with_etag(team.id, "private-flag-etag")
+        .populate_cache_for_team_with_etag(token_team.id, "private-flag-etag")
         .await
         .unwrap();
     let server = common::ServerHandle::for_config(config.clone()).await;
     let url = format!(
         "http://{}/api/feature_flag/local_evaluation?token={}",
-        server.addr, team.api_token
+        server.addr, token_team.api_token
     );
     let response = get_definitions(&reqwest::Client::new(), &url, &api_key, None).await;
     assert_eq!(response.status(), if allowed { 200 } else { 403 });

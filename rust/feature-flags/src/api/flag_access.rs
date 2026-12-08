@@ -356,11 +356,11 @@ impl AccessRules {
     }
 }
 
-/// The flags among `ids` that the user created in the team. A soft-deleted flag counts, and an
-/// id without a row in the team is in nobody's list.
+/// The flags among `ids` that the user created in any team of the project. A soft-deleted flag
+/// counts, and an id without a row in the project is in nobody's list.
 async fn authored_flag_ids(
     state: &State,
-    team_id: i32,
+    project_id: i64,
     user_id: i32,
     ids: &[i32],
     endpoint: &'static str,
@@ -373,10 +373,11 @@ async fn authored_flag_ids(
             FlagError::DatabaseUnavailable
         })?;
     sqlx::query_scalar(
-        "SELECT id FROM posthog_featureflag
-         WHERE team_id = $1 AND id = ANY($2) AND created_by_id = $3",
+        "SELECT f.id FROM posthog_featureflag f
+         JOIN posthog_team t ON t.id = f.team_id
+         WHERE t.project_id = $1 AND f.id = ANY($2) AND f.created_by_id = $3",
     )
-    .bind(team_id)
+    .bind(project_id)
     .bind(ids)
     .bind(user_id)
     .fetch_all(&mut *conn)
@@ -460,7 +461,8 @@ impl FlagDefinitionsAccessCache {
                 let authored = if ids.is_empty() {
                     Vec::new()
                 } else {
-                    authored_flag_ids(state, team.id, user_id, &ids, ENDPOINT).await?
+                    authored_flag_ids(state, i64::from(rules_team_id), user_id, &ids, ENDPOINT)
+                        .await?
                 };
                 Ok::<_, FlagError>(access.allows_all_flags(&authored))
             })
