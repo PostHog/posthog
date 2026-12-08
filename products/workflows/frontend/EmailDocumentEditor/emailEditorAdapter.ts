@@ -12,6 +12,7 @@ import { emailDocumentToUnlayer } from '@posthog/email-document/emailDocumentToU
 import { documentPlainText } from '@posthog/email-document/renderEmailDocument'
 import { renderEmailHtml, safeEmailDoc } from '@posthog/email-document/renderEmailHtml'
 
+import { AUTOMATIC_CHANGE_META } from './emailCommands'
 import { EmailVariableSyntax, withCheckedHogUrls, withHogVariables } from './emailVariables'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
@@ -46,9 +47,6 @@ export function designForDocument(
  * paragraph, and that fires `update`. A click isn't an edit: treating it as one would let a save replace a converted
  * email that nobody changed.
  */
-/** Set on a change the editor makes by itself, such as recording an image's size once it loads. */
-export const AUTOMATIC_CHANGE_META = 'emailAutomaticChange'
-
 export function isDocumentEdit({ transaction }: EditorEvents['update']): boolean {
     return transaction.docChanged && !transaction.getMeta(AUTOMATIC_CHANGE_META)
 }
