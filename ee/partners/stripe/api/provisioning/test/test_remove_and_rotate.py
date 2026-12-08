@@ -2,7 +2,7 @@ from parameterized import parameterized
 
 from posthog.accessible_teams import AccessibleTeams
 from posthog.models.activity_logging.activity_log import ActivityLog
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
@@ -21,20 +21,41 @@ class TestRemoveAndRotate(StripeProvisioningTestBase):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    def test_rotate_credentials_as_member_without_project_admin_returns_403_and_keeps_credentials(self):
+    @parameterized.expand([("rotate_credentials",), ("remove",)])
+    def test_member_without_project_admin_gets_403_and_keeps_credentials(self, operation: str):
         token = self._get_bearer_token()
         assert maybe_create_provisioned_pat(self.user, self.team, self.stripe_app, "query:read")
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         original_api_key = self.team.api_token
 
-        res = self._post_signed_with_bearer(f"{RESOURCES_URL}/{self.team.id}/rotate_credentials", token=token)
+        res = self._post_signed_with_bearer(f"{RESOURCES_URL}/{self.team.id}/{operation}", token=token)
 
         assert res.status_code == 403
         assert res.json()["error"]["code"] == "forbidden"
         self.team.refresh_from_db()
         assert self.team.api_token == original_api_key
         assert PersonalAPIKey.objects.filter(user=self.user, provisioned_by=self.stripe_app).exists()
+
+    def test_rotate_credentials_for_a_team_another_partner_provisioned_returns_403(self):
+        token = self._get_bearer_token()
+        other_app = OAuthApplication.objects.create(
+            name="Other example partner",
+            client_id="other_example_partner",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://other.example.com/callback",
+            algorithm="RS256",
+        )
+        TeamProvisioningConfig.objects.update_or_create(team=self.team, defaults={"application": other_app})
+        original_api_key = self.team.api_token
+
+        res = self._post_signed_with_bearer(f"{RESOURCES_URL}/{self.team.id}/rotate_credentials", token=token)
+
+        assert res.status_code == 403
+        assert res.json()["error"]["message"] == "Resource owned by a different provisioning partner"
+        self.team.refresh_from_db()
+        assert self.team.api_token == original_api_key
 
     def _mint_own_key(self, user: User, like: PersonalAPIKey) -> PersonalAPIKey:
         return mint_personal_api_key(

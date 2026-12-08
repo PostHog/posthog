@@ -963,6 +963,24 @@ class TestProvisioningResources(ProvisioningTestBase):
 
 
 class TestProvisioningResourceRemove(ProvisioningTestBase):
+    def setUp(self):
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    def test_remove_as_member_without_project_admin_returns_403_and_keeps_credentials(self) -> None:
+        token = self._get_bearer_token()
+        assert maybe_create_provisioned_pat(self.user, self.team, self.partner, "query:read")
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        res = self._post_with_bearer(f"/api/agentic/provisioning/resources/{self.team.id}/remove", token=token)
+
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+        assert self.team.id in OAuthAccessToken.objects.get(token=token).scoped_teams
+        assert PersonalAPIKey.objects.filter(user=self.user, provisioned_by=self.partner).exists()
+
     @parameterized.expand([("same_user", False), ("other_org_member", True)])
     def test_remove_strips_team_from_sibling_tokens(self, _name: str, sibling_is_other_member: bool) -> None:
         # Removing a resource has to revoke the team from every live token

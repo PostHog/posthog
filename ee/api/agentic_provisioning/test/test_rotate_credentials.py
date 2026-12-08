@@ -3,10 +3,11 @@ from unittest.mock import patch
 from parameterized import parameterized
 
 from posthog.accessible_teams import AccessibleTeams
-from posthog.models.oauth import OAuthAccessToken
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
+from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
 from posthog.personal_api_key_minting import mint_personal_api_key
 
@@ -37,6 +38,29 @@ class TestProvisioningRotateCredentials(ProvisioningTestBase):
         self.team.refresh_from_db()
         assert self.team.api_token == original_api_token
         assert PersonalAPIKey.objects.filter(user=self.user, provisioned_by=self.partner).exists()
+
+    def test_rotate_for_a_team_another_partner_provisioned_returns_403(self):
+        token = self._get_bearer_token()
+        other_app = OAuthApplication.objects.create(
+            name="Other example partner",
+            client_id="other_example_partner",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://other.example.com/callback",
+            algorithm="RS256",
+        )
+        TeamProvisioningConfig.objects.update_or_create(team=self.team, defaults={"application": other_app})
+        original_api_token = self.team.api_token
+
+        res = self._post_with_bearer(
+            f"/api/agentic/provisioning/resources/{self.team.id}/rotate_credentials",
+            token=token,
+        )
+
+        assert res.status_code == 403
+        assert res.json()["error"]["message"] == "Resource owned by a different provisioning partner"
+        self.team.refresh_from_db()
+        assert self.team.api_token == original_api_token
 
     def test_rotate_returns_new_access_configuration(self):
         token = self._get_bearer_token()

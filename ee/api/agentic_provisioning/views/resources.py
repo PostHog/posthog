@@ -193,6 +193,13 @@ class RotateCredentialsView(BearerResourceAPIView):
             raise ProvisioningError(
                 "forbidden", "Rotating credentials requires project admin access", resource_id=resource_id, status=403
             )
+        owning_application_id = (
+            TeamProvisioningConfig.objects.filter(team=team).values_list("application_id", flat=True).first()
+        )
+        if owning_application_id not in (None, access_token.application_id):
+            raise ProvisioningError(
+                "forbidden", "Resource owned by a different provisioning partner", resource_id=resource_id, status=403
+            )
 
         try:
             # Bearer flow resolves the token outside DRF's session machinery,
@@ -224,9 +231,15 @@ class ResourceRemoveView(BearerResourceAPIView):
 
     @rate_limited("resource_removals")
     def post(self, request: Request, resource_id: str) -> Response:
+        user = cast(User, request.user)
         access_token = cast(OAuthAccessToken, request.auth)
 
-        team_id = self.parse_resource_team_id(resource_id, access_token)
+        team_id, team = self._resolve_scoped_team(resource_id, access_token)
+        # Removal deletes every member's keys from this partner, so it takes the same bar as rotation.
+        if team is not None and not user_can_administer_team(user, team):
+            raise ProvisioningError(
+                "forbidden", "Removing a resource requires project admin access", resource_id=resource_id, status=403
+            )
 
         # One transaction, so a failure keeps the mapping, the token scopes and the keys, and the partner
         # can retry the removal. A deleted mapping alone drops the team from the next refreshed token.

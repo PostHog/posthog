@@ -627,6 +627,18 @@ class StripeResourceAPIView(SignatureCheckedMixin, StripeProvisioningAPIView):
         if access_token.user is None or not user_can_access_team(access_token.user, team):
             raise SpecError("forbidden", "Resource not accessible with this token", resource_id=resource_id, status=403)
 
+    def assert_partner_owns_team(self, team_id: int, access_token: OAuthAccessToken, *, resource_id: str) -> None:
+        # A config with a non-null application belongs to the partner that provisioned
+        # it; a null application is unclaimed (every team gets one by default) and is
+        # mutable by any in-scope caller. Reject only a cross-partner mutation.
+        owning_application_id = (
+            TeamProvisioningConfig.objects.filter(team_id=team_id).values_list("application_id", flat=True).first()
+        )
+        if owning_application_id is not None and owning_application_id != access_token.application_id:
+            raise SpecError(
+                "forbidden", "Resource owned by a different provisioning partner", resource_id=resource_id, status=403
+            )
+
     def get_team(self, team_id: int, resource_id: str) -> Team:
         try:
             return Team.objects.get(id=team_id)
@@ -810,12 +822,9 @@ class RotateCredentialsView(StripeResourceAPIView):
             raise SpecError("invalid_request", first_error_message(serializer.errors), resource_id=resource_id)
         label_prefix = serializer.validated_data["label_prefix"]
 
-        # TODO: latent gap - unlike update_service/remove there is no
-        # cross-application ownership check on TeamProvisioningConfig, so a
-        # token whose scope includes a team provisioned by another application
-        # can rotate its credentials.
         team_id = self.parse_resource_team_id(resource_id, access_token)
         team = self.get_team(team_id, resource_id)
+        self.assert_partner_owns_team(team_id, access_token, resource_id=resource_id)
         # Same bar as the project reset_token endpoint: rotating ends the shared token for everyone.
         if not user_can_administer_team(user, team):
             raise SpecError(
@@ -874,17 +883,7 @@ class UpdateServiceView(StripeResourceAPIView):
 
         team_id = self.parse_resource_team_id(resource_id, access_token)
         team = self.get_team(team_id, resource_id)
-
-        # A config with a non-null application belongs to the partner that provisioned
-        # it; a null application is unclaimed (every team gets one by default) and is
-        # mutable by any in-scope caller. Reject only a cross-partner mutation.
-        owning_application_id = (
-            TeamProvisioningConfig.objects.filter(team_id=team_id).values_list("application_id", flat=True).first()
-        )
-        if owning_application_id is not None and owning_application_id != access_token.application_id:
-            raise SpecError(
-                "forbidden", "Resource owned by a different provisioning partner", resource_id=resource_id, status=403
-            )
+        self.assert_partner_owns_team(team_id, access_token, resource_id=resource_id)
 
         serializer = UpdateServiceSerializer(data=request.data, context={"resource_id": resource_id})
         if not serializer.is_valid():
@@ -957,9 +956,16 @@ class ResourceRemoveView(StripeResourceAPIView):
 
     @extend_schema(exclude=True)
     def post(self, request: Request, resource_id: str) -> Response:
+        user = cast(User, request.user)
         access_token = cast(OAuthAccessToken, request.auth)
 
         team_id = self.parse_resource_team_id(resource_id, access_token)
+        team = Team.objects.filter(id=team_id).first()
+        # Removal deletes every member's keys from this partner, so it takes the same bar as rotation.
+        if team is not None and not user_can_administer_team(user, team):
+            raise SpecError(
+                "forbidden", "Removing a resource requires project admin access", resource_id=resource_id, status=403
+            )
 
         # One transaction, so a failure keeps the mapping, the token scopes and the keys, and the partner
         # can retry the removal. A deleted mapping alone drops the team from the next refreshed token.
