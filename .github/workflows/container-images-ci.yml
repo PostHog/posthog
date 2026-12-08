@@ -180,7 +180,7 @@ jobs:
                   # PR publish role in the shared-services ECR: any branch, but it can push only to the
                   # *-prs repositories (posthog-cloud-prs here), never to posthog-cloud.
                   aws-role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
-                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
+                  dockerhub-username: ${{ vars.DOCKERHUB_USER }}
                   dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
                   pr-number: ${{ !startsWith(github.head_ref, 'trunk-merge/') && github.event.number || '' }}
                   no-cache: ${{ contains(github.event.pull_request.labels.*.name, 'no-depot-docker-cache') }}

@@ -1200,6 +1200,14 @@ class PostgresSource(
                 "dashboard for this branch's connection settings, then re-enable the sync."
             ),
             "FATAL: no such database": None,
+            # PlanetScale refuses the connection when the branch named in the credentials was deleted
+            # ("FATAL:  branch <id> does not exist"). It must come before the broad "does not exist"
+            # key below, which would tell the customer to remove a table instead of fixing the branch.
+            "FATAL:  branch ": (
+                "Your database provider says the branch this source connects to doesn't exist. It was "
+                "most likely deleted. Update the source's connection details to an existing branch, "
+                "then re-enable the sync."
+            ),
             # A connection pooler (e.g. PgBouncer) rejects the connection because the configured
             # username isn't in its own user list — distinct from Postgres's own
             # "password authentication failed for user", which means the username exists but the

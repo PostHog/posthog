@@ -61,9 +61,9 @@ products/mcp_store/backend/catalog.py @PostHog/team-context-and-mcp
 # full Django suite. A loosening (a rule turned off, a new exception, a narrower watched set, a
 # changed pin) can let a boundary break or let a product skip tests it needs, and it reaches
 # every PR at once, so DevEx reviews it. The engine pin lives in pyproject.toml, which stays
-# open, but test_hoglint_map.py requires hoglint_map.py to pin the same version, so a pin change
+# open, but test_hoglint_run.py requires hoglint_run.py to pin the same version, so a pin change
 # reaches this gate through those two files. hoglint.ledger stays open: every PR records its own
-# findings there, and the hook already asks for a person on any ledger growth.
+# findings there, and CI's Hoglint report lists any ledger growth for a person's review.
 /hoglint.toml @PostHog/team-devex
 /hoglint.exceptions.toml @PostHog/team-devex
 /tools/hoglint/ @PostHog/team-devex
