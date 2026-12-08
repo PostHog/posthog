@@ -32,13 +32,14 @@ from drf_spectacular.utils import (
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ErrorDetail, NotFound
+from rest_framework.fields import empty
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
-from posthog.api.fields import OmittableBooleanField
+from posthog.api.fields import LengthFirstListField, OmittableBooleanField
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ResponseDeclaration, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -70,7 +71,10 @@ from products.messaging.backend.facade.api import (
     UnlayerNotConfiguredError,
     UnlayerRenderError,
     apply_design_operations,
+    edit_document_email,
+    email_document_size_problem,
     render_design_html,
+    render_document_email,
     validate_design,
 )
 from products.messaging.backend.facade.templates import (
@@ -511,6 +515,14 @@ class MessageTemplateSerializer(serializers.Serializer):
                     raise serializers.ValidationError(
                         {"content": {"push": {field: f"A {field} is required for push templates."}}}
                     )
+        draft_email = (
+            (data.get("draft_content") or {}).get("email") if isinstance(data.get("draft_content"), dict) else None
+        )
+        draft_design = draft_email.get("design") if isinstance(draft_email, dict) else None
+        draft_document = draft_design.get("emailDocument") if isinstance(draft_design, dict) else None
+        draft_doc = draft_document.get("doc") if isinstance(draft_document, dict) else None
+        if isinstance(draft_doc, dict) and (problem := email_document_size_problem(draft_doc, check_size=False)):
+            raise serializers.ValidationError({"draft_content": {"email": {"design": problem}}})
         email = data.get("content", {}).get("email") if data.get("content") else None
         # Only published content needs a subject. A draft may still be missing one.
         if email and (template_type == "email" or "subject" in email) and not email.get("subject"):
@@ -520,10 +532,17 @@ class MessageTemplateSerializer(serializers.Serializer):
         # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
+        rendered_from_document = False
         if email and email.get("design"):
             stored_email = (getattr(self.instance, "content", None) or {}).get("email")
             previous_email = stored_email if isinstance(stored_email, dict) else None
-            drop_stale_email_document(email, previous_email)
+            # A document without html comes from an agent writing in the email editor's format, and is rendered
+            # here the way the editor would save it.
+            rendered_from_document = render_document_email(
+                email, previous_email, error_key="content", team_id=self.context["team_id"]
+            )
+            if not rendered_from_document:
+                drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
@@ -531,7 +550,8 @@ class MessageTemplateSerializer(serializers.Serializer):
             email["design"] = build_html_wrap_design(email["html"])
         # Design-only saves get their html rendered server-side (the send path uses html
         # verbatim). A submitted html is trusted as-is — that's the visual editor's own export.
-        if email and email.get("design") and not email.get("html"):
+        # An email kept or rendered from its document is already complete, including a plain-text one with no html.
+        if email and email.get("design") and not email.get("html") and not rendered_from_document:
             try:
                 email["html"] = render_design_html(email["design"])
             except UnlayerNotConfiguredError:
@@ -593,9 +613,10 @@ class MessageTemplateListQuerySerializer(serializers.Serializer):
 
 
 class DesignPatchSerializer(serializers.Serializer):
-    operations = serializers.ListField(
+    operations = LengthFirstListField(
         child=DesignOperationSerializer(),
         allow_empty=False,
+        max_length=100,
         help_text=(
             "Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops "
             "are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — "
@@ -1105,6 +1126,12 @@ def transactional_email_rejected(error: TransactionalEmailError) -> exceptions.A
         docs_url=error.explanation.docs_url,
         status_code=TransactionalEmailRejected.STATUS_BY_CODE.get(error.code, status.HTTP_400_BAD_REQUEST),
     )
+
+
+class TemplateChangedDuringEdit(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "The template's email changed while this edit was rendering. Get the template again and retry."
+    default_code = "conflict"
 
 
 class TransactionalEmailUnavailable(exceptions.APIException):
@@ -1671,6 +1698,14 @@ class MessageTemplatesViewSet(
         partial = kwargs.pop("partial", False)
         template = self.get_object()
         serializer = self.get_serializer(self._with_creators([template])[0], data=request.data, partial=partial)
+        # Content can render a document, so a caller the locked check below would refuse never starts a render. The
+        # field reads content the way validation will, including form fields such as `content.email.design`.
+        if (
+            template.transactional_hog_flow_id
+            and isinstance(request.data, Mapping)
+            and cast(serializers.Serializer, serializer).fields["content"].get_value(request.data) is not empty
+        ):
+            self._require_workflow_editor(template.transactional_hog_flow_id)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
         if fields.keys() == {"draft_content"}:
@@ -1749,6 +1784,15 @@ class MessageTemplatesViewSet(
 
         # Authorize + team-scope via the normal lookup, then re-read FOR UPDATE inside the transaction.
         template = self.get_object()
+        if template.transactional_hog_flow_id:
+            self._require_workflow_editor(template.transactional_hog_flow_id)
+        unlocked_email = template.content.get("email") if isinstance(template.content, dict) else None
+        # Rendering a document starts a node process, so it runs before the row lock is taken.
+        edited = (
+            edit_document_email(unlocked_email, operations, team_id=self.team_id)
+            if isinstance(unlocked_email, dict) and isinstance(unlocked_email.get("design"), dict)
+            else None
+        )
 
         def apply_operations(content: dict[str, Any]) -> dict[str, Any]:
             email = content.get("email") or {}
@@ -1761,13 +1805,19 @@ class MessageTemplatesViewSet(
                     }
                 )
 
-            new_design = apply_design_operations(design, operations)
-            for warning in validate_design(new_design):
-                logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
+            # The rendered html matches the document, so the serializer keeps both as they are.
+            if edited is not None:
+                if email != unlocked_email:
+                    raise TemplateChangedDuringEdit()
+                email.update(html=edited.html, text=edited.text, design=edited.design)
+            else:
+                new_design = apply_design_operations(design, operations)
+                for warning in validate_design(new_design):
+                    logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 
-            email["design"] = new_design
-            # Drop html so the serializer re-renders it from the patched design (its design->html path).
-            email.pop("html", None)
+                email["design"] = new_design
+                # Drop html so the serializer re-renders it from the patched design (its design->html path).
+                email.pop("html", None)
             content["email"] = email
 
             serializer = self.get_serializer(

@@ -42791,6 +42791,11 @@ export namespace Schemas {
      * * `move_content` - move_content
      * * `add_row` - add_row
      * * `remove_row` - remove_row
+     * * `replace_node` - replace_node
+     * * `insert_node` - insert_node
+     * * `remove_node` - remove_node
+     * * `update_node_attrs` - update_node_attrs
+     * * `update_page` - update_page
      */
     export type EmailTemplateDesignOperationEnum = typeof EmailTemplateDesignOperationEnum[keyof typeof EmailTemplateDesignOperationEnum];
 
@@ -42805,10 +42810,15 @@ export namespace Schemas {
       MoveContent: 'move_content',
       AddRow: 'add_row',
       RemoveRow: 'remove_row',
+      ReplaceNode: 'replace_node',
+      InsertNode: 'insert_node',
+      RemoveNode: 'remove_node',
+      UpdateNodeAttrs: 'update_node_attrs',
+      UpdatePage: 'update_page',
     } as const;
 
     export interface DesignOperation {
-      /** Design edit. update_content {id, patch}: deep-merge patch into the content block's fields (a null leaf deletes that key) — the surgical path, e.g. change just values.text. update_row / update_column {id, patch} and update_body {patch}: same deep-merge for row/column/body-level settings. add_content {column_id, content, index?}: insert a content block into a column (id and Unlayer numbering are filled in for you). remove_content {id} / move_content {id, column_id, index?}: delete or relocate a block. add_row {row, index?} / remove_row {id}: add or delete a row.
+      /** Design edit. For an email whose design has an emailDocument (the email editor's document), use the document operations, which address a node by path, its child indexes from the document root, so [0] is the first block and [1, 0] the first child of the second block: replace_node {path, node}, insert_node {path, node} (inserts before that index; one past the last child appends), remove_node {path}, update_node_attrs {path, patch} (deep-merges into the node's attrs, a null leaf deletes the key) and update_page {patch} (deep-merges into the page style in doc.attrs.page). The rest edit an older Unlayer design by block id. update_content {id, patch}: deep-merge patch into the content block's fields (a null leaf deletes that key) — the surgical path, e.g. change just values.text. update_row / update_column {id, patch} and update_body {patch}: same deep-merge for row/column/body-level settings. add_content {column_id, content, index?}: insert a content block into a column (id and Unlayer numbering are filled in for you). remove_content {id} / move_content {id, column_id, index?}: delete or relocate a block. add_row {row, index?} / remove_row {id}: add or delete a row.
        *
        * * `update_content` - update_content
        * * `update_column` - update_column
@@ -42818,18 +42828,31 @@ export namespace Schemas {
        * * `remove_content` - remove_content
        * * `move_content` - move_content
        * * `add_row` - add_row
-       * * `remove_row` - remove_row */
+       * * `remove_row` - remove_row
+       * * `replace_node` - replace_node
+       * * `insert_node` - insert_node
+       * * `remove_node` - remove_node
+       * * `update_node_attrs` - update_node_attrs
+       * * `update_page` - update_page */
       op: EmailTemplateDesignOperationEnum;
       /** Target node id. Required for update_content/column/row, remove_content, remove_row, move_content. */
       id?: string;
       /** Target column id. Required for add_content and move_content. */
       column_id?: string;
-      /** update_* only. Partial fields deep-merged into the existing node; a null leaf deletes that key. e.g. {values: {text: '<p>Hi</p>'}} changes only the block's text. */
+      /** update_* only. For update_node_attrs, the node attrs to change, and for update_page, the page style to change, e.g. {bodyBackgroundColor: '#f5f5f5'}. Otherwise partial fields deep-merged into the existing node; a null leaf deletes that key. e.g. {values: {text: '<p>Hi</p>'}} changes only the block's text. */
       patch?: unknown;
       /** add_content only. A content block {type, values: {...}}; omit id and values._meta — they're assigned server-side. type is one of text, heading, button, image, divider, html, etc. */
       content?: unknown;
       /** add_row only. A full row {cells, columns: [{contents: [...], values}], values}; ids and Unlayer numbering are assigned server-side for the row and everything nested in it. */
       row?: unknown;
+      /**
+         * Document operations only. Child indexes from the document root to the node, e.g. [2] or [1, 0].
+         * @maxItems 32
+         * @items.minimum 0
+         */
+      path?: number[];
+      /** replace_node and insert_node only. A document node, e.g. {type: 'paragraph', content: [...]}. */
+      node?: unknown;
       /** add_*\/move_content only. 0-based insert position; omit to append to the end. */
       index?: number;
     }
@@ -97741,7 +97764,10 @@ export namespace Schemas {
     }
 
     export interface PatchedDesignPatch {
-      /** Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — otherwise the template is unchanged. Reference blocks by id so you never resend the whole design. */
+      /**
+         * Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — otherwise the template is unchanged. Reference blocks by id so you never resend the whole design.
+         * @maxItems 100
+         */
       operations?: DesignOperation[];
     }
 
@@ -99772,7 +99798,10 @@ export namespace Schemas {
     export interface PatchedHogFlowActionEmailUpdate {
       /** Optimistic concurrency: the updated_at (or draft_updated_at) last loaded. If the stored workflow is newer, the patch is rejected with 409 instead of clobbering a concurrent edit. */
       base_updated_at?: string;
-      /** Ordered design edits applied atomically to this step's email design - the same operations as the email template patch. The result is re-rendered to HTML server-side, so the sent email always matches the patched design. */
+      /**
+         * Ordered design edits applied atomically to this step's email design - the same operations as the email template patch. The result is re-rendered to HTML server-side, so the sent email always matches the patched design.
+         * @maxItems 100
+         */
       operations?: DesignOperation[];
       /** Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, preheader, text, to, from, replyTo, cc, bcc. The sender is from: {integrationId, email?, name?}, where email and name are optional templated overrides resolved per invocation; the address must resolve to the selected sender's verified domain or the send fails. A PostHog test sender step (type email_sandbox) takes only subject, preheader, text and to. The design is edited via operations, and html is always re-rendered from it. */
       email_patch?: unknown;

@@ -13,6 +13,7 @@ from unittest.mock import ANY, MagicMock, _Call, call, patch
 from django.conf import settings
 from django.db import OperationalError, connection
 from django.test import override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -42,6 +43,7 @@ from products.access_control.backend.facade.testing import (
     set_member_property_access,
 )
 from products.messaging.backend.facade.contracts import SandboxFieldsUnsupported
+from products.messaging.backend.facade.testing import EMAIL_DOCUMENT_RENDERER, fake_render_email_document
 from products.messaging.backend.facade.transactional_email import (
     CodeEmail,
     EmailTracking,
@@ -3269,6 +3271,10 @@ class TestTransactionalEmail(APIBaseTest):
         assert captured == [self.team.id, other_team.id]
 
 
+DOCUMENT_DESIGN = {"emailDocument": {"doc": {"type": "doc", "content": [{"type": "paragraph"}, {"type": "paragraph"}]}}}
+NEW_DOCUMENT = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "New"}]}]}
+
+
 @pytest.mark.ee
 @patch(
     "products.messaging.backend.presentation.views.message_templates.posthoganalytics.feature_enabled",
@@ -3316,15 +3322,46 @@ class TestTransactionalEmailWorkflowAccess(APIBaseTest):
             ("send", "post", "send/", {"to": "user@example.com"}),
             ("update", "patch", "", {"content": {"email": {"subject": "New", "html": "<p>New</p>"}}}),
             ("save_draft", "patch", "", {"draft_content": {"email": {"subject": "Draft", "html": "<p>Draft</p>"}}}),
+            (
+                "update_with_document",
+                "patch",
+                "",
+                {"content": {"email": {"subject": "New", "design": {"emailDocument": {"doc": NEW_DOCUMENT}}}}},
+            ),
+            ("edit_document", "patch", "design/", {"operations": [{"op": "remove_node", "path": [0]}]}),
         ]
     )
     def test_a_member_denied_the_workflow_cannot_send_or_change_it(self, mock_post, _flag, _name, method, suffix, body):
+        rendered = fake_render_email_document(DOCUMENT_DESIGN["emailDocument"]["doc"])
+        MessageTemplate.objects.filter(id=self.template.id).update(
+            content={
+                "email": {"subject": "Reset", "html": rendered.html, "text": rendered.text, "design": rendered.design}
+            }
+        )
         url = f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/{suffix}"
 
-        response = getattr(self.client, method)(url, body, format="json")
+        with patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document) as renderer:
+            response = getattr(self.client, method)(url, body, format="json")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         mock_post.assert_not_called()
+        renderer.assert_not_called()
+
+    def test_a_member_denied_the_workflow_is_refused_before_form_content_is_validated(self, mock_post, _flag):
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/",
+            encode_multipart(BOUNDARY, {"content.email.subject": ""}),
+            content_type=MULTIPART_CONTENT,
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+
+    def test_a_body_that_is_not_an_object_is_a_validation_error(self, mock_post, _flag):
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/", [], format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
     def test_a_member_denied_the_workflow_cannot_send_code_under_its_template_key(self, mock_post, _flag):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")

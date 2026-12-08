@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from unittest import TestCase
 
@@ -129,7 +131,9 @@ class TestApplyGraphOperations(TestCase):
                 "id": "a",
                 "name": "a",
                 "type": "function",
-                "config": {"inputs": {"url": {"value": "old"}, "keep": {"value": "v"}}},
+                "config": {
+                    "inputs": {"url": {"value": "old"}, "keep": {"value": "v"}, "email": {"value": "a@example.com"}}
+                },
             },
         ]
         ops = [{"op": "update_action", "id": "a", "patch": {"config": {"inputs": {"url": {"value": "new"}}}}}]
@@ -137,6 +141,23 @@ class TestApplyGraphOperations(TestCase):
         a = next(x for x in new_actions if x["id"] == "a")
         assert a["config"]["inputs"]["url"]["value"] == "new"
         assert a["config"]["inputs"]["keep"]["value"] == "v"  # untouched sibling preserved
+        assert a["config"]["inputs"]["email"]["value"] == "a@example.com"
+
+    @parameterized.expand([("update_action", False), ("add_action", False), ("update_action", True)])
+    def test_an_email_document_too_deep_to_copy_is_refused(self, op, as_list):
+        node: Any = {"type": "text", "text": "deep"}
+        for _ in range(400):
+            node = [node] if as_list else {"type": "blockquote", "content": [node]}
+        actions = [TRIGGER, {"id": "a", "name": "a", "type": "function_email", "config": {}}]
+        design = {"emailDocument": {"doc": node if as_list else {"type": "doc", "content": [node]}}}
+        config = {"inputs": {"email": {"value": {"design": design}}}}
+        operation = (
+            {"op": "update_action", "id": "a", "patch": {"config": config}}
+            if op == "update_action"
+            else {"op": "add_action", "action": {"id": "b", "name": "b", "type": "function_email", "config": config}}
+        )
+        with pytest.raises(serializers.ValidationError):
+            apply_graph_operations(actions, [], [operation])
 
     def test_update_action_null_leaf_deletes_key(self):
         actions = [TRIGGER, {"id": "a", "name": "a", "type": "function", "config": {"x": 1, "y": 2}}]

@@ -19,6 +19,35 @@ class UnlayerRenderError(UnlayerError):
     pass
 
 
+class EmailDocumentError(Exception):
+    pass
+
+
+class InvalidEmailDocument(EmailDocumentError):
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+class EmailDocumentRenderError(EmailDocumentError):
+    pass
+
+
+class EmailDocumentRenderBusy(EmailDocumentError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("Too many emails are rendering right now.")
+        self.retry_after = retry_after
+
+
+@frozen
+class RenderedEmailDocument:
+    """What the email editor stores for a document: the sent html and text, and the design that opens it again."""
+
+    html: str
+    text: str
+    design: dict[str, Any]
+
+
 @frozen
 class MessageTemplateListFilter:
     """Which of a team's templates a list returns. Every set field narrows the list, and an empty one leaves it whole."""
