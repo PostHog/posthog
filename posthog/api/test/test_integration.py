@@ -2953,19 +2953,29 @@ class TestIntegrationAPIKeyAccess:
         ],
     )
     @override_settings(
+        CACHE_SIGNING_KEYS=["n" * 32],
+        CACHE_REQUIRE_SIGNED_OBJECTS=True,
         CACHES={
             **settings.CACHES,
             "default": {
                 "BACKEND": "django_redis.cache.RedisCache",
                 "LOCATION": "redis://slack-channel-cache-test:6379/0",
-                "OPTIONS": {"CONNECTION_POOL_KWARGS": {"connection_class": FakeConnection}},
+                "OPTIONS": {
+                    "CLIENT_CLASS": "posthog.caching.refused_value_client.RefusedValueAsMissClient",
+                    "SERIALIZER": "posthog.caching.signed_pickle_serializer.SignedPickleSerializer",
+                    "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+                    "CONNECTION_POOL_KWARGS": {"connection_class": FakeConnection},
+                },
             },
-        }
+        },
     )
     @patch("posthog.api.integration.SlackIntegration")
     def test_channels_action_id_lookup_updates_existing_search_cache(
         self, mock_slack_class: MagicMock, owns_integration: bool, cache_state: str, client: HttpClient
     ) -> None:
+        counter_name = "posthog_redis_cache_value_signature_counter_total"
+        counter_labels = {"outcome": "bad_signature"}
+        before = REGISTRY.get_sample_value(counter_name, counter_labels) or 0.0
         integration = Integration.objects.create(
             team=self.team,
             kind="slack",
@@ -3045,6 +3055,7 @@ class TestIntegrationAPIKeyAccess:
             assert cache.get(cache_key) == cached_data
         else:
             assert cache.get(cache_key) is None
+        assert (REGISTRY.get_sample_value(counter_name, counter_labels) or 0.0) == before
         mock_slack_class.return_value.list_channels.assert_not_called()
 
     # The write-back runs only against Redis, so the default LocMem cache would make the
