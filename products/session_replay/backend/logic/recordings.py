@@ -157,7 +157,7 @@ def resolve_recordings_query(
     if saved_filter_id:
         saved_query = _saved_filter_recordings_query(team, saved_filter_id, user)
         if saved_query is None:
-            logger.warning("recordings_query_saved_filter_not_viewable", short_id=saved_filter_id)
+            logger.warning("recordings_query_saved_filter_not_viewable", team_id=team.id)
         else:
             # The saved filter owns the date range and filters; the caller only sets sort and page size.
             query = saved_query.model_copy(
@@ -172,7 +172,7 @@ def resolve_recordings_query(
     if collection_id:
         session_ids = _collection_session_ids(team, collection_id, user, limit=MAX_COLLECTION_SESSION_IDS)
         if session_ids is None:
-            logger.warning("recordings_query_collection_not_viewable", short_id=collection_id)
+            logger.warning("recordings_query_collection_not_viewable", team_id=team.id)
         else:
             query.session_ids = session_ids
 
