@@ -1247,17 +1247,11 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
         if insert_in_clickhouse:
             # An explicit addition undoes an earlier removal, so a repair must not delete these members.
-            removed_uuids = clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
-            # A removed member's existing row may still have a delete pending, so the member gets a row of its own.
-            # The pending delete removes only the rows that existed at the removal. Without the marks, every
-            # existing member gets a new row.
-            if removed_uuids is None:
-                new_uuids = person_uuids
-            else:
-                existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
-                new_uuids = [u for u in person_uuids if u not in existing_uuids or u in removed_uuids]
+            clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
+            existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
+            new_uuids = [UUID(u) for u in person_uuids if u not in existing_uuids]
             if new_uuids:
-                insert_static_cohort([UUID(u) for u in new_uuids], self.pk, team_id=team_id)
+                insert_static_cohort(new_uuids, self.pk, team_id=team_id)
 
         insert_cohort_members(team_id, self.pk, person_ids, self.version, _skip_ownership_check=True)
 
@@ -1295,18 +1289,15 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         Returns:
             True if the person exists (removal attempted), False if the person doesn't exist.
         Raises:
-            StaticCohortRemovalBusy: If ClickHouse refuses the delete and Redis did not store the removal mark.
+            StaticCohortRemovalBusy: If ClickHouse refuses the delete. Nothing has changed, so the client can retry.
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (
             delete_cohort_member,
-            get_static_cohort_row_ids,
             get_static_cohort_size,
-            is_person_in_cohort,
             remove_person_from_static_cohort,
         )
         from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
-        from products.cohorts.backend.tasks import remove_person_from_static_cohort_in_clickhouse
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1315,50 +1306,22 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             if person is None:
                 raise Person.DoesNotExist
 
-            # Check if person is in the cohort via personhog.
-            is_member = is_person_in_cohort(team_id=team_id, person_id=person.id, cohort_id=self.id)
-
-            # The ClickHouse delete is asynchronous, so the reconciliation must not copy the member back meanwhile.
-            removal_recorded = record_static_cohort_member_removal(
-                cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
-            )
-
-            # Delete from PostgreSQL first (source of truth), then ClickHouse.
-            # This order ensures if PG delete fails, we don't create inverse inconsistency.
-            if is_member:
-                delete_cohort_member(team_id=team_id, cohort_id=self.id, person_id=person.id)
-            else:
-                # Person not in PG - this is expected when handling CH/PG sync issues
-                logger.info(
-                    "Removing person from cohort: not in PostgreSQL CohortPeople table",
-                    cohort_id=self.id,
-                    team_id=team_id,
-                    user_uuid=user_uuid,
-                )
-
-            # Always attempt CH delete - it's idempotent and handles cases where
-            # data exists in CH but not PG due to past sync issues
+            # ClickHouse goes first because it can refuse the delete. A refusal then leaves both stores unchanged,
+            # and the client retries the whole removal. The delete is idempotent, so it also removes rows that
+            # Postgres no longer has.
             try:
                 remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
             except ServerException as err:
-                # The table refuses a mutation while another is unfinished, so removals in quick succession
-                # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
+                # The table refuses a mutation while another is unfinished, so removals in quick succession land here.
                 if err.code != TOO_MANY_MUTATIONS:
                     raise
-                if not removal_recorded:
-                    # Without the mark, an addition cannot tell that this row has a delete pending, and the
-                    # background delete cannot tell that the person was added back.
-                    raise StaticCohortRemovalBusy() from err
-                row_ids = get_static_cohort_row_ids(person.uuid, self.pk, team_id=team_id)
-                remove_person_from_static_cohort_in_clickhouse.delay(
-                    team_id=team_id,
-                    cohort_id=self.id,
-                    person_id=person.id,
-                    person_uuid=str(person.uuid),
-                    # A replica that has not received the member's rows returns none. The task then deletes every
-                    # row of the person, because a delete limited to no rows would leave the member in ClickHouse.
-                    row_ids=row_ids or None,
-                )
+                raise StaticCohortRemovalBusy() from err
+
+            # The ClickHouse delete is asynchronous, so the reconciliation must not copy the member back meanwhile.
+            record_static_cohort_member_removal(cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid))
+
+            # The delete is idempotent, so it runs whether or not Postgres has the member.
+            delete_cohort_member(team_id=team_id, cohort_id=self.id, person_id=person.id)
 
             try:
                 count = get_static_cohort_size(
@@ -1384,13 +1347,6 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         except Person.DoesNotExist:
             return False
         except StaticCohortRemovalBusy:
-            # The Postgres delete has committed, so the stored count must follow it. A failed save must not
-            # replace the 503 that tells the client to retry.
-            self._refresh_count(team_id=team_id)
-            try:
-                self.save(update_fields=["count"])
-            except Exception as save_err:
-                capture_exception(save_err, additional_properties={"cohort_id": self.id, "team_id": team_id})
             raise
         except Exception as err:
             logger.exception(

@@ -149,13 +149,11 @@ def _delete_marks_older_than(client: Redis, key: str, removed_before: dict[str, 
         client.transaction(delete, key)
 
 
-def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, person_uuid: str) -> bool:
+def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, person_uuid: str) -> None:
     """Keep a removed member out of repairs while ClickHouse deletes it asynchronously.
 
     Call it before the Postgres delete, so a repair that copies the member back afterwards removes it again.
-    Returns False when Redis did not store the mark.
     """
-    recorded = False
     with _logging_redis_errors(cohort_id):
         key = _removed_members_key(cohort_id)
         pipeline = _user_path_redis().pipeline(transaction=False)
@@ -163,36 +161,16 @@ def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, perso
         pipeline.hset(key, person_uuid, f"{int(time.time())}:{person_id}")
         pipeline.expire(key, int(RECONCILE_REMOVAL_TTL.total_seconds()))
         pipeline.execute()
-        recorded = True
-    return recorded
 
 
-def static_cohort_member_removal_pending(*, cohort_id: int, person_uuid: str) -> bool:
-    """Whether the member's removal mark is still in place, so no addition has cleared it since.
-
-    Raises a Redis error when Redis cannot answer.
-    """
-    return bool(_user_path_redis().hexists(_removed_members_key(cohort_id), person_uuid))
-
-
-def clear_static_cohort_member_removals(*, cohort_id: int, person_uuids: list[str]) -> set[str] | None:
+def clear_static_cohort_member_removals(*, cohort_id: int, person_uuids: list[str]) -> None:
     """Forget the removal of members that were explicitly added again, so a repair does not delete them.
 
     Call it before the Postgres insert, which `_delete_recently_removed_members` relies on.
-    Returns the members that had a removal mark, or None when Redis cannot answer.
     """
-    if not person_uuids:
-        return set()
-    cleared: set[str] | None = None
     with _logging_redis_errors(cohort_id):
-        key = _removed_members_key(cohort_id)
-        # One transaction, so a removal recorded while the batch is added is either returned here or kept.
-        pipeline = _user_path_redis().pipeline()
-        pipeline.hmget(key, person_uuids)
-        pipeline.hdel(key, *person_uuids)
-        marks, _ = pipeline.execute()
-        cleared = {person_uuid for person_uuid, mark in zip(person_uuids, marks) if mark is not None}
-    return cleared
+        if person_uuids:
+            _user_path_redis().hdel(_removed_members_key(cohort_id), *person_uuids)
 
 
 def clear_static_cohort_member_removals_written_after(*, cohort_id: int, written_at: dict[str, int]) -> None:

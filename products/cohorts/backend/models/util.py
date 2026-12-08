@@ -50,11 +50,9 @@ from posthog.models import Team
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.person.sql import (
     DELETE_PERSON_FROM_STATIC_COHORT,
-    DELETE_STATIC_COHORT_ROWS,
     INSERT_COHORT_ALL_PEOPLE_THROUGH_PERSON_ID,
     INSERT_PERSON_STATIC_COHORT,
     PERSON_STATIC_COHORT_TABLE,
-    SELECT_STATIC_COHORT_ROW_IDS,
 )
 from posthog.models.property import Property, PropertyGroup
 from posthog.models.property.parse import expand_cohort_properties, parse_property_group_data
@@ -855,36 +853,8 @@ def insert_static_cohort(person_uuids: Sequence[Optional[uuid.UUID]], cohort_id:
     sync_execute(INSERT_PERSON_STATIC_COHORT, persons, settings=insert_settings)
 
 
-def remove_person_from_static_cohort(
-    person_uuid: uuid.UUID, cohort_id: int, *, team_id: int, row_ids: Sequence[str] | None = None
-) -> None:
-    """Delete the person's rows, or only the rows in `row_ids` when the caller gives them.
-
-    A person added back after the removal gets a row of their own, and a delete limited to `row_ids` keeps it.
-    """
-    if row_ids is None:
-        remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id)
-    else:
-        _delete_from_static_cohort(
-            DELETE_STATIC_COHORT_ROWS,
-            {
-                "row_ids": list(row_ids),
-                "person_id": str(person_uuid),
-                "cohort_id": cohort_id,
-                "team_id": team_id,
-            },
-            cohort_id=cohort_id,
-            team_id=team_id,
-        )
-
-
-def get_static_cohort_row_ids(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int) -> list[str]:
-    tag_queries(product=ProductKey.COHORTS, cohort_id=cohort_id, team_id=team_id, feature=Feature.COHORT)
-    rows = sync_execute(
-        SELECT_STATIC_COHORT_ROW_IDS,
-        {"person_id": str(person_uuid), "cohort_id": cohort_id, "team_id": team_id},
-    )
-    return [str(row[0]) for row in rows]
+def remove_person_from_static_cohort(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int):
+    remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id)
 
 
 def remove_people_from_static_cohort(
@@ -898,22 +868,6 @@ def remove_people_from_static_cohort(
     for deterministic behavior. This is an exception to PostHog's usual pattern due to the table
     lacking an is_deleted and version columns.
     """
-    _delete_from_static_cohort(
-        DELETE_PERSON_FROM_STATIC_COHORT,
-        {
-            "person_ids": [str(person_uuid) for person_uuid in person_uuids],
-            "cohort_id": cohort_id,
-            "team_id": team_id,
-        },
-        cohort_id=cohort_id,
-        team_id=team_id,
-        wait_for_local_replica=wait_for_local_replica,
-    )
-
-
-def _delete_from_static_cohort(
-    query: str, params: dict, *, cohort_id: int, team_id: int, wait_for_local_replica: bool = False
-) -> None:
     tag_queries(
         product=ProductKey.COHORTS,
         cohort_id=cohort_id,
@@ -941,7 +895,15 @@ def _delete_from_static_cohort(
             "lightweight_deletes_sync": "0",
         }
 
-    sync_execute(query, params, settings=ch_settings)
+    sync_execute(
+        DELETE_PERSON_FROM_STATIC_COHORT,
+        {
+            "person_ids": [str(person_uuid) for person_uuid in person_uuids],
+            "cohort_id": cohort_id,
+            "team_id": team_id,
+        },
+        settings=ch_settings,
+    )
 
 
 def get_static_cohort_size(
