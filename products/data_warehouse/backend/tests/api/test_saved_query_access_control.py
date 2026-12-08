@@ -13,6 +13,8 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.schema import PersonsOnEventsMode
 
+from posthog.hogql.database.database import Database
+from posthog.hogql.database.schema.error_tracking_recent_issue_state import RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME
 from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.constants import AvailableFeature
@@ -1183,6 +1185,28 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         ):
             with self.assertRaises(ValidationError):
                 assert_user_can_read_saved_query(self.view, self.editor_user)
+
+    def test_read_check_leaves_a_saved_view_resolvable_in_the_catalogs_it_shares(self):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name=RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME,
+            query={"kind": "HogQLQuery", "query": "select event from events"},
+        )
+        self.view.query = {
+            "kind": "HogQLQuery",
+            "query": "select issue_id from posthog.error_tracking_recent_issue_state",
+        }
+        user_database = Database.create_for(team=self.team, user=self.user)
+        worker_database = Database.create_for(team=self.team, bypass_warehouse_access_control=True)
+        saved_views = [
+            database.get_table(RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME) for database in (user_database, worker_database)
+        ]
+
+        assert_user_can_read_saved_query(self.view, self.user, database=user_database, worker_database=worker_database)
+
+        assert [
+            database.get_table(RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME) for database in (user_database, worker_database)
+        ] == saved_views
 
     @parameterized.expand([("a_dashboard_denied", True), ("nothing_denied", False)])
     def test_read_check_refuses_rows_the_worker_would_publish(self, _name, dashboard_denied):

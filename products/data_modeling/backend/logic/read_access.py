@@ -63,7 +63,8 @@ def assert_user_can_read_saved_query(
     team_id = saved_query.team_id
     if database is None:
         database = Database.create_for(team_id=team_id, user=user)
-    assert_user_can_read_sql(sql, team_id, user, database=database)
+    with _replaced_tables_restored(database):
+        assert_user_can_read_sql(sql, team_id, user, database=database)
     team = saved_query.team
     user_query = _assert_reads_nothing_hidden_from(user, sql, team, database, _properties_denied_only_to(user, team_id))
     worker_query = _worker_compiled_query(sql, team, worker_database or _worker_database(team))
@@ -232,13 +233,29 @@ def _print_context(
 
 
 def _compiled_query(sql: str, context: HogQLContext) -> tuple[str, dict[str, Any]]:
+    assert context.database is not None
     try:
-        clickhouse_sql, _ = prepare_and_print_ast(
-            parse_select(sql), context=context, dialect="clickhouse", prepared_ast_transform=_decision_inputs_as_tuples
-        )
+        with _replaced_tables_restored(context.database):
+            clickhouse_sql, _ = prepare_and_print_ast(
+                parse_select(sql),
+                context=context,
+                dialect="clickhouse",
+                prepared_ast_transform=_decision_inputs_as_tuples,
+            )
     except (ExposedHogQLError, ResolutionError) as err:
         raise exceptions.ValidationError(str(err))
     return clickhouse_sql, context.values
+
+
+@contextmanager
+def _replaced_tables_restored(database: Database) -> Iterator[None]:
+    tables_before = dict(database.tables.children)
+    try:
+        yield
+    finally:
+        for name, table in tables_before.items():
+            if database.tables.children.get(name) is not table:
+                database.tables.add_child(table, table_conflict_mode="override", children_conflict_mode="override")
 
 
 def _decision_inputs_as_tuples(node: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQuery | ast.SelectSetQuery:
