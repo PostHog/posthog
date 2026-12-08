@@ -519,7 +519,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         effective_api_version = source.resolve_api_version(instance.api_version)
         try:
             config = source.parse_config(source_inputs)
-            source_schemas = get_executor(self.team_id).get_schemas(
+            source_schemas = get_executor(self.team_id).discover_schemas(
                 source_type, config, self.team_id, api_version=effective_api_version
             )
         except ValidationError as e:

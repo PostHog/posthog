@@ -10797,7 +10797,7 @@ class TestCreateWebhook(APIBaseTest):
 
     def test_create_and_update_webhook_inputs_go_through_the_executor(self):
         executor = create_autospec(ConnectorExecutor, instance=True)
-        executor.get_schemas.return_value = [
+        executor.discover_schemas.return_value = [
             SourceSchema(
                 name=STRIPE_CUSTOMER_RESOURCE_NAME,
                 supports_incremental=False,
@@ -10824,7 +10824,7 @@ class TestCreateWebhook(APIBaseTest):
         assert created.status_code == status.HTTP_200_OK, created.content
         assert created.json()["success"] is True
         assert updated.status_code == status.HTTP_200_OK, updated.content
-        executor.get_schemas.assert_called_once_with("Stripe", ANY, self.team.pk, api_version=ANY)
+        executor.discover_schemas.assert_called_once_with("Stripe", ANY, self.team.pk, api_version=ANY)
         executor.webhook_create.assert_called_once_with(
             "Stripe", ANY, self.team.pk, created.json()["webhook_url"], api_version=ANY
         )
