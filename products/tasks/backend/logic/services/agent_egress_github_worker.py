@@ -47,14 +47,21 @@ class AgentEgressGitHubPublisher:
         self.grants = AgentEgressGitHubGrants(region=settings.AGENT_EGRESS_REGION)
 
     def _clear(self, registration: AgentEgressRegistration) -> None:
-        if registration.github_api_read_grant_version is None:
-            return
-        self.grants.clear(
-            team_id=registration.team_id,
-            run_id=registration.task_run_id,
-            execution_id=registration.execution_id,
-            version=registration.github_api_read_grant_version,
-        )
+        with transaction.atomic():
+            TaskRun.objects.select_for_update().get(id=registration.task_run_id, team_id=registration.team_id)
+            version = (
+                AgentEgressRegistration.objects.for_team(registration.team_id)
+                .filter(pk=registration.pk)
+                .values_list("github_api_read_grant_version", flat=True)
+                .first()
+            )
+            if version is not None:
+                self.grants.clear(
+                    team_id=registration.team_id,
+                    run_id=registration.task_run_id,
+                    execution_id=registration.execution_id,
+                    version=version,
+                )
 
     def _clear_withdrawn(self, registration: AgentEgressRegistration) -> None:
         with transaction.atomic():
@@ -64,6 +71,7 @@ class AgentEgressGitHubPublisher:
                 .defer(*(f"task__team__{field}" for field in DEPRECATED_ATTRS))
                 .get(id=registration.task_run_id, team_id=registration.team_id)
             )
+            registration = AgentEgressRegistration.objects.for_team(registration.team_id).get(pk=registration.pk)
             payload = registration.github_api_read_grant
             if payload is None:
                 return
@@ -74,7 +82,9 @@ class AgentEgressGitHubPublisher:
                 return
             access = github_api_read_access(run)
             if (
-                not github_integration_access(run, registration.actor_id, grant.integration_ref)
+                not access.repositories
+                or any(not grant.initial_access.allows(scope) for scope in access.repositories)
+                or not github_integration_access(run, registration.actor_id, grant.integration_ref)
                 or not self.grants._connection_matches(run.team_id, grant)
                 or any(
                     not access.allows(credential) or not self.grants._connection_matches(run.team_id, credential)
@@ -88,9 +98,6 @@ class AgentEgressGitHubPublisher:
     ) -> tuple[GitHubApiReadCredential, ...]:
         from products.tasks.backend.temporal.process_task.utils import mint_github_api_read_credential
 
-        keys = settings.ENCRYPTION_SALT_KEYS
-        if not keys or keys[0] == settings.DEFAULT_ENCRYPTION_SALT_KEY:
-            raise GitHubGrantUnavailable("GitHub API publication requires a provisioned encryption key")
         app_id = github_app_jwt_credentials().client_id
         if not app_id:
             raise GitHubGrantUnavailable("GitHub App is not configured")
@@ -110,12 +117,13 @@ class AgentEgressGitHubPublisher:
             try:
                 if float(redis.get(cooldown_key) or 0) > time.time():
                     raise GitHubGrantUnavailable("GitHub API mint budget exhausted")
-                minted = mint_github_api_read_credential(integration, scope.repository)
+                minted = mint_github_api_read_credential(integration, scope.repository, scope.repository_id)
                 if minted is None:
                     continue
                 credentials.append(
                     GitHubApiReadCredential(
                         repository=scope.repository,
+                        repository_id=scope.repository_id,
                         operations=scope.operations,
                         integration_ref=str(IntegrationReference.from_legacy_id(integration.integration.id)),
                         installation_id=int(integration.github_installation_id or ""),
@@ -146,11 +154,29 @@ class AgentEgressGitHubPublisher:
         if not github_integration_access(run, registration.actor_id, integration_ref):
             self._clear(registration)
             return False
+        initial_access = access
         if registration.github_api_read_grant is not None:
             previous = GitHubApiReadGrant.model_validate(registration.github_api_read_grant)
-            if previous.integration_ref != integration_ref or previous.installation_id != installation_id:
+            initial_access = previous.initial_access
+            if (
+                previous.integration_ref != integration_ref
+                or previous.installation_id != installation_id
+                or any(not previous.initial_access.allows(scope) for scope in access.repositories)
+            ):
                 self._clear(registration)
                 return False
+        else:
+            registration = self.grants.publish(
+                team_id=run.team_id,
+                run_id=run.id,
+                execution_id=registration.execution_id,
+                credentials=(),
+                integration_ref=integration_ref,
+                installation_id=installation_id,
+                version=uuid4(),
+                previous_version=None,
+                expected_access=access,
+            )
         credentials = self._mint(integration, access)
         with transaction.atomic():
             current = (
@@ -160,8 +186,10 @@ class AgentEgressGitHubPublisher:
                 .get(id=run.id, team_id=run.team_id)
             )
             current_integration = resolve_readonly_github_integration(run.team_id, include_unavailable=True)
+            current_access = github_api_read_access(current)
             if (
-                github_api_read_access(current) != access
+                not current_access.repositories
+                or any(not initial_access.allows(scope) for scope in current_access.repositories)
                 or not github_integration_access(current, registration.actor_id, integration_ref)
                 or current_integration is None
                 or current_integration.installation_unavailable()
@@ -170,6 +198,8 @@ class AgentEgressGitHubPublisher:
             ):
                 self._clear(registration)
                 return False
+            if current_access != access:
+                credentials = ()
             self.grants.publish(
                 team_id=run.team_id,
                 run_id=run.id,
@@ -179,7 +209,10 @@ class AgentEgressGitHubPublisher:
                 installation_id=installation_id,
                 version=uuid4(),
                 previous_version=registration.github_api_read_grant_version,
+                expected_access=current_access,
             )
+        if current_access != access:
+            raise GitHubGrantUnavailable("GitHub API scope changed during mint")
         return True
 
     def publish(
@@ -188,22 +221,37 @@ class AgentEgressGitHubPublisher:
         registration = self.grants.registry.lookup(team_id=team_id, run_id=run_id, execution_id=execution_id)
         if registration is None or registration.sandbox_id != sandbox_id:
             return False
-        if registration.github_api_read_grant_version is not None and (
-            initialize or registration.github_api_read_grant is None
-        ):
+        if registration.github_api_read_grant_version is not None and registration.github_api_read_grant is None:
+            return False
+        if initialize and registration.github_api_read_grant is not None:
+            previous = GitHubApiReadGrant.model_validate(registration.github_api_read_grant)
+            if any(
+                not previous.initial_access.allows(scope)
+                for scope in github_api_read_access(registration.task_run).repositories
+            ):
+                self._clear(registration)
+                return False
+            if previous.credentials and all(
+                self.grants.lookup(
+                    team_id=team_id,
+                    run_id=run_id,
+                    execution_id=execution_id,
+                    repository=credential.repository,
+                    operation=credential.operations[0],
+                )
+                is not None
+                for credential in previous.credentials
+            ):
+                return True
+        if not initialize and registration.github_api_read_grant_version is None:
             return False
         run = registration.task_run
-        execution = (run.state or {}).get("agent_egress_probe")
-        if not initialize and registration.github_api_read_grant_version is None:
-            if not (
-                isinstance(execution, dict)
-                and execution.get("execution_id") == str(execution_id)
-                and execution.get("publish_git_read_grant") is True
-            ):
-                return False
         if registration.github_api_read_grant_version is None and not github_api_read_access(run).repositories:
             return False
         try:
+            keys = settings.ENCRYPTION_SALT_KEYS
+            if not keys or keys[0] == settings.DEFAULT_ENCRYPTION_SALT_KEY:
+                raise GitHubGrantUnavailable("GitHub API publication requires a provisioned encryption key")
             return self._publish(registration, run)
         except GitHubGrantUnavailable:
             self._clear_withdrawn(registration)
@@ -226,13 +274,17 @@ def publish_agent_egress_github_grant(
     *, team_id: int, run_id: str, execution_id: str, sandbox_id: str, initialize: bool = False
 ) -> None:
     try:
-        AgentEgressGitHubPublisher().publish(
+        published = AgentEgressGitHubPublisher().publish(
             team_id=team_id,
             run_id=UUID(run_id),
             execution_id=UUID(execution_id),
             sandbox_id=sandbox_id,
             initialize=initialize,
         )
+        if initialize and not published:
+            run = TaskRun.objects.select_related("task").filter(id=run_id, team_id=team_id).first()
+            if run is None or github_api_read_access(run).repositories:
+                raise GitHubGrantUnavailable("GitHub API credential publication unavailable")
     except Exception as error:
         if initialize:
             raise GitHubGrantUnavailable("GitHub API credential publication unavailable") from None

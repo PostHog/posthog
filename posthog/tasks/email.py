@@ -2214,29 +2214,48 @@ def send_team_hog_functions_digest(team_id: int, hog_function_ids: list[str] | N
     logger.info(f"Scheduled HogFunctions digest email for team {team_id} with {len(function_metrics)} failed functions")
 
 
+PERSONAL_API_KEY_EXPOSED_TEXT = "was publicly exposed."
+
+
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
-def send_personal_api_key_exposed(user_id: int, personal_api_key_id: str, old_mask_value: str, more_info: str) -> None:
+def send_personal_api_key_exposed(
+    user_id: int,
+    personal_api_key_id: str,
+    old_mask_value: str | None,
+    more_info: str,
+    exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+    *,
+    wait_for_delivery: bool = False,
+) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
 
     user = User.objects.get(pk=user_id)
     personal_api_key = PersonalAPIKey.objects.get(id=personal_api_key_id)
+    # The Workflows template has fixed wording, so an email with other wording is rendered here.
+    custom_wording = exposure_text != PERSONAL_API_KEY_EXPOSED_TEXT
     message = EmailMessage(
-        use_http=True,
+        use_http=not custom_wording,
         campaign_key=f"personal-api-key-exposed-{user.uuid}-{timezone.now().timestamp()}",
         subject="Personal API key has been deactivated",
-        template_name="personal_api_key_exposed",
+        template_name="personal_api_key_rolled" if custom_wording else "personal_api_key_exposed",
         template_context={
             "preheader": "Personal API key has been deactivated",
-            "label": personal_api_key.label,
-            "more_info": more_info,
+            "label": _without_links(personal_api_key.label),
+            "exposure_text": _without_links(exposure_text),
+            "more_info": _without_links(more_info),
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/settings/user-api-keys",
         },
     )
     message.add_user_recipient(user)
-    message.send()
+    if not wait_for_delivery:
+        message.send()
+        return
+    if message.send(send_async=False, retry=False):
+        raise EmailRecipientUndeliverableError("the exposed key email was refused as undeliverable")
+    raise_if_delivery_rejected(message.campaign_key, user.email)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

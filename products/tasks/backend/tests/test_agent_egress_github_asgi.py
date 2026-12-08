@@ -54,7 +54,13 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
             task=task,
             status=TaskRun.Status.IN_PROGRESS,
             github_api_read_access={
-                "repositories": [{"repository": "example/repo", "operations": [GitHubReadOperation.PULL_REQUEST_LIST]}]
+                "repositories": [
+                    {
+                        "repository": "example/repo",
+                        "repository_id": 1,
+                        "operations": [GitHubReadOperation.PULL_REQUEST_LIST],
+                    }
+                ]
             },
             state={
                 "sandbox_id": "sb-api",
@@ -82,6 +88,7 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
             credentials=(
                 GitHubApiReadCredential(
                     repository="example/repo",
+                    repository_id=1,
                     integration_ref=integration.reference,
                     installation_id=12345,
                     operations=(GitHubReadOperation.PULL_REQUEST_LIST,),
