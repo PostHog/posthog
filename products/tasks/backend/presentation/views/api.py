@@ -5694,6 +5694,8 @@ class SandboxCustomImageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
         "The returned builder_task_id points at the conversation.",
     )
     def create(self, request, **kwargs):
+        if is_sandbox_origin_request(request):
+            return _sandbox_run_disabled_response()
         serializer = SandboxCustomImageWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -5732,6 +5734,8 @@ class SandboxCustomImageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
     )
     @action(detail=True, methods=["post"], url_path="builder_task", required_scopes=["task:write"])
     def builder_task(self, request, pk=None, **kwargs):
+        if is_sandbox_origin_request(request):
+            return _sandbox_run_disabled_response()
         try:
             image = tasks_facade.ensure_sandbox_custom_image_builder_task(pk, self.team_id, request.user.id)
         except ValueError as e:

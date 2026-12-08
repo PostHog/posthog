@@ -17,7 +17,7 @@ A sandbox token can start a background agent run through `start_run` or the task
 - Each user has hourly and daily limits on runs that sandboxes start. Past them, the response is `429` with code `agent_run_rate_limited`.
 - The new run is always a background run. Its state records `agent_parent_task_id` and `agent_parent_run_id`, and callers cannot change or remove them.
 
-Sandbox tokens still cannot start runs through warm creation, warm activation, warm resumes, cloud resumes, or the endpoints under `/tasks/{task_id}/runs/`.
+Sandbox tokens still cannot start runs through warm creation, warm activation, warm resumes, cloud resumes, custom image builder sessions, or the endpoints under `/tasks/{task_id}/runs/`.
 Requests through a PostHog connection keep the sandbox origin and the same run restrictions.
 The origin marker does not grant sandbox access.
 PostHog Desktop access, runtime access, and usage limits still apply.
