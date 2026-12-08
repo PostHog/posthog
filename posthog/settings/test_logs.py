@@ -72,6 +72,7 @@ def test_logging_config_can_be_applied() -> None:
     try:
         parent.setLevel(logging.WARNING)
         assert logging.getLogger("posthog.auth.oidc").isEnabledFor(logging.INFO)
+        assert logging.getLogger("posthog.api.snuffle_proxy").isEnabledFor(logging.INFO)
     finally:
         parent.setLevel(previous_level)
 
