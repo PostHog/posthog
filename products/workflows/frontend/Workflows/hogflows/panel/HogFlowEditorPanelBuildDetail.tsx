@@ -24,7 +24,7 @@ import { urls } from 'scenes/urls'
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
 
 import { CategorySelect } from 'products/workflows/frontend/OptOuts/CategorySelect'
-import { emailCategoryValue } from 'products/workflows/frontend/OptOuts/messageCategoryOptions'
+import { chosenEmailCategory, emailCategoryValue } from 'products/workflows/frontend/OptOuts/messageCategoryOptions'
 
 import { workflowLogic } from '../../workflowLogic'
 import { HogFlowPropertyFilters } from '../filters/HogFlowFilters'
@@ -141,16 +141,17 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
                                             </LemonButton>
                                         )}
                                         <CategorySelect
-                                            onChange={(categoryId) => {
+                                            onChange={(choice) => {
+                                                const { categoryId, categoryType } = chosenEmailCategory(
+                                                    categories,
+                                                    choice
+                                                )
                                                 setWorkflowAction(action.id, {
                                                     ...action,
                                                     config: {
                                                         ...action.config,
                                                         message_category_id: categoryId ?? undefined,
-                                                        message_category_type: categoryId
-                                                            ? categories.find((cat) => cat.id === categoryId)
-                                                                  ?.category_type
-                                                            : undefined,
+                                                        message_category_type: categoryType ?? undefined,
                                                     },
                                                 } as Extract<
                                                     HogFlowAction,

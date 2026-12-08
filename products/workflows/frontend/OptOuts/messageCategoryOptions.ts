@@ -60,6 +60,19 @@ export async function currentMessageCategory(
 
 export const DELETED_CATEGORY_REASON = 'This category was deleted. Choose another category.'
 
+/** The fields an email step stores for a picker choice. "No category" clears both, so the step sends as marketing. */
+export function chosenEmailCategory(
+    categories: MessageCategory[],
+    categoryId: string | null
+): { categoryId: string | null; categoryType: string | null } {
+    return {
+        categoryId,
+        categoryType: categoryId
+            ? (categories.find((category) => category.id === categoryId)?.category_type ?? null)
+            : null,
+    }
+}
+
 /** The categories an email step can choose. Mirrors require_transactional_steps_allowed in
  * products/workflows/backend/services/transactional_steps.py: a client can keep a stored transactional
  * choice on a step, but can't choose one, so the stored one shows as a disabled option. */
@@ -67,13 +80,17 @@ export function emailCategoryOptions(
     categories: MessageCategory[],
     selected: string | null | undefined
 ): LemonSelectOptionLeaf<string | null>[] {
-    const options: LemonSelectOptionLeaf<string | null>[] = categories
-        .filter((category) => category.category_type === 'marketing' || category.id === selected)
-        .map((category) => ({
-            label: category.name,
-            value: category.id,
-            disabledReason: category.category_type === 'transactional' ? KEPT_TRANSACTIONAL_CATEGORY_REASON : undefined,
-        }))
+    const options: LemonSelectOptionLeaf<string | null>[] = [
+        { label: 'No category', value: null },
+        ...categories
+            .filter((category) => category.category_type === 'marketing' || category.id === selected)
+            .map((category) => ({
+                label: category.name,
+                value: category.id,
+                disabledReason:
+                    category.category_type === 'transactional' ? KEPT_TRANSACTIONAL_CATEGORY_REASON : undefined,
+            })),
+    ]
     if (selected === TRANSACTIONAL_WITHOUT_CATEGORY) {
         options.push({
             label: 'Transactional, no category',

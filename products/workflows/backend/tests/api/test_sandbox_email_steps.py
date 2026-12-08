@@ -1453,6 +1453,14 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         step["config"]["inputs"]["email"]["value"]["to"] = {"email": self.user.email, "name": ""}
         return step
 
+    def _sandbox_step_to_a_teammate(self) -> dict[str, Any]:
+        teammate = User.objects.create_and_join(self.organization, "teammate@example.com", None)
+        teammate.is_email_verified = True
+        teammate.save(update_fields=["is_email_verified"])
+        step = _sandbox_step()
+        step["config"]["inputs"]["email"]["value"]["to"] = {"email": teammate.email, "name": ""}
+        return step
+
     def _category(self, category_type: str, deleted: bool = False, key: str | None = None) -> UUID:
         return create_message_category_for_test(
             team_id=self.team.id,
@@ -1582,12 +1590,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{workflow_id}")
             assert deleted.status_code == 204
             self._turn_marketing(category_id)
-        step = self._sandbox_step_to_me()
-        if not to_me:
-            teammate = User.objects.create_and_join(self.organization, "teammate@example.com", None)
-            teammate.is_email_verified = True
-            teammate.save(update_fields=["is_email_verified"])
-            step["config"]["inputs"]["email"]["value"]["to"] = {"email": teammate.email, "name": ""}
+        step = self._sandbox_step_to_me() if to_me else self._sandbox_step_to_a_teammate()
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),
             message_category_type="transactional",
@@ -1602,12 +1605,12 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             SANDBOX_STEP_ID if expected_type == "transactional" and to_me else None,
         )
 
-    @parameterized.expand([("to_me", True), ("to_a_person_property", False)])
+    @parameterized.expand([("to_me", True), ("to_a_teammate", False)])
     def test_a_test_without_a_saved_template_keeps_its_category_and_verifies_only_a_test_to_me(
         self, _name: str, to_me: bool
     ) -> None:
         claimed_category = str(self._category("transactional", key="claimed"))
-        step = self._sandbox_step_to_me() if to_me else _sandbox_step()
+        step = self._sandbox_step_to_me() if to_me else self._sandbox_step_to_a_teammate()
         step["config"].update(message_category_id=claimed_category, message_category_type="transactional")
 
         response, forwarded = self._test(None, step, extra={"verified_transactional_step_id": SANDBOX_STEP_ID})

@@ -19,7 +19,7 @@ export const CategorySelect = ({
 }): JSX.Element => {
     const { categories, categoriesLoading } = useValues(optOutCategoriesLogic())
     const options: LemonSelectOptions<string | null> = emailStep
-        ? [{ label: 'No category', value: null }, ...emailCategoryOptions(categories, value)]
+        ? emailCategoryOptions(categories, value)
         : [
               {
                   title: 'Marketing',

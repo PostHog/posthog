@@ -18,6 +18,7 @@ import { AnyPersonScopeFilter, PropertyFilterType } from '~/types'
 import { AiEmailDraftStatus } from '../../MessageAudience/AiEmailDraftStatus'
 import {
     TRANSACTIONAL_WITHOUT_CATEGORY,
+    chosenEmailCategory,
     emailCategoryOptions,
     emailCategoryValue,
 } from '../../OptOuts/messageCategoryOptions'
@@ -145,22 +146,22 @@ function MessageCategoryPicker(): JSX.Element {
                 className="max-w-100"
                 value={value}
                 loading={categoriesLoading}
-                onChange={(id) =>
-                    setEmailSettings({
-                        messageCategoryId: id,
-                        messageCategoryType: categories.find((category) => category.id === id)?.category_type ?? null,
-                    })
+                onChange={(id) => {
+                    const { categoryId, categoryType } = chosenEmailCategory(categories, id)
+                    setEmailSettings({ messageCategoryId: categoryId, messageCategoryType: categoryType })
+                }}
+                options={
+                    channel === 'push'
+                        ? [
+                              { value: null, label: 'No category' },
+                              ...categories.map((category) => ({
+                                  value: category.id,
+                                  label: category.name,
+                                  labelInMenu: `${category.name} (${category.category_type})`,
+                              })),
+                          ]
+                        : emailCategoryOptions(categories, value)
                 }
-                options={[
-                    { value: null, label: 'No category' },
-                    ...(channel === 'push'
-                        ? categories.map((category) => ({
-                              value: category.id,
-                              label: category.name,
-                              labelInMenu: `${category.name} (${category.category_type})`,
-                          }))
-                        : emailCategoryOptions(categories, value)),
-                ]}
                 data-attr="broadcast-message-category"
             />
             {(selected?.category_type === 'transactional' || value === TRANSACTIONAL_WITHOUT_CATEGORY) &&
