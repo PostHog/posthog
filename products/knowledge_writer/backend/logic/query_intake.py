@@ -10,6 +10,7 @@ from posthog.hogql.errors import ExposedHogQLError, TransientQueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
@@ -17,6 +18,7 @@ from posthog.models.team import Team
 from ...merge_check.gather import read_docs_tree
 from ...merge_check.sources import UnexpectedGitHubResponse
 from ..adapters.query import (
+    MAX_PAGE_URL_CHARACTERS,
     MAX_PAGES_PER_RUN,
     MAX_ROW_CHARACTERS,
     MAX_ROWS_READ,
@@ -40,6 +42,13 @@ class QueryRequestsDeferred(Exception):
     pass
 
 
+@frozen
+class PageWeekGroup:
+    page_url: str
+    week: str
+    rows: list[QueryRow]
+
+
 RETRYABLE_REQUEST_ERRORS = (
     *GITHUB_READ_ERRORS,
     httpx.HTTPError,
@@ -53,7 +62,7 @@ def run_query_intake(*, now: datetime, enqueue: Callable[[DocsRequest], None]) -
     if writer is None:
         logger.info("knowledge_writer_query_skipped", reason="writer_unavailable")
         return []
-    rows = query_rows(Team.objects.get(id=writer.team_id), since=now - READ_WINDOW)
+    rows = query_rows(Team.objects.get(id=writer.team_id), since=now - READ_WINDOW, until=now)
     if not rows:
         return []
     github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
@@ -66,27 +75,26 @@ def run_query_intake(*, now: datetime, enqueue: Callable[[DocsRequest], None]) -
     docs_url_prefix = docs_source_for(writer.docs_repository).docs_url_prefix
     page_keys = docs_page_keys(tree_paths, docs_folders_of(writer, None))
     outcomes: list[str] = []
-    for page_url, week, page_rows in page_week_groups(rows, docs_url_prefix, page_keys):
+    for group in page_week_groups(rows, docs_url_prefix, page_keys):
         if len([outcome for outcome in outcomes if outcome != "duplicate"]) >= MAX_PAGES_PER_RUN:
             break
-        outcomes.append(
-            take_group(
-                page_url, week, page_rows, team_id=writer.team_id, check_id=now.date().isoformat(), enqueue=enqueue
-            )
-        )
+        outcomes.append(take_group(group, team_id=writer.team_id, check_id=now.date().isoformat(), enqueue=enqueue))
     if "deferred" in outcomes:
         raise QueryRequestsDeferred(writer.team_id)
     return outcomes
 
 
-def query_rows(team: Team, *, since: datetime) -> list[QueryRow] | None:
+def query_rows(team: Team, *, since: datetime, until: datetime) -> list[QueryRow] | None:
     query = parse_select(
         "SELECT toString(page_url) AS page_url, left(toString(text), {max_characters}) AS text, "
         f"toDateTime(at) AS at FROM {QUERY_VIEW} "
-        "WHERE at >= {since} ORDER BY at DESC LIMIT {limit}",
+        "WHERE at >= {since} AND at <= {until} AND lengthUTF8(cutQueryStringAndFragment(toString(page_url))) <= {max_page_url_characters} "
+        "ORDER BY at DESC LIMIT {limit}",
         placeholders={
             "max_characters": Constant(value=MAX_ROW_CHARACTERS),
             "since": Constant(value=since),
+            "until": Constant(value=until),
+            "max_page_url_characters": Constant(value=MAX_PAGE_URL_CHARACTERS),
             "limit": Constant(value=MAX_ROWS_READ),
         },
     )
@@ -113,9 +121,7 @@ def docs_page_keys(tree_paths: list[str], docs_folders: tuple[str, ...]) -> froz
     )
 
 
-def page_week_groups(
-    rows: list[QueryRow], docs_url_prefix: str, page_keys: frozenset[str]
-) -> list[tuple[str, str, list[QueryRow]]]:
+def page_week_groups(rows: list[QueryRow], docs_url_prefix: str, page_keys: frozenset[str]) -> list[PageWeekGroup]:
     rows_by_page_week: defaultdict[tuple[str, str], list[QueryRow]] = defaultdict(list)
     for row in rows:
         row_url = row.page_url.split("#", 1)[0].split("?", 1)[0]
@@ -126,21 +132,19 @@ def page_week_groups(
             continue
         rows_by_page_week[(f"{docs_url_prefix}{page_key}", row_week(row.at))].append(row)
     ranked = sorted(rows_by_page_week.items(), key=lambda group: len(group[1]), reverse=True)
-    return [(page_url, week, page_rows) for (page_url, week), page_rows in ranked]
+    return [PageWeekGroup(page_url=page_url, week=week, rows=page_rows) for (page_url, week), page_rows in ranked]
 
 
 def take_group(
-    page_url: str,
-    week: str,
-    rows: list[QueryRow],
+    group: PageWeekGroup,
     *,
     team_id: int,
     check_id: str,
     enqueue: Callable[[DocsRequest], None],
 ) -> str:
     try:
-        verdict = QueryAdapter().assess(page_url, week, rows, check_id=check_id)
+        verdict = QueryAdapter().assess(group.page_url, group.week, group.rows, check_id=check_id)
         return intake.submit_to_queue(verdict, team_id=team_id, enqueue=enqueue).status
     except (*RETRYABLE_REQUEST_ERRORS, *REQUEST_ERRORS) as error:
-        capture_exception(error, {"team_id": team_id, "page_url": page_url})
+        capture_exception(error, {"team_id": team_id, "page_url": group.page_url})
         return "deferred" if isinstance(error, RETRYABLE_REQUEST_ERRORS) else "failed"
