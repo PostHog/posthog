@@ -1,9 +1,9 @@
-import posthog, { type BeforeSendFn } from 'posthog-js'
+import posthog from 'posthog-js'
 
+import { sceneLogic } from 'scenes/sceneLogic'
+
+import { TAXONOMY_LIST_LOADED_EVENT } from './taxonomyLoadUrlRedaction'
 import { TaxonomicFilterGroupType } from './types'
-
-// pinned: analytics event name and properties, read by the picker speed dashboard. Renaming breaks it.
-export const TAXONOMY_LIST_LOADED_EVENT = 'taxonomy list loaded'
 
 export type TaxonomyPickerName = 'taxonomic_filter' | 'dashboards_v2'
 export type TaxonomyLoadKind = 'event' | 'person' | 'cohort'
@@ -44,25 +44,6 @@ export function captureTaxonomyLoad({ picker, kind, phase, cache, durationMs, re
         cache,
         time_to_see_data_ms: Math.round(durationMs),
         result_size: sizeBucket(resultCount),
+        scene: sceneLogic.findMounted()?.values.activeSceneId ?? null,
     })
-}
-
-// A legacy dashboard keeps its filter values, such as a person's email, in the URL's query string, and other pages
-// can hold one in their path. The timing dashboard only needs the current page, so this event keeps that URL without
-// its query string and fragment, and drops every other URL the SDK adds, such as the session's entry page.
-const URL_PROPERTY = /(url|referrer)$/i
-
-export const stripTaxonomyLoadUrls: BeforeSendFn = (event) => {
-    if (event?.event !== TAXONOMY_LIST_LOADED_EVENT || !event.properties) {
-        return event
-    }
-    const properties = Object.fromEntries(
-        Object.entries(event.properties).flatMap(([key, value]): [string, unknown][] => {
-            if (!URL_PROPERTY.test(key)) {
-                return [[key, value]]
-            }
-            return key === '$current_url' && typeof value === 'string' ? [[key, value.split(/[?#]/)[0]]] : []
-        })
-    )
-    return { ...event, properties }
 }

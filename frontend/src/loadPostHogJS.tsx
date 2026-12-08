@@ -1,6 +1,6 @@
 import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
 
-import { stripTaxonomyLoadUrls } from 'lib/components/TaxonomicFilter/taxonomyLoadTiming'
+import { stripTaxonomyLoadUrls } from 'lib/components/TaxonomicFilter/taxonomyLoadUrlRedaction'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
 import { redactDashboardV2Urls } from 'lib/utils/dashboardV2UrlRedaction'
