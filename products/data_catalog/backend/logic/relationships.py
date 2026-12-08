@@ -17,7 +17,7 @@ from django.db import (
 from django.db.models import QuerySet
 from django.utils import timezone
 
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
@@ -145,7 +145,7 @@ def accept_proposal(
         _acquire_accessor_lock(proposal)
         existing_join = _get_exact_existing_join(proposal)
         _probe_join(proposal, user, existing_join=existing_join)
-        join = existing_join or _create_join(proposal, user)
+        join = existing_join or _create_checked_join(proposal, user)
 
         proposal.status = RelationshipStatus.ACCEPTED
         proposal.reviewed_by = user
@@ -172,8 +172,6 @@ def _probe_join(
         _execute_probe(proposal, user, existing_join=existing_join)
     except ValidationError:
         record_relationship_probe("join_invalid")
-        raise
-    except PermissionDenied:
         raise
     except (ExposedHogQLError, ExposedCHQueryError) as e:
         record_relationship_probe(relationship_probe_outcome_for(e))
@@ -224,15 +222,6 @@ def _execute_probe(
             "source_table_name": parse_expr(proposal.source_table_name),
         },
     )
-    if user is not None:
-        modeling_api.assert_user_can_read_query_properties(
-            validation_query.to_hogql(), proposal.team_id, user, database=database
-        )
-    if user is not None and existing_join is None:
-        source_table.fields[proposal.field_name] = source_table.fields["_catalog_probe"]
-        modeling_api.assert_user_can_read_scheduled_views_through_join(
-            proposal.team_id, user, proposal.field_name, database=database
-        )
     tag_queries(product=Product.DATA_CATALOG, feature=Feature.QUERY)
     execute_hogql_query(query=validation_query, team=proposal.team, context=HogQLContext(database=database, user=user))
 
@@ -269,6 +258,19 @@ def _get_exact_existing_join(proposal: RelationshipProposal) -> Optional[DataWar
 
 def _normalize_configuration(configuration: object) -> object:
     return configuration if isinstance(configuration, dict) else {}
+
+
+def _create_checked_join(proposal: RelationshipProposal, user: Optional[User]) -> DataWarehouseJoin:
+    if user is None:
+        return _create_join(proposal, user)
+    with modeling_api.checked_join_write(
+        proposal.team_id,
+        user,
+        source_table_name=proposal.source_table_name,
+        field_name=proposal.field_name,
+        joining_table_key=proposal.joining_table_key,
+    ):
+        return _create_join(proposal, user)
 
 
 def _create_join(proposal: RelationshipProposal, user: Optional[User]) -> DataWarehouseJoin:

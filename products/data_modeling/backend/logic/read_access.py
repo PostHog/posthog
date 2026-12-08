@@ -1,5 +1,7 @@
 """The read-access check a run or a cadence change makes on a saved query's sources."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
@@ -13,10 +15,11 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.schema.information_schema import reads_catalog_rows
+from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.modifiers import create_default_modifiers_for_team
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.visitor import TraversingVisitor
@@ -29,6 +32,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade.contracts import MaterializationEngine
+from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from .incremental_filter import bind_window_start_sql
@@ -95,17 +99,70 @@ def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *,
     )
 
 
-def assert_user_can_read_scheduled_views_through_join(
-    team_id: int, user: User, field_name: str, *, database: Database
+@contextmanager
+def checked_join_write(
+    team_id: int, user: User, *, source_table_name: str, field_name: str, joining_table_key: str
+) -> Iterator[None]:
+    """Keep the join write made inside the block only if `user` can read what the join and the scheduled views it changes read."""
+    team = Team.objects.get(pk=team_id)
+    with transaction.atomic():
+        previous_worker_database = _worker_database(team)
+        yield
+        user_database = Database.create_for(team=team, user=user)
+        assert_user_can_read_query_properties(
+            _join_probe_sql(source_table_name, field_name, joining_table_key), team_id, user, database=user_database
+        )
+        _assert_changed_views_read_nothing_hidden(team, user, field_name, previous_worker_database, user_database)
+
+
+def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: str) -> str:
+    joined_field = get_join_field_chain(joining_table_key)
+    if joined_field is None:
+        raise exceptions.ValidationError(f"Join key {joining_table_key} must be a table field")
+    return parse_select(
+        "SELECT {joined} FROM {source_table}",
+        placeholders={
+            "joined": ast.Field(chain=[field_name, *joined_field]),
+            "source_table": parse_expr(source_table_name),
+        },
+    ).to_hogql()
+
+
+def _assert_changed_views_read_nothing_hidden(
+    team: Team, user: User, field_name: str, previous_worker_database: Database, user_database: Database
 ) -> None:
-    """Raise PermissionDenied when a materialized view that reads `field_name`, as `database` defines it, reads data hidden from `user`."""
-    for saved_query in _materialized_views_reading(team_id, field_name):
-        try:
-            assert_user_can_read_saved_query(saved_query, user, database=database)
-        except exceptions.ValidationError:
+    worker_database = _worker_database(team)
+    for saved_query in _materialized_views_reading(team.pk, field_name):
+        sql = bind_window_start_sql(_stored_query_text(saved_query))
+        compiled_now = _worker_compiled_query(sql, team, worker_database)
+        if compiled_now is None or compiled_now == _worker_compiled_query(sql, team, previous_worker_database):
             continue
-        except exceptions.PermissionDenied:
+        try:
+            assert_user_can_read_saved_query(saved_query, user, database=user_database)
+        except (exceptions.PermissionDenied, exceptions.ValidationError):
             raise exceptions.PermissionDenied(JOIN_DEPENDENT_DENIED)
+
+
+def _worker_database(team: Team) -> Database:
+    return Database.create_for(
+        team=team,
+        modifiers=create_default_modifiers_for_team(team),
+        bypass_warehouse_access_control=True,
+        allowed_system_tables=DATA_MODELING_ALLOWED_SYSTEM_TABLES,
+    )
+
+
+def _worker_compiled_query(sql: str, team: Team, database: Database) -> tuple[str, dict[str, Any]] | None:
+    context = HogQLContext(
+        team_id=team.pk,
+        enable_select_queries=True,
+        database=database,
+        modifiers=create_default_modifiers_for_team(team),
+    )
+    try:
+        return _compiled_query(sql, context)
+    except exceptions.ValidationError:
+        return None
 
 
 def _materialized_views_reading(team_id: int, field_name: str) -> list[DataWarehouseSavedQuery]:

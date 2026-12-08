@@ -1,3 +1,4 @@
+from contextlib import AbstractContextManager
 from typing import Any, Optional, cast
 
 from clickhouse_driver.errors import ServerException
@@ -11,7 +12,7 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
-from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver, data_warehouse_resolver_params
+from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
 from posthog.hogql.errors import QueryError, SyntaxError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -171,11 +172,8 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             team_id=self.context["team_id"],
         )
 
-        self._assert_user_can_read_join(validated_data)
-
-        view_link = DataWarehouseJoin.objects.create(**validated_data)
-
-        return view_link
+        with self._checked_write(validated_data):
+            return DataWarehouseJoin.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
         if not validated_data.get("deleted", instance.deleted):
@@ -185,38 +183,17 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             self._validate_join_key(join["joining_table_key"], join["joining_table_name"], team_id)
             if _takes_a_new_field(instance, join):
                 self._validate_key_uniqueness(join["field_name"], join["source_table_name"], team_id)
-            self._assert_user_can_read_join(join)
+            with self._checked_write(join):
+                return super().update(instance, validated_data)
         return super().update(instance, validated_data)
 
-    def _assert_user_can_read_join(self, join: dict[str, Any]) -> None:
-        team_id = self.context["team_id"]
-        database = self._database(team_id)
-        from_field = get_join_field_chain(join["source_table_key"])
-        to_field = get_join_field_chain(join["joining_table_key"])
-        assert from_field is not None and to_field is not None
-        database.get_table(join["source_table_name"]).fields[join["field_name"]] = LazyJoin(
-            from_field=from_field,
-            to_field=to_field,
-            join_table=database.get_table(join["joining_table_name"]),
-            resolver=data_warehouse_resolver(join["joining_table_name"], join.get("configuration")),
-            resolver_params=data_warehouse_resolver_params(
-                source_table_key=join["source_table_key"],
-                joining_table_key=join["joining_table_key"],
-                joining_table_name=join["joining_table_name"],
-                configuration=join.get("configuration"),
-            ),
-        )
-        probe = parse_select(
-            "SELECT {joined_field} FROM {source_table}",
-            placeholders={
-                "joined_field": ast.Field(chain=[join["field_name"], *to_field]),
-                "source_table": parse_expr(join["source_table_name"]),
-            },
-        )
-        user = cast(User, self.context["request"].user)
-        modeling_api.assert_user_can_read_query_properties(probe.to_hogql(), team_id, user, database=database)
-        modeling_api.assert_user_can_read_scheduled_views_through_join(
-            team_id, user, join["field_name"], database=database
+    def _checked_write(self, join: dict[str, Any]) -> AbstractContextManager[None]:
+        return modeling_api.checked_join_write(
+            self.context["team_id"],
+            cast(User, self.context["request"].user),
+            source_table_name=join["source_table_name"],
+            field_name=join["field_name"],
+            joining_table_key=join["joining_table_key"],
         )
 
 

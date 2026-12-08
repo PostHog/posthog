@@ -11,6 +11,8 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from temporalio.service import RPCError, RPCStatusCode
 
+from posthog.schema import PersonsOnEventsMode
+
 from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.constants import AvailableFeature
@@ -43,6 +45,7 @@ from products.warehouse_sources.backend.facade.testing import WarehouseAccessCon
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 SECRET_KEY = "properties.secret_field"
+READS_SECRET_THROUGH_LOOKUP = "select lookup.properties.secret_field as value from events"
 
 
 @pytest.mark.ee
@@ -791,15 +794,37 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
     @parameterized.expand(
         [
-            ("view_selects_the_denied_property", "secret_field", False, status.HTTP_403_FORBIDDEN),
-            ("view_selects_another_property", "other_field", False, status.HTTP_200_OK),
-            ("downstream_view_selects_the_denied_property", "secret_field", True, status.HTTP_403_FORBIDDEN),
+            ("view_selects_the_denied_property", READS_SECRET_THROUGH_LOOKUP, False, status.HTTP_403_FORBIDDEN),
+            (
+                "view_selects_another_property",
+                "select lookup.properties.other_field as value from events",
+                False,
+                status.HTTP_200_OK,
+            ),
+            (
+                "downstream_view_selects_the_denied_property",
+                READS_SECRET_THROUGH_LOOKUP,
+                True,
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "view_also_reads_an_expression_hidden_from_the_member",
+                "select lookup.properties.secret_field as value, hidden_tag from events",
+                False,
+                status.HTTP_403_FORBIDDEN,
+            ),
         ]
     )
     def test_retargeting_a_join_checks_the_scheduled_views_that_read_it(
-        self, _name, selected, read_through_a_view, expected_status
+        self, _name, view_sql, read_through_a_view, expected_status
     ):
         self._deny_event_property_to_editor("secret_field")
+        hidden_expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="hidden_tag", expression="event", created_by=self.user
+        )
+        self._create_access_control(
+            self.editor_user, resource="warehouse_view", resource_id=str(hidden_expression.id), access_level="none"
+        )
         join = DataWarehouseJoin.objects.create(
             team=self.team,
             created_by=self.user,
@@ -812,7 +837,7 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         reads_join = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="joined_values",
-            query={"kind": "HogQLQuery", "query": f"select lookup.properties.{selected} as value from events"},
+            query={"kind": "HogQLQuery", "query": view_sql},
             columns={"value": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
             is_materialized=not read_through_a_view,
             created_by=self.user,
@@ -840,6 +865,54 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         )
 
         self.assertEqual(response.status_code, expected_status, response.content)
+
+    def test_retargeting_a_persons_join_checks_views_reading_it_through_person_on_events(self):
+        self.team.modifiers = {"personsOnEventsMode": PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS}
+        self.team.save()
+        self._deny_event_property_to_editor("secret_field")
+        join = DataWarehouseJoin.objects.create(
+            team=self.team,
+            created_by=self.user,
+            source_table_name="persons",
+            source_table_key="id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="lookup",
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="joined_values",
+            query={"kind": "HogQLQuery", "query": "select person.lookup.properties.secret_field as value from events"},
+            is_materialized=True,
+            created_by=self.user,
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/warehouse_view_links/{join.id}/",
+            {"joining_table_name": "events", "joining_table_key": "person_id"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+
+    def test_a_join_name_that_a_hidden_view_mentions_only_in_text_does_not_refuse_the_join(self):
+        self.view.query = {"kind": "HogQLQuery", "query": "select id, 'lookup' as tag from restricted_table"}
+        self.view.is_materialized = True
+        self.view.save()
+
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/warehouse_view_links/",
+            {
+                "source_table_name": "events",
+                "source_table_key": "person_id",
+                "joining_table_name": "persons",
+                "joining_table_key": "id",
+                "field_name": "lookup",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
 
     def test_materialize_allowed_without_a_table_denial(self):
         AccessControl.objects.filter(resource="warehouse_table", resource_id=str(self.table.id)).delete()
