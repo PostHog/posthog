@@ -27,7 +27,8 @@ The script always exits 0: telemetry never changes what a hook decides.
         [--ref <ref>] [--telemetry-opt-out <value>]
 
 A hook sends `--could-not-run` when it never started hoglint: no hoglint is installed, the installed
-one is not the version the commit pins, or a push has no merge base with master.
+one is not the version the commit pins, a push has no merge base with master, or a push's check
+took longer than the hook waits.
 """
 
 from __future__ import annotations
@@ -392,7 +393,7 @@ def main() -> int:
     parser.add_argument("--started-ns", help="the time the hook started hoglint, from time.time_ns()")
     parser.add_argument(
         "--could-not-run",
-        choices=["not_installed", "version_mismatch", "no_merge_base"],
+        choices=["not_installed", "version_mismatch", "no_merge_base", "timeout"],
         help="why the hook never started hoglint",
     )
     parser.add_argument("--pinned", help="the hoglint version the commit pins in uv.lock")
