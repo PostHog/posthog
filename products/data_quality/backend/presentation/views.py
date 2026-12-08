@@ -60,6 +60,7 @@ from .serializers import (
     DataQualityCheckScheduleSerializer,
     DataQualityCheckScheduleUpdateSerializer,
     DataQualityCheckSerializer,
+    DataQualityFailureAlertSerializer,
     DataQualityGateConfigSerializer,
     DataQualityMetricSubjectSerializer,
     DataQualityOutputSchemaSerializer,
@@ -451,7 +452,7 @@ class DataQualityCheckViewSet(_ProjectQualityViewSet, viewsets.ModelViewSet):
     """Every check in the project: authoring, running, results, health, and schedules."""
 
     SUITE_START_ACTIONS = frozenset({"run"})
-    DETAIL_VISIBILITY_ACTIONS = frozenset({"retrieve", "destroy"})
+    DETAIL_VISIBILITY_ACTIONS = frozenset({"retrieve", "destroy", "failure_alerts"})
     QUERY_GATED_ACTIONS = frozenset(
         {
             "list",
@@ -462,6 +463,7 @@ class DataQualityCheckViewSet(_ProjectQualityViewSet, viewsets.ModelViewSet):
             "destroy",
             "run",
             "runs",
+            "failure_alerts",
             "health",
             "failing_count",
             "output_schema",
@@ -689,6 +691,19 @@ class DataQualityCheckViewSet(_ProjectQualityViewSet, viewsets.ModelViewSet):
         return Response(
             DataQualityCheckRunSerializer(list(runs.order_by("-created_at")[:_RECENT_RUNS_LIMIT]), many=True).data
         )
+
+    @extend_schema(
+        description="The enabled data quality alerts that would send this check's failures, with their "
+        "destinations. Alerts whose creator is deactivated are left out.",
+        responses={200: DataQualityFailureAlertSerializer(many=True)},
+    )
+    @action(methods=["GET"], detail=True, pagination_class=None)
+    def failure_alerts(self, request: Request, **kwargs) -> Response:
+        check = self.get_object()
+        alerts = api.covering_alerts(
+            self.team_id, check_id=str(check.id), tags=check.tags or [], severity=check.severity
+        )
+        return Response(DataQualityFailureAlertSerializer(alerts, many=True).data)
 
     @extend_schema(
         description="Health rollup per subject, for every subject in the project that has checks. "

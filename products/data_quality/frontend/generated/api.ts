@@ -20,7 +20,7 @@ import type {
     DataQualityChecksOutputSchemaRetrieveParams,
     DataQualityChecksScheduleRetrieveParams,
     DataQualityChecksSubjectsListParams,
-    DataQualityFailingCheckCountApi,
+    DataQualityFailureAlertApi,
     DataQualityMetricSubjectApi,
     DataQualityOutputSchemaApi,
     DataQualityRunRequestApi,
@@ -29,6 +29,7 @@ import type {
     DataQualitySubjectHealthApi,
     DataQualitySubjectScheduleApi,
     DataQualitySuiteRunApi,
+    FailingCheckCountApi,
     PaginatedDataQualityOverviewCheckListApi,
     PaginatedDataQualitySuiteRunListApi,
     PatchedDataQualityCheckApi,
@@ -176,6 +177,24 @@ export const dataQualityChecksDestroy = async (projectId: string, id: string, op
     })
 }
 
+export const getDataQualityChecksFailureAlertsListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/data_quality_checks/${id}/failure_alerts/`
+}
+
+/**
+ * The enabled data quality alerts that would send this check's failures, with their destinations. Alerts whose creator is deactivated are left out.
+ */
+export const dataQualityChecksFailureAlertsList = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<DataQualityFailureAlertApi[]> => {
+    return apiMutator<DataQualityFailureAlertApi[]>(getDataQualityChecksFailureAlertsListUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getDataQualityChecksRunCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/data_quality_checks/${id}/run/`
 }
@@ -255,8 +274,8 @@ export const getDataQualityChecksFailingCountRetrieveUrl = (projectId: string) =
 export const dataQualityChecksFailingCountRetrieve = async (
     projectId: string,
     options?: RequestInit
-): Promise<DataQualityFailingCheckCountApi> => {
-    return apiMutator<DataQualityFailingCheckCountApi>(getDataQualityChecksFailingCountRetrieveUrl(projectId), {
+): Promise<FailingCheckCountApi> => {
+    return apiMutator<FailingCheckCountApi>(getDataQualityChecksFailingCountRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })

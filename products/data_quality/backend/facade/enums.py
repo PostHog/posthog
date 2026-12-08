@@ -34,7 +34,10 @@ class CheckType(StrEnum):
 
 
 class CheckSeverity(StrEnum):
-    """How loudly a failing check speaks. Only ``error`` failures notify and mark a subject failing."""
+    """How loudly a failing check speaks. Only ``error`` failures notify and mark a subject failing.
+
+    A data quality alert on the alerts platform also sends ``warn`` failures when it is set to ``min_severity=warn``.
+    """
 
     ERROR = "error"
     WARN = "warn"
@@ -45,6 +48,7 @@ class CheckRunStatus(StrEnum):
 
     ``failed`` means the assertion found failing rows; ``errored`` means the query could not be
     compiled or executed, which is a different problem and never notifies as a data failure.
+    A data quality alert on the alerts platform does send ``errored`` checks, worded as a check that could not run.
     """
 
     PASSED = "passed"

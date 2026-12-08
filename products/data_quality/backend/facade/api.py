@@ -8,6 +8,7 @@ data. ORM model classes never cross here either -- ``facade/models.py`` is their
 """
 
 from ..activity_logging import log_schedule_change
+from ..alerts.coverage import covering_alerts
 from ..logic.checks import (
     checks_for_subject,
     edit_check,
@@ -64,6 +65,7 @@ from ..logic.triggers import materialization_audit_mode as quality_audit_mode
 from .contracts import CheckTypeInfo, MetricSubject, OutputColumn, SelectableSubject
 
 __all__ = [
+    "covering_alerts",
     "log_schedule_change",
     "CheckSchedule",
     "ScheduleUnavailableError",

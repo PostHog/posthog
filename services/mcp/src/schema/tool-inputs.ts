@@ -12,7 +12,7 @@ import {
     IntegrationsDomainConnectApplyUrlCreateBody,
     IntegrationsEmailPartialUpdateBody,
 } from '../generated/integrations/api'
-import { platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax as MAX_ERROR_TRACKING_ALERT_FILTERS } from '../generated/platform_alerts/api'
+import { platformAlertsCreateBodyTwoSourceConfigOneFiltersPropertiesMax as MAX_ERROR_TRACKING_ALERT_FILTERS } from '../generated/platform_alerts/api'
 import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/api'
 // Relative (not `@/`) imports: this module is loaded by the tsx schema-generation
 // script, and both modules are pure constants/functions — no `.md` imports to choke on.
@@ -167,6 +167,48 @@ export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
         .describe(
             'Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs.'
         ),
+})
+
+export const DataQualityAlertSourceKindSchema = z.literal('data_quality').default('data_quality')
+
+export const DataQualityAlertCreateInputSchema = z.object({
+    source_kind: DataQualityAlertSourceKindSchema,
+    name: z.string().trim().min(1).max(255).describe('A descriptive name for this data quality alert.'),
+    enabled: z.boolean().optional().describe('Set false to create the alert paused. New alerts default to enabled.'),
+    source_config: z
+        .strictObject({
+            check_ids: z
+                .array(z.string().uuid())
+                .max(100)
+                .default([])
+                .describe('IDs of the checks to watch, from data-quality-check-results or the check list.'),
+            tags: z
+                .array(z.string().min(1))
+                .max(50)
+                .default([])
+                .describe('Watch every check that carries one of these tags. Matching ignores case.'),
+            min_severity: z
+                .enum(['error', 'warn'])
+                .default('error')
+                .describe('error sends only error-severity checks. warn also sends warn-severity checks.'),
+        })
+        .describe(
+            'Which checks to watch. A check matches when its ID is in check_ids or it carries one of the tags. Send {} to watch every check in the project, including checks added later.'
+        ),
+    grouping: z
+        .object({
+            mode: z.literal('by_result_labels'),
+            keys: z.array(z.literal('check_id')).length(1),
+        })
+        .default({ mode: 'by_result_labels', keys: ['check_id'] })
+        .describe('Always group by check_id, so each check fires and resolves on its own.'),
+    cooldown_minutes: z
+        .number()
+        .int()
+        .min(0)
+        .max(2147483647)
+        .optional()
+        .describe('Minimum minutes between notifications for the same check. 0 means no cooldown.'),
 })
 
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)

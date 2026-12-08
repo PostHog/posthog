@@ -125,6 +125,7 @@ export const AGENT_USE_CASE_SCOPES = [
     'property_definition:read',
     'property_definition:write',
     'query:read',
+    'query:write',
     'replay_scanner:read',
     'replay_scanner:write',
     'session_recording:read',

@@ -60,7 +60,6 @@ export const DataQualityChecksCreateBody = /* @__PURE__ */ zod
             .describe("Type-specific configuration, validated against the check type's JSON schema."),
         severity: zod
             .enum(['error', 'warn'])
-            .describe('\* `error` - error\n\* `warn` - warn')
             .optional()
             .describe(
                 "'error' failures mark the subject failing and notify; 'warn' failures only surface.\n\n\* `error` - error\n\* `warn` - warn"
@@ -133,7 +132,6 @@ export const DataQualityChecksUpdateBody = /* @__PURE__ */ zod
             .describe("Type-specific configuration, validated against the check type's JSON schema."),
         severity: zod
             .enum(['error', 'warn'])
-            .describe('\* `error` - error\n\* `warn` - warn')
             .optional()
             .describe(
                 "'error' failures mark the subject failing and notify; 'warn' failures only surface.\n\n\* `error` - error\n\* `warn` - warn"
@@ -212,7 +210,6 @@ export const DataQualityChecksPartialUpdateBody = /* @__PURE__ */ zod
             .describe("Type-specific configuration, validated against the check type's JSON schema."),
         severity: zod
             .enum(['error', 'warn'])
-            .describe('\* `error` - error\n\* `warn` - warn')
             .optional()
             .describe(
                 "'error' failures mark the subject failing and notify; 'warn' failures only surface.\n\n\* `error` - error\n\* `warn` - warn"

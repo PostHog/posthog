@@ -86,6 +86,12 @@ export const SOURCE_KINDS: Record<PlatformAlertConfigurationSourceKindEnumApi, S
         alertUrl: () => urls.errorTracking(),
         platformDestinations: true,
     },
+    [PlatformAlertConfigurationSourceKindEnumApi.DataQuality]: {
+        label: 'Data quality',
+        iconType: 'data_catalog',
+        alertUrl: () => urls.dataCatalog('data-quality'),
+        platformDestinations: true,
+    },
 }
 
 export function sourceAlertUrl(configuration: PlatformAlertConfigurationApi): string | null {

@@ -94,3 +94,16 @@ class SelectableSubject:
 class OutputColumn:
     name: str
     type: str | None
+
+
+@frozen
+class AlertDestinationSummary:
+    type: str
+    name: str
+
+
+@frozen
+class CoveringAlert:
+    id: str
+    name: str
+    destinations: tuple[AlertDestinationSummary, ...]

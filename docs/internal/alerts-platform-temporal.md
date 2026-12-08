@@ -90,6 +90,17 @@ Internal notification instances may reset silently so later changes can notify a
 The intended conversation lifetime is one thread per issue, per alert and destination, independent of those resets.
 Persistent threads across resets still require delivery support; per-issue grouping alone does not provide it.
 
+### Data quality rollout
+
+`platform-alerts-source-data-quality` gates creating data quality alerts and the `data-quality-alerts-*` MCP tools.
+The `data-quality-alert-evaluate` workflow reads each check's latest status from Postgres every 5 minutes and runs no query of its own.
+A `failed` or `errored` check fires, a check that passes again resolves, and a `skipped` check keeps its state.
+A check that is deleted, disabled or orphaned, or that the alert's scope stops matching, resolves with a message that the alert no longer watches it.
+The alert runs as its creator: it watches only the checks that person can see, and an open check the creator can no longer see keeps its state.
+An alert whose creator is deactivated, or has left the project, records a failed check and sends nothing about the checks.
+Saving an alert makes the person who saves it the creator, and a save that names a check ID they cannot see is refused.
+Messages carry the check's name, status and severity. They never quote a check's error text.
+
 ### Project-wide routing permissions
 
 Routing can redirect alerts from every source.
@@ -99,6 +110,8 @@ Changing routing additionally requires organization-admin access and each source
 Registering error tracking adds `error_tracking:read` for routing reads and `error_tracking:write` for routing writes.
 Members also need error tracking access to read routing.
 These requirements apply to projects with routing enabled even when `platform-alerts-source-error-tracking` is off.
+
+Registering data quality adds `query:read` for routing reads and `query:write` for routing writes, and members need query access to read routing, whether or not `platform-alerts-source-data-quality` is on.
 
 ### Slack message formatting
 

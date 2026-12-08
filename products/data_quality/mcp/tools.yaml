@@ -7,6 +7,88 @@ feature: data_quality
 url_prefix: /
 ui_apps: {}
 tools:
+    data-quality-alerts-create:
+        operation: platform_alerts_create
+        enabled: true
+        feature_flag: platform-alerts-source-data-quality
+        scopes:
+            - alert:write
+            - query:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        input_schema: DataQualityAlertCreateInputSchema
+        title: Create a data quality alert
+        description: |
+            Send a message when a data quality check fails or cannot run, and again when it passes. This creates a
+            platform alert that reads each check's latest result every 5 minutes. Each check fires and resolves on its
+            own. First list the existing alerts with data-quality-alerts-list, and confirm with the user which checks
+            to watch and where to send the messages.
+
+            source_config picks the checks: check_ids, tags (matching ignores case), or both, in which case a check
+            matches either. Send {} to watch every check in the project. min_severity=error (the default) sends only
+            error-severity checks; min_severity=warn also sends warn-severity checks. A check that is skipped keeps its
+            state. A check that is deleted or disabled resolves with a message that the alert no longer watches it.
+
+            The alert runs as the person who creates it: it watches only the checks that person can see, and a
+            check_id they cannot see is refused.
+
+            A new alert notifies nobody until a destination is added. Follow this call with
+            data-quality-alerts-destinations-create using the returned id. Do not retry an uncertain create: list the
+            alerts first and check whether it succeeded.
+
+            Example: {"name": "Payments checks", "source_config": {"tags": ["payments"], "min_severity": "warn"},
+            "grouping": {"mode": "by_result_labels", "keys": ["check_id"]}}
+    data-quality-alerts-destinations-create:
+        operation: platform_alerts_destinations_create
+        enabled: true
+        feature_flag: platform-alerts-source-data-quality
+        scopes:
+            - alert:write
+            - query:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Add a data quality alert destination
+        description: |
+            Send a data quality alert's messages to Slack, Microsoft Teams, Discord, a webhook or PagerDuty. Pass the
+            alert's id from data-quality-alerts-create or data-quality-alerts-list. Confirm the target with the user.
+            For Slack, find the workspace with integrations-list and the channel with integrations-channels-retrieve.
+            For the other types use the URL or routing key the user gives. Do not echo webhook URLs or routing keys:
+            they can carry credentials. Success saves the destination; it does not prove a message was sent.
+    data-quality-alerts-list:
+        operation: platform_alerts_list
+        enabled: true
+        feature_flag: platform-alerts-source-data-quality
+        scopes:
+            - alert:read
+            - query:read
+        list: true
+        title: List data quality alerts
+        description: |
+            List the project's data quality alerts, with which checks each watches (source_config), whether it is
+            enabled, and its destination types. Call it before you create an alert, to avoid a duplicate. An empty
+            destination_types means the alert notifies nobody yet. Follow every page before you decide an alert does
+            not exist.
+        include_params:
+            - source_kind
+            - limit
+            - offset
+        param_overrides:
+            source_kind:
+                input_schema: DataQualityAlertSourceKindSchema
+                required: true
+        response:
+            include:
+                - id
+                - name
+                - enabled
+                - source_kind
+                - source_config
+                - cooldown_minutes
+                - destination_types
     data-quality-check-create:
         operation: data_quality_checks_create
         enabled: true

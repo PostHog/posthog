@@ -1,0 +1,86 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "cooldown_minutes": {
+            "description": "Minimum minutes between notifications for the same check. 0 means no cooldown.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+        },
+        "enabled": {
+            "description": "Set false to create the alert paused. New alerts default to enabled.",
+            "type": "boolean"
+        },
+        "grouping": {
+            "default": {
+                "keys": ["check_id"],
+                "mode": "by_result_labels"
+            },
+            "description": "Always group by check_id, so each check fires and resolves on its own.",
+            "properties": {
+                "keys": {
+                    "items": {
+                        "const": "check_id",
+                        "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                },
+                "mode": {
+                    "const": "by_result_labels",
+                    "type": "string"
+                }
+            },
+            "required": ["mode", "keys"],
+            "type": "object"
+        },
+        "name": {
+            "description": "A descriptive name for this data quality alert.",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+        },
+        "source_config": {
+            "additionalProperties": false,
+            "description": "Which checks to watch. A check matches when its ID is in check_ids or it carries one of the tags. Send {} to watch every check in the project, including checks added later.",
+            "properties": {
+                "check_ids": {
+                    "default": [],
+                    "description": "IDs of the checks to watch, from data-quality-check-results or the check list.",
+                    "items": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                    },
+                    "maxItems": 100,
+                    "type": "array"
+                },
+                "min_severity": {
+                    "default": "error",
+                    "description": "error sends only error-severity checks. warn also sends warn-severity checks.",
+                    "enum": ["error", "warn"],
+                    "type": "string"
+                },
+                "tags": {
+                    "default": [],
+                    "description": "Watch every check that carries one of these tags. Matching ignores case.",
+                    "items": {
+                        "minLength": 1,
+                        "type": "string"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                }
+            },
+            "type": "object"
+        },
+        "source_kind": {
+            "const": "data_quality",
+            "default": "data_quality",
+            "type": "string"
+        }
+    },
+    "required": ["name", "source_config"],
+    "type": "object"
+}

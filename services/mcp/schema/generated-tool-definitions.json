@@ -5710,6 +5710,54 @@
             "readOnlyHint": true
         }
     },
+    "data-quality-alerts-create": {
+        "description": "Send a message when a data quality check fails or cannot run, and again when it passes. This creates a\nplatform alert that reads each check's latest result every 5 minutes. Each check fires and resolves on its\nown. First list the existing alerts with data-quality-alerts-list, and confirm with the user which checks\nto watch and where to send the messages.\n\nsource_config picks the checks: check_ids, tags (matching ignores case), or both, in which case a check\nmatches either. Send {} to watch every check in the project. min_severity=error (the default) sends only\nerror-severity checks; min_severity=warn also sends warn-severity checks. A check that is skipped keeps its\nstate. A check that is deleted or disabled resolves with a message that the alert no longer watches it.\n\nThe alert runs as the person who creates it: it watches only the checks that person can see, and a\ncheck_id they cannot see is refused.\n\nA new alert notifies nobody until a destination is added. Follow this call with\ndata-quality-alerts-destinations-create using the returned id. Do not retry an uncertain create: list the\nalerts first and check whether it succeeded.\n\nExample: {\"name\": \"Payments checks\", \"source_config\": {\"tags\": [\"payments\"], \"min_severity\": \"warn\"},\n\"grouping\": {\"mode\": \"by_result_labels\", \"keys\": [\"check_id\"]}}",
+        "category": "Data quality",
+        "feature": "data_quality",
+        "summary": "Create a data quality alert",
+        "title": "Create a data quality alert",
+        "required_scopes": ["alert:write", "query:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-quality"
+    },
+    "data-quality-alerts-destinations-create": {
+        "description": "Send a data quality alert's messages to Slack, Microsoft Teams, Discord, a webhook or PagerDuty. Pass the\nalert's id from data-quality-alerts-create or data-quality-alerts-list. Confirm the target with the user.\nFor Slack, find the workspace with integrations-list and the channel with integrations-channels-retrieve.\nFor the other types use the URL or routing key the user gives. Do not echo webhook URLs or routing keys:\nthey can carry credentials. Success saves the destination; it does not prove a message was sent.",
+        "category": "Data quality",
+        "feature": "data_quality",
+        "summary": "Add a data quality alert destination",
+        "title": "Add a data quality alert destination",
+        "required_scopes": ["alert:write", "query:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/{id}/destinations/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-quality"
+    },
+    "data-quality-alerts-list": {
+        "description": "List the project's data quality alerts, with which checks each watches (source_config), whether it is\nenabled, and its destination types. Call it before you create an alert, to avoid a duplicate. An empty\ndestination_types means the alert notifies nobody yet. Follow every page before you decide an alert does\nnot exist.",
+        "category": "Data quality",
+        "feature": "data_quality",
+        "summary": "List data quality alerts",
+        "title": "List data quality alerts",
+        "required_scopes": ["alert:read", "query:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-data-quality"
+    },
     "data-quality-check-create": {
         "description": "Add a dbt-test-style assertion to a warehouse table, a saved query (view or materialized view), a data\ncatalog metric, or a PostHog table (events, persons, groups). Name the subject with subject_type\n('table', 'view', 'metric' or 'posthog_table') and subject_uuid, both from data-quality-subjects. A check\npasses when it finds zero failing rows.\n\nQuery `system.information_schema.data_quality_checks` first — re-creating an identical check is a no-op,\nbut a near-duplicate with different config is noise for whoever reviews the results.\n\nOn a table or a view, prefer a generic type over custom_sql. Config per type:\n  - not_null, unique: no config; set column_name.\n  - accepted_values: {\"values\": [\"paid\", \"refunded\"]}; set column_name.\n  - relationships: {\"to_subject_type\": \"table\", \"to_subject_uuid\": \"<uuid>\", \"to_column\": \"id\"}; set\n    column_name. to_subject_type takes 'table', 'view' or 'posthog_table'. Add \"to_lookback_hours\" to look\n    for a match only among the referenced subject's recent rows, which only a target with a time column\n    accepts.\n  - row_count: {\"min\": 1} and/or {\"max\": 1000000}; no column_name.\n  - freshness: {\"max_age_minutes\": 60}; set column_name to a timestamp column.\n  - custom_sql: {\"query\": \"select 1 from orders where total < 0\"}; every row it returns is a failure.\n\nAdd \"lookback_hours\" to any config to check only the rows from the last N hours, by the subject's own time\ncolumn: timestamp on events, created_at on persons and groups. Optional, and only for a subject that has\none -- a warehouse table, a view and a metric do not. Without it the check reads the whole table, which on\nevents is expensive. custom_sql takes no lookback_hours; put the time filter in the query. Changing the\nwindow creates a new check, so update the existing one to keep its history.\n\nA metric supports custom_sql only, and takes no column_name. Its query must read the {metric} relation\nexactly once and cannot use CTEs: {\"query\": \"select * from {metric} where orders < 100\"}. Call\ndata-quality-check-types with the subject_type to see which types that kind of subject supports.\n\nUse severity 'error' when bad data should block trusting the model, 'warn' when it is worth surfacing but\nnot acting on. A check on a warehouse table runs after each sync of it, a check on a view when the view\nrefreshes, and a check on a metric or a PostHog table on that subject's schedule.",
         "category": "Data quality",

@@ -18,6 +18,7 @@ class PlatformAlertConfigurationSourceKind(LabeledStrEnum):
     METRICS = "metrics", "Metrics"
     TRACES = "traces", "Traces"
     ERROR_TRACKING = "error_tracking", "Error tracking"
+    DATA_QUALITY = "data_quality", "Data quality"
 
 
 class PlatformAlertKind(LabeledStrEnum):

@@ -42,6 +42,7 @@ class SourceKind(StrEnum):
     METRICS = "metrics"
     TRACES = "traces"
     ERROR_TRACKING = "error_tracking"
+    DATA_QUALITY = "data_quality"
 
 
 @frozen
@@ -1446,6 +1447,12 @@ class SourceConfigTeamCheck(Protocol):
     def __call__(self, *, team_id: int, edit: PlatformAlertConfigurationEdit) -> None: ...
 
 
+class SourceEditorAccess(Protocol):
+    """Raises `InvalidPlatformAlertEdit` when the person saving an alert may not watch what its `source_config` names."""
+
+    def __call__(self, *, team_id: int, user_id: int, edit: PlatformAlertConfigurationEdit) -> None: ...
+
+
 class SourceAdmission(Protocol):
     """Decides whether a team may add an alert of the kind, or turn one on. The platform calls it on a
     create, where `current` is None, and on an edit that turns the alert on, and on no other edit.
@@ -1554,6 +1561,7 @@ class NativeAlertLifecycle:
     # False for a kind whose alerts without a source row the platform deletes but does not create
     # yet. The API then neither publishes nor accepts a create of the kind.
     creates: bool = True
+    edit_takes_ownership: bool = False
 
     def __post_init__(self) -> None:
         if not self.platform_destinations and self.remove_destinations is None:
@@ -1592,6 +1600,7 @@ class SourceConfigSpec:
     model: type[BaseModel]
     validate: Callable[[PlatformAlertConfigurationEdit], None]
     check_in_team: SourceConfigTeamCheck | None = None
+    editor_access: SourceEditorAccess | None = None
     admit: SourceAdmission | None = None
     mirror: SourceEditMirror | None = None
     create: SourceCreate | None = None

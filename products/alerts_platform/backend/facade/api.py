@@ -748,6 +748,7 @@ def update_configuration(
     rescheduled: bool = False,
     source_checked: bool = False,
     check_interval_minutes: int | None = None,
+    editor_id: int | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Applies an edit to a configuration the platform owns, or None when the caller cannot read it.
     With `snooze_changed`, `snooze_until` becomes the whole alert's mute, and None clears it.
@@ -771,6 +772,7 @@ def update_configuration(
         rescheduled=rescheduled,
         source_checked=source_checked,
         check_interval_minutes=check_interval_minutes,
+        editor_id=editor_id,
     )
 
 

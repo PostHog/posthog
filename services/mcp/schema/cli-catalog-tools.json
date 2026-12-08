@@ -16936,6 +16936,75 @@
             "validators": []
         }
     },
+    "data-quality-alerts-destinations-create": {
+        "name": "data-quality-alerts-destinations-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/platform_alerts/{id}/destinations/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "type",
+                    "key": "type"
+                },
+                {
+                    "param": "slack_workspace_id",
+                    "key": "slack_workspace_id"
+                },
+                {
+                    "param": "slack_channel_id",
+                    "key": "slack_channel_id"
+                },
+                {
+                    "param": "slack_channel_name",
+                    "key": "slack_channel_name"
+                },
+                {
+                    "param": "webhook_url",
+                    "key": "webhook_url"
+                },
+                {
+                    "param": "pagerduty_routing_key",
+                    "key": "pagerduty_routing_key"
+                },
+                {
+                    "param": "pagerduty_severity",
+                    "key": "pagerduty_severity"
+                },
+                {
+                    "param": "pagerduty_region",
+                    "key": "pagerduty_region"
+                },
+                {
+                    "param": "event_kinds",
+                    "key": "event_kinds"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "data-quality-check-create": {
         "name": "data-quality-check-create",
         "kind": "http",

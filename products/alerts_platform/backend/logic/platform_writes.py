@@ -78,6 +78,7 @@ def _validated(
     *,
     team_id: int,
     alert_kind: PlatformAlertKind | str = PlatformAlertKind.THRESHOLD,
+    editor_id: int | None = None,
 ) -> PlatformAlertConfigurationEdit:
     spec = source_configs.spec(source_kind, alert_kind)
     if spec is None:
@@ -120,6 +121,8 @@ def _validated(
     spec.validate(validated)
     if sets_source_config and spec.check_in_team is not None:
         spec.check_in_team(team_id=team_id, edit=validated)
+    if sets_source_config and spec.editor_access is not None and editor_id is not None:
+        spec.editor_access(team_id=team_id, user_id=editor_id, edit=validated)
     return validated
 
 
@@ -182,6 +185,7 @@ def update_configuration(
     rescheduled: bool = False,
     source_checked: bool = False,
     check_interval_minutes: int | None = None,
+    editor_id: int | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Applies `change` to the configuration's current settings under its row lock, and mirrors the
     result onto the source's own row. With `snooze_changed`, `snooze_until` becomes the whole alert's mute.
@@ -246,6 +250,7 @@ def update_configuration(
             admit=True,
             guard=guard,
             check_interval_minutes=cadence.check_interval_minutes if cadence is not None else check_interval_minutes,
+            editor_id=editor_id,
         )
         # After the edit, whose enable would reset the due time the cadence sets, and before the snooze,
         # whose deferred due time the cadence would otherwise overwrite.
@@ -300,7 +305,7 @@ def create_configuration(
     spec = source_configs.spec(source_kind, alert_kind)
     if spec is None or not spec.creatable:
         raise PlatformAlertNotEditable(f"{source_kind} {alert_kind} alerts cannot be created through this API.")
-    validated = _validated(source_kind, None, edit, team_id=team_id, alert_kind=alert_kind)
+    validated = _validated(source_kind, None, edit, team_id=team_id, alert_kind=alert_kind, editor_id=created_by_id)
     if spec.native is not None and (spec.creates_natively(team_id) if natively is None else natively):
         check_interval_minutes = _native_check_interval(spec.native, validated.check_interval_minutes)
         recurrence_unit = (spec.native.check_intervals or {}).get(check_interval_minutes)
@@ -865,6 +870,7 @@ def _apply(
     admit: bool = False,
     guard: NativeEditGuard | None = None,
     check_interval_minutes: int | None = None,
+    editor_id: int | None = None,
 ) -> tuple[PlatformAlertConfigurationEdit, control_plane.PendingClose | None]:
     """Validates and writes an edit onto a configuration locked by the caller, and ends the firings it
     makes meaningless. With `admit`, the source's admission decides first on an edit that turns the
@@ -885,6 +891,7 @@ def _apply(
         _with_kept_keys(change(current), current, kept),
         team_id=configuration.team_id,
         alert_kind=configuration.alert_kind,
+        editor_id=editor_id,
     )
     if guard is not None:
         guard(

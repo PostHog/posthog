@@ -43,10 +43,6 @@ export const CheckTypeEnumApi = {
     CustomSql: 'custom_sql',
 } as const
 
-/**
- * * `error` - error
- * * `warn` - warn
- */
 export type DataQualityCheckSeverityEnumApi =
     (typeof DataQualityCheckSeverityEnumApi)[keyof typeof DataQualityCheckSeverityEnumApi]
 
@@ -597,6 +593,22 @@ export interface PatchedDataQualityCheckApi {
     readonly updated_at?: string | null
 }
 
+export interface DataQualityFailingCheckCountApi {
+    /** Where the alert sends: slack, webhook, teams, discord, or pagerduty. */
+    type: string
+    /** The Slack channel name, or empty for a destination that has none. */
+    name: string
+}
+
+export interface DataQualityFailureAlertApi {
+    /** Id of the alert on the alerts platform. */
+    id: string
+    /** Name of the alert. */
+    name: string
+    /** The alert's enabled destinations. */
+    destinations: DataQualityFailingCheckCountApi[]
+}
+
 export interface DataQualitySuiteRunApi {
     readonly id: string
     /** manual, materialization, source_sync, or scheduled. */
@@ -716,7 +728,7 @@ export interface DataQualityCheckTypeApi {
     config_schema: DataQualityCheckTypeApiConfigSchema
 }
 
-export interface DataQualityFailingCheckCountApi {
+export interface FailingCheckCountApi {
     /** Enabled checks whose last run reported a failure. */
     count: number
 }

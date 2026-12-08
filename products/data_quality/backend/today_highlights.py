@@ -15,8 +15,7 @@ from products.highlights.backend.facade.enums import HighlightLabel
 from .facade.enums import CheckRunStatus, CheckSeverity, SubjectStatus, SubjectType
 from .logic.access import can_access
 from .logic.checks import live_subject_checks
-from .logic.permissions import authorized_subject_types, restrict_subject_types
-from .logic.subject_access import caller_denial_context, can_be_object_denied, visible_checks
+from .logic.permissions import authorized_subject_types, checks_visible_to
 from .models import DataQualityCheck
 
 SOURCE_NAME = "data_quality_failing_checks"
@@ -92,11 +91,9 @@ def _visible_to_viewer(context: HighlightContext) -> ViewerChecks:
         if not linkable:
             return NO_CHECKS
         checks = list(_failing_checks(context.team.id).filter(subject_type__in=linkable).only(*HIGHLIGHT_FIELDS))
-        if allowed == frozenset(SubjectType) and not can_be_object_denied(context.team, subject):
-            return ViewerChecks(checks=tuple(checks), opens_data_quality=opens_data_quality)
-        denial = restrict_subject_types(caller_denial_context(context.team, context.user), allowed)
         return ViewerChecks(
-            checks=tuple(visible_checks(context.team.id, checks, denial)), opens_data_quality=opens_data_quality
+            checks=tuple(checks_visible_to(context.team, context.user, checks, allowed)),
+            opens_data_quality=opens_data_quality,
         )
 
 

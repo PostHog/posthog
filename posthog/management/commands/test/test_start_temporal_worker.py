@@ -40,6 +40,10 @@ from products.alerts_platform.backend.facade.temporal import (
     SHARED_ORCHESTRATION_ACTIVITIES,
     SHARED_ORCHESTRATION_WORKFLOWS,
 )
+from products.data_quality.backend.facade.temporal import (
+    ALERT_EVALUATION_ACTIVITIES as DATA_QUALITY_ALERT_EVALUATION_ACTIVITIES,
+    ALERT_EVALUATION_WORKFLOWS as DATA_QUALITY_ALERT_EVALUATION_WORKFLOWS,
+)
 from products.metrics.backend.facade.temporal import (
     ACTIVITIES as METRICS_ACTIVITIES,
     WORKFLOWS as METRICS_WORKFLOWS,
@@ -89,6 +93,11 @@ def test_aggregation_runs_on_its_own_queue_and_the_billing_queue() -> None:
             "alerts-platform-evaluation-task-queue",
             WAREHOUSE_ALERT_EVALUATION_WORKFLOWS,
             WAREHOUSE_ALERT_EVALUATION_ACTIVITIES,
+        ),
+        (
+            "alerts-platform-evaluation-task-queue",
+            DATA_QUALITY_ALERT_EVALUATION_WORKFLOWS,
+            DATA_QUALITY_ALERT_EVALUATION_ACTIVITIES,
         ),
         ("alerts-platform-delivery-task-queue", DELIVERY_WORKFLOWS, DELIVERY_ACTIVITIES),
         ("alerts-platform-registrar-task-queue", REGISTRAR_WORKFLOWS, REGISTRAR_ACTIVITIES),

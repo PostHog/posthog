@@ -1,4 +1,4 @@
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -11,10 +11,19 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from ..facade.enums import SubjectType
 from . import posthog_tables
 from .access import allowed_table_ids, allowed_view_ids, can_access
-from .subject_access import DenialContext, ReadableSubjects, denial_context
+from .subject_access import (
+    DenialContext,
+    ReadableSubjects,
+    caller_denial_context,
+    can_be_object_denied,
+    denial_context,
+    visible_checks,
+)
 
 if TYPE_CHECKING:
-    from posthog.models import Team
+    from posthog.models import Team, User
+
+    from ..models import DataQualityCheck
 
 _SUBJECT_RESOURCES: dict[SubjectType, ResourceType] = {
     SubjectType.TABLE: ResourceType.WAREHOUSE_TABLE,
@@ -85,6 +94,16 @@ def sql_denial_context(team: "Team", subject: Subject | None, database: Database
     """The denial state a HogQL query runs under, narrowed to the subject kinds its caller may read."""
     context = denial_context(team, subject, database)
     return restrict_subject_types(context, authorized_subject_types(team, subject, None))
+
+
+def checks_visible_to(
+    team: "Team", user: "User", checks: Sequence["DataQualityCheck"], allowed: frozenset[SubjectType]
+) -> list["DataQualityCheck"]:
+    """The checks of the `allowed` subject kinds that a person may see, by the rule the check list API applies."""
+    if allowed == frozenset(SubjectType) and not can_be_object_denied(team, Subject(user_id=user.pk)):
+        return list(checks)
+    denial = restrict_subject_types(caller_denial_context(team, user), allowed)
+    return visible_checks(team.id, checks, denial)
 
 
 def _scope_allows(scopes: Collection[str] | None, resource: str, write: bool) -> bool:
