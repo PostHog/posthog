@@ -237,24 +237,27 @@ def _lock_open_job(job: HogFlowBatchJob) -> bool:
 
 
 def _rank_ab_test_arms(job: HogFlowBatchJob, max_audience_size: int) -> int:
-    """Give each member of an A/B test send its arm, by a hash of the run and the person. Members past the cap get
-    none, so the resolver never pages them. Returns the number of members the run sends to."""
+    """Give each member of an A/B test send its arm, by a hash of the run and the person, after the cap keeps the
+    first members by id as a plain send does. Returns the number of members the run sends to."""
     members = HogFlowBatchJobAudienceMember.objects.for_team(job.team_id).filter(batch_job_id=job.id)
     if not job.ab_test:
         return members.count()
-    person_ids = [str(person_id) for person_id in members.values_list("person_id", flat=True)]
+    person_ids = [str(person_id) for person_id in members.order_by("person_id").values_list("person_id", flat=True)]
+    overflow = person_ids[max_audience_size:]
     ranked = sorted(
-        person_ids, key=lambda person_id: (hashlib.sha256(f"{job.id}:{person_id}".encode()).hexdigest(), person_id)
-    )[:max_audience_size]
+        person_ids[:max_audience_size],
+        key=lambda person_id: (hashlib.sha256(f"{job.id}:{person_id}".encode()).hexdigest(), person_id),
+    )
+    # The overflow has the highest ids, so it pages last and the resolver's cap drops it and reports the truncation.
     if job.ab_test.get("mode") == "pilot":
         pilot_size = len(ranked) // 10
         arms = {
             "control": ranked[:pilot_size],
             "test": ranked[pilot_size : 2 * pilot_size],
-            "held": ranked[2 * pilot_size :],
+            "held": ranked[2 * pilot_size :] + overflow,
         }
     else:
-        arms = {"control": ranked[0::2], "test": ranked[1::2]}
+        arms = {"control": ranked[0::2], "test": ranked[1::2] + overflow}
     for arm, arm_person_ids in arms.items():
         for chunk in batched(arm_person_ids, AUDIENCE_SNAPSHOT_WRITE_CHUNK, strict=False):
             members.filter(person_id__in=[UUID(person_id) for person_id in chunk]).update(ab_test_arm=arm)

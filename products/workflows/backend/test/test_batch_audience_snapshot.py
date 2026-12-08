@@ -343,12 +343,12 @@ class TestBatchAudienceSnapshot(TestCase):
 
     @parameterized.expand(
         [
-            # The cap applies before the ranking, so the 21st person is never sent.
-            ("pilot", 20, {"control": 2, "test": 2, "held": 16}),
-            ("split", 20, {"control": 10, "test": 10}),
+            # The cap keeps the first 20 by id, and the 21st pages last, so the resolver's cap drops and reports it.
+            ("pilot", 20, ["held"], {"control": 2, "test": 2, "held": 17}),
+            ("split", 20, ["control", "test"], {"control": 10, "test": 11}),
         ]
     )
-    def test_ranks_an_ab_test_audience_into_arms_after_the_cap(self, _dispatch, mode, cap, expected):
+    def test_ranks_an_ab_test_audience_into_arms_after_the_cap(self, _dispatch, mode, cap, last_phase, expected):
         person_ids = [f"0197{index:04d}-0000-0000-0000-000000000000" for index in range(21)]
         job = self._job(
             audience_status=HogFlowBatchJobAudienceStatus.RESOLVING,
@@ -362,7 +362,7 @@ class TestBatchAudienceSnapshot(TestCase):
 
         sent = {**self._arms(job, ["control", "test"]), **self._arms(job, ["held"])}
         assert {arm: list(sent.values()).count(arm) for arm in expected} == expected
-        assert len(sent) == cap
+        assert list(self._arms(job, last_phase))[-1] == person_ids[cap]
 
     def test_stores_copied_members_in_chunks_and_ranks_them_once_done(self, _dispatch):
         job = self._job(ab_test={"mode": "split", "flag_key": "broadcast-ab-1"})
