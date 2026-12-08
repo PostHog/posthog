@@ -86,7 +86,8 @@ class StripeBearerAuthentication(ActivityCredentialMixin, BaseAuthentication):
         ):
             # Stripe's provisioning spec defines the error codes, so the refusal uses its `forbidden`.
             raise SpecError("forbidden", ACCOUNT_BLOCKED_MESSAGE, status=403)
-        # The token was issued without a login, so it stops working once the account must sign in with 2FA or SSO.
+        # The token was issued without a login, so this namespace refuses it once the account must sign in with 2FA
+        # or SSO. The main API does not apply this check.
         if self.enforces_login_policy and login_policy_refusal_reason(user) is not None:
             raise SpecError("forbidden", "This account must sign in to PostHog; re-authorize.", status=403)
 
