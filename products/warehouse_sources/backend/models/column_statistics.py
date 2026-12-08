@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 from django.db import models
 
@@ -113,3 +113,42 @@ def delete_stale_column_statistics(team_id: int, table_id: uuid.UUID | None, ret
     ]
     if stale:
         statistics.filter(id__in=stale).delete()
+
+
+def masked_stat_columns_by_table(team_id: int, table_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, set[str]]:
+    """Folded stat column names currently masked (or pending mask) per table ID."""
+    if not table_ids:
+        return {}
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+    from products.warehouse_sources.backend.models.table import DataWarehouseTable
+
+    tables = list(DataWarehouseTable.objects.filter(team_id=team_id, id__in=table_ids))
+    if not tables:
+        return {}
+    schemas_by_table_id: dict[uuid.UUID, list[ExternalDataSchema]] = {}
+    for schema in (
+        ExternalDataSchema.objects.filter(team_id=team_id, table_id__in=[table.id for table in tables])
+        .exclude(deleted=True)
+        .only("id", "table_id", "enabled_columns", "masked_columns", "sync_type_config", "deleted")
+    ):
+        if schema.table_id is not None:
+            schemas_by_table_id.setdefault(schema.table_id, []).append(schema)
+    unlinked_history = [table for table in tables if table.id not in schemas_by_table_id and table.is_history_table]
+    unlinked_retained = [
+        table for table in tables if table.id not in schemas_by_table_id and not table.is_history_table
+    ]
+    if unlinked_history:
+        for table_id, owners in DataWarehouseTable.owning_schemas_by_history_table_id(unlinked_history).items():
+            schemas_by_table_id[table_id] = owners
+    if unlinked_retained:
+        for table_id, owners in DataWarehouseTable.owning_schemas_by_retained_table_id(unlinked_retained).items():
+            schemas_by_table_id[table_id] = owners
+
+    result: dict[uuid.UUID, set[str]] = {}
+    for table in tables:
+        table.__dict__["_active_external_data_schemas"] = schemas_by_table_id.get(table.id, [])
+        mask_state = table._table_mask_state()
+        masked = mask_state.masked | mask_state.pending_masked
+        if masked:
+            result[table.id] = folded_stat_column_names(masked)
+    return result

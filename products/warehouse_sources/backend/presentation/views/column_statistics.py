@@ -8,7 +8,7 @@ from rest_framework import serializers, viewsets
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
-from products.warehouse_sources.backend.facade.api import folded_stat_column_names
+from products.warehouse_sources.backend.facade.api import folded_stat_column_names, masked_stat_columns_by_table
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataSchema,
@@ -76,6 +76,16 @@ class WarehouseColumnStatisticsSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+    def to_representation(self, instance: WarehouseColumnStatistics) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        masked_by_table: dict[uuid.UUID, set[str]] = self.context.get("masked_columns_by_table") or {}
+        masked = masked_by_table.get(instance.table_id)
+        if masked and fold_column_name(instance.column_name) in masked:
+            data["min_value"] = None
+            data["max_value"] = None
+            data["has_min_max"] = False
+        return data
 
 
 class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
@@ -148,6 +158,9 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             queryset = queryset.filter(table_id=table_id)
 
         table_ids = list(queryset.values_list("table_id", flat=True).distinct())
+        self._masked_columns_by_table: dict[uuid.UUID, set[str]] = (
+            masked_stat_columns_by_table(self.team_id, table_ids) if table_ids else {}
+        )
         if table_ids:
             allowed_by_table = self._allowed_columns_by_table(table_ids)
             if allowed_by_table:
@@ -160,3 +173,8 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
                 if excluded_ids:
                     queryset = queryset.exclude(id__in=excluded_ids)
         return queryset.order_by(self.ordering)
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        context = super().get_serializer_context()
+        context["masked_columns_by_table"] = getattr(self, "_masked_columns_by_table", {})
+        return context

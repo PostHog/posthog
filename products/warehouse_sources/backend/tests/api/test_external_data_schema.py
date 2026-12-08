@@ -8045,6 +8045,76 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "email" in lower_fields
         assert "_email" not in lower_fields
 
+    def test_projection_edit_requires_editor_access_on_companion_history_table(self) -> None:
+        from products.access_control.backend.facade.user_access_control import UserAccessControl
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_leads",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/leads/*",
+            queryable_folder="leads__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_leads_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/leads_cdc/*",
+            queryable_folder="leads_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "valid_from": {"clickhouse": "DateTime64(6)"},
+                "valid_to": {"clickhouse": "Nullable(DateTime64(6))"},
+            },
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="leads",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={
+                "cdc_table_mode": "both",
+                "primary_key_columns": ["id"],
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        def _access_level(_self: Any, obj: Any) -> str:
+            if getattr(obj, "id", None) == history_table.id:
+                return "viewer"
+            return "editor"
+
+        with mock.patch.object(UserAccessControl, "get_user_access_level", new=_access_level):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": ["id"]},
+            )
+
+        assert response.status_code == 403
+        consolidated.refresh_from_db()
+        history_table.refresh_from_db()
+        schema.refresh_from_db()
+        assert "email" in (consolidated.columns or {})
+        assert "email" in (history_table.columns or {})
+        assert schema.enabled_columns is None
+
     def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(

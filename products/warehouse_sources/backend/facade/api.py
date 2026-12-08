@@ -169,6 +169,7 @@ __all__ = [
     "folded_stat_column_names",
     "hosted_upload_s3_path",
     "invalidate_team_warehouse_projection_revision",
+    "masked_stat_columns_by_table",
     "schema_projection_revision",
     "team_warehouse_projection_revision",
 ]
@@ -1135,19 +1136,32 @@ def import_started_before(
 
 def list_column_statistics(team_id: int) -> list[contracts.ColumnStatistics]:
     """Every column profile for a team, for describing warehouse tables in a query schema."""
-    qs = _WarehouseColumnStatistics.objects.for_team(team_id).values_list(
-        "table_id", "column_name", "null_fraction", "min_value", "max_value"
-    )
-    return [
-        contracts.ColumnStatistics(
-            table_id=table_id,
-            column_name=column_name,
-            null_fraction=null_fraction,
-            min_value=min_value,
-            max_value=max_value,
+    rows = list(
+        _WarehouseColumnStatistics.objects.for_team(team_id).values_list(
+            "table_id", "column_name", "null_fraction", "min_value", "max_value"
         )
-        for table_id, column_name, null_fraction, min_value, max_value in qs
-    ]
+    )
+    if not rows:
+        return []
+    from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
+
+    masked_by_table = masked_stat_columns_by_table(team_id, {table_id for table_id, *_ in rows})
+    result: list[contracts.ColumnStatistics] = []
+    for table_id, column_name, null_fraction, min_value, max_value in rows:
+        masked = masked_by_table.get(table_id)
+        if masked and fold_column_name(column_name) in masked:
+            min_value = None
+            max_value = None
+        result.append(
+            contracts.ColumnStatistics(
+                table_id=table_id,
+                column_name=column_name,
+                null_fraction=null_fraction,
+                min_value=min_value,
+                max_value=max_value,
+            )
+        )
+    return result
 
 
 def _history_table_ref(
@@ -1360,6 +1374,15 @@ def folded_stat_column_names(names: Collection[str]) -> set[str]:
     )
 
     return _folded_stat_column_names(names)
+
+
+def masked_stat_columns_by_table(team_id: int, table_ids: Collection[UUID]) -> dict[UUID, set[str]]:
+    """Folded stat column names currently masked (or pending mask) per table ID."""
+    from products.warehouse_sources.backend.models.column_statistics import (
+        masked_stat_columns_by_table as _masked_stat_columns_by_table,
+    )
+
+    return _masked_stat_columns_by_table(team_id, table_ids)
 
 
 _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS = 3600

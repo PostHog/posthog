@@ -2596,6 +2596,16 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # type and text, so a mask change rebuilds the table. CDC takes a new snapshot further down.
         # The rebuild is staged on the locked row: a run can clear an earlier reset, or repair can stage
         # one, between this request's read and its save.
+        if masked_columns_changed:
+            view = self.context.get("view")
+            if adds_a_mask and reseeds_history:
+                history_for_mask = registered_history_table(instance)
+                if history_for_mask is not None and history_for_mask.id != instance.table_id:
+                    require_companion_table_editor(request, view, history_for_mask)
+            for retained_table in retained_unlinked_tables(instance):
+                if retained_table.id != instance.table_id:
+                    require_companion_table_editor(request, view, retained_table)
+
         stage_locked_config: Callable[[dict[str, Any], ExternalDataSchema], None] | None = None
         if masked_columns_changed:
             will_sync = should_sync if should_sync is not None else instance.should_sync
@@ -2708,6 +2718,11 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 tables_by_id.setdefault(history_table.id, history_table)
             for retained_table in retained_unlinked_tables(instance):
                 tables_by_id.setdefault(retained_table.id, retained_table)
+            # Check editor access on every companion/retained table before mutating any table's columns.
+            view = self.context.get("view")
+            for table in tables_by_id.values():
+                if table.id != instance.table_id:
+                    require_companion_table_editor(request, view, table)
             raw_meta_cols = (instance.schema_metadata or {}).get("columns")
             known_source_columns = (
                 [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
@@ -3680,6 +3695,21 @@ def require_history_table_editor(request: Request | None, view: Any, table: Data
     level = user_access_control.get_user_access_level(table)
     if level is None or not access_level_satisfied_for_resource("warehouse_table", level, "editor"):
         raise PermissionDenied("You do not have editor access to this table's history table.")
+
+
+def require_companion_table_editor(request: Request | None, view: Any, table: DataWarehouseTable) -> None:
+    """Require editor access on a companion history or retained table before a schema edit mutates it."""
+    if table.is_history_table:
+        require_history_table_editor(request, view, table)
+        return
+    if request is None or is_service_auth(request):
+        return
+    user_access_control = getattr(view, "user_access_control", None)
+    if user_access_control is None:
+        return
+    level = user_access_control.get_user_access_level(table)
+    if level is None or not access_level_satisfied_for_resource("warehouse_table", level, "editor"):
+        raise PermissionDenied("You do not have editor access to a table affected by this change.")
 
 
 class WarehouseTableAccessPermission(AccessControlPermission):

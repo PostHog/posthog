@@ -98,3 +98,58 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         assert self.client.get(self._url(f"{id_stat.id}/")).status_code == 200
         assert self.client.get(self._url(f"{email_stat.id}/")).status_code == 404
         assert self.client.get(self._url(f"{dropped_stat.id}/")).status_code == 404
+
+    def test_list_retrieve_and_facade_suppress_bounds_for_masked_columns(self) -> None:
+        from products.warehouse_sources.backend.facade.api import list_column_statistics
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Stripe")
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="https://bucket.s3/data/*",
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            table=table,
+            masked_columns=["email"],
+            should_sync=True,
+        )
+        self._make_stat(table, "id", row_count=10, min_value="cus_1", max_value="cus_9", has_min_max=True)
+        email_stat = self._make_stat(
+            table,
+            "email",
+            row_count=10,
+            null_fraction=0.1,
+            min_value="alice@example.com",
+            max_value="zoe@example.com",
+            has_min_max=True,
+        )
+
+        list_response = self.client.get(self._url(f"?table_id={table.id}"))
+        assert list_response.status_code == 200, list_response.json()
+        by_name = {row["column_name"]: row for row in list_response.json()["results"]}
+        assert by_name["id"]["min_value"] == "cus_1"
+        assert by_name["id"]["has_min_max"] is True
+        assert by_name["email"]["min_value"] is None
+        assert by_name["email"]["max_value"] is None
+        assert by_name["email"]["has_min_max"] is False
+        assert by_name["email"]["null_fraction"] == 0.1
+
+        detail_response = self.client.get(self._url(f"{email_stat.id}/"))
+        assert detail_response.status_code == 200, detail_response.json()
+        assert detail_response.json()["min_value"] is None
+        assert detail_response.json()["max_value"] is None
+        assert detail_response.json()["has_min_max"] is False
+
+        facade_by_name = {stat.column_name: stat for stat in list_column_statistics(self.team.pk)}
+        assert facade_by_name["id"].min_value == "cus_1"
+        assert facade_by_name["email"].min_value is None
+        assert facade_by_name["email"].max_value is None
