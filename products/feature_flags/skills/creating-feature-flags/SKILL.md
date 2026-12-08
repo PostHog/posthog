@@ -46,6 +46,7 @@ Ask only when the request leaves open something that changes the flag:
 Give every question the answer you recommend and a short reason, so the person can just accept it, for example "I'd start with 10% of users, so a problem reaches few people".
 A question only the person can answer, such as what the flag is for, needs no recommendation.
 If the person said they are away, or asked for a draft without questions, decide with your recommended answers and list the open points in the report.
+Create that flag off, even for a live feature, so nothing goes live before the person reviews it. If the flag hides the feature while it's off, say in the report that it has to be on before the code that checks it ships.
 
 ## Step 2: Pick the flag type
 
@@ -66,8 +67,9 @@ Without the code, pick with [references/runtime-without-code.md](references/runt
 
 ## Step 4: Create the flag off
 
-Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
+Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means no current flag has it, archived flags included.
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
+A deleted flag keeps its key while an experiment or early access feature uses it, so `create-feature-flag` can refuse a key the check found free. Then tell the person and suggest another key.
 Follow [references/best-practices.md](references/best-practices.md) for the key name, the conditions and persistence.
 Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
 Run blast radius on the exact condition you'll create, with the same operator and value.
@@ -79,13 +81,15 @@ A flag that's off serves nobody, whatever its rollout, so turning it on is the l
 
 There are two exceptions:
 
-- A feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
+- A feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away. A `disable-` kill switch is not an exception: it starts off, because off keeps the feature showing.
 - A person who asks for the flag to be on. Create it on, and say in the report who it serves now.
 
 ## Step 5: Check it works
 
 For a flag that's off or set to `client`, the reach you showed in Step 4 is the check.
-`feature-flags-test-evaluation-create` shows what one person gets and why. Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
+`feature-flags-test-evaluation-create` shows what one person gets and why, with that person's properties.
+Run it only for a test identity the person gave you, such as their own account in the app, never for a customer you picked. Without one, skip it.
+Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
 Right after a flag is created or turned on, it can also return `flag_not_found` until PostHog's flag cache catches up. For a flag that's on and not `client`, try once more a few seconds later before you report it.
 
 Never call the live `/flags` or `/decide` API yourself, with curl, a script or a test, even to check the app's code. Those requests count toward the person's usage and add test traffic to the flag.
