@@ -1710,14 +1710,11 @@ export const getServiceAccountsDisableCreateUrl = (organizationId: string, id: s
 export const serviceAccountsDisableCreate = async (
     organizationId: string,
     id: string,
-    serviceAccountApi?: NonReadonly<ServiceAccountApi>,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getServiceAccountsDisableCreateUrl(organizationId, id), {
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsDisableCreateUrl(organizationId, id), {
         ...options,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(serviceAccountApi),
     })
 }
 
@@ -1728,14 +1725,11 @@ export const getServiceAccountsEnableCreateUrl = (organizationId: string, id: st
 export const serviceAccountsEnableCreate = async (
     organizationId: string,
     id: string,
-    serviceAccountApi?: NonReadonly<ServiceAccountApi>,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getServiceAccountsEnableCreateUrl(organizationId, id), {
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsEnableCreateUrl(organizationId, id), {
         ...options,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(serviceAccountApi),
     })
 }
 

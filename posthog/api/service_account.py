@@ -329,8 +329,8 @@ class ServiceAccountViewSet(
         membership = operations.rename_service_account(membership, name=request.validated_data["name"])
         return Response(self.get_serializer(membership).data)
 
-    @action(methods=["POST"], detail=True)
     @validated_request(responses={200: ServiceAccountSerializer})
+    @action(methods=["POST"], detail=True)
     @transaction.atomic
     def disable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
@@ -338,8 +338,8 @@ class ServiceAccountViewSet(
         self._log_account_activity(membership, "disabled")
         return Response(self.get_serializer(membership).data)
 
-    @action(methods=["POST"], detail=True)
     @validated_request(responses={200: ServiceAccountSerializer})
+    @action(methods=["POST"], detail=True)
     @transaction.atomic
     def enable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
