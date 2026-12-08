@@ -76,7 +76,7 @@ const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 const LINE_END = /\r?\n(?![ \t])|\r(?![\n \t])/g
-const NAME_AT_LINE_END = /([A-Za-z0-9_.%-]{1,48}?)["']?[ \t]{0,4}(?:(?:[:=]|%3D)[ \t]{0,4}["']?)?$/i
+const NAME_CHAR = /[A-Za-z0-9_.%-]/
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
 const URL_SEPARATOR = /=|%3D/i
 // A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
@@ -172,6 +172,29 @@ const headerEnd = (text: string, from: number): number => {
 
 const nextLine = (text: string, lineEnd: number): number => lineEnd + (text.startsWith('\r\n', lineEnd) ? 2 : 1)
 
+const nameAtLineEnd = (text: string, start: number, end: number): string => {
+    const skipQuote = (i: number): number => (i > start && (text[i - 1] === '"' || text[i - 1] === "'") ? i - 1 : i)
+    const skipBlanks = (i: number): number => {
+        const stop = Math.max(start, i - 4)
+        while (i > stop && (text[i - 1] === ' ' || text[i - 1] === '\t')) {
+            i--
+        }
+        return i
+    }
+    const i = skipBlanks(skipQuote(end))
+    if (i > start && (text[i - 1] === ':' || text[i - 1] === '=')) {
+        end = i - 1
+    } else if (i - 3 >= start && text.slice(i - 3, i).toUpperCase() === '%3D') {
+        end = i - 3
+    }
+    end = skipQuote(skipBlanks(end))
+    let nameStart = end
+    while (nameStart > Math.max(start, end - 48) && NAME_CHAR.test(text[nameStart - 1])) {
+        nameStart--
+    }
+    return text.slice(nameStart, end)
+}
+
 const cookieEnd = (text: string, nameEnd: number, valueStart: number): number => {
     if (valueStart >= text.length) {
         return -1
@@ -185,8 +208,8 @@ const cookieEnd = (text: string, nameEnd: number, valueStart: number): number =>
         while (tail > valueStart && (text[tail - 1] === ' ' || text[tail - 1] === '\t')) {
             tail--
         }
-        const name = NAME_AT_LINE_END.exec(text.slice(Math.max(valueStart, tail - 64), tail))
-        if (!name || !(isCredentialName(name[1]) || SCHEME_WORD.test(name[1]))) {
+        const name = nameAtLineEnd(text, valueStart, tail)
+        if (!(isCredentialName(name) || SCHEME_WORD.test(name))) {
             break
         }
         end = headerEnd(text, nextLine(text, end))

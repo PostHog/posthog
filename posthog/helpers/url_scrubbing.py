@@ -1,5 +1,6 @@
 import re
 import uuid
+import string
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import ParseResult, SplitResult, unquote
@@ -43,7 +44,7 @@ _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 _LINE_END = re.compile(r"\r?\n(?![ \t])|\r(?![\n \t])")
-_NAME_AT_LINE_END = re.compile(r"([A-Za-z0-9_.%-]{1,48}?)[\"']?[ \t]{0,4}(?:(?:[:=]|%3[Dd])[ \t]{0,4}[\"']?)?\Z")
+_NAME_CHARS = frozenset(string.ascii_letters + string.digits + "_.%-")
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
@@ -153,11 +154,33 @@ def _cookie_end(text: str, name_end: int, value_start: int) -> int | None:
         tail = end
         while tail > value_start and text[tail - 1] in " \t":
             tail -= 1
-        name = _NAME_AT_LINE_END.search(text, max(value_start, tail - 64), tail)
-        if name is None or not (is_credential_name(name[1]) or _SCHEME_WORD.match(name[1])):
+        name = _name_at_line_end(text, value_start, tail)
+        if not (is_credential_name(name) or _SCHEME_WORD.match(name)):
             break
         end = _header_end(text, _next_line(text, end))
     return end
+
+
+def _name_at_line_end(text: str, start: int, end: int) -> str:
+    def skip_quote(i: int) -> int:
+        return i - 1 if i > start and text[i - 1] in "\"'" else i
+
+    def skip_blanks(i: int) -> int:
+        stop = max(start, i - 4)
+        while i > stop and text[i - 1] in " \t":
+            i -= 1
+        return i
+
+    i = skip_blanks(skip_quote(end))
+    if i > start and text[i - 1] in ":=":
+        end = i - 1
+    elif i - 3 >= start and text[i - 3 : i].upper() == "%3D":
+        end = i - 3
+    end = skip_quote(skip_blanks(end))
+    name_start = end
+    while name_start > max(start, end - 48) and text[name_start - 1] in _NAME_CHARS:
+        name_start -= 1
+    return text[name_start:end]
 
 
 def _starts_credential_field(value: str) -> bool:

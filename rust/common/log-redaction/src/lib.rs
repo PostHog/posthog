@@ -120,10 +120,6 @@ static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the credential name suffix pattern is valid")
 });
 
-static NAME_AT_LINE_END: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)([A-Za-z0-9_.%-]{1,48}?)["']?[ \t]{0,4}(?:(?:[:=]|%3d)[ \t]{0,4}["']?)?$"#)
-        .expect("the name at line end pattern is valid")
-});
 // On-call needs the replay UUID to find a recording. A Django session key is never a UUID.
 static REPLAY_SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
@@ -304,6 +300,41 @@ fn next_line(text: &str, line_end: usize) -> usize {
         }
 }
 
+fn name_at_line_end(text: &str, start: usize, end: usize) -> &str {
+    let bytes = text.as_bytes();
+    let skip_quote = |i: usize| {
+        if i > start && matches!(bytes[i - 1], b'"' | b'\'') {
+            i - 1
+        } else {
+            i
+        }
+    };
+    let skip_blanks = |mut i: usize| {
+        let stop = i.saturating_sub(4).max(start);
+        while i > stop && matches!(bytes[i - 1], b' ' | b'\t') {
+            i -= 1;
+        }
+        i
+    };
+    let i = skip_blanks(skip_quote(end));
+    let mut end = end;
+    if i > start && matches!(bytes[i - 1], b':' | b'=') {
+        end = i - 1;
+    } else if i >= start + 3 && bytes[i - 3..i].eq_ignore_ascii_case(b"%3d") {
+        end = i - 3;
+    }
+    let end = skip_quote(skip_blanks(end));
+    let mut name_start = end;
+    let stop = end.saturating_sub(48).max(start);
+    while name_start > stop
+        && (bytes[name_start - 1].is_ascii_alphanumeric()
+            || b"_.%-".contains(&bytes[name_start - 1]))
+    {
+        name_start -= 1;
+    }
+    &text[name_start..end]
+}
+
 fn cookie_end(text: &str, name_end: usize, value_start: usize) -> Option<usize> {
     if value_start >= text.len() {
         return None;
@@ -314,19 +345,12 @@ fn cookie_end(text: &str, name_end: usize, value_start: usize) -> Option<usize> 
     }
     while end < text.len() {
         let tail = value_start + text[value_start..end].trim_end_matches([' ', '\t']).len();
-        let mut window = tail.saturating_sub(64).max(value_start);
-        while !text.is_char_boundary(window) {
-            window += 1;
+        let name = name_at_line_end(text, value_start, tail);
+        if !(is_credential_name(name) || AUTH_SCHEMES.iter().any(|s| name.eq_ignore_ascii_case(s)))
+        {
+            break;
         }
-        match NAME_AT_LINE_END.captures(&text[window..tail]) {
-            Some(name)
-                if is_credential_name(&name[1])
-                    || AUTH_SCHEMES.iter().any(|s| name[1].eq_ignore_ascii_case(s)) =>
-            {
-                end = header_end(text, next_line(text, end))
-            }
-            _ => break,
-        }
+        end = header_end(text, next_line(text, end));
     }
     Some(end)
 }
