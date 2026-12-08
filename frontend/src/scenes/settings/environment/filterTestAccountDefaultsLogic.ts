@@ -88,6 +88,7 @@ export const filterTestAccountsDefaultsLogic = kea<filterTestAccountsDefaultsLog
     events(({ actions }) => ({
         afterMount: () => {
             if (localStorage.getItem('default_filter_test_accounts') !== null) {
+                // oxlint-disable-next-line react-doctor/js-cache-storage
                 actions.setDefault(localStorage.getItem('default_filter_test_accounts') === 'true')
             }
         },

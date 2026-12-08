@@ -454,6 +454,7 @@ async function uploadFrom(
             nativeArtifacts,
             selection.cwd,
             options.includeSource,
+            options.sourceRoot,
             folder,
             skipped,
             warnings

@@ -33,6 +33,7 @@ export const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 // Chunks below this size aren't worth a preload tag in the HTML document
 const PRELOAD_MIN_CHUNK_BYTES = 50 * 1024
+const LOGIN_SCENE = 'src/scenes/authentication/auth/Auth.tsx'
 
 startDevServer(__dirname)
 copyPublicFolder(path.resolve(__dirname, 'public'), path.resolve(__dirname, 'dist'))
@@ -302,8 +303,8 @@ function loggedOutImportMapScope() {
     if (missing.length > 0) {
         throw new Error(`stable chunks: no scene loader for the logged-out scenes ${missing.join(', ')}`)
     }
-    const loggedOutModules = new Set(LOGGED_OUT_SCENES.map((scene) => scenes.get(scene)))
-    const signedInModules = new Set([...scenes.values()].filter((module) => !loggedOutModules.has(module)))
+    const loggedOutModules = new Set(LOGGED_OUT_SCENES.flatMap((scene) => scenes.get(scene)))
+    const signedInModules = new Set([...scenes.values()].flat().filter((module) => !loggedOutModules.has(module)))
     signedInModules.add(moduleKey(AUTHENTICATED_SHELL))
     return { entry: ENTRY, loggedOutModules, signedInModules }
 }
@@ -349,6 +350,8 @@ export function writePreloadManifest(outputs = {}) {
         js: dedupe([...collectChunkUrls('src/index.tsx'), ...collectChunkUrls('src/scenes/App.tsx')]),
         // The backend emits these only for authenticated requests
         authenticatedJs: dedupe(collectChunkUrls('src/scenes/AuthenticatedShell.tsx')),
+        // The backend emits these only for logged-out requests
+        loggedOutJs: dedupe(collectChunkUrls(LOGIN_SCENE)),
     }
     // An empty field means an entry point, chunk, or asset name drifted from the lookups above —
     // failing the build beats shipping green with the optimization silently off.

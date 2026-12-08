@@ -6,6 +6,9 @@ import pytds
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import Table
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
+from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import (
     MSSQLColumn,
     MSSQLImplementation,
@@ -261,3 +264,35 @@ class TestColumnsReadAsStored:
                 _columns_read_as_stored(cursor, "dbo", "users", MagicMock())
         else:
             assert _columns_read_as_stored(cursor, "dbo", "users", MagicMock()) == frozenset()
+
+
+def _lock_timeout_error() -> pytds.OperationalError:
+    error = pytds.OperationalError("Lock request time out period exceeded.")
+    error.number = 1222
+    return error
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda impl, conn, cursor: impl.get_primary_keys(conn, _make_config(schema="dbo"), ["users"]),
+        lambda impl, conn, cursor: impl.get_leading_index_columns(conn, _make_config(schema="dbo"), ["users"]),
+        lambda impl, conn, cursor: impl.get_unique_indexes_for_table(cursor, "dbo", "users", MagicMock()),
+    ],
+    ids=["primary_keys", "leading_index_columns", "unique_indexes"],
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} (10 values)"),
+        pytds.ClosedConnectionError(),
+        TimeoutError("timed out"),
+        _lock_timeout_error(),
+    ],
+    ids=["size_limit", "dropped", "timed_out", "lock_timeout"],
+)
+def test_catalog_lookup_fails_on_a_connection_failure_instead_of_guessing(impl, lookup, error):
+    conn, cursor = _conn_with_rows([])
+    cursor.execute.side_effect = error
+    with pytest.raises(type(error)):
+        lookup(impl, conn, cursor)

@@ -105,6 +105,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
 from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
 from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    NEW_SOURCE_TYPE_PAUSED_MESSAGE,
     SOURCE_TYPE_PAUSED_MESSAGE,
     WAREHOUSE_SOURCES_PAUSED_FLAG,
 )
@@ -4657,15 +4658,15 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("refresh_schemas", None),
-            ("database_schema", "Stripe"),
-            ("database_schema_with_another_spelling", "stripe"),
+            ("refresh_schemas", None, SOURCE_TYPE_PAUSED_MESSAGE),
+            ("database_schema", "Stripe", NEW_SOURCE_TYPE_PAUSED_MESSAGE),
+            ("database_schema_with_another_spelling", "stripe", NEW_SOURCE_TYPE_PAUSED_MESSAGE),
         ]
     )
     @patch.object(StripeSource, "get_schemas")
     @patch.object(StripeSource, "validate_credentials")
     def test_a_paused_source_type_is_refused_before_the_source_is_reached(
-        self, _name, submitted_type, mock_validate_credentials, mock_get_schemas
+        self, _name, submitted_type, expected_message, mock_validate_credentials, mock_get_schemas
     ):
         source = self._create_external_data_source()
         if submitted_type is None:
@@ -4684,7 +4685,7 @@ class TestExternalDataSource(APIBaseTest):
             response = self.client.post(url, data=data, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["detail"] == SOURCE_TYPE_PAUSED_MESSAGE
+        assert response.json()["detail"] == expected_message
         mock_validate_credentials.assert_not_called()
         mock_get_schemas.assert_not_called()
 

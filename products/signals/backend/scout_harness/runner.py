@@ -46,6 +46,12 @@ from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.report_content_gates import team_research_reviewer_selection_enabled
 from products.signals.backend.report_search import search_enabled as report_search_enabled
+from products.signals.backend.scout_experiments import (
+    SPEND_AWARE_VARIANT,
+    SPEND_AWARENESS_EXPERIMENT,
+    ScoutExperimentResolution,
+    resolve_scout_experiments,
+)
 from products.signals.backend.scout_harness.acting_user import resolve_scout_run_acting_user
 from products.signals.backend.scout_harness.derived_metadata import stamp_derived_metadata
 from products.signals.backend.scout_harness.lazy_seed import (
@@ -79,11 +85,13 @@ from products.signals.backend.scout_harness.prompt import (
     HARNESS_PROMPT_VERSION,
     MEMORY_UPKEEP_SCOUT,
     OWN_SCRATCHPAD_STALE_DAYS,
+    OWN_SPEND_WINDOW_DAYS,
     FirstReportScoutRunSummary,
     SignalScoutRunSummary,
     build_run_prompt,
 )
 from products.signals.backend.scout_harness.run_gates import lane_has_live_run
+from products.signals.backend.scout_harness.run_spend import ScoutRunSpend, own_run_spend
 from products.signals.backend.scout_harness.skill_loader import (
     SIGNALS_SCOUT_SKILL_PREFIX,
     LoadedSkill,
@@ -606,6 +614,15 @@ async def _arun_signals_scout(
     strict_reviewer_selection = await database_sync_to_async(
         team_research_reviewer_selection_enabled, thread_sensitive=False
     )(team.id)
+    # Resolved here for the same reason, so the failure and cancellation paths stamp the arms the run
+    # got. A private trial holds its own settings, so it takes part in no experiment.
+    scout_experiments = (
+        ScoutExperimentResolution()
+        if trial is not None
+        else await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
+            team, skill_name=skill.name
+        )
+    )
     # Resolved here for the same reason, so every lifecycle event reports the same cadence. The
     # backoff comes from the lane that runs this config's skill.
     backoff = (
@@ -634,6 +651,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             triggered_by=triggered_by,
             run_note=run_note,
             trigger_workflow_id=trigger_workflow_id,
@@ -681,6 +699,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             extra_properties=outcome_properties,
         )
         return RunResult(
@@ -762,6 +781,7 @@ async def _arun_signals_scout(
                 service_tier=service_tier,
                 runtime=runtime,
                 experiment=experiment,
+                scout_experiments=scout_experiments,
                 extra_properties=outcome_properties,
             )
             return RunResult(
@@ -836,6 +856,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             error_type=type(exc).__name__,
             error_message=str(exc)[:300],
             extra_properties={**outcome_properties, **(_failure_properties(exc) or {})},
@@ -907,6 +928,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             extra_properties=outcome_properties,
         )
         raise
@@ -1048,6 +1070,18 @@ def _own_scratchpad_counts(team: Team, skill_name: str) -> ScratchpadCounts | No
                 skill_name=skill_name,
                 updated_before=timezone.now() - timedelta(days=OWN_SCRATCHPAD_STALE_DAYS),
             )
+    except Exception as error:
+        capture_exception(error)
+        return None
+
+
+def _own_run_spend(team: Team, skill_name: str) -> ScoutRunSpend | None:
+    """The figures for the prompt's *Your spend* block, or None when the read fails.
+
+    A failed read is None, because the block is optional steering.
+    """
+    try:
+        return own_run_spend(team.id, skill_name, since=timezone.now() - timedelta(days=OWN_SPEND_WINDOW_DAYS))
     except Exception as error:
         capture_exception(error)
         return None
@@ -1256,6 +1290,7 @@ async def _spawn_and_run(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
     triggered_by: str = TRIGGERED_BY_SCHEDULE,
     run_note: str | None = None,
     trigger_workflow_id: str | None = None,
@@ -1362,6 +1397,20 @@ async def _spawn_and_run(
         if trial is not None
         else await database_sync_to_async(_own_scratchpad_counts, thread_sensitive=False)(team, skill.name)
     )
+    exempt = trial is not None or await database_sync_to_async(scout_skill_spend_exempt)(
+        team.id, skill.name, skill.version
+    )
+    # Read only for a billed run in the spend-aware arm: an exempt run costs the project nothing, so
+    # its figures could only steer it to save credits nobody pays.
+    spend_aware = (
+        scout_experiments is not None
+        and scout_experiments.variant_for(SPEND_AWARENESS_EXPERIMENT) == SPEND_AWARE_VARIANT
+    )
+    own_spend = (
+        await database_sync_to_async(_own_run_spend, thread_sensitive=False)(team, skill.name)
+        if spend_aware and not exempt
+        else None
+    )
     mcp_server_names = await database_sync_to_async(_mcp_server_names_for_run, thread_sensitive=False)(
         team, user_id, config
     )
@@ -1384,6 +1433,7 @@ async def _spawn_and_run(
     )
     prompt = build_run_prompt(
         skill,
+        scout_experiments=scout_experiments,
         run_id=str(run_id),
         team_id=team.id,
         started_at=started_at,
@@ -1392,6 +1442,7 @@ async def _spawn_and_run(
         project_has_governed_metrics=project_has_governed_metrics,
         memory_upkeep_is_live=memory_upkeep_is_live,
         own_scratchpad=own_scratchpad,
+        own_spend=own_spend,
         activity_summary_search_available=activity_summary_search,
         inbox_reports_search_available=inbox_reports_search,
         # Names the external MCP servers the sandbox will mount, so *How to call tools* can carve
@@ -1451,6 +1502,7 @@ async def _spawn_and_run(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
+            scout_experiments=scout_experiments,
             github_guidance=github_guidance,
             github_optional=github_optional,
             business_knowledge_maintained=business_knowledge_maintained,
@@ -1489,13 +1541,19 @@ async def _spawn_and_run(
                 service_tier=service_tier,
                 runtime=runtime,
                 experiment=experiment,
+                scout_experiments=scout_experiments,
             )
         )
+        # Sent only here, once the run has really started: the Experiments product counts an exposed
+        # unit with no metric events as 0, so an exposure for a run that never starts pulls its arm down.
+        if scout_experiments is not None:
+            transaction.on_commit(
+                lambda: _capture_experiment_exposures(
+                    team=team, scout_experiments=scout_experiments, skill_name=skill.name, run_id=run_id
+                )
+            )
 
     summary_model = FirstReportScoutRunSummary if skill.name == FIRST_REPORT_SCOUT else SignalScoutRunSummary
-    exempt = trial is not None or await database_sync_to_async(scout_skill_spend_exempt)(
-        team.id, skill.name, skill.version
-    )
     with without_trial_funding(team.id) if exempt else nullcontext():
         session, result = await MultiTurnSession.start(
             prompt=prompt,
@@ -1785,6 +1843,7 @@ def _create_run_row(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
     github_guidance: bool = False,
     github_optional: bool = False,
     business_knowledge_maintained: bool = False,
@@ -1818,6 +1877,8 @@ def _create_run_row(
     metadata["runtime"] = runtime
     if experiment is not None:
         metadata.update(experiment.properties())
+    if scout_experiments is not None:
+        metadata.update(scout_experiments.run_properties())
     # Stamped only when non-default, like the model triple: absence means the run held the
     # trusted-domains posture. Stamped (rather than read off the config later) because the
     # config row can be edited after the fact, which would silently rewrite what past runs
@@ -2135,6 +2196,7 @@ def _capture_run_started(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> None:
     """Emit the scout-owned run-started analytics event.
 
@@ -2169,6 +2231,7 @@ def _capture_run_started(
         runtime_adapter=runtime_adapter,
         service_tier=service_tier,
         triggered_by=triggered_by,
+        scout_experiments=scout_experiments,
     )
     try:
         posthoganalytics.capture(
@@ -2295,6 +2358,7 @@ def _attach_run_shape_props(
     service_tier: str | None,
     triggered_by: str,
     background_backoff: BackgroundBackoff | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> None:
     """Attach the dimensions that describe what this run was configured with, to both lifecycle
     events from one place so the started and finished streams can never drift apart.
@@ -2312,7 +2376,9 @@ def _attach_run_shape_props(
     runs that could not. `triggered_by` follows the run row's
     own absent-means-schedule convention (`_create_run_row`), so the started/finished streams can
     separate workflow-triggered volume, failure, and latency from scheduled and manual traffic
-    without a database join. All of these make run outcomes (timeout rate, runtime, emit volume)
+    without a database join. The scout experiment arms (`ScoutExperimentResolution.run_properties`) are
+    attached only for an experiment that exposed the run, so a readout never counts a project outside
+    the rollout as control. All of these make run outcomes (timeout rate, runtime, emit volume)
     sliceable without joining through $ai_generation.
     """
     properties["harness_prompt_version"] = HARNESS_PROMPT_VERSION
@@ -2337,6 +2403,38 @@ def _attach_run_shape_props(
         properties["service_tier"] = service_tier
     if triggered_by != TRIGGERED_BY_SCHEDULE:
         properties["triggered_by"] = triggered_by
+    if scout_experiments is not None:
+        properties.update(scout_experiments.run_properties())
+
+
+def _capture_experiment_exposures(
+    *, team: Team, scout_experiments: ScoutExperimentResolution, skill_name: str, run_id: Any
+) -> None:
+    """Send one `$experiment_exposure` for each scout experiment that exposed this run.
+
+    Keyed on the team with the project group, the unit the resolver evaluated the flag on. A repeat
+    exposure for the same project reads as its first one in the Experiments product. Best-effort: a
+    capture failure must never block the run.
+    """
+    for assignment in scout_experiments.exposed:
+        try:
+            posthoganalytics.capture(
+                event="$experiment_exposure",
+                distinct_id=str(team.uuid),
+                properties={
+                    "$feature_flag": assignment.flag_key,
+                    "$feature_flag_response": assignment.variant,
+                    f"$feature/{assignment.flag_key}": assignment.variant,
+                    "skill_name": skill_name,
+                    "run_id": str(run_id),
+                },
+                groups=groups(team.organization, team),
+            )
+        except Exception:
+            logger.warning(
+                "signals_scout: failed to capture scout experiment exposure",
+                extra={"team_id": team.id, "run_id": str(run_id), "flag_key": assignment.flag_key},
+            )
 
 
 def _capture_run_finished(
@@ -2359,6 +2457,7 @@ def _capture_run_finished(
     service_tier: str | None = None,
     runtime: str = "acp",
     experiment: FirstReportExperiment | None = None,
+    scout_experiments: ScoutExperimentResolution | None = None,
     error_type: str | None = None,
     error_message: str | None = None,
     extra_properties: dict[str, Any] | None = None,
@@ -2407,6 +2506,7 @@ def _capture_run_finished(
         runtime_adapter=runtime_adapter,
         service_tier=service_tier,
         triggered_by=triggered_by,
+        scout_experiments=scout_experiments,
     )
     # Only attach failure context on failed runs — keeps successful / cancelled events clean
     # rather than carrying explicit-null error fields on every event.
