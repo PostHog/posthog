@@ -353,7 +353,6 @@ def test_the_light_run_reads_slack_with_the_link_token_and_mounts_no_slack_mcp(
     link_user(user, user_scopes="search:read.public,users:read")
     _turn_on_daily(integration)
     session = MagicMock(end=AsyncMock())
-    # An agent with the threads in its prompt has no Slack tools that can fail, so the field does not stop the DM.
     answer = DailyFocusAgentOutput(slack_unavailable="other", intro="👀 Release day.", suggestions=[_offer(1)])
     hit = {
         "channel_id": "C1",
@@ -385,7 +384,6 @@ def test_the_light_run_reads_slack_with_the_link_token_and_mounts_no_slack_mcp(
         outcome = run_daily_focus_agent(integration, SLACK_USER_ID, since=SINCE, run_at=RUN_AT, zone=PRAGUE)
 
     assert outcome == expected
-    # The search runs with the token of the person's own account link, not with the bot's.
     assert slack_client.call_args.kwargs["token"] == SLACK_USER_ACCESS_TOKEN
     assert start.call_count == int(agent_runs)
     if agent_runs:

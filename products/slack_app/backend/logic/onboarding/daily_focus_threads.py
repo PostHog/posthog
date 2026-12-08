@@ -34,8 +34,7 @@ SEARCH_SCOPE = "search:read.public"
 _PRIVATE_SEARCH_SCOPE = "search:read.private"
 _SEARCH_METHOD = "assistant.search.context"
 _PAGE_SIZE = 20
-# Slack allows a person about 10 searches a minute, a small workspace about as many for all its people, and it counts
-# every page. A run makes 6 searches at most, and 4 on a normal day.
+# Slack counts every page against small limits for the person and for the workspace, so a run makes 6 searches at most.
 _THREAD_PAGES = 2
 _NEWS_PAGES = 2
 # The person's own posts in this window name the channels they work in.

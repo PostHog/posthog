@@ -176,7 +176,6 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
         (True, False, False, True, False, "users:read", DailyFocusAccess.NONE),
         (True, True, True, False, False, "users:read", DailyFocusAccess.NONE),
         (False, True, True, True, False, "users:read", DailyFocusAccess.NONE),
-        # The light run searches with the link's own token, so it needs the search scope and no Slack MCP.
         (True, False, False, True, True, "search:read.public,users:read", DailyFocusAccess.READY),
         (True, True, True, True, True, "users:read", DailyFocusAccess.RELINK),
     ],

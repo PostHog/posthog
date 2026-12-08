@@ -96,7 +96,6 @@ JSON_RETRY_PROMPT = (
     'If the Slack tools failed, answer with "slack_unavailable" set and empty lists. '
     "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."
 )
-# The same retry for a run with the threads in its prompt, which has no Slack tools that can fail.
 THREADS_JSON_RETRY_PROMPT = (
     "Your last reply did not contain the JSON object the task asks for. Do not wait for anything. "
     "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."

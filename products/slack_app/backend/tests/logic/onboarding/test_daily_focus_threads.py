@@ -120,8 +120,6 @@ def test_the_searches_become_threads_with_the_persons_threads_first(scopes, chan
         search.side_effect = lambda _method, params: pages[params["query"]][1 if params.get("cursor") else 0]
         threads = fetch_threads(_token(scopes), slack_user_id=ME, workspace_id="T0WORK", since=SINCE)
 
-    # The mention has no thread, so the chat next to it stays out. The direct message is no channel. The text of a
-    # message stays on its own line, so it cannot pass for the next message.
     assert threads_text(threads, ZoneInfo("UTC")) == (
         f"Thread in #team (channel C0TEAM): {_link('C0TEAM', 60)}\n"
         f"[Fri 09:00] <@U0LEAD>: <@{ME}> please review the plan.\n"
@@ -137,7 +135,6 @@ def test_the_searches_become_threads_with_the_persons_threads_first(scopes, chan
     sent = [call.kwargs["params"] for call in search.call_args_list]
     assert client.call_args.kwargs["token"] == "xoxp-invented"
     assert {params["channel_types"] for params in sent} == {channel_types}
-    # Only the search for the person's own posts looks back before the run's window.
     earlier = int((SINCE - timedelta(days=14)).timestamp())
     assert {params["query"]: params["after"] for params in sent} == {
         f"with:<@{ME}> is:thread": int(SINCE.timestamp()),
