@@ -125,13 +125,13 @@ class DataQualityCheckRun(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFie
     )
     # Identities, not names: a deleted warehouse object frees its name for anyone to take, so a name
     # recorded here would stop naming what the run read the moment someone reused it. Null means
-    # "recorded before runs pinned this"; an empty list means "read nothing beyond its subject".
+    # "what this run read is unknown"; an empty list means "read nothing beyond its subject".
     referenced_subjects = models.JSONField(
         null=True,
         blank=True,
         help_text=(
             "Subjects this run read besides its own, as {subject_type, subject_uuid} entries. "
-            "Null for runs recorded before references were pinned."
+            "Null when what the run read is unknown."
         ),
     )
 

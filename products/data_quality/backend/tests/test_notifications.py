@@ -656,6 +656,23 @@ class TestDataQualityNotifications(BaseTest):
         assert self.user.id in resolved
         assert blocked.id not in resolved
 
+    def test_members_denied_a_subject_a_blocking_run_read_do_not_get_the_blocked_materialization_count(self) -> None:
+        customers, job_id, check = self._blocking_relationships_check()
+        DataQualityCheckRun.objects.for_team(self.team.id).filter(quality_check=check).update(
+            check_type=CheckType.NOT_NULL,
+            referenced_subjects=[{"subject_type": str(SubjectType.VIEW), "subject_uuid": str(self.view.id)}],
+        )
+        blocked = User.objects.create_and_join(self.organization, "blocked-blocked@test.com", "password")
+        self._deny_view_for_member(self.view, blocked)
+
+        with patch(CREATE_NOTIFICATION) as create_notification:
+            notify_materialization_blocked(self.team.id, str(customers.id), "customers", 1, job_id)
+
+        resolver = create_notification.call_args.args[0].resolver
+        resolved = resolver.resolve(TargetType.TEAM, str(self.team.id), self.team.id)
+        assert self.user.id in resolved
+        assert blocked.id not in resolved
+
     def _blocking_relationships_check(self) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
         # A materialization of "customers" blocked by a relationships check reading "orders", with the
         # suite run and check run the block left behind -- the state the notification reads.

@@ -462,16 +462,13 @@ class TestInformationSchemaDataQuality(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("non_referencing", CheckType.NOT_NULL, {}, ["orders"]),
-            ("referencing", CheckType.CUSTOM_SQL, {"query": "SELECT 1 FROM customers"}, []),
+            ("non_referencing", CheckType.NOT_NULL, {}),
+            ("referencing", CheckType.CUSTOM_SQL, {"query": "SELECT 1 FROM customers"}),
         ]
     )
-    def test_a_run_predating_pinned_references_is_judged_by_its_type(
-        self, _name: str, check_type: str, config: dict, expected: list[str]
+    def test_a_run_whose_references_are_unknown_is_withheld_whatever_its_type(
+        self, _name: str, check_type: str, config: dict
     ) -> None:
-        # Nothing backfills the references of a run recorded before they were pinned, so a null column
-        # cannot be read as "touched nothing". A type that cannot reach past its own subject read only
-        # the subject already authorized here; one that can is withheld.
         check = self._check(check_type=check_type, column_name="", config=config)
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="manual")
         DataQualityCheckRun.objects.for_team(self.team.id).create(
@@ -492,7 +489,7 @@ class TestInformationSchemaDataQuality(ClickhouseTestMixin, APIBaseTest):
             context=self._context(denied_tables={"secrets"}),
         )
 
-        assert [name for (name,) in rows] == expected
+        assert rows == []
 
     def test_a_run_whose_declared_subject_was_deleted_is_withheld_from_a_restricted_member(self) -> None:
         # Deleting a subject takes its denial with it, so nothing left can show the caller was allowed

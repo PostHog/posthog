@@ -23,6 +23,7 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from opentelemetry import trace
 
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database, system_table_denials
 from posthog.hogql.database.schema.information_schema import DeniedTableMatcher
 from posthog.hogql.database.schema.system import SystemTables
@@ -414,12 +415,11 @@ def unreadable_runs_q(context: DenialContext) -> Q:
     hard-deleted, and a surface can exclude before a window or a page count. Three ways out of reach:
 
     - the subject the run declared is not readable, which covers denied and deleted alike;
-    - it recorded no references and its type can read past its own subject, so what it read cannot
-      be established at all;
+    - it recorded no references, so what it read cannot be established at all;
     - it recorded references that are not all readable.
     """
     unreadable_declared = ~_readable_subject_q(context.readable)
-    unknowable_references = Q(referenced_subjects__isnull=True, check_type__in=referencing_check_types())
+    unknowable_references = Q(referenced_subjects__isnull=True)
     unreadable_references = ~Q(referenced_subjects__isnull=True) & ~Q(
         referenced_subjects__contained_by=_readable_identities(context.readable)
     )
@@ -610,11 +610,7 @@ _REFERENCING_CHECK_TYPES: frozenset[str] = frozenset(
 
 
 def check_type_reads_beyond_subject(check_type: str) -> bool:
-    """Whether this check type can read warehouse objects other than its declared subject.
-
-    Used to fail closed when a run recorded no references: without them we cannot enumerate what a
-    ``relationships`` or ``custom_sql`` run touched, so it is treated as if it could have touched
-    anything."""
+    """Whether this check type can read warehouse objects other than its declared subject."""
     return check_type in _REFERENCING_CHECK_TYPES
 
 
@@ -686,8 +682,8 @@ def pin_referenced_subjects(
     is contained in the caller's readable set, and a partial entry is contained in more than it should
     be, so this shape is the guard.
 
-    ``None`` when the references cannot be established at all, so a reader falls back to judging the
-    run by its type rather than reading an empty list as "read nothing".
+    ``None`` when the references cannot be established at all, so a reader treats what the run read
+    as unknown rather than reading an empty list as "read nothing".
     """
     try:
         references = referenced_subjects(team_id, check_type, config, subject=subject)
@@ -702,6 +698,29 @@ def pin_referenced_subjects(
         capture_exception(err)
         return None
     return [{_SUBJECT_TYPE_KEY: subject.subject_type, _SUBJECT_UUID_KEY: subject.subject_uuid} for subject in pinned]
+
+
+def pin_resolved_reads(context: HogQLContext, subject: SubjectRef) -> list[dict[str, str]]:
+    """The warehouse tables and saved queries a resolved query read besides its own subject."""
+    read = {(str(SubjectType.TABLE), str(table_id)) for table_id in context.referenced_warehouse_table_ids}
+    read |= {(str(SubjectType.VIEW), str(saved_query_id)) for saved_query_id in context.referenced_saved_query_ids}
+    read.discard((str(subject.subject_type), str(subject.subject_uuid)))
+    return _as_references(read)
+
+
+def merge_references(*references: list[dict[str, str]] | None) -> list[dict[str, str]] | None:
+    if any(reference is None for reference in references):
+        return None
+    return _as_references(
+        {(entry[_SUBJECT_TYPE_KEY], entry[_SUBJECT_UUID_KEY]) for entries in references if entries for entry in entries}
+    )
+
+
+def _as_references(identities: Collection[tuple[str, str]]) -> list[dict[str, str]]:
+    return [
+        {_SUBJECT_TYPE_KEY: subject_type, _SUBJECT_UUID_KEY: subject_uuid}
+        for subject_type, subject_uuid in sorted(identities)
+    ]
 
 
 def _readable_subject_q(readable: ReadableSubjects) -> Q:

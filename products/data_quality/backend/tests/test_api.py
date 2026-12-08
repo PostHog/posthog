@@ -1880,10 +1880,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
         assert listed.json()["results"] == []
         assert retrieved.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_a_run_whose_definition_is_unknown_is_judged_by_its_type(self) -> None:
-        # Predating the pinned references, so there is nothing recorded to judge. A type that cannot
-        # reach past its own subject read only the parent this surface already authorized; one that
-        # can is withheld, since the current definition is not evidence of what the run executed.
+    def test_a_run_whose_references_are_unknown_is_withheld_whatever_its_type(self) -> None:
         allowed = self._make_view("customers")
         suite = self._suite_with_two_runs(allowed)
         DataQualityCheckRun.objects.for_team(self.team.id).filter(suite_run=suite).update(
@@ -1894,7 +1891,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
         response = self.client.get(f"{self.suites_url}/{suite.id}/check_runs/")
 
         assert response.status_code == status.HTTP_200_OK
-        assert [row["check_type"] for row in response.json()] == [CheckType.NOT_NULL]
+        assert response.json() == []
 
     @parameterized.expand([("relationships",), ("custom_sql",)])
     def test_deleting_a_referenced_subject_does_not_hand_its_history_over(self, check_type: str) -> None:

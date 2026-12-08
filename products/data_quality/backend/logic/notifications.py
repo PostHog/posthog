@@ -38,6 +38,7 @@ from .subject_access import (
     NoticeReferences,
     ReferenceGate,
     can_be_object_denied,
+    merge_references,
     notice_references,
     reference_gate,
     referenced_subject_names,
@@ -240,6 +241,7 @@ def notify_materialization_blocked(
     """Tell the team a refresh was not published because its checks failed. Best-effort."""
     try:
         team = Team.objects.get(id=team_id)
+        executed_references = _blocking_executed_references(team_id, job_id)
         checks = "check" if blocking_failures == 1 else "checks"
         create_notification(
             NotificationData(
@@ -262,11 +264,20 @@ def notify_materialization_blocked(
                     SubjectType.VIEW,
                     saved_query_id,
                     referenced_names=_blocking_referenced_names(team_id, saved_query_id, job_id),
+                    executed_references=executed_references or (),
+                    references_unknown=executed_references is None,
                 ),
             )
         )
     except Exception:
         LOGGER.exception("Could not send a materialization-blocked notification", saved_query_id=saved_query_id)
+
+
+def _blocking_executed_references(team_id: int, job_id: str) -> list[dict[str, str]] | None:
+    recorded = DataQualityCheckRun.objects.for_team(team_id).filter(
+        suite_run__data_modeling_job_id=job_id, status=CheckRunStatus.FAILED
+    )
+    return merge_references(*recorded.values_list("referenced_subjects", flat=True))
 
 
 def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -> list[str]:

@@ -9,6 +9,7 @@ check must not take down the rest of its suite.
 
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -22,8 +23,11 @@ from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
+from posthog.hogql.printer import prepare_ast_for_printing
 from posthog.hogql.query import execute_hogql_query, names_a_missing_column
+from posthog.hogql.visitor import clone_expr
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions_capture import capture_exception
@@ -38,7 +42,12 @@ from .contracts import CompiledCheck, Evaluation, SubjectRef
 from .registry import get_spec
 from .run_records import record_check_run
 from .staged_audit import StagedSubjectOverride, build_staged_database, replayable_failing_rows_query
-from .subject_access import check_type_reads_beyond_subject, pin_referenced_subjects
+from .subject_access import (
+    check_type_reads_beyond_subject,
+    merge_references,
+    pin_referenced_subjects,
+    pin_resolved_reads,
+)
 from .subjects import reads_only_the_subject, resolve_subject
 from .types.common import within_bounds
 
@@ -285,15 +294,39 @@ def _execute(
     if staged is not None:
         compiled = _replayable_against_sources(compiled, team, staged)
     referenced_subjects = pin_referenced_subjects(team.id, check.check_type, check.config, subject=subject)
+    read: list[dict[str, str]] | None
     try:
-        outcome = _execute_compiled(check, subject, compiled, team, authorization, staged, database_cache)
+        outcome, read = _execute_compiled(check, subject, compiled, team, authorization, staged, database_cache)
     except Exception as err:
         outcome = CheckOutcome(
             status=CheckRunStatus.ERRORED,
             error=str(err),
             compiled_query=compiled.printed_failing_rows_query,
         )
-    return replace(outcome, referenced_subjects=referenced_subjects)
+        read = _reads_resolved_without_access_control(compiled, subject, team, staged, database_cache)
+    return replace(outcome, referenced_subjects=merge_references(referenced_subjects, read))
+
+
+def _reads_resolved_without_access_control(
+    compiled: CompiledCheck,
+    subject: SubjectRef,
+    team: Team,
+    staged: StagedSubjectOverride | None,
+    database_cache: "dict[Any, Database | None] | None",
+) -> list[dict[str, str]] | None:
+    try:
+        database = _database(team, staged, SERVICE_AUTHORIZATION, database_cache)
+        if database is None:
+            return None
+        context = HogQLContext(
+            team_id=team.pk, database=database, bypass_warehouse_access_control=True, enable_select_queries=True
+        )
+        with suppress(BaseHogQLError):
+            prepare_ast_for_printing(clone_expr(compiled.query), context, "clickhouse")
+    except Exception as err:
+        capture_exception(err)
+        return None
+    return pin_resolved_reads(context, subject)
 
 
 def _replayable_against_sources(compiled: CompiledCheck, team: Team, staged: StagedSubjectOverride) -> CompiledCheck:
@@ -313,16 +346,16 @@ def _execute_compiled(
     authorization: _Authorization,
     staged: StagedSubjectOverride | None,
     database_cache: "dict[Any, Database | None] | None",
-) -> CheckOutcome:
+) -> tuple[CheckOutcome, list[dict[str, str]]]:
     reused = _is_cached(authorization, database_cache)
     database = _database(team, staged, authorization, database_cache)
     if database is None:
         # Falling back to the unmodified database would read the live view and rule on data the
         # publish would not write, so a staged run that cannot repoint errors instead.
-        return CheckOutcome(status=CheckRunStatus.ERRORED, error=STAGED_FILES_UNREADABLE)
+        return CheckOutcome(status=CheckRunStatus.ERRORED, error=STAGED_FILES_UNREADABLE), []
 
     try:
-        response = _query(check, subject, compiled, team, authorization, staged, database)
+        response, context = _query(check, subject, compiled, team, authorization, staged, database)
     except Exception as err:
         if not reused or database_cache is None or not names_a_missing_column(err):
             raise
@@ -330,8 +363,9 @@ def _execute_compiled(
         fresh = _database(team, staged, authorization, database_cache)
         if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
             raise
-        response = _query(check, subject, compiled, team, authorization, staged, fresh)
-    return _interpret(compiled, check.config, response.results, response.columns or [])
+        response, context = _query(check, subject, compiled, team, authorization, staged, fresh)
+    outcome = _interpret(compiled, check.config, response.results, response.columns or [])
+    return outcome, pin_resolved_reads(context, subject)
 
 
 def _query(
@@ -342,7 +376,7 @@ def _query(
     authorization: _Authorization,
     staged: StagedSubjectOverride | None,
     database: Database,
-) -> HogQLQueryResponse:
+) -> tuple[HogQLQueryResponse, HogQLContext]:
     with tags_context(
         product=Product.DATA_QUALITY,
         feature=Feature.DATA_QUALITY_CHECK,
@@ -363,7 +397,7 @@ def _query(
             modifiers=modifiers,
             bypass_warehouse_access_control=authorization.bypass,
         )
-        return execute_hogql_query(
+        response = execute_hogql_query(
             query=compiled.query,
             team=team,
             query_type=QUERY_TYPE,
@@ -373,6 +407,7 @@ def _query(
             refresh_stale_view_columns=staged is None,
             context=context,
         )
+        return response, context
 
 
 def _interpret(

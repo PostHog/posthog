@@ -17,6 +17,7 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.constants import AvailableFeature
+from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -48,6 +49,13 @@ from products.data_quality.backend.logic.subjects import resolve_subject
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+
+_COLUMN_READS_BEYOND_SUBJECT = [
+    ("join", "table", "revenue.amount"),
+    ("join_behind_a_table_qualifier", "table", "orders.revenue.amount"),
+    ("saved_expression", "table", "revenue_amount"),
+    ("view_source", "view", "amount"),
+]
 
 
 class TestMetricSubjectAccess(BaseTest):
@@ -390,7 +398,46 @@ class TestMetricSubjectAccess(BaseTest):
         )
         return check, suite
 
-    def _deny(self, resource: str, resource_id: object) -> None:
+    def _column_check_beyond_subject(self, subject_type: str, column_name: str) -> DataQualityCheck:
+        orders = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format="Parquet",
+            url_pattern="s3://bucket/orders",
+            columns={
+                "amount": {"clickhouse": "Int64", "hogql": "integer"},
+                "orders": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+            },
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="orders",
+            source_table_key="amount",
+            joining_table_name="revenue_rows",
+            joining_table_key="amount",
+            field_name="revenue",
+        )
+        DataWarehouseExpression.objects.for_team(self.team.id).create(
+            team=self.team, table_name="orders", field_name="revenue_amount", expression="revenue.amount"
+        )
+        revenue_view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="revenue_view",
+            query={"kind": "HogQLQuery", "query": "SELECT amount FROM revenue_rows"},
+            columns={"amount": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}},
+        )
+        check, _ = upsert_check(
+            team=self.team,
+            user=self.user,
+            subject_type=subject_type,
+            subject_uuid=str(orders.id if subject_type == "table" else revenue_view.id),
+            check_type="not_null",
+            column_name=column_name,
+            config={},
+        )
+        return check
+
+    def _deny(self, resource: str, resource_id: object, membership: OrganizationMembership | None = None) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -399,7 +446,7 @@ class TestMetricSubjectAccess(BaseTest):
             team=self.team,
             resource=resource,
             resource_id=str(resource_id),
-            organization_member=self.organization_membership,
+            organization_member=membership or self.organization_membership,
             access_level="none",
         )
         cache.clear()
@@ -442,52 +489,11 @@ class TestMetricSubjectAccess(BaseTest):
         assert outcome.status == "errored"
         assert subject.name in outcome.error
 
-    @parameterized.expand(
-        [
-            ("join", "table", "revenue.amount"),
-            ("join_behind_a_table_qualifier", "table", "orders.revenue.amount"),
-            ("saved_expression", "table", "revenue_amount"),
-            ("view_source", "view", "amount"),
-        ]
-    )
+    @parameterized.expand(_COLUMN_READS_BEYOND_SUBJECT)
     def test_an_automated_column_check_cannot_read_a_denied_table_beyond_its_subject(
         self, _name: str, subject_type: str, column_name: str
     ) -> None:
-        orders = DataWarehouseTable.objects.create(
-            team=self.team,
-            name="orders",
-            format="Parquet",
-            url_pattern="s3://bucket/orders",
-            columns={
-                "amount": {"clickhouse": "Int64", "hogql": "integer"},
-                "orders": {"clickhouse": "String", "hogql": "StringDatabaseField"},
-            },
-        )
-        DataWarehouseJoin.objects.create(
-            team=self.team,
-            source_table_name="orders",
-            source_table_key="amount",
-            joining_table_name="revenue_rows",
-            joining_table_key="amount",
-            field_name="revenue",
-        )
-        DataWarehouseExpression.objects.for_team(self.team.id).create(
-            team=self.team, table_name="orders", field_name="revenue_amount", expression="revenue.amount"
-        )
-        revenue_view = DataWarehouseSavedQuery.objects.create(
-            team=self.team,
-            name="revenue_view",
-            query={"kind": "HogQLQuery", "query": "SELECT amount FROM revenue_rows"},
-        )
-        check, _ = upsert_check(
-            team=self.team,
-            user=self.user,
-            subject_type=subject_type,
-            subject_uuid=str(orders.id if subject_type == "table" else revenue_view.id),
-            check_type="not_null",
-            column_name=column_name,
-            config={},
-        )
+        check = self._column_check_beyond_subject(subject_type, column_name)
         suite = DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="scheduled")
         self._deny("warehouse_table", self.metric_table.id)
 
@@ -495,6 +501,36 @@ class TestMetricSubjectAccess(BaseTest):
 
         assert outcome.status == "errored"
         assert "revenue_rows" in outcome.error
+
+    @parameterized.expand(_COLUMN_READS_BEYOND_SUBJECT)
+    def test_a_column_check_run_is_withheld_from_a_member_denied_a_table_it_read_beyond_its_subject(
+        self, _name: str, subject_type: str, column_name: str
+    ) -> None:
+        check = self._column_check_beyond_subject(subject_type, column_name)
+        suite = DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="scheduled")
+        denied_member = self._create_user("denied@example.com")
+        self._deny("warehouse_table", self.metric_table.id, denied_member.organization_memberships.get())
+
+        with (
+            patch(
+                "posthog.hogql.database.database.feature_enabled_or_false",
+                side_effect=lambda name, *args, **kwargs: name == "hogql-warehouse-access-control",
+            ),
+            patch(
+                "posthog.hogql.query.sync_execute",
+                return_value=([(3, 3.0)], [("failure_count", "UInt64"), ("observed_value", "Float64")]),
+            ),
+        ):
+            outcome = run_check(check, suite, self.team)
+            assert outcome.status == "failed"
+
+            for member, readable in [(self.user, True), (denied_member, False)]:
+                self.client.force_login(member)
+                checks = self.client.get(f"/api/projects/{self.team.id}/data_quality_checks/").json()["results"]
+                runs = self.client.get(f"/api/projects/{self.team.id}/data_quality_checks/{check.id}/runs/").json()
+
+                assert (str(check.id) in {listed["id"] for listed in checks}) is readable
+                assert [run["failed_row_count"] for run in runs] == ([3] if readable else [])
 
     @parameterized.expand(
         [
