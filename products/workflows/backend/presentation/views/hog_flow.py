@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from time import monotonic
-from typing import Any, Final, NamedTuple, Optional, TypeVar, cast
+from typing import Any, Final, Literal, NamedTuple, Optional, TypeVar, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -78,6 +78,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.plugins.plugin_server_api import (
@@ -92,6 +93,7 @@ from posthog.plugins.plugin_server_api import (
 )
 from posthog.scopes.checks import scopes_not_covered
 from posthog.synthetic_user import SyntheticUser
+from posthog.temporal.oauth import resolve_scopes
 from posthog.utils import absolute_uri, relative_date_parse_with_delta_mapping
 from posthog.uuidt import UUIDT
 
@@ -1511,6 +1513,174 @@ def _live_run_scout_notes_by_action(instance: WorkflowEditState) -> dict[str, st
     return result
 
 
+_TASK_STEP_TYPES: Final = frozenset({"function", *STEP_TYPE_TEMPLATE_IDS})
+TaskStepInputs = dict[str, tuple[Any, Any]]
+
+
+@frozen
+class OutputWrite:
+    step_id: str
+    key: str
+    result_path: Any
+    spread: bool
+
+
+@frozen
+class TaskStepFingerprint:
+    inputs: TaskStepInputs
+    writes: list[OutputWrite]
+    variable_values: tuple[tuple[str, Any], ...]
+    output_fields: dict[str, Any]
+
+
+@frozen
+class AffectedTaskStep:
+    field: Literal["actions", "variables"]
+    inputs: TaskStepInputs
+
+
+def _task_steps_by_action(actions: Any) -> dict[str, TaskStepInputs]:
+    result: dict[str, TaskStepInputs] = {}
+    for step in actions if isinstance(actions, list) else []:
+        if not isinstance(step, dict) or step.get("type") not in _TASK_STEP_TYPES:
+            continue
+        config = step.get("config")
+        if not isinstance(config, dict) or config.get("template_id") != _CREATE_TASK_TEMPLATE_ID:
+            continue
+        inputs = config.get("inputs")
+        result[str(step.get("id"))] = {
+            key: (entry.get("value"), entry.get("templating") or "hog") if isinstance(entry, dict) else (entry, "hog")
+            for key, entry in (inputs.items() if isinstance(inputs, dict) else ())
+        }
+    return result
+
+
+def _output_variable_entry(entry: Any) -> dict | None:
+    if isinstance(entry, str) and entry:
+        return {"key": entry}
+    if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+        return entry
+    return None
+
+
+def _output_writes(step: dict) -> list[OutputWrite]:
+    value = step.get("output_variable")
+    entries = [_output_variable_entry(entry) for entry in (value if isinstance(value, list) else [value])]
+    return [
+        OutputWrite(
+            step_id=str(step.get("id")),
+            key=entry["key"],
+            result_path=entry.get("result_path"),
+            spread=bool(entry.get("spread")),
+        )
+        for entry in entries
+        if entry
+    ]
+
+
+def _upstream_step_ids(edges: Any, step_id: str) -> set[str] | None:
+    sources: dict[str, set[str]] = {}
+    for edge in edges if isinstance(edges, list) else []:
+        if isinstance(edge, dict):
+            sources.setdefault(str(edge.get("to")), set()).add(str(edge.get("from")))
+    if step_id not in sources:
+        return None
+    upstream: set[str] = set()
+    pending = [step_id]
+    while pending:
+        found = sources.get(pending.pop(), set()) - upstream
+        upstream |= found
+        pending.extend(found)
+    return upstream
+
+
+def _task_step_fingerprints(actions: Any, edges: Any, variables: Any) -> dict[str, TaskStepFingerprint]:
+    steps = sorted(
+        (step for step in (actions if isinstance(actions, list) else []) if isinstance(step, dict)),
+        key=lambda step: str(step.get("id")),
+    )
+    definitions = {
+        str(variable.get("key")): variable
+        for variable in (variables if isinstance(variables, list) else [])
+        if isinstance(variable, dict)
+    }
+    values = {key: definition.get("default") or None for key, definition in definitions.items()}
+    variable_values = tuple(values.items())
+    result: dict[str, TaskStepFingerprint] = {}
+    for task_id, inputs in _task_steps_by_action(steps).items():
+        upstream = _upstream_step_ids(edges, task_id)
+        own_writes = [write for step in steps if str(step.get("id")) == task_id for write in _output_writes(step)]
+        fed_writes = [
+            write
+            for step in steps
+            if str(step.get("id")) != task_id and (upstream is None or str(step.get("id")) in upstream)
+            for write in _output_writes(step)
+        ]
+        result[task_id] = TaskStepFingerprint(
+            inputs=inputs,
+            writes=own_writes + fed_writes,
+            variable_values=variable_values,
+            output_fields={
+                write.key: [definitions.get(write.key, {}).get(field) for field in ("type", "description")]
+                for write in own_writes
+            },
+        )
+    return result
+
+
+def _task_step_changes(
+    candidate: dict[str, TaskStepFingerprint], live: dict[str, TaskStepFingerprint]
+) -> dict[str, AffectedTaskStep]:
+    changes: dict[str, AffectedTaskStep] = {}
+    for task_id, current in candidate.items():
+        before = live.get(task_id)
+        if before is None or (current.inputs, current.writes) != (before.inputs, before.writes):
+            changes[task_id] = AffectedTaskStep(field="actions", inputs=current.inputs)
+        elif (current.variable_values, current.output_fields) != (before.variable_values, before.output_fields):
+            changes[task_id] = AffectedTaskStep(field="variables", inputs=current.inputs)
+    return changes
+
+
+def _task_step_authority_error(
+    request: Request | None, owner_id: int | None, changes: dict[str, AffectedTaskStep]
+) -> dict[str, str] | None:
+    if request is None or not changes:
+        return None
+    user = getattr(request, "user", None)
+    first = changes[min(changes)]
+    if owner_id is None or isinstance(user, SyntheticUser) or getattr(user, "id", None) != owner_id:
+        return {
+            first.field: (
+                "Only the workflow's creator can change or live-test a Create AI task step, or change workflow "
+                "variables, because the task runs as them. Ask them to make this change."
+            )
+        }
+    for task_id in sorted(changes):
+        change = changes[task_id]
+        access: Literal["read_only", "full"] = (
+            "read_only"
+            if change.inputs.get("posthog_mcp_scopes", (None, None))[0] in (None, "", "read_only")
+            else "full"
+        )
+        missing = scopes_caller_lacks(request, ["task:write", *resolve_scopes(access, include_internal_scopes=False)])
+        if missing:
+            return {
+                change.field: (
+                    f"Adding, changing, or live-testing a Create AI task step needs a key with the {missing[0]} scope."
+                )
+            }
+    return None
+
+
+def _workflow_owner_id(instance: WorkflowEditState | None, request: Request | None) -> int | None:
+    owner = instance.created_by if instance else None
+    if owner is None:
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            owner = user
+    return owner.id if owner else None
+
+
 def _event_config_has_event_or_action(event_config: dict) -> bool:
     # An "events to wait for" / conversion entry that targets neither events nor actions compiles to
     # always-true bytecode and would fire on every incoming event. Action-based entries (events empty,
@@ -2130,10 +2300,8 @@ class HogFlowActionSerializer(serializers.Serializer):
             return value
 
         def coerce(entry: Any) -> dict:
-            if isinstance(entry, str) and entry:
-                return {"key": entry}
-            if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
-                return entry
+            if coerced := _output_variable_entry(entry):
+                return coerced
             raise serializers.ValidationError(
                 "output_variable must be an object with a non-empty string 'key' (or a list of those); "
                 "a bare string is accepted as the key."
@@ -4469,7 +4637,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         request = self.context.get("request")
         return bool(request is not None and getattr(request, "data", None) and request.data.get("stage_draft"))
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> Any:
         # When used as a nested field (the `configuration` override on test invocations) DRF never
         # binds `self.instance`, so fall back to the flow passed in via context so recovery still works.
         instance = cast(Optional[WorkflowEditState], self.instance) or self.context.get("instance")
@@ -4477,13 +4645,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         # Who a "Create AI task" step runs as: the existing creator for an update, or the
         # requesting user for a brand-new flow (matches the `created_by` a create() actually
         # writes). None outside a request (internal re-saves), where the skills check is skipped.
-        owner = instance.created_by if instance else None
-        if owner is None:
-            request = self.context.get("request")
-            user = getattr(request, "user", None)
-            if user is not None and getattr(user, "is_authenticated", False):
-                owner = user
-        self.context["workflow_owner_id"] = owner.id if owner else None
+        self.context["workflow_owner_id"] = _workflow_owner_id(instance, self.context.get("request"))
 
         # Wait conditions the live flow already carries, so per-action validation can tell a newly
         # introduced clock condition from one we have been storing all along. Seeded here because
@@ -4774,7 +4936,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError("A code send key's workflow is made by its first send.")
         return value
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
@@ -4806,6 +4968,21 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             {"actions": submitted_actions, "conversion": data.get("conversion")},
             {"actions": stored.actions, "conversion": stored.conversion} if stored else None,
         )
+        if not self.context.get("skip_task_step_authority") and (
+            task_error := _task_step_authority_error(
+                self.context.get("request"),
+                self.context.get("workflow_owner_id"),
+                _task_step_changes(
+                    _task_step_fingerprints(
+                        actions,
+                        data.get("edges", stored.edges if stored else []),
+                        data.get("variables", stored.variables if stored else None),
+                    ),
+                    _task_step_fingerprints(stored.actions, stored.edges, stored.variables) if stored else {},
+                ),
+            )
+        ):
+            raise serializers.ValidationError(task_error)
         if (
             instance is not None
             and "email_sending_rate_limit" in data
@@ -7659,7 +7836,7 @@ class HogFlowViewSet(
         methods=["POST"], request=WorkflowProposalCreateSerializer, responses={201: WorkflowProposalSerializer}
     )
     @action(detail=True, methods=["GET", "POST"], filter_backends=[])
-    def proposals(self, request: Request, *args, **kwargs):
+    def proposals(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Agent-authored changes to this workflow, awaiting a human's decision.
 
         Creating one stages nothing: a proposal only reaches the workflow's draft once a human
@@ -7731,6 +7908,7 @@ class HogFlowViewSet(
             # Validation recovers stored secrets into the inputs it is given, and the merge shares
             # the dicts of steps the proposal adds, so a shallow copy would leak a draft secret.
             draft_serializer = self.get_serializer(instance, data=deepcopy(merged), partial=True)
+            draft_serializer.context["skip_task_step_authority"] = True
             if not draft_serializer.is_valid():
                 raise exceptions.ValidationError(
                     {
@@ -8153,7 +8331,8 @@ class HogFlowViewSet(
             hog_flow = None
 
         serializer = HogFlowInvocationSerializer(
-            data=request.data, context={**self.get_serializer_context(), "instance": hog_flow}
+            data=request.data,
+            context={**self.get_serializer_context(), "instance": hog_flow, "skip_task_step_authority": True},
         )
         serializer.is_valid(raise_exception=True)
 
@@ -8193,6 +8372,20 @@ class HogFlowViewSet(
             if hog_flow is None:
                 self._require_project_wide_editor_access_to_test_unsaved_workflows()
             self._require_replay_vision_caller_access(request, actions)
+            tested_tasks = [
+                AffectedTaskStep(field="actions", inputs=inputs)
+                for step in actions or []
+                if isinstance(step, dict) and step.get("id") == payload.get("current_action_id")
+                for inputs in _task_steps_by_action([step]).values()
+            ]
+            if tested_tasks and (
+                task_error := _task_step_authority_error(
+                    request,
+                    _workflow_owner_id(hog_flow, request),
+                    {str(index): task for index, task in enumerate(tested_tasks)},
+                )
+            ):
+                raise exceptions.ValidationError(task_error)
             step_ids = [
                 step_id for step_id in _test_sender_step_ids(actions) if step_id == payload.get("current_action_id")
             ]
