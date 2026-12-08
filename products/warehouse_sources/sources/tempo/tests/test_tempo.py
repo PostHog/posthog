@@ -115,6 +115,59 @@ class TestPagination:
         assert result.requests == []
 
 
+class TestSearchEndpoint:
+    def test_team_memberships_posts_empty_filter_on_every_page(self) -> None:
+        next_url = f"{TEMPO_BASE_URL}/team-memberships/search?offset={PAGE_SIZE}&limit={PAGE_SIZE}"
+        result = _run(
+            [_response([{"id": 1}], next_url=next_url), _response([{"id": 2}], next_url=None)], "team_memberships"
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": 1}, {"id": 2}]
+        # The search endpoint pages in the query string, so the next-page request must still be a
+        # POST with the filter body, not a GET of the next link.
+        assert [(r.method, r.json()) for r in result.requests] == [("POST", {}), ("POST", {})]
+        assert result.requests[0].query == {"limit": (str(PAGE_SIZE),)}
+        assert result.requests[1].url == next_url
+
+
+class TestAccountLinksFanOut:
+    def test_reads_links_per_account_across_account_pages(self) -> None:
+        accounts_next = f"{TEMPO_BASE_URL}/accounts?offset={PAGE_SIZE}&limit={PAGE_SIZE}"
+        result = _run(
+            [
+                _response([{"key": "ALPHA"}], next_url=accounts_next),
+                _response([{"id": 11, "default": True}], next_url=None),
+                _response([{"key": "BETA-2"}], next_url=None),
+                _response([], next_url=None),
+            ],
+            "account_links",
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": 11, "default": True, "account_key": "ALPHA"}]
+        assert [r.path for r in result.requests] == [
+            "/4/accounts",
+            "/4/accounts/ALPHA/links",
+            "/4/accounts",
+            "/4/accounts/BETA-2/links",
+        ]
+
+    def test_resume_skips_finished_accounts(self) -> None:
+        resume = TempoResumeConfig(
+            fanout_state={"completed": ["/accounts/ALPHA/links"], "current": None, "child_state": None}
+        )
+        result = _run(
+            [_response([{"key": "ALPHA"}, {"key": "BETA"}], next_url=None), _response([{"id": 12}], next_url=None)],
+            "account_links",
+            resume_state=resume,
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": 12, "account_key": "BETA"}]
+        assert [r.path for r in result.requests] == ["/4/accounts", "/4/accounts/BETA/links"]
+
+
 class TestTransportErrors:
     @parameterized.expand([("rate_limited", 429), ("server_error", 500), ("bad_gateway", 503)])
     def test_retryable_statuses_are_retried_then_recover(self, _name: str, status: int) -> None:
@@ -182,6 +235,19 @@ class TestCheckAccess:
     def test_status_mapping(self, _name: str, status: int, expected_status: int, expected_message: str | None) -> None:
         with scripted_network(always(ScriptedResponse(status=status, json={}))):
             assert check_access("tempo-token") == (expected_status, expected_message)
+
+    @parameterized.expand(
+        [
+            ("own_path", "worklogs", "/4/worklogs"),
+            ("post_search_endpoint", "team_memberships", "/4/teams"),
+            ("fan_out_endpoint", "account_links", "/4/accounts"),
+        ]
+    )
+    def test_probes_a_get_path_with_the_endpoint_scope(self, _name: str, endpoint: str, expected_path: str) -> None:
+        with scripted_network(always(_response([], next_url=None))) as network:
+            assert check_access("tempo-token", endpoint) == (200, None)
+
+        assert [r.path for r in network.requests_log] == [expected_path]
 
     def test_connection_error_maps_to_zero(self) -> None:
         with scripted_network(always(ConnectionResetError("reset"))):

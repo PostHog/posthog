@@ -16,6 +16,8 @@ import type {
     SessionRecordingBulkDeleteRequestApi,
     SessionRecordingBulkDeleteResponseApi,
     SessionRecordingConsoleLogsResponseApi,
+    SessionRecordingExternalRefApi,
+    SessionRecordingExternalReferenceCreateApi,
     SessionRecordingListResponseApi,
     SessionRecordingPlaylistApi,
     SessionRecordingPlaylistsListParams,
@@ -39,6 +41,26 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
           [P in keyof Writable<T>]: T[P] extends object ? NonReadonly<NonNullable<T[P]>> : T[P]
       }
     : DistributeReadOnlyOverUnions<T>
+
+export const getSessionRecordingExternalReferencesCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/session_recording_external_references/`
+}
+
+/**
+ * Create issues in Linear, GitHub, GitLab or Jira that link to a session recording.
+ */
+export const sessionRecordingExternalReferencesCreate = async (
+    projectId: string,
+    sessionRecordingExternalReferenceCreateApi: SessionRecordingExternalReferenceCreateApi,
+    options?: RequestInit
+): Promise<SessionRecordingExternalRefApi> => {
+    return apiMutator<SessionRecordingExternalRefApi>(getSessionRecordingExternalReferencesCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(sessionRecordingExternalReferenceCreateApi),
+    })
+}
 
 export const getSessionRecordingPlaylistsListUrl = (
     projectId: string,

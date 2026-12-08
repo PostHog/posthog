@@ -2,12 +2,13 @@ import json
 import math
 import uuid
 import datetime
+import dataclasses
 from dataclasses import dataclass
 from typing import Any, cast, get_args
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
@@ -17,7 +18,6 @@ import requests
 import structlog
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -41,29 +41,31 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
-from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.api.access import require_recording_access
+from products.replay_vision.backend.api.access import require_recording_access, scanner_for_recording_derived_read
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
+    CsvField,
+    DateBoundField,
     MultiChoiceFilter,
     OrderByFilter,
     ordering_enum,
     split_csv,
     validate_csv_choices,
-    validate_date_bound,
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
-from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
+from products.replay_vision.backend.api.schema_fields import ScannerConfigField, ScannerModelOutputField
 from products.replay_vision.backend.consent import is_ai_data_processing_approved, require_ai_consent
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
-from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
+from products.replay_vision.backend.error_kinds import ALL_ERROR_KINDS, ERROR_REASON_HELP_TEXT, parse_error_reason
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
-from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES, current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
 from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
@@ -90,13 +92,13 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
+from products.replay_vision.backend.observation_selection import carries_any_tag_q, fixed_tag_vocabulary
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     readable_observation_scanner_ids,
     readable_scanner_ids_in_scope,
-    scanner_for_recording_derived_read,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
@@ -113,6 +115,7 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
+from products.session_replay.backend.facade import api as session_replay_api
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -152,7 +155,7 @@ class ScannerSnapshotSerializer(serializers.Serializer):
     emits_signals = serializers.BooleanField(
         help_text="Whether the observation was run with Signal emission enabled.",
     )
-    scanner_config = serializers.JSONField(
+    scanner_config = ScannerConfigField(
         help_text="Scanner-type-specific configuration at run time (prompt, tags, scale, etc.).",
     )
     variant_sampling_rates = serializers.DictField(
@@ -281,6 +284,19 @@ class ObservationThumbnailQuerySerializer(serializers.Serializer):
     )
 
 
+class ObservationStatsQuerySerializer(serializers.Serializer):
+    recent_days = serializers.IntegerField(
+        default=14,
+        help_text="Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14.",
+    )
+
+
+# A Choices class names the OpenAPI enum after itself, so it can't collide with another `error_kind` field.
+ObservationErrorKind = models.TextChoices(  # type: ignore[call-overload]
+    "ObservationErrorKind", [(kind.name, kind.value) for kind in ALL_ERROR_KINDS]
+)
+
+
 class ReplayObservationSerializer(serializers.ModelSerializer):
     scanner_id = serializers.UUIDField(read_only=True, help_text="The scanner that produced this observation.")
     scanner_origin = serializers.ChoiceField(
@@ -299,6 +315,12 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
         help_text="Observation status (pending, running, succeeded, failed, ineligible).",
     )
     error_reason = serializers.CharField(read_only=True, allow_blank=True, help_text=ERROR_REASON_HELP_TEXT)
+    error_kind = serializers.SerializerMethodField(
+        help_text=(
+            "The kind half of `error_reason`, parsed. Null while the observation is pending, running or succeeded, "
+            "and for a reason this API doesn't recognize."
+        ),
+    )
     workflow_id = serializers.CharField(
         read_only=True,
         allow_blank=True,
@@ -310,6 +332,12 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
     scanner_result = serializers.SerializerMethodField(
         help_text="Result data persisted on success; null until the observation succeeds.",
     )
+
+    @extend_schema_field(serializers.ChoiceField(choices=ObservationErrorKind.choices, allow_null=True))
+    def get_error_kind(self, obj: ReplayObservation) -> str | None:
+        terminal = obj.status in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE)
+        kind = parse_error_reason(obj.error_reason).kind if terminal and obj.error_reason else None
+        return kind.value if kind is not None else None
 
     @extend_schema_field(ScannerSnapshotSerializer(allow_null=True))
     def get_scanner_snapshot(self, obj: ReplayObservation) -> dict | None:
@@ -471,6 +499,7 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
             "session_id",
             "status",
             "error_reason",
+            "error_kind",
             "workflow_id",
             "scanner_snapshot",
             "scanner_result",
@@ -578,7 +607,7 @@ class ObservationVersionMarkerSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="The prompt text this version ran with, taken from the observation run snapshots.",
     )
-    scanner_config = serializers.JSONField(
+    scanner_config = ScannerConfigField(
         help_text=(
             "The full type-specific config this version ran with (prompt plus, depending on scanner type, "
             "allow_inconclusive, tags, scale, or length), taken from the observation run snapshots."
@@ -653,8 +682,8 @@ class RetryResponseSerializer(serializers.Serializer):
 
     workflow_id = serializers.CharField(
         help_text=(
-            "Temporal workflow id for the re-run. The retried observation row is deleted; look up its "
-            "replacement via GET /vision/scanners/{id}/observations/?session_id=<session_id>."
+            "Temporal workflow id for the re-run. The observation keeps its id and returns to pending once the "
+            "re-run starts."
         ),
     )
 
@@ -708,15 +737,27 @@ class _ObservationOrderByFilter(OrderByFilter):
         return self._order_nulls_last(qs, "_order_verdict", descending)
 
 
+# Retired filter names, each mapped to the name that replaced it. A filterset ignores unknown params, so a
+# client still sending only the old name would get unfiltered results without this check. Frontend bundles
+# from the deploy that added the new names send both, so the old name is ignored when its replacement is present.
+_RETIRED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
+
+
+def _refuse_retired_filters(request: Request) -> None:
+    for retired, replacement in _RETIRED_FILTER_NAMES.items():
+        if retired in request.query_params and replacement not in request.query_params:
+            raise ValidationError({retired: f"`{retired}` is no longer supported. Use `{replacement}` instead."})
+
+
 class _TeamAwareFilterBackend(DjangoFilterBackend):
-    """Passes the viewset's team into the filterset so date bounds can use the project timezone."""
+    """Passes the viewset's team and URL scanner into the filterset, for the project timezone and tag spellings."""
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
-        return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
-
-
-# Old filter names, each mapped to the name that replaced it. When a request sends both, the new name wins.
-_DEPRECATED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
+        return {
+            **super().get_filterset_kwargs(request, queryset, view),
+            "team": getattr(view, "team", None),
+            "scanner": view._scanner_for_url(),
+        }
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -790,14 +831,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
             "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
     )
-    watch_group = django_filters.UUIDFilter(
-        method="_filter_highlight_group",
-        help_text="Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.",
-    )
-    watch_category = django_filters.CharFilter(
-        method="_filter_highlight_category",
-        help_text="Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.",
-    )
     theme = django_filters.UUIDFilter(
         method="_filter_theme",
         help_text=(
@@ -852,13 +885,12 @@ class ReplayObservationFilter(django_filters.FilterSet):
         model = ReplayObservation
         fields = ["status", "triggered_by", "session_id"]
 
-    def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, team: Team | None = None, scanner: ReplayScanner | None = None, **kwargs: Any
+    ) -> None:
         self._team = team
+        self._scanner = scanner
         super().__init__(*args, **kwargs)
-        # Dropping the superseded filter skips its validation too, so a bad old value next to a good new one passes.
-        for deprecated, replacement in _DEPRECATED_FILTER_NAMES.items():
-            if self.data.get(replacement):
-                del self.filters[deprecated]
 
     @property
     def _timezone_info(self) -> ZoneInfo:
@@ -881,7 +913,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
                 OpenApiParameter.QUERY,
                 required=False,
                 description=str(field.extra.get("help_text", "")),
-                deprecated=name in _DEPRECATED_FILTER_NAMES,
             )
             for name, field in cls.declared_filters.items()
             if name != "order_by"
@@ -931,15 +962,12 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def _filter_tags(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        tags = [t for t in (t.strip() for t in value.split(",")) if t]
+        tags = split_csv(value)
         if not tags:
             return queryset
-        # `__contains` on a JSONB array uses the `@>` operator: matches when the stored array contains the given element.
-        q = Q()
-        for tag in tags:
-            q |= Q(scanner_result__model_output__tags__contains=[tag])
-            q |= Q(scanner_result__model_output__tags_freeform__contains=[tag])
-        return queryset.filter(q)
+        # Only the scanner the caller already reached, so a filter result says nothing about other scanners' configs.
+        vocabulary = fixed_tag_vocabulary([self._scanner]) if self._scanner is not None else []
+        return queryset.filter(carries_any_tag_q(tags, vocabulary))
 
     def _filter_theme(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
@@ -980,9 +1008,9 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return queryset.filter(id__in=members.values("observation_id"))
 
     def _filter_highlight_category(
-        self, queryset: QuerySet[ReplayObservation], name: str, value: str
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), name)
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "highlight_category")
         if not categories:
             return queryset
         if self._team is None:
@@ -1004,20 +1032,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # `->>` reads a missing key and a JSON null alike as SQL NULL, so both count as unattributed.
         return queryset.alias(_variant=KeyTextTransform("experiment_variant", "scanner_result")).filter(q)
 
-
-# The list endpoint's filters are discovered from the filterset, which has no way to flag one as deprecated.
-_DEPRECATED_LIST_PARAMETERS = [
-    OpenApiParameter(
-        name,
-        OpenApiTypes.UUID if isinstance(field, django_filters.UUIDFilter) else str,
-        OpenApiParameter.QUERY,
-        required=False,
-        description=str(field.extra.get("help_text", "")),
-        deprecated=True,
-    )
-    for name, field in ReplayObservationFilter.declared_filters.items()
-    if name in _DEPRECATED_FILTER_NAMES
-]
 
 # OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
 # string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
@@ -1091,7 +1105,7 @@ def _observation_task_content(observation: ReplayObservation, scanner: ReplaySca
 
 
 @extend_schema_view(
-    list=extend_schema(parameters=[_ORDER_BY_PARAMETER, *_DEPRECATED_LIST_PARAMETERS]),
+    list=extend_schema(parameters=[_ORDER_BY_PARAMETER]),
     retrieve=extend_schema(
         parameters=[*ReplayObservationFilter.schema_parameters(), _ORDER_BY_PARAMETER],
         description=(
@@ -1124,6 +1138,8 @@ class ReplayObservationViewSet(
         super().initial(request, *args, **kwargs)
         if self.action in {"retry"}:
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
+        if self.action in {"list", "retrieve", "stats"}:
+            _refuse_retired_filters(request)
 
     def _scanner_for_url(self) -> ReplayScanner:
         # Per-request cache so `stats` doesn't re-run the RBAC + scanner-lookup roundtrip.
@@ -1185,7 +1201,11 @@ class ReplayObservationViewSet(
         if not any(self.request.query_params.get(key) for key in ReplayObservationFilter.base_filters):
             return self._unfiltered_neighbors(observation, siblings)
         filterset = ReplayObservationFilter(
-            self.request.query_params, queryset=siblings, request=self.request, team=self.team
+            self.request.query_params,
+            queryset=siblings,
+            request=self.request,
+            team=self.team,
+            scanner=observation.scanner,
         )
         if not filterset.is_valid():
             # Same 400 the list endpoint gives for the identical bad query string.
@@ -1224,16 +1244,7 @@ class ReplayObservationViewSet(
     @extend_schema(
         parameters=[
             *ReplayObservationFilter.schema_parameters(),
-            OpenApiParameter(
-                "recent_days",
-                int,
-                OpenApiParameter.QUERY,
-                description=(
-                    "Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. "
-                    "Defaults to 14 when omitted."
-                ),
-                required=False,
-            ),
+            ObservationStatsQuerySerializer,
         ],
         responses={200: ObservationStatsSerializer},
         description=(
@@ -1245,12 +1256,9 @@ class ReplayObservationViewSet(
     def stats(self, request: Request, **kwargs: Any) -> Response:
         scanner = self._scanner_for_url()
         queryset = self.filter_queryset(self.get_queryset())
-        recent_days_raw = request.query_params.get("recent_days")
-        try:
-            recent_days = int(recent_days_raw) if recent_days_raw is not None else 14
-        except (TypeError, ValueError):
-            recent_days = 14
-        payload = compute_observation_stats(scanner, queryset, recent_days=recent_days)
+        params = ObservationStatsQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        payload = compute_observation_stats(scanner, queryset, recent_days=params.validated_data["recent_days"])
         return Response(payload)
 
     @extend_schema(
@@ -1423,12 +1431,14 @@ class ReplayObservationViewSet(
         # Object-level access to the recording itself, which the export content endpoint used to apply to
         # these bytes before they moved here. A missing row falls back to the resource-level check
         # `_scanner_for_url` already ran.
-        recording = SessionRecording.objects.filter(
-            team_id=observation.team_id, session_id=observation.session_id
-        ).first()
-        if recording is not None and not self.user_access_control.check_access_level_for_object(
-            recording, required_level="viewer"
-        ):
+        recording_access = session_replay_api.recording_viewer_access(
+            observation.team_id,
+            [observation.session_id],
+            Subject(user_id=self.user_access_control.user.pk)
+            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
+            else None,
+        )
+        if recording_access.get(observation.session_id) is False:
             raise NotFound()
         # Served from here, not through the export content endpoint: that one authorizes a recording
         # export by the recording alone, which would let a reader denied this scanner fetch its frames.
@@ -1453,7 +1463,7 @@ class ReplayObservationViewSet(
     )
     @action(detail=True, methods=["post"], required_scopes=["replay_scanner:write", "session_recording:read"])
     def retry(self, request: Request, **kwargs: Any) -> Response:
-        """Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle."""
+        """Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle."""
         observation = self.get_object()
         # The nested route already resolved the scanner for RBAC; the session route pays one FK fetch.
         scanner = getattr(self, "_scanner_for_url_cache", None) or observation.scanner
@@ -1463,14 +1473,10 @@ class ReplayObservationViewSet(
         # observation should hear that it isn't retryable rather than about consent.
         if observation.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
             raise ValidationError("Only failed or ineligible observations can be retried.")
-        # Consent is gated before the row is touched: the replacement workflow fails closed at create
-        # time when consent is off, and the sweep never revisits past sessions, so a delete would leave
-        # nothing behind.
+        # Consent is gated here because the re-run fails closed at create time when consent is off, which
+        # would only burn the retry.
         require_ai_consent(self.team.id, "retry a Replay Vision scan")
         outcome, workflow_id = retry_observation(observation=observation, user=cast(User, request.user))
-        if outcome is RetryOutcome.NOT_RETRYABLE:
-            # Re-read under the row lock disagreed with the check above; a racing retry won.
-            raise ValidationError("Only failed or ineligible observations can be retried.")
         if outcome is RetryOutcome.CAPPED:
             raise Throttled(detail="This team is at its in-flight observation limit. Try again in a few minutes.")
         if outcome is RetryOutcome.ALREADY_RUNNING:
@@ -1565,11 +1571,13 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Search a single scanner's observations. Defaults to every scanner you can read.",
     )
-    verdict = serializers.CharField(
+    # Same contract as the list endpoint's verdict filter: an unknown verdict is a 400, not a silent empty result.
+    verdict = CsvField(
+        choices=_MONITOR_VERDICTS,
         required=False,
         help_text="Comma-separated monitor verdicts to keep, e.g. `yes,inconclusive`.",
     )
-    tags = serializers.CharField(
+    tags = CsvField(
         required=False,
         help_text="Comma-separated classifier tags to keep. Matching is case- and format-insensitive. "
         "Unlike `verdict`, tags are not validated against a fixed list, so an unknown tag matches nothing.",
@@ -1580,14 +1588,16 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
     max_score = serializers.FloatField(
         required=False, help_text="Keep only scorer observations with a score at or below this value."
     )
-    date_from = serializers.CharField(
+    date_from = DateBoundField(
+        end_of_range=False,
         required=False,
         help_text=(
             "Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, "
             "or `now`; values without an explicit offset are interpreted in the project's timezone."
         ),
     )
-    date_to = serializers.CharField(
+    date_to = DateBoundField(
+        end_of_range=True,
         required=False,
         help_text=(
             "Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, "
@@ -1602,19 +1612,6 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
         default=DEFAULT_SEARCH_LIMIT,
         help_text=f"Maximum number of results (default {DEFAULT_SEARCH_LIMIT}, at most {MAX_SEARCH_LIMIT}).",
     )
-
-    def validate_date_from(self, value: str) -> str:
-        return validate_date_bound(value)
-
-    def validate_date_to(self, value: str) -> str:
-        return validate_date_bound(value)
-
-    def validate_verdict(self, value: str) -> str:
-        # Same contract as the list endpoint's verdict filter: an unknown verdict is a 400, not a silent empty result.
-        invalid = sorted({v for v in split_csv(value) if v not in _MONITOR_VERDICTS})
-        if invalid:
-            raise serializers.ValidationError(f"Invalid value(s) {invalid}; allowed: {sorted(_MONITOR_VERDICTS)}.")
-        return value
 
     def validate_min_score(self, value: float) -> float:
         return self._finite_score(value)
@@ -1678,10 +1675,6 @@ class SearchSuggestionsResponseSerializer(serializers.Serializer):
     )
 
 
-def _csv_values(raw: str | None) -> list[str] | None:
-    return split_csv(raw) or None if raw else None
-
-
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -1691,9 +1684,7 @@ def _csv_values(raw: str | None) -> list[str] | None:
                 OpenApiParameter.QUERY,
                 required=True,
                 description="Session recording id to return observations for.",
-            ),
-            # This list runs no filterset, so it drops the deprecated filters the base list declares.
-            *[OpenApiParameter(name, exclude=True) for name in _DEPRECATED_FILTER_NAMES],
+            )
         ]
     ),
 )
@@ -1746,7 +1737,9 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
     def search(self, request: Request, **kwargs: Any) -> Response:
         """Rank observations by semantic similarity to the search text, optionally filtered by exact outcome
         (verdict, score, tags)."""
-        params = ObservationSearchQuerySerializer(data=request.query_params)
+        params = ObservationSearchQuerySerializer(
+            data=request.query_params, context={"timezone_info": self.team.timezone_info}
+        )
         params.is_valid(raise_exception=True)
         validated = params.validated_data
 
@@ -1755,14 +1748,15 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
             return self._search_response([])
         # Gate before the embedding call so an opted-out org gets an actionable 400, not an opaque failure.
         require_ai_consent(self.team.id, "search Replay Vision observations")
-        filters = ObservationSearchFilters.from_raw(
-            verdict=_csv_values(validated.get("verdict")),
-            tags=_csv_values(validated.get("tags")),
-            min_score=validated.get("min_score"),
-            max_score=validated.get("max_score"),
+        filters = dataclasses.replace(
+            ObservationSearchFilters.from_raw(
+                verdict=validated.get("verdict"),
+                tags=validated.get("tags"),
+                min_score=validated.get("min_score"),
+                max_score=validated.get("max_score"),
+            ),
             date_from=validated.get("date_from"),
             date_to=validated.get("date_to"),
-            timezone_info=self.team.timezone_info,
         )
         team, query = self.team, validated["q"]
         try:

@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { countPendingTrigger } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
 import { canSendEmail } from '~/cdp/services/hogflows/hogflow-utils'
 import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig } from '~/types'
@@ -29,7 +30,7 @@ import {
 import { createInvocationResult } from '../utils/invocation-utils'
 import { settleAllThenThrowFirst } from '../utils/settle-all'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
-import { CdpCyclotronWorkerHogFlow, countPendingTrigger } from './cdp-cyclotron-worker-hogflow.consumer'
+import { CdpCyclotronWorkerHogFlow } from './cdp-cyclotron-worker-hogflow.consumer'
 
 export const RESULT_WRITE_MARGIN_MS = 5_000
 const ATTACHMENT_WAIT_EXPIRED = 'attachment_wait_expired'

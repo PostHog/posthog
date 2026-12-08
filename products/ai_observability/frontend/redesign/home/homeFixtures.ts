@@ -296,6 +296,12 @@ export function makeEvalsOverview(evaluations: EvaluationResultApi[]): Evaluatio
             sentiment: null,
         },
         passRateOverview: { entries: [], median: null, medianComparison: null },
+        attentionCounts: {
+            needsAttention: evaluations.filter((row) => row.attentionReasons.length > 0).length,
+            errored: evaluations.filter((row) => row.attentionReasons.includes('errored')).length,
+            silent: evaluations.filter((row) => row.attentionReasons.includes('silent')).length,
+            worse: evaluations.filter((row) => row.attentionReasons.includes('worse')).length,
+        },
     }
 }
 

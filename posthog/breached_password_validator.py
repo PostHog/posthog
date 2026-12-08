@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.views.decorators.debug import sensitive_variables
@@ -14,7 +16,10 @@ class EgressPwnedPasswordsHTTPClient:
     """The sync HTTP client that pwned-passwords-django calls, sent through the egress transport."""
 
     def get(self, url: str, headers: dict[str, str], timeout: httpx.Timeout) -> requests.Response:
-        return pwned_passwords_request(url, source="password_validation", headers=headers, timeout=timeout.read)
+        # The library builds the full range URL. The egress domain owns the host, so only the path goes on.
+        return pwned_passwords_request(
+            urlsplit(url).path, source="password_validation", headers=headers, timeout=timeout.read
+        )
 
 
 _pwned_passwords_api_client = PwnedPasswords(client=EgressPwnedPasswordsHTTPClient())

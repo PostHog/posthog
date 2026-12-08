@@ -1355,8 +1355,12 @@ export interface HogQLQueryModifiersApi {
     /** If these are provided, the query will fail if these skip indexes are not used */
     forceClickhouseDataSkippingIndexes?: string[] | null
     formatCsvAllowDoubleQuotes?: boolean | null
+    /** On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change. */
+    ignoreUnreadColumnSkipIndexes?: boolean | null
     inCohortVia?: InCohortViaApi | null
     inlineCohortCalculation?: InlineCohortCalculationApi | null
+    /** Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep. */
+    keepBotClassificationOutOfPrewhere?: boolean | null
     materializationMode?: MaterializationModeApi | null
     /** Reuse eligible bounded event aggregates within one query execution. When unset, the server may enable it via the cloud feature flag. */
     materializeRepeatedCTEs?: boolean | null
@@ -1979,6 +1983,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -2177,6 +2189,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -8676,6 +8690,8 @@ export interface ChartSettingsApi {
     scatter?: ScatterChartSettingsApi | null
     seriesBreakdownColumn?: string | null
     showAnnotations?: boolean | null
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean | null
     showLegend?: boolean | null
     showMovingAverage?: boolean | null
     showNullsAsZero?: boolean | null
@@ -8935,6 +8951,13 @@ export interface BIPaneSettingsApi {
     referenceLines?: ReferenceLinesApi | null
 }
 
+export type PivotInitialStateApi = (typeof PivotInitialStateApi)[keyof typeof PivotInitialStateApi]
+
+export const PivotInitialStateApi = {
+    Expanded: 'expanded',
+    Collapsed: 'collapsed',
+} as const
+
 export type Operator1Api = (typeof Operator1Api)[keyof typeof Operator1Api]
 
 export const Operator1Api = {
@@ -9078,6 +9101,8 @@ export interface BIConfigApi {
     missingDates?: MissingDatesApi | null
     /** Split the returned groups into charts using these ordered dimension IDs. */
     panes?: BIPaneSettingsApi | null
+    /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+    pivotInitialState?: PivotInitialStateApi | null
     /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
     querySnapshot?: HogQLQueryApi | null
     resultFilterGroup?: BIConditionGroupApi | null

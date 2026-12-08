@@ -7,7 +7,7 @@ These evals run coding agents through `hog setup` and `hog skills` in [StuntHog]
 - Each session runs in a Docker container with the released hog and hog-worker, installed with `install.sh`.
 - The container sends its HTTPS traffic through a mitmproxy at `host.docker.internal`. The proxy answers for `us.posthog.com`, `eu.posthog.com`, their ingestion hosts, and hog's release manifest, and never reaches the real PostHog. Other traffic passes through unchanged, so skills come from the real GitHub releases.
 - The proxy listens on `127.0.0.1` only, which Docker Desktop forwards `host.docker.internal` to. On Linux Docker Engine, start it with `HOG_MOCK_BIND` and `HOG_MOCK_HOST` set to the `docker0` address, such as `172.17.0.1`.
-- `start.sh` pins the hog release manifest and downloads hog's API catalog once, so `hog api` works against the fake project.
+- `start.sh` pins the hog release manifest and downloads hog's API catalog and PostHog's tool catalog once, so `hog api` works against the fake project and `hog setup` finds the data warehouse sources the `billing` fixture uses. The fake project records the sources an agent creates, with field names only.
 - hog keeps its default host, so agents see the same region notes and login links as a real user.
 - The proxy port picks the scenario. Each environment's Dockerfile points `HTTPS_PROXY` at one port.
 

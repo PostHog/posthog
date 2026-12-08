@@ -10,16 +10,9 @@ import { BlobStoreError, S3BlobStore } from './blob-store'
 
 jest.setTimeout(30000)
 
-// The dev stack's S3-compatible store: the SeaweedFS `seaweedfs` service on
-// :8333 — the same instance and bucket session replay v2 uses
-// (SESSION_RECORDING_V2_S3_*, whose defaults this connection config mirrors).
-// The service sits behind the replay/agents compose profiles, so the Node.js
-// Tests CI job starts it explicitly (see ci-nodejs.yml); locally run
-// `docker compose -f docker-compose.dev.yml up seaweedfs -d --wait`.
-// The shared `posthog` bucket is deliberate: SeaweedFS maps each bucket to a
-// collection with its own volume slots, and the dev node's 8 slots are already
-// allocated — a dedicated test bucket would hang on volume assignment.
-const ENDPOINT = 'http://localhost:8333'
+// Mirrors the SESSION_RECORDING_V2_S3_* defaults, so it shares session replay's store and bucket.
+// SeaweedFS gives each bucket its own volume slots, and a test bucket per run would use them up.
+const ENDPOINT = 'http://localhost:19000'
 const BUCKET = 'posthog'
 // URL-significant characters on purpose (the percent-encoded CopySource was a
 // prior review finding, and only a real implementation can falsify it); a
@@ -47,8 +40,7 @@ describe('S3BlobStore (integration)', () => {
             region: 'us-east-1',
             endpoint: ENDPOINT,
             forcePathStyle: true,
-            // The dev instance runs in open-access mode; any credentials sign.
-            credentials: { accessKeyId: 'any', secretAccessKey: 'any' },
+            credentials: { accessKeyId: 'object_storage_root_user', secretAccessKey: 'object_storage_root_password' },
         })
         try {
             await s3.send(new CreateBucketCommand({ Bucket: BUCKET }))

@@ -12,7 +12,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -28,10 +27,12 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import Rep
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
+    make_observation,
     mark_edited_and_swept,
     snapshot_for,
     update_experiment,
 )
+from products.session_replay.backend.facade.testing import create_recording_row
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
@@ -672,6 +673,49 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         self.assertEqual(dock_resp.status_code, 200, dock_resp.json())
         self.assertEqual(dock_resp.json()["results"], [])
 
+    @parameterized.expand(
+        [
+            ("visible row is the newest", ["visible", "hidden"], "no_matches_since_change"),
+            ("visible row is past the lookback", ["hidden", "visible"], "never_matched"),
+        ]
+    )
+    def test_ever_matched_looks_only_at_the_newest_observations(
+        self, _name: str, newest_first: list[str], reason: str
+    ) -> None:
+        restricted = create_experiment(self.team, "restricted-flag")
+        self._set_resource_default("replay_scanner", "viewer")
+        self._set_resource_default("experiment", "none")
+        self._grant_object_access(self.other_user, "experiment", str(restricted.id), "none")
+        self.team.session_recording_opt_in = True
+        self.team.save()
+
+        scanner = self._create_scanner(name="quiet", experiment_targeting={"experiment_id": restricted.id})
+        hidden_snapshot = snapshot_for(scanner)
+        scanner.experiment_targeting = None
+        scanner.save()
+        edited = mark_edited_and_swept(scanner)
+        for hours_before_edit, session_id in enumerate(newest_first, start=1):
+            observation = make_observation(
+                scanner,
+                session_id=session_id,
+                scanner_snapshot=snapshot_for(scanner) if session_id == "visible" else hidden_snapshot,
+            )
+            ReplayObservation.objects.filter(pk=observation.pk).update(
+                created_at=edited - dt.timedelta(hours=hours_before_edit)
+            )
+
+        self.client.force_login(self.other_user)
+        with (
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer._EVER_OBSERVED_LOOKBACK_ROWS", 1),
+            patch(
+                "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings",
+                return_value=True,
+            ),
+        ):
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), ("no_matches", reason))
+
     def test_a_snapshot_whose_stores_name_two_experiments_needs_both_readable(self) -> None:
         # The three stores can disagree on a row the mirror has not caught up with.
         readable = create_experiment(self.team, "readable-flag")
@@ -801,7 +845,7 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
             position=0,
             video_start_ms=1000,
         )
-        self.recording = SessionRecording.objects.create(team=self.team, session_id=self.observation.session_id)
+        self.recording_id = create_recording_row(team_id=self.team.id, session_id=self.observation.session_id)
         self.url = f"{self.observations_url(str(self.scanner.id))}{self.observation.id}/thumbnail/"
 
     def test_a_reader_of_the_recording_gets_the_frame(self) -> None:
@@ -819,7 +863,7 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
 
     def test_a_reader_denied_the_recording_does_not(self) -> None:
         # Object-level access keys on the row id, which is what `check_access_level_for_object` reads.
-        self._grant_object_access(self.other_user, "session_recording", str(self.recording.id), "none")
+        self._grant_object_access(self.other_user, "session_recording", self.recording_id, "none")
         self.client.force_login(self.other_user)
 
         self.assertEqual(self.client.get(self.url).status_code, 404)

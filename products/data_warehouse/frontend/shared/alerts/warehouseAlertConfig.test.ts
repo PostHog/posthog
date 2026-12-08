@@ -44,6 +44,7 @@ function makeAlert(overrides: Partial<PlatformAlertConfigurationApi> = {}): Plat
         last_error_message: null,
         state_timeline: [],
         destination_types: [],
+        managed_via: {},
         ...overrides,
     }
 }

@@ -5,8 +5,10 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/replay_vision/api'
 import { withUiApp } from '@/resources/ui-apps'
 import {
+    ScannerConfigInputSchema,
     ScannerEstimateRecordingsFilterSchema,
     ScannerRecordingsFilterSchema,
+    ScannerUpdateConfigInputSchema,
     ScannerUpdateRecordingsFilterSchema,
 } from '@/schema/tool-inputs'
 import { castBooleanToString } from '@/tools/cast-helpers'
@@ -431,7 +433,7 @@ const VisionObservationsGetSchema = () => {
     const VisionObservationsRetrieveParams = orvalSchemas.VisionObservationsRetrieveParams()
     const VisionObservationsRetrieveQueryParams = orvalSchemas.VisionObservationsRetrieveQueryParams()
     return VisionObservationsRetrieveParams.omit({ project_id: true }).extend(
-        VisionObservationsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionObservationsRetrieveQueryParams.shape
     )
 }
 
@@ -964,7 +966,10 @@ const visionScannersCounts = (): ToolBase<
 
 const VisionScannersCreateSchema = () => {
     const VisionScannersCreateBody = orvalSchemas.VisionScannersCreateBody()
-    return VisionScannersCreateBody.extend({ query: ScannerRecordingsFilterSchema })
+    return VisionScannersCreateBody.extend({
+        query: ScannerRecordingsFilterSchema,
+        scanner_config: ScannerConfigInputSchema,
+    })
 }
 
 const visionScannersCreate = (): ToolBase<
@@ -1359,7 +1364,7 @@ const VisionScannersObservationsGetSchema = () => {
     const VisionScannersObservationsRetrieveParams = orvalSchemas.VisionScannersObservationsRetrieveParams()
     const VisionScannersObservationsRetrieveQueryParams = orvalSchemas.VisionScannersObservationsRetrieveQueryParams()
     return VisionScannersObservationsRetrieveParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionScannersObservationsRetrieveQueryParams.shape
     )
 }
 
@@ -1407,7 +1412,7 @@ const VisionScannersObservationsListSchema = () => {
     const VisionScannersObservationsListParams = orvalSchemas.VisionScannersObservationsListParams()
     const VisionScannersObservationsListQueryParams = orvalSchemas.VisionScannersObservationsListQueryParams()
     return VisionScannersObservationsListParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsListQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionScannersObservationsListQueryParams.shape
     )
 }
 
@@ -1473,7 +1478,7 @@ const VisionScannersObservationsStatsSchema = () => {
     const VisionScannersObservationsStatsRetrieveQueryParams =
         orvalSchemas.VisionScannersObservationsStatsRetrieveQueryParams()
     return VisionScannersObservationsStatsRetrieveParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsStatsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionScannersObservationsStatsRetrieveQueryParams.shape
     )
 }
 
@@ -1705,7 +1710,10 @@ const VisionScannersUpdateSchema = () => {
     const VisionScannersPartialUpdateParams = orvalSchemas.VisionScannersPartialUpdateParams()
     return VisionScannersPartialUpdateParams.omit({ project_id: true })
         .extend(VisionScannersPartialUpdateBody.shape)
-        .extend({ query: ScannerUpdateRecordingsFilterSchema.optional() })
+        .extend({
+            query: ScannerUpdateRecordingsFilterSchema.optional(),
+            scanner_config: ScannerUpdateConfigInputSchema.optional(),
+        })
 }
 
 const visionScannersUpdate = (): ToolBase<ReturnType<typeof VisionScannersUpdateSchema>, Schemas.ReplayScanner> => ({

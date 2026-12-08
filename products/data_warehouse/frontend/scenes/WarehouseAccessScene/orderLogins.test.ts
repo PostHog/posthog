@@ -12,12 +12,14 @@ const login = (username: string, kind: WarehouseLoginApi['kind'], team_id: numbe
     updated_at: null,
     queries_30d: 0,
     billable_bytes_30d: 0,
+    works_with_trino: kind === 'root' || kind === 'other',
 })
 
 describe('orderLogins', () => {
-    it('puts root first, project logins by project and access, then other logins', () => {
+    it('puts root first, then full-access logins by name, then project logins by project and access', () => {
         const ordered = orderLogins([
             login('hl_dbt_rw', 'other', null),
+            login('analytics', 'other', null),
             login('posthog_team_2', 'project_reader', 2),
             login('posthog_team_1_rw', 'project_user', 1),
             login('root', 'root', null),
@@ -25,10 +27,11 @@ describe('orderLogins', () => {
         ])
         expect(ordered.map((row) => row.username)).toEqual([
             'root',
+            'analytics',
+            'hl_dbt_rw',
             'posthog_team_1',
             'posthog_team_1_rw',
             'posthog_team_2',
-            'hl_dbt_rw',
         ])
     })
 })

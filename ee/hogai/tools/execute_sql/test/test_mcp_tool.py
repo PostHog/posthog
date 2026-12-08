@@ -353,6 +353,8 @@ class TestExecuteSQLMCPTool(ClickhouseTestMixin, NonAtomicBaseTest):
         [
             ("like_escape", r"SELECT 1 FROM events WHERE event LIKE '%\_x%'", "position("),
             ("width_suffixed_cast", "SELECT CAST(1 AS Float64) FROM events", "CAST(x AS Float)"),
+            ("reserved_word_alias", "SELECT event, max(timestamp) last FROM events GROUP BY event", "AS `last`"),
+            ("reserved_word_after_as", "SELECT event AS fn FROM events", "Quote the alias with backticks"),
         ]
     )
     async def test_compatibility_rejection_carries_an_accepted_rewrite(

@@ -11,6 +11,10 @@ from structlog.testing import capture_logs
 from posthog.schema import HogQLQuery
 
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.models import StringDatabaseField
+from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey, resolve_trino_table_locator
 from posthog.hogql.errors import QueryError
 from posthog.hogql.transforms.trino.manifest import (
     TrinoCatalogManifest,
@@ -688,7 +692,7 @@ def test_build_trino_table_locators_uses_provisioned_names_and_canonical_source_
         "persons": ("org_catalog", "posthog", "persons_production"),
         "groups": ("org_catalog", "posthog", "groups_production"),
         "raw_groups": ("org_catalog", "posthog", "groups_production"),
-        "orders_model": (
+        TrinoModelLocatorKey(saved_query_id=str(saved_query_id)): (
             "org_catalog",
             f"posthog_data_modeling_team_{team.pk}",
             f"model_{saved_query_id.hex}",
@@ -696,3 +700,90 @@ def test_build_trino_table_locators_uses_provisioned_names_and_canonical_source_
         "myprefix_stripe_customers": ("org_catalog", "imports_production", "stripe_myprefix_customers"),
         "stripe.myprefix.customers": ("org_catalog", "imports_production", "stripe_myprefix_customers"),
     }
+
+
+_COLLIDING_MODEL_ID = UUID("42345678-1234-5678-1234-567812345678")
+
+
+def _s3_relation(name: str, *, saved_query_id: str | None = None) -> HogQLDataWarehouseTable:
+    return HogQLDataWarehouseTable(
+        name=name,
+        url="https://bucket.s3.amazonaws.com/any/*.parquet",
+        format="Parquet",
+        structure="`id` String",
+        fields={"id": StringDatabaseField(name="id")},
+        saved_query_id=saved_query_id,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("imported_table_name", [f"model:{_COLLIDING_MODEL_ID}", str(_COLLIDING_MODEL_ID)])
+def test_build_trino_table_locators_keeps_a_model_apart_from_an_imported_table_named_like_its_key(
+    imported_table_name: str,
+) -> None:
+    organization = Organization.objects.create(name="trino-locator-collision")
+    team = Team.objects.create(organization=organization)
+    model_table = DataWarehouseTable.objects.create(
+        name="orders_model",
+        format="Parquet",
+        team=team,
+        url_pattern="https://bucket.s3.amazonaws.com/models/orders/*.parquet",
+    )
+    DataWarehouseSavedQuery.objects.create(
+        id=_COLLIDING_MODEL_ID,
+        team=team,
+        name="orders_model",
+        query={"query": "SELECT 1", "kind": "HogQLQuery"},
+        table=model_table,
+        is_materialized=True,
+    )
+    source = ExternalDataSource.objects.create(
+        team=team,
+        source_id="source_id",
+        connection_id="connection_id",
+        status=ExternalDataSource.Status.COMPLETED,
+        source_type=ExternalDataSourceType.STRIPE,
+        prefix="myprefix_",
+    )
+    imported_table = DataWarehouseTable.objects.create(
+        name=imported_table_name,
+        format="Parquet",
+        team=team,
+        external_data_source=source,
+        url_pattern="https://bucket.s3.amazonaws.com/stripe/customers/*.parquet",
+    )
+    ExternalDataSchema.objects.create(
+        team=team, name="customers", source=source, table=imported_table, should_sync=True
+    )
+    database = mock.Mock()
+    database.has_table.return_value = True
+
+    with mock.patch(
+        "products.managed_warehouse.backend.team_state.data_imports_table_naming_version",
+        return_value="copy_v1",
+    ):
+        locators = build_trino_table_locators(
+            database,
+            team.pk,
+            catalog_name="org_catalog",
+            table_names=ManagedWarehouseTableNames(
+                events_table="events_production",
+                persons_table="persons_production",
+                data_imports_schema="imports_production",
+            ),
+        )
+    context = HogQLContext(trino_table_locators=locators)
+
+    model_relation = _s3_relation("orders_model", saved_query_id=str(_COLLIDING_MODEL_ID))
+    imported_relation = _s3_relation(imported_table_name)
+
+    assert resolve_trino_table_locator(model_relation, context) == (
+        "org_catalog",
+        f"posthog_data_modeling_team_{team.pk}",
+        f"model_{_COLLIDING_MODEL_ID.hex}",
+    )
+    assert resolve_trino_table_locator(imported_relation, context) == (
+        "org_catalog",
+        "imports_production",
+        "stripe_myprefix_customers",
+    )

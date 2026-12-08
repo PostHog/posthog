@@ -12,6 +12,7 @@ export function AppMetricsTrends({
     loading,
     metricLabels,
     seriesColors,
+    seriesDescriptions,
     className,
 }: {
     appMetricsTrends: AppMetricsTimeSeriesResponse | null
@@ -20,6 +21,7 @@ export function AppMetricsTrends({
     metricLabels?: Record<string, string>
     /** Optional colors keyed by series name, so a metric reads the same color here as in its tile. */
     seriesColors?: Record<string, string>
+    seriesDescriptions?: Record<string, string>
     className?: string
 }): JSX.Element {
     const seriesOverrides = useMemo(() => {
@@ -51,6 +53,7 @@ export function AppMetricsTrends({
                     className="p-2"
                     timeSeries={appMetricsTrends}
                     seriesOverrides={seriesOverrides}
+                    seriesDescriptions={seriesDescriptions}
                     showLegend
                 />
             )}

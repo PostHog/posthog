@@ -355,13 +355,7 @@ describe('scannerObservationsLogic', () => {
                 'highlight group',
                 (l) => l.actions.setObservationFilters({ highlightGroup: 'group-1' }),
                 { highlight_group: 'group-1' },
-                { highlight_group: 'group-1', watch_group: 'group-1' },
-            ],
-            [
-                'pre-rename highlight group link',
-                () => router.actions.push(urls.replayVision('sid'), { watch_group: 'group-1', watch_category: 'bug' }),
-                { watch_group: 'group-1', watch_category: 'bug' },
-                { highlight_group: 'group-1', highlight_category: 'bug' },
+                { highlight_group: 'group-1' },
             ],
             [
                 'highlight category link',
@@ -432,18 +426,13 @@ describe('scannerObservationsLogic', () => {
             }).toMatchValues({ observationsPage: 1 })
         })
 
-        it.each([
-            ['current', { highlight_group: 'group-1', highlight_category: 'bug' }],
-            ['pre-rename', { watch_group: 'group-1', watch_category: 'bug' }],
-        ])('drops the highlight category from a %s URL along with its highlight group', async (_, linkParams) => {
-            router.actions.push(urls.replayVision('sid'), linkParams)
+        it('drops the highlight category from the URL along with its highlight group', async () => {
+            router.actions.push(urls.replayVision('sid'), { highlight_group: 'group-1', highlight_category: 'bug' })
             await expectLogic(scannedLogic, () =>
                 scannedLogic.actions.setObservationFilters({ highlightGroup: null })
             ).toFinishAllListeners()
-            for (const key of ['highlight_group', 'highlight_category', 'watch_group', 'watch_category']) {
-                expect(router.values.searchParams[key]).toBeUndefined()
-            }
-            expect(scannedLogic.values.observationFilters.highlightGroup).toBeNull()
+            expect(router.values.searchParams.highlight_group).toBeUndefined()
+            expect(router.values.searchParams.highlight_category).toBeUndefined()
         })
 
         it('changing sort resets page back to 1', async () => {

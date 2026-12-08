@@ -29,6 +29,7 @@ import type { Board } from '../dashboard/saved/boardApi'
 import { createBoard } from '../dashboard/saved/createBoard'
 import { type SavedDashboardLogicProps, savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { withFilterValue } from '../filters/filtersContext'
+import { isPresetFilter } from '../filters/presets/filterPresets'
 import { kitchenSinkContents } from '../fixtures/custom/kitchenSinkContents'
 import { kitchenSinkDashboard } from '../fixtures/kitchenSinkDashboard'
 import { createCustomPanel } from '../panels/custom/createCustomPanel'
@@ -337,7 +338,8 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             const parked: Record<string, unknown> = (cache.parkedFilterValues ??= {})
             let next = values.filterValues
             for (const [id, value] of Object.entries(values.filterValues)) {
-                if (!ids.has(id)) {
+                // A preset's own filter is never on the board, so its value stays.
+                if (!ids.has(id) && !isPresetFilter(id)) {
                     parked[id] = value
                     next = withFilterValue(next, id, undefined)
                 }

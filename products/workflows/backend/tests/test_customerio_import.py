@@ -17,13 +17,15 @@ from parameterized import parameterized
 from PIL import Image
 
 from posthog.api.cohort import validate_filters_and_compute_realtime_support
+from posthog.constants import AvailableFeature
 from posthog.event_usage import EventSource
-from posthog.models import User
+from posthog.models import OrganizationMembership, User
 from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.utils import generate_random_token_personal
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.filters import compile_filters_bytecode
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
@@ -39,6 +41,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.facade.enums import WorkflowImportNoteLevel as NoteLevel
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.presentation.views.data_suggestion_drafts import validated_draft
 from products.workflows.backend.presentation.views.workflow_imports import CustomerioSegmentSerializer
 from products.workflows.backend.services.customerio_import import conditions, liquid
@@ -1050,6 +1053,21 @@ class TestWorkflowImportAPI(APIBaseTest):
         flag.start()
         self.addCleanup(flag.stop)
 
+    def _limit_import_access(
+        self, resource: str, resource_id: str | None = None, *, access_level: str = "viewer"
+    ) -> None:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        create_access_control(
+            team_id=self.team.id,
+            resource=resource,
+            resource_id=resource_id,
+            access_level=access_level,
+            organization_member_id=self.organization_membership.id,
+        )
+
     def _post(self, body: dict[str, Any]) -> Any:
         return self.client.post(f"/api/projects/{self.team.id}/workflow_imports/", body, format="json")
 
@@ -1067,7 +1085,7 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         return response.json()["results"][0]
 
-    def test_reimport_updates_the_draft_until_it_is_enabled(self) -> None:
+    def test_reimport_updates_the_draft_until_it_is_enabled_or_sent(self) -> None:
         first = self._import()
         preview = self._import(dry_run=True)
         second = self._import()
@@ -1080,6 +1098,16 @@ class TestWorkflowImportAPI(APIBaseTest):
         third = self._import()
         assert third["status"] == "skipped"
         assert HogFlow.objects.get(pk=first["workflow_id"]).status == "active"
+
+        # A broadcast that started sending stays skipped after it goes back to draft, in the preview too.
+        HogFlow.objects.filter(pk=first["workflow_id"]).update(status="draft", origin_product="broadcasts")
+        with patch(
+            "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+        ):
+            HogFlowBatchJob.objects.create(
+                team=self.team, hog_flow_id=first["workflow_id"], status="completed", filters={}, variables={}
+            )
+        assert (self._import(dry_run=True)["status"], self._import()["status"]) == ("skipped", "skipped")
 
     def test_segment_trigger_uses_the_mapped_realtime_cohort(self) -> None:
         cohort = Cohort.objects.create(
@@ -1313,13 +1341,10 @@ class TestWorkflowImportAPI(APIBaseTest):
         if case.get("untranslatable"):
             rules = {"and": [{"event": {"type": "attribute_change", "name": "plan"}, "times": 1, "within": 0}]}
             overrides["segments"] = [{"id": "16", "name": "Active trials", "type": "dynamic", "conditions": rules}]
-        cohort_access = case.get("cohort_access", True)
+        if not case.get("cohort_access", True):
+            self._limit_import_access("cohort")
         cohort_triggers = case.get("cohort_triggers", True)
         with (
-            patch(
-                "products.workflows.backend.presentation.views.workflow_import_drafts.UserAccessControl.check_access_level_for_resource",
-                side_effect=lambda resource, *_args, **_kwargs: cohort_access or resource != "cohort",
-            ),
             patch(
                 "products.workflows.backend.presentation.views.workflow_import_drafts.realtime_cohorts_available",
                 return_value=case.get("realtime", True),
@@ -1344,11 +1369,10 @@ class TestWorkflowImportAPI(APIBaseTest):
 
     def test_reimport_leaves_a_workflow_the_user_cannot_edit(self) -> None:
         first = self._import()
-        with patch(
-            "products.workflows.backend.presentation.views.workflow_import_drafts.UserAccessControl.check_access_level_for_ref",
-            return_value=False,
-        ):
-            second = self._import()
+        HogFlow.objects.filter(team=self.team, pk=first["workflow_id"]).update(created_by=None)
+        self._limit_import_access("hog_flow", first["workflow_id"])
+
+        second = self._import()
 
         assert second["status"] == "skipped"
         assert second["workflow_id"] == first["workflow_id"]
@@ -1727,16 +1751,14 @@ class TestWorkflowImportAPI(APIBaseTest):
                 {"campaign": source.campaign, "actions": source.actions, "templates": list(templates.values())}
             ],
         }
-        with patch(
-            "products.workflows.backend.presentation.views.workflow_import_drafts.UserAccessControl.check_access_level_for_resource",
-            side_effect=lambda resource, *_args, **_kwargs: media_access or resource != "uploaded_media",
-        ):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/workflow_imports/",
-                body,
-                format="json",
-                headers={"authorization": f"Bearer {key}"},
-            )
+        if not media_access:
+            self._limit_import_access("uploaded_media")
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/workflow_imports/",
+            body,
+            format="json",
+            headers={"authorization": f"Bearer {key}"},
+        )
 
         assert response.status_code == 200, response.json()
         result = response.json()["results"][0]
@@ -1753,6 +1775,10 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert response.status_code == 200
         assert response.json()["source_id"] == "42"
         assert response.json()["notes"] == result["notes"]
+
+        HogFlow.objects.filter(team=self.team, pk=result["workflow_id"]).update(created_by=None)
+        self._limit_import_access("hog_flow", result["workflow_id"], access_level="none")
+        assert self.client.get(url, {"hog_flow_id": result["workflow_id"]}).status_code == 204
 
         other = HogFlow.objects.create(team=self.team, name="Built by hand")
         assert self.client.get(url, {"hog_flow_id": str(other.id)}).status_code == 204
