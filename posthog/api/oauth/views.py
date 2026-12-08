@@ -2517,7 +2517,9 @@ class OAuthTokenView(TokenView):
         grant_type = id_jag.JWT_BEARER_GRANT_TYPE
         try:
             issued = workload_token_exchange.exchange_workload_authorization_grant(
-                assertion=assertion, resource=request.POST.get("resource") or ""
+                assertion=assertion,
+                resource=request.POST.get("resource") or "",
+                scope=request.POST.get("scope") or "",
             )
         except workload_token_exchange.WorkloadExchangeError as e:
             logger.info("workload_authorization_grant_rejected", error_code=e.code.value)
