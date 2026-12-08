@@ -1231,6 +1231,7 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             ("missing_team",),
             ("new_member",),
             ("new_member_blocked",),
+            ("new_member_inaccessible_sibling",),
         ]
     )
     @override_settings(
@@ -1302,9 +1303,21 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             )
         elif policy == "removed_member":
             self.organization_membership.delete()
-        if policy in ("demoted", "new_member", "new_member_blocked"):
+        if policy in ("demoted", "new_member", "new_member_blocked", "new_member_inaccessible_sibling"):
             self.organization_membership.level = OrganizationMembership.Level.MEMBER
             self.organization_membership.save()
+        if policy == "new_member_inaccessible_sibling":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            ]
+            self.organization.save()
+            private_team = Team.objects.create(organization=self.organization, name="Private Project")
+            AccessControl.objects.create(
+                team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+            )
+            Integration.objects.create(
+                team=private_team, kind="github", integration_id="12345", config={"installation_id": "12345"}
+            )
 
         response = self.client.get(
             "/complete/github-link/",
@@ -1312,7 +1325,14 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             REMOTE_ADDR="203.0.113.7" if policy == "allowed" else "198.51.100.7",
         )
 
-        if policy in ("blocked", "removed_member", "demoted", "missing_team", "new_member_blocked"):
+        if policy in (
+            "blocked",
+            "removed_member",
+            "demoted",
+            "missing_team",
+            "new_member_blocked",
+            "new_member_inaccessible_sibling",
+        ):
             self.assertEqual(response.status_code, 403 if policy in ("blocked", "new_member_blocked") else 302)
             mock_user_from_code.assert_not_called()
             mock_integration_from_install.assert_not_called()
@@ -1323,6 +1343,8 @@ class TestUserIntegrationEndpoints(APIBaseTest):
                 self.assertEqual(team_integration.sensitive_config, {"access_token": "ghs_install_token"})
             else:
                 self.assertFalse(Integration.objects.filter(team=self.team, kind="github").exists())
+            if policy == "new_member_inaccessible_sibling":
+                self.assertIn("installation_not_authorized", response["Location"])
             return
 
         self.assertEqual(response.status_code, 302)

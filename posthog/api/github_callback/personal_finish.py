@@ -10,7 +10,7 @@ import requests
 import structlog
 from rest_framework.exceptions import PermissionDenied as DRFPermissionDenied
 
-from posthog.api.github_callback import state
+from posthog.api.github_callback import state, team_services
 from posthog.api.github_callback.install_requests import record_install_request
 from posthog.api.github_callback.types import (
     FinishResult,
@@ -80,6 +80,10 @@ def finish_personal(request: HttpRequest) -> FinishResult:
         )
         if not has_required_access:
             return _error("insufficient_permissions")
+        if team_services.is_installation_held_only_by_inaccessible_projects(
+            user, team.organization, str(authorize_state.installation_id)
+        ):
+            return _error(team_services.GITHUB_INSTALLATION_NOT_AUTHORIZED)
         try:
             enforce_ip_restrictions(request, user, organization_id=str(team.organization_id))
         except DRFPermissionDenied as error:

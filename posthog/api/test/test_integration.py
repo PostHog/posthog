@@ -4329,6 +4329,57 @@ class TestGitHubIntegrationStateValidation:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "Invalid or expired state token" in response.json()["detail"]
 
+    @patch("posthog.models.github_integration_base.GitHubIntegrationBase.verify_user_installation_access")
+    @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
+    @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
+    def test_create_github_integration_rejects_installation_held_by_inaccessible_project(
+        self, mock_from_install, mock_from_code, mock_verify, client: HttpClient
+    ):
+        # GitHub access to an installation must not override the project boundary: a member who can't
+        # access the private project holding it must not get its App token on their own project.
+        from posthog.models.integration import GitHubUserAuthorization
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(
+            self.organization, "outsider@posthog.com", "test", level=OrganizationMembership.Level.MEMBER
+        )
+        private_team = Team.objects.create(organization=self.organization, name="Private Project")
+        AccessControl.objects.create(
+            team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+        )
+        Integration.objects.create(
+            team=private_team, kind="github", integration_id="12345", config={"installation_id": "12345"}
+        )
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token="private-token", flow=FlowKind.TEAM_INSTALL, user_id=member.id, team_id=self.team.pk
+            ),
+        )
+        mock_from_code.return_value = GitHubUserAuthorization(
+            gh_id=42,
+            gh_login="testuser",
+            access_token="ghu_test",
+            refresh_token=None,
+            access_token_expires_in=None,
+            refresh_token_expires_in=None,
+        )
+        mock_verify.return_value = True
+
+        client.force_login(member)
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations/",
+            {"kind": "github", "config": self._github_config(state="private-token")},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["code"] == "installation_not_authorized"
+        mock_from_install.assert_not_called()
+        assert not Integration.objects.filter(team=self.team, kind="github").exists()
+
     @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
     def test_create_github_integration_cross_user_state_rejected(self, mock_from_install, client: HttpClient):
         other_user = User.objects.create_and_join(
@@ -5473,8 +5524,8 @@ class TestGitHubTeamIntegrationComplete:
         self, mock_from_install, mock_build_oauth_url, client: HttpClient
     ):
         # A project admin of the target who can't access a private sibling must not pull that
-        # sibling's installation in through the state-less setup_action=update callback.
-        mock_build_oauth_url.return_value = "https://github.com/login/oauth/authorize?client_id=test"
+        # sibling's installation in through the state-less setup_action=update callback, either
+        # directly or through the OAuth fallback.
         member = self._org_member_with_access_control()
         AccessControl.objects.create(
             team=self.team,
@@ -5507,7 +5558,8 @@ class TestGitHubTeamIntegrationComplete:
         )
 
         assert response.status_code == status.HTTP_302_FOUND
-        assert response["Location"].startswith("https://github.com/login/oauth/authorize")
+        assert "github_setup_error=installation_not_authorized" in response["Location"]
+        mock_build_oauth_url.assert_not_called()
         mock_from_install.assert_not_called()
         assert not Integration.objects.filter(team=self.team, kind="github", integration_id="777").exists()
 
