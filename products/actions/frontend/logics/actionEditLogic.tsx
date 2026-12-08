@@ -8,6 +8,7 @@ import { CombinedLocation } from 'kea-router/lib/utils'
 import api from 'lib/api'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
+import { resourceReferenceRows } from 'lib/components/ResourceReferences/resourceReferenceRows'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { Link } from 'lib/lemon-ui/Link'
@@ -25,13 +26,6 @@ import { actionsReferencesList } from '../generated/api'
 import type { ResourceReferenceApi } from '../generated/api.schemas'
 import { ConfirmReferencedActionDelete, deleteActionWithWarning } from '../utils/deleteAction'
 import { actionLogic } from './actionLogic'
-
-export const REFERENCE_TYPE_LABELS: Record<string, string> = {
-    insight: 'Insight',
-    experiment: 'Experiment',
-    cohort: 'Cohort',
-    hog_function: 'Destination',
-}
 
 export interface SetActionProps {
     merge?: boolean
@@ -61,14 +55,13 @@ export interface actionEditLogicValues {
     actionTouched: boolean
     actionTouches: Record<string, boolean>
     actionValidationErrors: DeepPartialMap<ActionType, ValidationErrorType>
-    analyticsReferences: ResourceReferenceApi[]
     createNew: boolean
-    filteredReferences: ResourceReferenceApi[]
     hasCohortFilters: boolean
     isActionSubmitting: boolean
     isActionValid: boolean
     originalAction: ActionType | null
     originalActionHasCohortFilters: boolean
+    referenceRows: ResourceReferenceApi[]
     referencedDeleteCount: number | null
     references: ResourceReferenceApi[]
     referencesLoading: boolean
@@ -204,11 +197,7 @@ export interface actionEditLogicMeta {
             originalActionHasCohortFilters: boolean
         ) => boolean
         saveDisabledReason: (isActionSubmitting: boolean, actionChanged: boolean) => string | undefined
-        analyticsReferences: (references: ResourceReferenceApi[]) => ResourceReferenceApi[]
-        filteredReferences: (
-            analyticsReferences: ResourceReferenceApi[],
-            referencesSearch: string
-        ) => ResourceReferenceApi[]
+        referenceRows: (references: ResourceReferenceApi[], referencesSearch: string) => ResourceReferenceApi[]
     }
 }
 
@@ -403,24 +392,10 @@ export const actionEditLogic = kea<actionEditLogicType>([
     })),
 
     selectors({
-        analyticsReferences: [
-            (s) => [s.references],
-            (references: ResourceReferenceApi[]): ResourceReferenceApi[] =>
-                references.filter((ref) => ref.type !== 'hog_function'),
-        ],
-        filteredReferences: [
-            (s) => [s.analyticsReferences, s.referencesSearch],
-            (references: ResourceReferenceApi[], search: string): ResourceReferenceApi[] => {
-                if (!search) {
-                    return references
-                }
-                const lower = search.toLowerCase()
-                return references.filter(
-                    (ref) =>
-                        ref.name.toLowerCase().includes(lower) ||
-                        (REFERENCE_TYPE_LABELS[ref.type] ?? ref.type).toLowerCase().includes(lower)
-                )
-            },
+        referenceRows: [
+            (s) => [s.references, s.referencesSearch],
+            (references: ResourceReferenceApi[], search: string): ResourceReferenceApi[] =>
+                resourceReferenceRows(references, search),
         ],
     }),
 

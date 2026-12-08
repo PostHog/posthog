@@ -141,6 +141,44 @@ const MOCK_EVENT_INSIGHTS = [
     { ...mockInsight(6, 'Orders by country', 'TrendsQuery', [], null), created_by: null },
 ]
 
+function mockReference(
+    type: string,
+    id: string,
+    name: string,
+    url: string,
+    createdBy: Record<string, unknown> | null = MOCK_USER
+): Record<string, unknown> {
+    return { type, id, name, url, created_at: '2026-02-10T09:00:00Z', created_by: createdBy }
+}
+
+const MOCK_EVENT_REFERENCES = [
+    mockReference('insight', 'ins4', 'Orders placed per day', '/insights/ins4'),
+    mockReference('insight', 'ins5', 'Checkout to order funnel', '/insights/ins5'),
+    mockReference('experiment', '12', 'One-page checkout', '/experiments/12'),
+    mockReference('shared_metric', '3', 'Order conversion', '/experiments/shared-metrics/3'),
+    mockReference('action', '7', 'Placed an order', '/data-management/actions/7', null),
+    mockReference('cohort', '21', 'Repeat buyers', '/cohorts/21'),
+    mockReference(
+        'workflow',
+        '0190c3a1-1f2e-7000-8000-000000000002',
+        'Order confirmation email',
+        '/workflows/0190c3a1-1f2e-7000-8000-000000000002/workflow'
+    ),
+    mockReference(
+        'survey',
+        '0190c3a1-1f2e-7000-8000-000000000003',
+        'Checkout feedback',
+        '/surveys/0190c3a1-1f2e-7000-8000-000000000003'
+    ),
+    // Destinations show in their own section, so the table leaves this one out.
+    mockReference(
+        'hog_function',
+        '0190c3a1-1f2e-7000-8000-000000000004',
+        'Post orders to Slack',
+        '/functions/0190c3a1-1f2e-7000-8000-000000000004'
+    ),
+]
+
 function insightsListMock(insights: Record<string, unknown>[]): Record<string, unknown> {
     return { count: insights.length, next: null, previous: null, results: insights }
 }
@@ -181,6 +219,7 @@ const meta: Meta = {
                 },
                 '/api/projects/:project_id/object_media_previews/': [],
                 '/api/projects/:project_id/experiments/': { count: 0, next: null, previous: null, results: [] },
+                '/api/projects/:project_id/event_definitions/:id/references/': MOCK_EVENT_REFERENCES,
             },
             post: {
                 '/api/environments/:team_id/query/:kind': eventVolumeResponse,
