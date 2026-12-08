@@ -179,12 +179,11 @@ def _make_app(client_id: str = "https://app.example.com/client.json", **provisio
 class TestSettleReview(APIBaseTest):
     @parameterized.expand(
         [
-            ("accept", ReviewOutcome.ACCEPT, ProvisioningReviewStatus.ACCEPTED, False, True, False),
+            # Jev reads the partner's own homepage, so its accept waits for staff and leaves provisioning off.
+            ("accept", ReviewOutcome.ACCEPT, ProvisioningReviewStatus.NEEDS_HUMAN, False, False, False),
             # Only staff block, so the pipeline's rejection leaves the partner a way to ask again.
             ("reject", ReviewOutcome.REJECT, ProvisioningReviewStatus.DECLINED, False, False, False),
             ("needs_human", ReviewOutcome.NEEDS_HUMAN, ProvisioningReviewStatus.NEEDS_HUMAN, False, False, False),
-            # An admin switched the partner off while it waited, and an accept must not undo that.
-            ("accept_after_admin_disabled", ReviewOutcome.ACCEPT, ProvisioningReviewStatus.ACCEPTED, True, False, True),
         ]
     )
     @time_machine.travel("2026-11-16T12:00:00Z", tick=False)

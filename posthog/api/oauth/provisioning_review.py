@@ -378,9 +378,9 @@ def send_partner_review_email(review_id: str, status: str) -> None:
     message.send()
 
 
-PIPELINE_VERDICTS = frozenset(
-    {ProvisioningReviewStatus.ACCEPTED, ProvisioningReviewStatus.DECLINED, ProvisioningReviewStatus.NEEDS_HUMAN}
-)
+# The judgment reads the partner's own homepage, which the partner writes, so it never turns provisioning on.
+# Staff accept with ``decide_partner``.
+PIPELINE_VERDICTS = frozenset({ProvisioningReviewStatus.DECLINED, ProvisioningReviewStatus.NEEDS_HUMAN})
 
 
 def settle_review(
@@ -392,7 +392,7 @@ def settle_review(
 ) -> bool:
     """Write the pipeline's verdict and apply it to the app. Returns False when the review is no
     longer pending, which leaves a decision staff made in place. Staff decide with ``decide_partner``,
-    and only staff block or ask for changes."""
+    and only staff accept, block or ask for changes."""
     if status not in PIPELINE_VERDICTS:
         raise ValueError(f"The pipeline cannot settle a review as {status}")
 
@@ -406,11 +406,8 @@ def settle_review(
             return False
         previous = _write_verdict(review, status=status, stage=stage, reason=reason)
 
-        app = review.application
-        if status == ProvisioningReviewStatus.ACCEPTED and not app.provisioning.disabled:
-            app.update_provisioning(active=True)
-        elif status == ProvisioningReviewStatus.DECLINED:
-            _decline(app)
+        if status == ProvisioningReviewStatus.DECLINED:
+            _decline(review.application)
 
     _capture_settled(review, previous_status=previous)
     return True

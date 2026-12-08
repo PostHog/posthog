@@ -34,7 +34,8 @@ logger = structlog.get_logger(__name__)
 _ALREADY_SETTLED = StageResult(outcome=ReviewOutcome.ALREADY_SETTLED, stage="", reason="")
 
 _STATUS_FOR_OUTCOME = {
-    ReviewOutcome.ACCEPT: ProvisioningReviewStatus.ACCEPTED,
+    # Jev reads text the partner wrote, so its accept is a recommendation that staff confirm.
+    ReviewOutcome.ACCEPT: ProvisioningReviewStatus.NEEDS_HUMAN,
     # Only staff block. The pipeline declines, which leaves the partner's organization a way to ask again.
     ReviewOutcome.REJECT: ProvisioningReviewStatus.DECLINED,
     ReviewOutcome.NEEDS_HUMAN: ProvisioningReviewStatus.NEEDS_HUMAN,
@@ -147,11 +148,12 @@ def _settle(inputs: SettleReviewInputs) -> bool:
     status = _STATUS_FOR_OUTCOME.get(inputs.outcome)
     if status is None:
         raise ApplicationError(f"{inputs.outcome} does not settle a review", non_retryable=True)
+    reason = f"Jev recommends accepting. {inputs.reason}" if inputs.outcome == ReviewOutcome.ACCEPT else inputs.reason
     return settle_review(
         inputs.application_id,
         status=status,
         stage=ProvisioningReviewStage(inputs.stage),
-        reason=inputs.reason,
+        reason=reason,
     )
 
 
