@@ -92,6 +92,14 @@ class TestSetGitRemoteToken:
 
 
 class TestClearGithubEnvFromGitlabSandbox:
+    @pytest.fixture(autouse=True)
+    def isolate_host_credentials(self, tmp_path, monkeypatch):
+        # The scrub script finds credentials through these variables, and the tests run it on the host, so without this it deletes the developer's own `gh` login and rewrites their git config.
+        monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for name in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+            monkeypatch.delenv(name, raising=False)
+
     @pytest.mark.parametrize("preserve_egress_routes", [False, True])
     def test_clears_github_remotes_and_preserves_gitlab(self, tmp_path, monkeypatch, preserve_egress_routes):
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
