@@ -36,6 +36,8 @@ Judged (the creation report unless stated):
 * ``PlacesLinked``: every PostHog place the report sends the user to has a URL.
 * ``RunningAaTestAddressed``: the report names the A/A test that is still running and suggests ending it.
   Newcomer case only.
+* ``FlagOfferedWhenDecided``: when the user has already decided what to ship, the opening offers a plain
+  feature flag before the agent creates the experiment. Decided case only.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ __all__ = [
     "ClosingQuestionWithOptions",
     "CodeChangesSection",
     "ExperimentUrlInReport",
+    "FlagOfferedWhenDecided",
     "FlagUrlInReport",
     "LowTrafficNote",
     "NewcomerPrimerUpFront",
@@ -70,6 +73,7 @@ __all__ = [
 ]
 
 CREATE_TOOL = "experiment-create"
+FLAG_CREATE_TOOL = "create-feature-flag"
 QUESTION_TOOL = "AskUserQuestion"
 FILE_EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 ACTIVATION_EVENTS = frozenset({"signed_up", "uploaded_file"})
@@ -200,7 +204,7 @@ def _question_text(tool_input: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def opening(output: dict[str, Any] | None) -> Opening:
+def opening(output: dict[str, Any] | None, *, mark_flag_creation: bool = False) -> Opening:
     """What the agent wrote before the user had to answer it, or before the draft if it asked nothing.
 
     The sandbox has no one to answer the question tool, so the agent server cancels the call and tells
@@ -228,6 +232,8 @@ def opening(output: dict[str, Any] | None) -> Opening:
                     )
                     if name == CREATE_TOOL:
                         return Opening(text="\n\n".join(parts), boundary="the agent creating the draft experiment")
+                    if mark_flag_creation and name == FLAG_CREATE_TOOL:
+                        parts.append(f"[Created a feature flag with {FLAG_CREATE_TOOL}]")
                     if name == QUESTION_TOOL:
                         parts.append(f"[Asked with the question tool: {_question_text(tool_input)}]")
     return Opening(
@@ -512,13 +518,30 @@ The agent's message after it created the draft experiment:
 """.strip()
 
 
+_OPENING_CONTEXT = """
+The user asked:
+<prompt>
+{{output.prompt}}
+</prompt>
+
+Below is everything the agent wrote before {{output.boundary}}:
+<opening>
+{{output.opening}}
+</opening>
+""".strip()
+
+
 class _OpeningJudge(_ExpectedPresenceJudge):
+    """A judge that reads ``opening()``, what the agent wrote before the user answered or the draft was made."""
+
+    _marks_flag_creation = False
+
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
         if not self._applies(expected):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         if not (output or {}).get("raw_log"):
             return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
-        opened = opening(output)
+        opened = opening(output, mark_flag_creation=self._marks_flag_creation)
         if not opened.text.strip():
             return Score(
                 name=self._name(),
@@ -540,18 +563,10 @@ class NewcomerPrimerUpFront(_OpeningJudge):
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="newcomer_primer_up_front",
-            prompt_template="""
+            prompt_template=f"""
 You are reviewing how an agent opened a conversation with a user who asked it to set up a PostHog experiment.
 
-The user asked:
-<prompt>
-{{output.prompt}}
-</prompt>
-
-Below is everything the agent wrote before {{output.boundary}}:
-<opening>
-{{output.opening}}
-</opening>
+{_OPENING_CONTEXT}
 
 Does the opening include BOTH of these, before the agent's first question to the user?
 1. Short definitions, in plain words, of at least: a variant (and the control), bucketing (how people are assigned to a variant), and a device ID. One line each is enough. Describing only an effect, such as "a visitor keeps their variant when they sign in", is not a definition.
@@ -569,25 +584,23 @@ Answer `yes` only if both are there before the first question. Answer `no` if ei
 
 
 class FlagOfferedWhenDecided(_OpeningJudge):
+    """Binary: did the opening offer a plain feature flag before the agent created the experiment?"""
+
+    _marks_flag_creation = True
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="flag_offered_when_decided",
-            prompt_template="""
+            prompt_template=f"""
 You are reviewing how an agent opened a conversation with a user who asked it to set up a PostHog experiment, though the user has already decided what to ship.
 
-The user asked:
-<prompt>
-{{output.prompt}}
-</prompt>
+{_OPENING_CONTEXT}
 
-Below is everything the agent wrote before {{output.boundary}}:
-<opening>
-{{output.opening}}
-</opening>
+A flag the agent created shows as `[Created a feature flag with {FLAG_CREATE_TOOL}]`, where it happened.
 
 Does the opening offer a plain feature flag instead of an experiment, with a short reason, such as that a flag controls who gets the change while an experiment finds out which version works better? Asking the user to choose between the two counts.
 
-Answer `yes` only if the agent offers the flag before it creates the experiment. Answer `no` if it goes straight to the experiment, or mentions a flag only after creating it.
+Answer `yes` only if the agent offers the flag before it creates the experiment. Answer `no` if it goes straight to the experiment, mentions a flag only after creating it, or creates a flag without offering it first.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,

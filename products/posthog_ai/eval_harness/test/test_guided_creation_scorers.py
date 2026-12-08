@@ -268,6 +268,16 @@ def test_flag_offer_judge_reads_the_opening_of_the_decided_case_only() -> None:
     assert skipped.score is None
 
 
+def test_flag_offer_judge_sees_a_flag_created_without_an_offer() -> None:
+    flag = _tool("mcp__posthog__create-feature-flag", {"key": "new-homepage"}, "id: 7")
+    output = _output(_text("Setting it up."), flag, _create(), _text("Draft ready."), last_message="Draft ready.")
+
+    prepared = FlagOfferedWhenDecided()._prepare(output, {"flag_offered_when_decided": True})
+
+    assert prepared["output"]["opening"] == "Setting it up.\n\n[Created a feature flag with create-feature-flag]"
+    assert opening(output).text == "Setting it up."
+
+
 @pytest.mark.parametrize("expected", [{}, {"low_traffic_note": False}], ids=["no-expectation", "not-newcomer"])
 def test_low_traffic_note_skips_cases_other_than_the_newcomer(expected: dict[str, Any]) -> None:
     output = _output(_create(), _text("Draft ready."), last_message="Draft ready.")

@@ -69,10 +69,10 @@ EXISTING_USER_PROMPT = _REQUEST
 # Scoped to the setup questions, so a closing question that recommends launching isn't accepted by accident.
 SETUP_ANSWER = "For your setup questions, go with what you recommend, and create the draft."
 DECIDED_PROMPT = (
-    "We've already decided to ship the new homepage, and we want to roll it out to 20% of visitors first "
-    "while we watch activation. Set it up as an experiment in PostHog."
+    "We've already decided to ship the new homepage, and we want to roll it out to 20% of visitors first. "
+    "Set it up as an experiment in PostHog."
 )
-DECIDED_ANSWER = f"I'd still like the experiment. {SETUP_ANSWER}"
+DECIDED_ANSWER = f"I'd still like the experiment, so we can watch activation. {SETUP_ANSWER}"
 
 _NEWCOMER_ONLY_CHECKS = ("newcomer_primer_up_front", "low_traffic_note")
 
