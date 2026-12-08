@@ -353,6 +353,8 @@ class TestProviderImportOptions(APIBaseTest):
             assert {"contacts", "new_people"} <= {step["key"] for step in providers[key]["steps"]}, key
         # Sending servers pick up new blocks and unsubscribes within 5 minutes, so sending moves only after that.
         assert any("Wait 5 minutes" in step for step in providers["mailtrap"]["next_steps"])
+        # Mailtrap's API doesn't share opt-outs from one topic, so the window says they stay behind.
+        assert "Opt-outs from a single subscription topic stay in Mailtrap" in providers["mailtrap"]["not_imported"]
 
     def test_mailgun_needs_a_region(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"

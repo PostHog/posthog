@@ -171,8 +171,8 @@ class MailtrapImportProvider(ImportProvider):
     not_imported = (
         "Campaigns, automations, sandbox inboxes, webhooks, send history and stats stay in Mailtrap, because its API "
         "doesn't share them. Rebuild what you need. Tracking opt-outs stay too, because PostHog can't turn off open "
-        "and click tracking for one person. Subscription topics don't carry over, so someone who left one topic is "
-        "opted out of all marketing email."
+        "and click tracking for one person. Opt-outs from a single subscription topic stay in Mailtrap, because its "
+        "API doesn't share them. Re-create them in PostHog before you send marketing email."
     )
     next_steps = (
         "Add each sending domain in PostHog and publish its DNS records. PostHog signs mail with its own keys, so this "
