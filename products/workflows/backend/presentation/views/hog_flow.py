@@ -9311,7 +9311,12 @@ class HogFlowViewSet(
 
         if request.method == "DELETE":
             schedule_id_str = str(schedule.id)
-            delete_schedule(team_id=self.team_id, hog_flow_id=hog_flow.id, schedule_id=schedule.id)
+            delete_schedule(
+                team_id=self.team_id,
+                hog_flow_id=hog_flow.id,
+                schedule_id=schedule.id,
+                user_id=cast(User, request.user).id,
+            )
             self._log_schedule_activity(hog_flow, before=schedule, after=None)
             self._report_workflow_action("hog_flow_schedule_deleted", hog_flow, {"schedule_id": schedule_id_str})
             return Response(status=204)

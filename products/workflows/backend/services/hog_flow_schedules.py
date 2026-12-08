@@ -15,6 +15,7 @@ from rest_framework import serializers
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from posthog.dataclasses import frozen
+from posthog.exceptions_capture import capture_exception
 from posthog.plugins.plugin_server_api import (
     WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE,
     create_hog_flow_scheduled_invocations,
@@ -30,7 +31,11 @@ from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
-from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, start_broadcast_ab_test
+from products.workflows.backend.services.ab_tests import (
+    AB_TEST_ACTION_TYPE,
+    end_unsent_broadcast_ab_test,
+    start_broadcast_ab_test,
+)
 from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
 
@@ -194,8 +199,16 @@ def update_schedule(
     return _to_schedule(schedule)
 
 
-def delete_schedule(*, team_id: int, hog_flow_id: UUID, schedule_id: UUID) -> None:
-    _get_schedule_row(team_id, hog_flow_id, schedule_id).delete()
+def delete_schedule(*, team_id: int, hog_flow_id: UUID, schedule_id: UUID, user_id: int) -> None:
+    schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
+    schedule.delete()
+    ab_test = schedule.ab_test
+    # Nothing judges the experiment of a send that never went out, so deleting its schedule ends it.
+    if ab_test and not HogFlowBatchJob.objects.filter(id=ab_test["batch_job_id"], team_id=team_id).exists():
+        try:
+            end_unsent_broadcast_ab_test(team_id=team_id, user_id=user_id, experiment_id=ab_test["experiment_id"])
+        except Exception as error:
+            capture_exception(error, {"team_id": team_id, "schedule_id": str(schedule_id)})
 
 
 def _advance_next_run(schedule: HogFlowSchedule, after: datetime | None = None) -> list[datetime]:

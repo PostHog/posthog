@@ -34,6 +34,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.settings import CDP_API_URL
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.experiments.backend.facade.experiments import get_experiment
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
@@ -142,6 +143,10 @@ class TestHogFlowScheduleAPI(APIBaseTest):
                         hog_flow_id=workflow.id,
                         validated_data={"actions": [workflow.actions[0], split, *workflow.actions[2:]]},
                     )
+            schedule_id = HogFlowSchedule.objects.get(hog_flow=workflow).id
+            assert self.client.delete(self._schedule_detail_url(workflow.id, schedule_id)).status_code == 204
+            experiment = get_experiment(team=self.team, experiment_id=ab_test["experiment_id"])
+            assert experiment is not None and experiment.end_date is not None
         else:
             assert not HogFlowSchedule.objects.filter(hog_flow=workflow).exists()
 
