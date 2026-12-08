@@ -162,6 +162,18 @@ def test_sql_time_aliases_become_the_date_placeholders() -> None:
     )
 
 
+@parameterized.expand([("metric", "http_requests_total"), ("duration", "5m")])
+def test_unquoted_promql_reference_takes_a_bare_value(_name: str, value: str) -> None:
+    variable = Variable(values=(value,), is_all=False, all_value=None, options=())
+    assert substitute_promql("rate($env[5m])", {"env": variable}).text == f"rate({value}[5m])"
+
+
+def test_unquoted_promql_reference_rejects_promql_text() -> None:
+    variable = Variable(values=("up) or vector(1",), is_all=False, all_value=None, options=())
+    with pytest.raises(ValueError, match="inside a quoted string"):
+        substitute_promql("rate($env[5m])", {"env": variable})
+
+
 def test_sql_quoted_reference_without_a_selection_is_reported() -> None:
     assert substitute_sql("SELECT 1 WHERE job = '$job'", {"env": ONE}).unresolved == ("job",)
 
