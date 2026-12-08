@@ -243,6 +243,7 @@ async def send_evaluation_disabled_email_activity(inputs: SendEvaluationDisabled
         )
 
         memberships = get_members_to_notify(team, NotificationSetting.AI_EVALUATION_DISABLED.value)
+        project = Resource.project(team.pk)
         resource = Resource(
             type=ResourceType.EVALUATION,
             id=str(evaluation.pk),
@@ -250,14 +251,18 @@ async def send_evaluation_disabled_email_activity(inputs: SendEvaluationDisabled
             created_by_id=evaluation.created_by_id,
         )
         for audience in batched(memberships, 100, strict=False):
-            allowed = authorization.check(
-                [
-                    CheckRequest(resource=resource, action=Action.VIEW, subject=Subject(user_id=membership.user_id))
-                    for membership in audience
-                ]
-            )
-            for membership, can_view in zip(audience, allowed, strict=True):
-                if can_view:
+            with authorization.authorization_session(fresh=True):
+                allowed = authorization.check(
+                    [
+                        CheckRequest(resource=target, action=Action.VIEW, subject=Subject(user_id=membership.user_id))
+                        for membership in audience
+                        for target in (project, resource)
+                    ]
+                )
+            for membership, (can_view_project, can_view_evaluation) in zip(
+                audience, batched(allowed, 2, strict=True), strict=True
+            ):
+                if can_view_project and can_view_evaluation:
                     message.add_user_recipient(membership.user)
 
         if message.to:

@@ -97,6 +97,19 @@ class TestPlaygroundAccessControl(APIBaseTest):
 
         assert self._post_completion().status_code == status.HTTP_403_FORBIDDEN
 
+    def test_deactivated_project_organization_denies_playground_actions(self) -> None:
+        self._login_with_playground_level("editor")
+        self.organization.is_active = False
+        self.organization.save(update_fields=["is_active"])
+
+        for response in (
+            self.client.get("/api/llm_proxy/models/"),
+            self._post_completion(),
+            self.client.post("/api/llm_proxy/decision/", {}, format="json"),
+        ):
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+            assert response.data["code"] == "organization_deactivated"
+
     def test_org_admin_bypasses_a_project_default_of_none(self):
         AccessControl.objects.create(
             team=self.team,

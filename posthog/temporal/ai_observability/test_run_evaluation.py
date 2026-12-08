@@ -30,6 +30,7 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 from posthog.api.capture import CaptureInternalError
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
+from posthog.tasks.email import get_members_to_notify
 from posthog.temporal.ai_observability.judge_attachments import AttachmentPrompt, JudgeAttachments
 from posthog.temporal.ai_observability.sentiment.extraction import truncate_to_head_tail
 from posthog.temporal.ai_observability.sentiment.schema import SentimentResult
@@ -4638,6 +4639,53 @@ class TestSendEvaluationDisabledEmailActivity:
             expected_recipients = {"test@example.com", "member@example.com"} if should_receive else {"test@example.com"}
             assert set(mock_message.to) == expected_recipients
             mock_message.send.assert_called_once()
+
+    @pytest.mark.django_db
+    def test_skips_a_recipient_whose_project_access_changes_after_audience_selection(self, setup_data) -> None:
+        organization = setup_data["organization"]
+        organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        organization.save(update_fields=["available_product_features"])
+        team = setup_data["team"]
+        evaluation = setup_data["evaluation"]
+        member = User.objects.create_and_join(organization, "evaluation-viewer@example.com", None)
+        membership = OrganizationMembership.objects.get(organization=organization, user=member)
+        grant = AccessControl.objects.create(
+            team=team,
+            resource="project",
+            resource_id=str(team.id),
+            access_level="member",
+            organization_member=membership,
+        )
+        Evaluation.objects.filter(pk=evaluation.pk).update(created_by=member)
+
+        def revoke_after_selection(*args, **kwargs):
+            audience = get_members_to_notify(*args, **kwargs)
+            assert member.pk in {recipient.user_id for recipient in audience}
+            AccessControl.objects.filter(pk=grant.pk).update(access_level="none")
+            return audience
+
+        with (
+            patch("posthog.email.is_email_available", return_value=True),
+            patch("posthog.email.EmailMessage") as mock_email_class,
+            patch("posthog.tasks.email.get_members_to_notify", side_effect=revoke_after_selection),
+        ):
+            message = mock_email_class.return_value
+            recipients: list[str] = []
+            message.add_user_recipient.side_effect = lambda user: recipients.append(user.email)
+            async_to_sync(send_evaluation_disabled_email_activity)(
+                SendEvaluationDisabledEmailInputs(
+                    team_id=team.id,
+                    evaluation_id=str(evaluation.id),
+                    evaluation_name="My Eval",
+                    status_reason="provider_key_required",
+                    human_readable_reason="reason",
+                )
+            )
+
+        assert recipients == ["test@example.com"]
 
     @pytest.mark.django_db
     def test_does_not_email_a_member_who_turned_the_notification_off(self, setup_data) -> None:

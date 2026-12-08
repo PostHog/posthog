@@ -9,6 +9,7 @@ from uuid import UUID
 
 from django.db.models import Q, QuerySet
 
+from posthog.models.user import User
 from posthog.permissions import posthog_feature_flag_value
 
 from products.ai_observability.backend.dataset_limits import MAX_DATASET_EXPORT_BYTES, MAX_DATASET_EXPORT_MEGABYTES
@@ -97,7 +98,7 @@ def export_dataset_jsonl(asset: ExportedAsset) -> None:
     except (KeyError, TypeError, ValueError) as error:
         raise DatasetExportError("The dataset export configuration is invalid.", reportable=True) from error
 
-    if not asset.is_dataset_export or revision < 1 or asset.created_by is None:
+    if not asset.is_dataset_export or revision < 1 or asset.created_by_id is None:
         raise DatasetExportError("The dataset export configuration is invalid.", reportable=True)
 
     dataset = (
@@ -105,7 +106,7 @@ def export_dataset_jsonl(asset: ExportedAsset) -> None:
     )
     if dataset is None:
         raise DatasetExportError("The dataset is no longer available.")
-    subject = Subject(user_id=asset.created_by.pk)
+    subject = Subject(user_id=asset.created_by_id)
     with authorization.authorization_session(fresh=True):
         if not authorization.check(
             resource=Resource.project(asset.team_id), action=Action.VIEW, subject=subject
@@ -113,9 +114,12 @@ def export_dataset_jsonl(asset: ExportedAsset) -> None:
             resource=resource_for_object(dataset, team=asset.team), action=Action.VIEW, subject=subject
         ):
             raise DatasetExportError("You no longer have access to this dataset.")
+    creator = User.objects.filter(pk=asset.created_by_id, is_active=True).first()
+    if creator is None:
+        raise DatasetExportError("You no longer have access to this dataset.")
     feature_flag_value = posthog_feature_flag_value(
         DATASETS_FEATURE_FLAG,
-        str(asset.created_by.distinct_id),
+        str(creator.distinct_id),
         organization_id=asset.team.organization_id,
         team_id=asset.team_id,
     )

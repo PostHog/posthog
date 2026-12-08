@@ -249,6 +249,23 @@ class TestDatasetExport(APIBaseTest):
         asset.refresh_from_db()
         self.assertFalse(asset.has_content)
 
+    @patch("products.ai_observability.backend.dataset_export.posthog_feature_flag_value", return_value=True)
+    def test_deactivated_creator_cannot_export_from_a_queued_asset(self, _feature_flag: object) -> None:
+        dataset, _result = self._create_dataset_and_item()
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            created_by=self.user,
+            export_format=ExportedAsset.ExportFormat.JSONL,
+            export_context={"kind": DATASET_EXPORT_KIND, "dataset_id": str(dataset.pk), "dataset_revision": 1},
+        )
+        User.objects.filter(pk=self.user.pk).update(is_active=False)
+
+        with self.assertRaisesRegex(DatasetExportError, "You no longer have access to this dataset."):
+            export_dataset_jsonl(asset)
+
+        asset.refresh_from_db()
+        assert not asset.has_content
+
     @parameterized.expand([("expired", 1), ("missing", 2)])
     @time_machine.travel("2026-11-03T12:00:00Z", tick=False)
     @patch("products.ai_observability.backend.dataset_export.posthog_feature_flag_value", return_value=True)

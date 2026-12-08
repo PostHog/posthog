@@ -45,7 +45,7 @@ from posthog.llm.system_one import (
     ScoreAnswer,
     ScoreQuestion,
 )
-from posthog.permissions import request_subject
+from posthog.permissions import ActiveOrganizationPermission, request_subject
 from posthog.rate_limit import (
     LLMProxyBurstRateThrottle,
     LLMProxyBYOKBurstRateThrottle,
@@ -422,6 +422,8 @@ class PlaygroundAccessPermission(BasePermission):
         if not authorization.check(resource=Resource.project(team.pk), action=Action.VIEW, subject=subject):
             self.message = "You don't have access to the project."
             return False
+
+        ActiveOrganizationPermission().has_object_permission(request, view, team)
 
         if authorization.check(
             resource=Resource(type=ResourceType.LLM_PLAYGROUND, project_id=team.pk),
