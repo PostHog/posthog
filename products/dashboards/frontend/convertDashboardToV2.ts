@@ -1,6 +1,7 @@
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 
+import { ApiConfig } from 'lib/api'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
@@ -8,7 +9,10 @@ import { addProjectIdIfMissing } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import { listAllInsightVariables } from '~/queries/nodes/DataVisualization/Components/Variables/variableDataLogic'
 import { AccessControlLevel, AccessControlResourceType, type DashboardType } from '~/types'
+
+import { dashboardsRetrieve } from 'products/dashboards/frontend/generated/api'
 
 export function useCanConvertToV2(dashboard: Pick<DashboardType, 'user_access_level'> | null): boolean {
     const { user } = useValues(userLogic)
@@ -48,7 +52,13 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
             import('products/dashboards_v2/frontend/dashboard/saved/createBoard'),
             import('products/dashboards_v2/frontend/import/core/importReport'),
         ])
-        const result = checkedImport(importPostHog(dashboard))
+        // Refetched, because the scene's copy carries any `query_variables` overrides from its URL, which would
+        // become the board's shared defaults.
+        const [saved, variables] = await Promise.all([
+            dashboardsRetrieve(String(ApiConfig.getCurrentProjectId()), dashboard.id),
+            listAllInsightVariables(),
+        ])
+        const result = checkedImport(importPostHog(saved, variables))
         if ('error' in result) {
             tab?.close()
             lemonToast.error(result.error)

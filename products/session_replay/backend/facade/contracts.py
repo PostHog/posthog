@@ -13,6 +13,8 @@ from posthog.enums import LabeledStrEnum
 if TYPE_CHECKING:
     from posthog.schema import MatchedRecordingEvent, QueryTiming
 
+    from posthog.hogql import ast
+
 # Retry envelope for the Node rasterize activity (scheduled in workflow._run). Shared so the relayed
 # recording-api token's TTL (rasterize.py) is derived from the same numbers and can't silently drift.
 RASTERIZE_RENDER_TIMEOUT: timedelta = timedelta(minutes=30)
@@ -199,6 +201,25 @@ class DeletionRequest:
     dry_run: bool
     requested_by_id: int
     requested_by_email: str
+
+
+@frozen
+class ReplaySummarySeed:
+    """Summary metadata for a synthetic recording, written by demo and sample-data generators."""
+
+    session_id: str
+    distinct_id: str
+    first_timestamp: datetime
+    last_timestamp: datetime
+    first_url: str | None = None
+    click_count: int = 0
+    keypress_count: int = 0
+    mouse_activity_count: int = 0
+    active_milliseconds: int = 0
+    console_log_count: int = 0
+    console_warn_count: int = 0
+    console_error_count: int = 0
+    retention_period_days: int | None = None
 
 
 @frozen
@@ -479,14 +500,6 @@ class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
 
 
-class RateLimitedRequest(Protocol):
-    """The DRF request a recordings rate limit charges, opaque to the facade."""
-
-
-class RateLimitedView(Protocol):
-    """The DRF view serving that request; the rate limit reads the project from it."""
-
-
 @frozen
 class RecordingPerson:
     """The person a recording belongs to, with the fields the recordings API shows."""
@@ -599,3 +612,66 @@ class RecordingBlockFetchError(Exception):
 
 class RegexSuggestionError(Exception):
     """No regex could be suggested; the message is safe to show to the user."""
+
+
+@frozen
+class ReplayMetadata:
+    """A recording's time range, owner and activity counts, from session_replay_events."""
+
+    start_time: datetime
+    end_time: datetime
+    duration: int
+    distinct_id: str | None = None
+    active_seconds: float | None = None
+    click_count: int | None = None
+    keypress_count: int | None = None
+    mouse_activity_count: int | None = None
+    console_error_count: int | None = None
+    first_url: str | None = None
+    snapshot_source: Literal["web", "mobile"] | None = None
+
+
+@frozen
+class SessionEventsPage:
+    """One page of a recording's analytics events."""
+
+    columns: list | None
+    rows: list | None
+    has_more: bool
+
+
+@frozen
+class SessionRecordingQueryResult:
+    results: list
+    has_more_recording: bool
+    timings: "list[QueryTiming] | None" = None
+    next_cursor: str | None = None
+
+
+GROUP_KEY_RESOLUTION_QUERY_TYPE = "GroupKeyResolutionQuery"
+
+# The group key queries run before the listing query, so all of one listing's lookups share this much time.
+GROUP_KEY_RESOLUTION_MAX_SECONDS = 5
+
+
+class RecordingsListing(Protocol):
+    """A recordings listing query built from a `RecordingsQuery`, to run or to compose into a larger query."""
+
+    # Whether any events subquery read a storage-level sample, so counts from it are estimates.
+    events_subqueries_sampled: bool
+
+    def run(self) -> SessionRecordingQueryResult: ...
+
+    def get_query(self) -> "ast.SelectQuery": ...
+
+    def excluded_sessions_queries(self, session_ids: list[str]) -> "list[ast.SelectQuery]": ...
+
+    def matches_on_events(self) -> bool: ...
+
+
+class RecordingBlockReader(Protocol):
+    """Reads recording blocks from recording-api over one connection pool."""
+
+    async def fetch_block(
+        self, key: str, start_byte: int, end_byte: int, session_id: str, team_id: int, *, decompress: bool = False
+    ) -> bytes: ...

@@ -105,6 +105,10 @@ function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNot
     const userName = context?.user_name || userEmail
     const organizationName = context?.organization_name || 'the organization'
 
+    if (context?.user_type === 'service_account') {
+        return serviceAccountMembershipActivityDescriber(logItem, userName, organizationName, asNotification)
+    }
+
     if (logItem.activity == 'created') {
         return {
             summary: activityLogSummary(
@@ -121,7 +125,7 @@ function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNot
                     <strong>
                         {userName} ({userEmail})
                     </strong>{' '}
-                    to organization{nameOrLinkToOrganization(organizationName)}
+                    to organization {nameOrLinkToOrganization(organizationName)}
                 </>
             ),
         }
@@ -205,6 +209,41 @@ function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNot
     }
 
     return defaultDescriber(logItem, asNotification)
+}
+
+// A service account's address is generated and nothing receives mail there, so these rows name the
+// account only.
+function serviceAccountMembershipActivityDescriber(
+    logItem: ActivityLogItem,
+    accountName: string,
+    organizationName: string,
+    asNotification?: boolean
+): HumanizedChange {
+    const actions: Record<string, { title: string; verb: string; preposition: string }> = {
+        created: { title: 'Created a service account', verb: 'created', preposition: 'in' },
+        deleted: { title: 'Removed a service account', verb: 'removed', preposition: 'from' },
+        updated: { title: 'Updated a service account', verb: 'updated', preposition: 'in' },
+    }
+    const action = actions[logItem.activity]
+    if (!action) {
+        return defaultDescriber(logItem, asNotification)
+    }
+    return {
+        summary: activityLogSummary(
+            logItem,
+            action.title,
+            <>
+                <UserNameWithEmail name={accountName} /> in {nameOrLinkToOrganization(organizationName)}
+            </>
+        ),
+        description: (
+            <>
+                <ActivityLogUserName logItem={logItem} /> {action.verb} service account{' '}
+                <strong className="ph-no-capture">{accountName}</strong> {action.preposition} organization{' '}
+                {nameOrLinkToOrganization(organizationName)}
+            </>
+        ),
+    }
 }
 
 function organizationInviteActivityDescriber(logItem: ActivityLogItem, asNotification?: boolean): HumanizedChange {
