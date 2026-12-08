@@ -30,6 +30,8 @@ export async function refreshOAuthTokens(
             try {
                 response = await safeFetch(`${uiHost}/api/user/toolbar_oauth_refresh/`, {
                     method: 'POST',
+                    // A redirect would resend the refresh token to an origin the toolbar never checked.
+                    redirect: 'error',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ refresh_token: currentRefreshToken, client_id: clientId }),
                 })

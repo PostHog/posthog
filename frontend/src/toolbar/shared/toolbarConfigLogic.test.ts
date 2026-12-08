@@ -1110,6 +1110,10 @@ describe('toolbar toolbarConfigLogic', () => {
             expect(response.status).toBe(200)
             expect(logic.values.accessToken).toBe('new-access')
             expect(logic.values.refreshToken).toBe('new-refresh')
+            const refreshCall = (global.fetch as jest.Mock).mock.calls.find(([url]) =>
+                url.includes('toolbar_oauth_refresh')
+            )
+            expect(refreshCall[1].redirect).toBe('error')
         })
 
         it('calls tokenExpired when refresh fails', async () => {
