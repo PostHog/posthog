@@ -12,7 +12,7 @@ const RESET_QUERY = new RegExp(
 // An export's render page and file links take the asset token in the query. The view decodes percent
 // escapes in parameter names, so the whole query goes.
 const EXPORTER_QUERY = new RegExp(
-    `(${SEPARATOR}exporter(?:${SEPARATOR}(?:[^/?#%\\s"'<>]|%(?!2F|3F)[0-9a-f]{2})*)?)(?:\\?|%3F)[^\\s"'<>]*`,
+    `(${SEPARATOR}exporter(?:${SEPARATOR}(?:[^/?#%\\s"'<>]|%(?!2F|3F)[0-9a-f]{2})*)?)(?:\\?|%3F)[^\\s"<>]*`,
     'gi'
 )
 const QUERY_TOKEN = new RegExp(`((?:\\?|&|%3F|%26)token(?:=|%3D))${VALUE}`, 'gi')

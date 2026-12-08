@@ -29,7 +29,7 @@ describe('redactSensitiveUrl', () => {
         ],
         [
             'an export file link',
-            `https://us.posthog.com/exporter/export%2D1.png?to%6Ben=${TOKEN}`,
+            `https://us.posthog.com/exporter/export%2D1.png?x=it's&to%6Ben=${TOKEN}`,
             'https://us.posthog.com/exporter/export%2D1.png?:query',
         ],
         [

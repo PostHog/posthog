@@ -432,7 +432,7 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "encoded_login": f"/agentic/login?to%6Ben={RESET_TOKEN}%2Dx#{RESET_TOKEN}",
                 "quoted_login": f"/agentic/login?utm=it's&token={RESET_TOKEN}",
                 "render_page": f"https://us.posthog.com/exporter?token={RESET_TOKEN}&legend=true",
-                "export_file": f"https://us.posthog.com/exporter/export%2D1.png?to%6Ben={RESET_TOKEN}",
+                "export_file": f"https://us.posthog.com/exporter/export%2D1.png?x=it's&to%6Ben={RESET_TOKEN}",
                 "slashed_login": f"/api/partners//stripe//login//?token={RESET_TOKEN}",
                 "kept": 1,
             },
