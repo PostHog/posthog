@@ -37,7 +37,7 @@ async def enforce_max_replay_retention(input: EnforceMaxReplayRetentionInput) ->
 
             if not validate_retention_period(highest_retention_entitlement):
                 logger.warning(
-                    f"Session Recording retention feature is misconfigured for organization",
+                    "Session Recording retention feature is misconfigured for organization",
                     team_id=team.id,
                     team_name=team.name,
                     organization_id=organization.id,
@@ -52,7 +52,7 @@ async def enforce_max_replay_retention(input: EnforceMaxReplayRetentionInput) ->
 
             if not validate_retention_period(current_retention):
                 logger.warning(
-                    f"Session Recording retention period is misconfigured for team",
+                    "Session Recording retention period is misconfigured for team",
                     team_id=team.id,
                     team_name=team.name,
                     organization_id=organization.id,
