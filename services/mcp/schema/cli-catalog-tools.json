@@ -34745,6 +34745,75 @@
             "validators": []
         }
     },
+    "llma-evaluation-test-judge": {
+        "name": "llma-evaluation-test-judge",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/evaluations/test_on_sample/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "conditions",
+                    "key": "conditions"
+                },
+                {
+                    "param": "target",
+                    "key": "target"
+                },
+                {
+                    "param": "target_config",
+                    "key": "target_config"
+                },
+                {
+                    "param": "evaluation_type",
+                    "key": "evaluation_type"
+                },
+                {
+                    "param": "evaluation_config",
+                    "key": "evaluation_config"
+                },
+                {
+                    "param": "model_configuration",
+                    "key": "model_configuration"
+                },
+                {
+                    "param": "output_type",
+                    "key": "output_type"
+                },
+                {
+                    "param": "output_config",
+                    "key": "output_config"
+                },
+                {
+                    "param": "sample_ids",
+                    "key": "sample_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "llma-evaluation-update": {
         "name": "llma-evaluation-update",
         "kind": "http",

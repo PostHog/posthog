@@ -1553,6 +1553,56 @@ const llmaEvaluationTestHog = (): ToolBase<
     },
 })
 
+const LlmaEvaluationTestJudgeSchema = () => {
+    const EvaluationsTestOnSampleCreateBody = orvalSchemas.EvaluationsTestOnSampleCreateBody()
+    return EvaluationsTestOnSampleCreateBody
+}
+
+const llmaEvaluationTestJudge = (): ToolBase<
+    ReturnType<typeof LlmaEvaluationTestJudgeSchema>,
+    Schemas.TestHogResponse
+> => ({
+    name: 'llma-evaluation-test-judge',
+    schema: LlmaEvaluationTestJudgeSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof LlmaEvaluationTestJudgeSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.conditions !== undefined) {
+            body['conditions'] = params.conditions
+        }
+        if (params.target !== undefined) {
+            body['target'] = params.target
+        }
+        if (params.target_config !== undefined) {
+            body['target_config'] = params.target_config
+        }
+        if (params.evaluation_type !== undefined) {
+            body['evaluation_type'] = params.evaluation_type
+        }
+        if (params.evaluation_config !== undefined) {
+            body['evaluation_config'] = params.evaluation_config
+        }
+        if (params.model_configuration !== undefined) {
+            body['model_configuration'] = params.model_configuration
+        }
+        if (params.output_type !== undefined) {
+            body['output_type'] = params.output_type
+        }
+        if (params.output_config !== undefined) {
+            body['output_config'] = params.output_config
+        }
+        if (params.sample_ids !== undefined) {
+            body['sample_ids'] = params.sample_ids
+        }
+        const result = await context.api.request<Schemas.TestHogResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/evaluations/test_on_sample/`,
+            body,
+        })
+        return result
+    },
+})
+
 const LlmaEvaluationUpdateSchema = () => {
     const EvaluationsPartialUpdateBody = orvalSchemas.EvaluationsPartialUpdateBody()
     const EvaluationsPartialUpdateParams = orvalSchemas.EvaluationsPartialUpdateParams()
@@ -3795,6 +3845,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'llma-evaluation-report-update': llmaEvaluationReportUpdate,
     'llma-evaluation-run': llmaEvaluationRun,
     'llma-evaluation-test-hog': llmaEvaluationTestHog,
+    'llma-evaluation-test-judge': llmaEvaluationTestJudge,
     'llma-evaluation-update': llmaEvaluationUpdate,
     'llma-offline-experiment-complete': llmaOfflineExperimentComplete,
     'llma-offline-experiment-create': llmaOfflineExperimentCreate,

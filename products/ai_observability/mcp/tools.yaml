@@ -605,18 +605,24 @@ tools:
             llma-evaluation-config-get and llma-provider-key-list first: pin an ok-state key with provider_key_id when
             one exists. With no usable key, still create the judge with enabled=false, and tell the user it starts
             scoring once a project admin adds a key in Settings > AI observability > Bring your own key (BYOK) and
-            enables it. 'hog': evaluation_config.source (Hog returning a boolean, a finite number, or category keys).
-            For 'hog' and 'llm_judge', choose output_type='boolean', 'numeric', or 'categorical'; numeric output_config
-            accepts min, max, step, allows_na, and passing_rule; categorical output_config accepts options,
-            selection_mode, allows_na, and passing_rule. 'sentiment': output_type='sentiment', omit model_configuration,
-            optional evaluation_config.source='user_messages'. To tag or classify generations into labels (what taggers
-            used to do), use output_type='categorical' with selection_mode='multiple'. `target` accepts 'generation'
-            (default), 'trace', or 'session'. A session target runs once per `$ai_session_id` and defaults to the
-            'inactivity' settle strategy. Pass `enabled` as a boolean (true to start scoring new $ai_generation events
-            immediately, false to create it paused). To organize the evaluation, pass a `directory_id` returned by
-            llma-evaluation-directory-list. Omit `directory_id` or pass null to keep it at the top level. Results are
-            '$ai_evaluation' events. An evaluation only scores data that arrives after it is enabled, so once it is
-            enabled, offer the user a backfill over past data with llma-evaluation-backfill-estimate.
+            enables it. evaluation_config.judge_method is 'llm' (chat completion, what most judges use) or 'decision' (a
+            typed decision call that returns a probability; only some models support it). Leave it unset unless the user
+            asks for a decision model. 'hog': evaluation_config.source (Hog returning a boolean, a finite number, or
+            category keys). For 'hog' and 'llm_judge', choose output_type='boolean', 'numeric', or 'categorical';
+            numeric output_config accepts min, max, step, allows_na, and passing_rule; categorical output_config accepts
+            options, selection_mode, allows_na, and passing_rule. 'sentiment': output_type='sentiment', omit
+            model_configuration, optional evaluation_config.source='user_messages'. To tag or classify generations into
+            labels (what taggers used to do), use output_type='categorical' with selection_mode='multiple'. `target`
+            accepts 'generation' (default), 'trace', or 'session'. A session target runs once per `$ai_session_id` and
+            defaults to the 'inactivity' settle strategy. Pass `enabled` as a boolean (true to start scoring new
+            $ai_generation events immediately, false to create it paused). To organize the evaluation, pass a
+            `directory_id` returned by llma-evaluation-directory-list. Omit `directory_id` or pass null to keep it at
+            the top level. Results are '$ai_evaluation' events. Read `status` in the response: 'active' scores new
+            traffic, 'paused' scores nothing. Never end the turn with a paused evaluation the user hasn't heard about:
+            tell them it isn't running, why, and the one step that turns it on (for a judge with no usable key, a
+            project admin adds one in Settings > AI observability > Bring your own key (BYOK), then enables it). An
+            evaluation only scores data that arrives after it is enabled, so once it is enabled, offer the user a
+            backfill over past data with llma-evaluation-backfill-estimate.
     llma-evaluation-delete:
         operation: evaluations_destroy
         enabled: true
@@ -710,7 +716,11 @@ tools:
         description: >
             Get a specific AI observability evaluation by its UUID. Requires the evaluation `id` (UUID) as a parameter —
             if you don't have it, call llma-evaluation-list first to look it up by name. Returns the full evaluation
-            configuration including type, config, output type, enabled status, and model configuration.
+            configuration including type, config, output type, target, model configuration, and status. `status` is
+            'active' (scoring new traffic), 'paused' (scoring nothing until someone enables it), or 'error' (PostHog
+            turned it off after a run failed; `status_reason` and `status_reason_detail` say why, such as
+            provider_key_required, provider_key_quota_exceeded, model_not_found, or hog_error). When an evaluation shows
+            no results, check `status` first and tell the user the one step that fixes it.
         param_overrides:
             id:
                 aliases:
@@ -751,9 +761,12 @@ tools:
             List all AI observability evaluations for the current project. Optionally filter by name/description search
             or enabled status. Pass `directory_id` to list evaluations in a directory, or `directory_id__isnull=true` to
             list only top-level evaluations. Call llma-evaluation-directory-list to find directory UUIDs. Evaluations
-            automatically score $ai_generation events for quality, relevance, safety, sentiment, and other criteria.
-            Supported types are 'llm_judge' (LLM scores outputs against a prompt), 'hog' (deterministic Hog code), and
-            'sentiment' (user-message sentiment analysis). Results are stored as '$ai_evaluation' events.
+            score AI traffic for quality, relevance, safety, sentiment, and other criteria. `target` sets the unit: each
+            matching $ai_generation ('generation'), the whole trace ('trace'), or the whole $ai_session_id session
+            ('session'). Supported types are 'llm_judge' (LLM scores outputs against a prompt), 'hog' (deterministic Hog
+            code), and 'sentiment' (user-message sentiment analysis). Each result carries `status`: 'active', 'paused'
+            (never turned on, or turned off by a user), or 'error' (turned off by PostHog; `status_reason` says why).
+            Results are stored as '$ai_evaluation' events.
     llma-evaluation-report-create:
         operation: llm_analytics_evaluation_reports_create
         enabled: true
@@ -887,7 +900,11 @@ tools:
             llma-evaluation-backfill-create with a condition on $ai_trace_id (or $ai_session_id), a window that contains
             it, and rerun_existing true. Enqueues a Temporal workflow that asynchronously executes the evaluation and
             stores the result as a '$ai_evaluation' event. Returns a workflow_id and status "started". Pair with
-            execute-sql to query results: SELECT * FROM events WHERE event = '$ai_evaluation'.
+            execute-sql to query results: SELECT * FROM events WHERE event = '$ai_evaluation'. It also runs a paused
+            evaluation. The result is real: it counts toward the evaluation's pass rate and costs one evaluation run,
+            plus a model call on the team's provider key for an llm_judge. To preview a verdict without recording
+            anything, use llma-evaluation-test-judge or llma-evaluation-test-hog instead. Tell the user what this run
+            records and costs, and call it only after they agree.
         param_overrides:
             evaluation_id:
                 aliases:
@@ -911,7 +928,28 @@ tools:
             aggregation window; for session previews, pass target_config.quiet_period_seconds to match its quiet period.
             For numeric or categorical evaluations, pass the saved output_type and output_config. Returns per-sample raw
             boolean, numeric, or categorical results, N/A when allowed, errors, reasoning, and input/output previews.
-            Use this to validate Hog code before creating or updating a 'hog' type evaluation.
+            Use this to validate Hog code before creating or updating a 'hog' type evaluation. To check a known past
+            failure, pass its generation UUID, trace ID, or session ID in `sample_ids`.
+    llma-evaluation-test-judge:
+        operation: evaluations_test_on_sample_create
+        enabled: true
+        scopes:
+            - evaluation:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Test LLM judge
+        description: >
+            Run an unsaved llm_judge on up to 3 units and return each verdict, its reasoning, and its pass or fail
+            `outcome`. Saves nothing and records no '$ai_evaluation' results. Use it to check a judge prompt before you
+            create or enable it, or to check whether an evaluation would have caught a known past failure: pass the
+            failing trace IDs, generation UUIDs, or session IDs (matching `target`) in `sample_ids`, with the same
+            evaluation_config, model_configuration, output_type, output_config, and target as the evaluation. Without
+            `sample_ids` it judges the latest units that match `conditions`. Only units from the last 7 days can be
+            tested, and unknown IDs are skipped. Each unit is one model call on the team's own provider key, so it needs
+            a usable key and editor access to evaluations. PostHog bills no evaluation runs for it. One test runs per
+            user at a time. For Hog code, use llma-evaluation-test-hog.
     llma-evaluation-update:
         operation: evaluations_partial_update
         enabled: true
@@ -935,8 +973,11 @@ tools:
             model_configuration to null. Legacy llm_judge evaluations without a model remain editable. provider_key_id
             may be null when no key is pinned. `target` accepts 'generation', 'trace', or 'session'. Pass a
             `directory_id` returned by llma-evaluation-directory-list to move the evaluation into a directory, or pass
-            null to move it to the top level. After you enable an evaluation for the first time, offer the user a
-            backfill over past data with llma-evaluation-backfill-estimate.
+            null to move it to the top level. Enabling an llm_judge is rejected when no usable provider key resolves:
+            tell the user a project admin must add or fix a key in Settings > AI observability > Bring your own key
+            (BYOK). To turn back on an evaluation in 'error', fix what `status_reason` names first. After you enable an
+            evaluation for the first time, offer the user a backfill over past data with
+            llma-evaluation-backfill-estimate.
         param_overrides:
             id:
                 aliases:
