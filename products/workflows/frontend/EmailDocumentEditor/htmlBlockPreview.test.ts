@@ -18,7 +18,8 @@ describe('htmlBlockPreviewDocument', () => {
             '<body><img src="/api/users/@me/"><img src="https://eu.posthog.com/api/users/@me/">' +
             '<img src="https://us.posthog.com./api/users/@me/">' +
             '<!-- https://%2a/ --><img src="https://us.posthog.com/uploaded_media/0a1b"><img src="/uploaded_media/2c3d">' +
-            '<img src="https://images.example.org/uploaded_media/0a1b"></body></html>'
+            '<img src="https://images.example.org/uploaded_media/0a1b"><img src="https://us.posthog.com:99999/uploaded_media/4e5f">' +
+            '</body></html>'
         const doc = preview(html, {
             'https://us.posthog.com/uploaded_media/0a1b': 'data:image/png;base64,AAAA',
             '/uploaded_media/2c3d': '',
@@ -33,7 +34,7 @@ describe('htmlBlockPreviewDocument', () => {
         expect(policy(doc)['frame-src']).toEqual(["'none'"])
         expect(policy(doc)['default-src']).toEqual(["'none'"])
         expect(doc.head.firstElementChild?.getAttribute('http-equiv')).toEqual('Content-Security-Policy')
-        expect([...doc.querySelectorAll('img')].slice(-3).map((img) => img.getAttribute('src'))).toEqual([
+        expect([...doc.querySelectorAll('img')].slice(-4, -1).map((img) => img.getAttribute('src'))).toEqual([
             'data:image/png;base64,AAAA',
             '/uploaded_media/2c3d',
             'https://images.example.org/uploaded_media/0a1b',
@@ -42,6 +43,16 @@ describe('htmlBlockPreviewDocument', () => {
             'https://us.posthog.com/uploaded_media/0a1b',
             '/uploaded_media/2c3d',
         ])
+    })
+
+    it('stops inlining a repeated uploaded image once the preview holds enough of them', () => {
+        const image = `data:image/png;base64,${'A'.repeat(6 * 1024 * 1024)}`
+        const document = htmlBlockPreviewDocument('<img src="/uploaded_media/0a1b">'.repeat(4), appOrigin, {
+            '/uploaded_media/0a1b': image,
+        })
+
+        expect(document.split(image)).toHaveLength(4)
+        expect(document.endsWith('<img src="/uploaded_media/0a1b">')).toBe(true)
     })
 
     it('turns off nested documents, meta refreshes and referrers', () => {

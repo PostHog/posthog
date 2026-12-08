@@ -2,6 +2,8 @@ const ABSOLUTE_HTTPS_URL = /https:\/\/[^\s"'`()<>\\,]+/gi
 const UPLOADED_IMAGE_URL = /(?:https?:\/\/[a-z0-9.:-]+|(?<=["'(=\s]))\/uploaded_media\/[0-9a-f-]+(?=["'\s)])/gi
 // Uploaded images are small, and a larger file would only slow the editor down.
 const MAX_UPLOADED_IMAGE_BYTES = 5 * 1024 * 1024
+// Each place the html names an image gets its own copy, so repeating one url can't build a string too long to render.
+const MAX_INLINED_IMAGE_BYTES = 20 * 1024 * 1024
 // Google Fonts stylesheets load their font files from this host, which the html itself never names.
 const GOOGLE_FONT_FILES = 'https://fonts.gstatic.com'
 
@@ -42,7 +44,9 @@ function previewSources(html: string, appOrigin: string): string {
 /** The app's own uploaded images the html shows, as written in it. */
 export function uploadedImageUrls(html: string, appOrigin: string): string[] {
     const urls = [...html.matchAll(UPLOADED_IMAGE_URL)].map(([url]) => url)
-    return [...new Set(urls)].filter((url) => new URL(url, appOrigin).origin === appOrigin)
+    return [...new Set(urls)].filter(
+        (url) => URL.canParse(url, appOrigin) && new URL(url, appOrigin).origin === appOrigin
+    )
 }
 
 /**
@@ -97,8 +101,16 @@ export function htmlBlockPreviewDocument(
     // A frame's srcdoc is a whole document, a meta refresh navigates the frame, and a referrerpolicy attribute or a later
     // referrer meta would send the editor's url, none of which the policy can stop. An attribute or tag name can't be
     // written as a character reference, so renaming every match turns all of them off.
+    let inlinedBytes = 0
     const preview = html
-        .replace(UPLOADED_IMAGE_URL, (url) => uploadedImages[url] || url)
+        .replace(UPLOADED_IMAGE_URL, (url) => {
+            const image = uploadedImages[url]
+            if (!image || inlinedBytes + image.length > MAX_INLINED_IMAGE_BYTES) {
+                return url
+            }
+            inlinedBytes += image.length
+            return image
+        })
         .replace(/srcdoc/gi, 'data-srcdoc')
         .replace(/referrerpolicy/gi, 'data-referrerpolicy')
         .replace(/<meta(?=[\s/>])/gi, '<x-meta')
