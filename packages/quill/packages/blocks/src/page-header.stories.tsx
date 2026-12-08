@@ -1,8 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react'
 import {
+    ArrowUpRightIcon,
     BellIcon,
+    BookOpenIcon,
     ChevronsUpDownIcon,
-    ExternalLinkIcon,
     LayoutDashboardIcon,
     LifeBuoyIcon,
     PlusIcon,
@@ -171,8 +172,9 @@ function DashboardHeader({
                                     />
                                 }
                             >
-                                <ExternalLinkIcon />
+                                <BookOpenIcon />
                                 Docs
+                                <ArrowUpRightIcon data-icon="inline-end" />
                             </SearchableMenubarItem>
                             <SearchableMenubarItem>
                                 <LifeBuoyIcon />
