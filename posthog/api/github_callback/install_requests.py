@@ -56,3 +56,14 @@ def _requester_from_code(user: User, code: str | None, redirect_uri: str | None)
     if authorization is None:
         logger.warning("github_install_request: code exchange could not identify the requester", user_id=user.id)
     return authorization
+
+
+def requested_installation_approved(user: User, installation_id: str, github_user_id: int | None) -> bool:
+    if github_user_id is None:
+        return False
+    return GitHubInstallRequest.objects.filter(
+        user=user,
+        github_user_id=github_user_id,
+        installation_id=str(installation_id),
+        status=GitHubInstallRequest.Status.APPROVED,
+    ).exists()

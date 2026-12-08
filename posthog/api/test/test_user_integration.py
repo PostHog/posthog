@@ -1250,6 +1250,7 @@ class TestUserIntegrationEndpoints(APIBaseTest):
     ):
         # Verify-access call returns 200 → user has access to the installation.
         mock_verify_get.return_value = MagicMock(status_code=200)
+        mock_verify_get.return_value.json.return_value = {"role": "admin", "state": "active"}
         mock_user_from_code.return_value = _authorization()
         mock_install_info = MagicMock(status_code=200)
         mock_install_info.json.return_value = {"account": {"type": "Organization", "login": "acme"}}
@@ -1260,6 +1261,10 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             "repository_selection": "all",
         }
         mock_client_request.side_effect = [mock_install_info, mock_access_token]
+        if policy.startswith("new_member"):
+            mock_client_request.side_effect = lambda endpoint, method="GET", **kwargs: (
+                mock_access_token if endpoint.endswith("/access_tokens") else mock_install_info
+            )
 
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
@@ -1337,6 +1342,102 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         self.assertIn(f"/project/{self.team.pk}/integrations/github", location)
         self.assertIn("installation_id=12345", location)
         self.assertIn(f"integration_id={team_integration.id}", location)
+
+    @parameterized.expand(
+        [
+            ("organization_owner", "admin", None, False, True),
+            ("organization_member", "member", None, False, False),
+            ("member_whose_install_request_was_approved", "member", "12345", False, True),
+            ("member_with_request_approved_for_another_installation", "member", "999", False, False),
+            ("member_linked_only_in_inaccessible_project", "member", None, True, False),
+        ]
+    )
+    @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
+    @patch("posthog.egress.transport.transport.requests.request")
+    @patch("posthog.models.integration.github.GitHubIntegration.client_request")
+    @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
+    def test_github_link_callback_team_oauth_first_link_requires_installation_owner(
+        self,
+        _name,
+        organization_role,
+        approved_request_installation_id,
+        linked_in_inaccessible_project,
+        expect_linked,
+        mock_user_from_code,
+        mock_client_request,
+        mock_github_get,
+    ):
+        if linked_in_inaccessible_project:
+            self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+            self.organization.save()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            private_team = Team.objects.create(organization=self.organization, name="Private project")
+            AccessControl.objects.create(
+                team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+            )
+            Integration.objects.create(
+                team=private_team,
+                kind="github",
+                integration_id="12345",
+                config={"installation_id": "12345"},
+                sensitive_config={"access_token": "ghs_private_project"},
+            )
+        if approved_request_installation_id is not None:
+            GitHubInstallRequest.objects.create(
+                user=self.user,
+                github_user_id=99,
+                github_login="octocat",
+                status=GitHubInstallRequest.Status.APPROVED,
+                installation_id=approved_request_installation_id,
+            )
+
+        def github_get(method, url, **kwargs):
+            response = MagicMock(status_code=200, headers={})
+            if "/user/memberships/orgs/acme" in url:
+                response.json.return_value = {"role": organization_role, "state": "active"}
+            else:
+                response.json.return_value = {"total_count": 1, "repositories": []}
+            return response
+
+        mock_github_get.side_effect = github_get
+        mock_user_from_code.return_value = _authorization()
+        install_info = MagicMock(status_code=200)
+        install_info.json.return_value = {"account": {"type": "Organization", "login": "acme", "id": 9}}
+        access_token = MagicMock(status_code=201)
+        access_token.json.return_value = {
+            "token": "ghs_install_token",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "repository_selection": "all",
+        }
+        mock_client_request.side_effect = lambda endpoint, method="GET", **kwargs: (
+            access_token if endpoint.endswith("/access_tokens") else install_info
+        )
+
+        state = "tok_team_oauth_first_link"
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token=state,
+                flow=FlowKind.TEAM_OAUTH,
+                user_id=self.user.id,
+                team_id=self.team.pk,
+                installation_id="12345",
+                next_url=f"/project/{self.team.pk}/integrations/github",
+            ),
+        )
+
+        response = self.client.get("/complete/github-link/", {"code": "test_code", "state": state})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            Integration.objects.filter(team=self.team, kind="github", integration_id="12345").exists(), expect_linked
+        )
+        self.assertEqual(
+            UserIntegration.objects.filter(user=self.user, kind="github", integration_id="12345").exists(),
+            expect_linked,
+        )
+        if not expect_linked:
+            self.assertIn("installation_owner_required", response["Location"])
 
 
 class TestGetGithubLoginPrecedence(APIBaseTest):

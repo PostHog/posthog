@@ -40,6 +40,10 @@ export function classifyGithubCallback(
 ): GithubConnectOutcomeKind {
   if (!errorCode) return "success";
   if (errorCode === "github_install_pending") return "pending_org_approval";
-  if (errorCode === "installation_not_authorized") return "not_authorized";
+  if (
+    errorCode === "installation_not_authorized" ||
+    errorCode === "installation_owner_required"
+  )
+    return "not_authorized";
   return "error";
 }

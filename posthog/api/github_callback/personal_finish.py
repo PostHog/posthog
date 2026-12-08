@@ -11,7 +11,7 @@ import structlog
 from rest_framework.exceptions import PermissionDenied as DRFPermissionDenied
 
 from posthog.api.github_callback import state
-from posthog.api.github_callback.install_requests import record_install_request
+from posthog.api.github_callback.install_requests import record_install_request, requested_installation_approved
 from posthog.api.github_callback.types import (
     FinishResult,
     FlowKind,
@@ -20,11 +20,11 @@ from posthog.api.github_callback.types import (
     github_oauth_redirect_uri,
     is_valid_github_installation_id,
 )
-from posthog.egress.github.transport import github_request
+from posthog.egress.github.transport import GitHubEgressBudgetExhausted, github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.ip_restrictions import enforce_ip_restrictions
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.models.integration import GitHubInstallationAccessFetchError, GitHubIntegration
 from posthog.models.user_integration import (
     UserIntegration,
@@ -63,6 +63,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     if authorize_state is None:
         return _error("invalid_state")
 
+    team: Team | None = None
     if authorize_state.flow.creates_team_integration:
         team_id = authorize_state.team_id
         if team_id is None:
@@ -199,11 +200,17 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     for installation_id in installation_ids:
         installation_id = str(installation_id)
         if not flow.discovers_installations:
+            require_installation_owner = (
+                flow.creates_team_integration
+                and team is not None
+                and not state.installation_linked_in_accessible_project(user, installation_id, team.organization_id)
+                and not requested_installation_approved(user, installation_id, authorization.gh_id)
+            )
             try:
                 has_access = GitHubIntegration.verify_user_installation_access(
-                    installation_id, authorization.access_token
+                    installation_id, authorization.access_token, require_installation_owner=require_installation_owner
                 )
-            except requests.RequestException:
+            except (requests.RequestException, GitHubEgressBudgetExhausted):
                 logger.warning(
                     "github_link: installation ownership check failed",
                     installation_id=installation_id,
@@ -217,7 +224,9 @@ def finish_personal(request: HttpRequest) -> FinishResult:
                     installation_id=installation_id,
                     user_id=user.id,
                 )
-                return _error("installation_not_authorized")
+                return _error(
+                    "installation_owner_required" if require_installation_owner else "installation_not_authorized"
+                )
 
         try:
             installation_access = GitHubIntegration.fetch_installation_access(installation_id)

@@ -4204,7 +4204,7 @@ class TestGitHubIntegrationStateValidation:
 
         assert response.status_code == status.HTTP_201_CREATED
         mock_from_code.assert_called_once_with("oauth-code-abc")
-        mock_verify.assert_called_once_with("12345", "ghu_test")
+        mock_verify.assert_called_once_with("12345", "ghu_test", require_installation_owner=False)
         mock_from_install.assert_called_once_with("12345", self.team.pk, self.user)
         # Token consumed — cannot be reused
         assert cache.get(f"github_authorize:{state_token}") is None
@@ -4849,6 +4849,55 @@ class TestGitHubTeamIntegrationComplete:
         assert "github_setup_error=insufficient_permissions" in response["Location"]
         # The existing integration must be untouched — no member-driven reconnect.
         assert Integration.objects.filter(id=existing.id).count() == 1
+
+    @patch(
+        "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
+    )
+    @patch("posthog.models.github_integration_base.GitHubIntegrationBase.verify_user_installation_access")
+    @patch("posthog.api.github_callback.team_services.usable_personal_github_token", return_value="gho_member")
+    @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
+    def test_setup_callback_ignores_installation_linked_only_in_inaccessible_project(
+        self, mock_from_install, _mock_personal_token, mock_verify, client: HttpClient
+    ):
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save()
+        private_team = Team.objects.create(organization=self.organization, name="Private project")
+        AccessControl.objects.create(
+            team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+        )
+        Integration.objects.create(
+            team=private_team,
+            kind="github",
+            integration_id="12345",
+            config={"installation_id": "12345"},
+            sensitive_config={"access_token": "ghs_private_project"},
+        )
+        member = User.objects.create_and_join(
+            self.organization, "member@posthog.com", "test", level=OrganizationMembership.Level.MEMBER
+        )
+        client.force_login(member)
+        next_path = f"/project/{self.team.pk}/integrations/github"
+        state_token = "member-setup-token"
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token=state_token,
+                flow=FlowKind.TEAM_INSTALL,
+                user_id=member.id,
+                team_id=self.team.pk,
+                next_url=next_path,
+            ),
+        )
+        mock_verify.return_value = True
+        mock_from_install.side_effect = lambda *args, **kwargs: self._team_github_integration()
+
+        response = client.get(
+            "/integrations/github/callback/",
+            {"installation_id": "12345", "state": urlencode({"next": next_path, "token": state_token})},
+        )
+
+        assert response.status_code == status.HTTP_302_FOUND
+        assert not Integration.objects.filter(team=self.team, kind="github", integration_id="12345").exists()
+        mock_from_install.assert_not_called()
 
     @patch("posthog.models.github_integration_base.GitHubIntegrationBase.verify_user_installation_access")
     @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
@@ -5654,7 +5703,7 @@ class TestGitHubTeamIntegrationComplete:
         assert result is not None
         assert mock_from_install.call_args.args[0] == "424242"
         assert mock_from_install.call_args.args[1] == self.team.pk
-        mock_verify.assert_called_once_with("424242", "gho_personal_token")
+        mock_verify.assert_called_once_with("424242", "gho_personal_token", require_installation_owner=True)
         integration = Integration.objects.get(team=self.team, kind="github", integration_id="424242")
         assert integration.config["connecting_user_github_login"] == "personaluser"
 
