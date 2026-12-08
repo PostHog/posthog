@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { EmailPreviewPerson, renderEmailPreview } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 
@@ -56,7 +56,7 @@ export function EmailDocumentPreview({
     const [width, setWidth] = useState<keyof typeof WIDTHS>('desktop')
     const person = liquid ? pickedPerson : null
     const preview = useMemo(() => previewHtml(html, liquid, person ?? PREVIEW_PERSON), [html, liquid, person])
-    const srcDoc = useMemo(() => withInertLinks(withoutLiquidBetweenRows(preview.html)), [preview.html])
+    const srcDoc = useMemo(() => emailPreviewDocument(withoutLiquidBetweenRows(preview.html)), [preview.html])
     return (
         <div className="flex flex-col flex-1 min-h-0 gap-2 p-2 bg-surface-secondary">
             <div className="flex items-center gap-2 flex-wrap">

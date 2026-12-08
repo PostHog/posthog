@@ -12,6 +12,8 @@ from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import SessionAuthentication
+from posthog.exceptions import Conflict
 
 from products.messaging.backend.facade.categories import (
     MESSAGE_CATEGORY_TYPE_CHOICES,
@@ -35,9 +37,19 @@ from products.messaging.backend.facade.customerio import (
     remove_app_config,
     remove_track_config,
     remove_webhook_config,
+    save_customerio_app_key,
     save_track_config,
     save_webhook_config,
 )
+from products.messaging.backend.presentation.provider_key_budget import (
+    is_sendable_key,
+    one_import_start,
+    one_legacy_customerio_import,
+    project_key_check,
+    spend_person_key_check,
+)
+
+MAX_APP_API_KEY_LENGTH = 512
 
 
 class MessageCategorySerializer(serializers.Serializer):
@@ -194,8 +206,45 @@ class MessageCategoryViewSet(
         Persists the App API key in Integration(kind="customerio-app").
         If no app_api_key is provided, reuses the stored Integration key.
         """
+        # Read and check the body first, so a request that can't be read costs nothing and holds no claim.
+        app_api_key = request.data.get("app_api_key")
+        if app_api_key is not None and not isinstance(app_api_key, str):
+            return Response({"error": "app_api_key must be a string."}, status=status.HTTP_400_BAD_REQUEST)
+        if app_api_key and len(app_api_key) > MAX_APP_API_KEY_LENGTH:
+            return Response({"error": "The App API key is too long."}, status=status.HTTP_400_BAD_REQUEST)
+        if app_api_key and not isinstance(request.successful_authenticator, SessionAuthentication):
+            # This older import has only ever been started from the opt-outs page, so only a signed-in person sends a key.
+            return Response(
+                {"error": "Paste the App API key in PostHog under Workflows, Opt-outs."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        app_api_key = app_api_key.strip() if app_api_key else None
+        if app_api_key and not is_sendable_key(app_api_key):
+            return Response(
+                {"error": "The App API key has a line break or another character a key can't contain."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        spend_person_key_check(
+            request.user.id,
+            self.team_id,
+            "session" if isinstance(request.successful_authenticator, SessionAuthentication) else "token",
+            "start",
+        )
         try:
-            result = import_from_customerio(self.team_id, request.data.get("app_api_key"), request.user.id)
+            with (
+                one_legacy_customerio_import(self.team_id),
+                project_key_check(
+                    self.team_id,
+                    "start",
+                    provider_not_reached=lambda e: isinstance(
+                        e, CustomerIOConfigIncomplete | CustomerIOConfigConflict | Conflict
+                    ),
+                ),
+            ):
+                # A background import writes the same key, so it waits while the key is saved, not during the sync.
+                with one_import_start(self.team_id, "customerio"):
+                    save_customerio_app_key(self.team_id, app_api_key, request.user.id)
+                result = import_from_customerio(self.team_id, request.user.id)
         except CustomerIOConfigIncomplete as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except CustomerIOConfigConflict as e:

@@ -1,6 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
-import posthog, { CaptureResult, PostHog, PostHogConfig } from 'posthog-js'
+import posthog, { CapturedNetworkRequest, CaptureResult, PostHog, PostHogConfig } from 'posthog-js'
 
 import { networkMetricName } from 'lib/utils/networkMetricName'
 
@@ -252,6 +252,56 @@ describe('loadPostHogJS', () => {
 
         expect(result?.properties?.retained).toBe(true)
         expect(result?.properties?.$update_person_last_seen_at).toBe(passive ? false : undefined)
+    })
+
+    // The SDK runs this on every captured request before it buffers the recording, so it is what replay keeps.
+    function recordedRequest(
+        name: string,
+        body: Partial<CapturedNetworkRequest>
+    ): CapturedNetworkRequest | null | undefined {
+        const mask = initConfigFor({ run_mode: 'US' }, false).session_recording?.maskCapturedNetworkRequestFn
+        return mask!({ name, entryType: 'resource', startTime: 0, duration: 0, ...body } as CapturedNetworkRequest)
+    }
+
+    it.each([
+        [
+            'a password change',
+            'https://us.posthog.com/api/users/@me/',
+            { requestBody: JSON.stringify({ current_password: 'old-secret-1', password: 'new-secret-2' }) },
+            'new-secret-2',
+        ],
+        [
+            'a sent email',
+            'https://us.posthog.com/api/projects/2/hog_flows/0190f1a2/assets/content/?invocation_id=i',
+            {
+                responseBody: '<p>Hi Ada, your code is 123456</p>',
+            },
+            '123456',
+        ],
+        [
+            'a card number',
+            'https://us.posthog.com/api/billing/',
+            { responseBody: JSON.stringify({ number: '4111 1111 1111 1111' }) },
+            '4111 1111',
+        ],
+        [
+            'a social security number',
+            'https://us.posthog.com/api/projects/2/persons/',
+            { responseBody: JSON.stringify({ id_number: '123-45-6789' }) },
+            '123-45-6789',
+        ],
+    ])('keeps the body of %s out of replay', (_name, url, body, sensitive) => {
+        const recorded = recordedRequest(url, body)
+
+        expect(JSON.stringify(recorded)).not.toContain(sensitive)
+    })
+
+    it('keeps an ordinary response body in replay', () => {
+        const body = JSON.stringify({ results: [{ name: 'Weekly digest' }] })
+
+        expect(
+            recordedRequest('https://us.posthog.com/api/projects/2/hog_flows/', { responseBody: body })?.responseBody
+        ).toBe(body)
     })
 
     it('redacts invite ids from captured URLs', () => {

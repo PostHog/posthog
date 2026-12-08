@@ -10,9 +10,12 @@ from rest_framework import status
 
 from posthog.models import Team
 from posthog.models.integration import Integration
+from posthog.redis import get_client
+from posthog.token_bucket import Budget
 
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.optout_sync_config import OptOutSyncConfig
+from products.messaging.backend.presentation import provider_key_budget
 
 
 class TestMessageCategoryAPI(APIBaseTest):
@@ -439,6 +442,146 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         mock_service_class.assert_called_once_with(
             team_id=self.team.id, api_key="stored_key", created_by_id=self.user.id
         )
+
+    @patch.object(provider_key_budget, "PERSON_START_BUDGET", Budget(burst=10, per_hour=10))
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=2))
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_spends_the_project_key_check_budget(self, mock_service_class):
+        mock_service_class.return_value.import_api_data.return_value = {"status": "completed", "errors": []}
+        url = self._url("import_from_customerio")
+
+        without_a_key = [self.client.post(url, {}, format="json").status_code for _ in range(2)]
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+        with_the_stored_key = [self.client.post(url, {}, format="json").status_code for _ in range(3)]
+        Integration.objects.filter(team=self.team, kind="customerio-app").delete()
+        a_new_key = self.client.post(url, {"app_api_key": "new_key"}, format="json")
+
+        assert without_a_key == [400, 400]
+        assert with_the_stored_key == [200, 200, 429]
+        assert a_new_key.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
+
+    @parameterized.expand(
+        [
+            ("a_second_legacy_import", "import_from_customerio", 409),
+            ("a_background_import", "background", 201),
+        ]
+    )
+    @patch("products.messaging.backend.services.customerio_import_service.CustomerIOClient")
+    @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_while_it_syncs(
+        self, _name, second, expected, mock_service_class, _start_workflow, _client_class
+    ):
+        url = self._url("import_from_customerio")
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+        statuses: list[int] = []
+
+        def another_start_arrives_during_the_sync(*args, **kwargs):
+            if second == "background":
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/messaging_provider_imports/",
+                    {"provider": "customerio", "steps": ["suppressions"]},
+                )
+            else:
+                response = self.client.post(url, {}, format="json")
+            statuses.append(response.status_code)
+            return {"status": "completed", "errors": []}
+
+        mock_service_class.return_value.import_api_data.side_effect = another_start_arrives_during_the_sync
+
+        first = self.client.post(url, {}, format="json")
+
+        assert (first.status_code, statuses) == (200, [expected])
+
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_leaves_a_newer_claim_alone_when_its_own_expired(self, mock_service_class):
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+        claim = f"messaging_legacy_customerio_import:{self.team.id}"
+
+        def claim_expires_and_another_import_takes_it(*args, **kwargs):
+            get_client().set(claim, "newer-import")
+            return {"status": "completed", "errors": []}
+
+        mock_service_class.return_value.import_api_data.side_effect = claim_expires_and_another_import_takes_it
+
+        response = self.client.post(self._url("import_from_customerio"), {}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert get_client().get(claim) == b"newer-import"
+
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_spends_nothing_on_a_body_it_cannot_read(self, mock_service_class):
+        mock_service_class.return_value.import_api_data.return_value = {"status": "completed", "errors": []}
+        url = self._url("import_from_customerio")
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+
+        unreadable = [
+            self.client.post(url, "{", content_type="application/json").status_code,
+            self.client.post(url, {"app_api_key": ["not", "a", "key"]}, format="json").status_code,
+        ]
+        readable = self.client.post(url, {}, format="json")
+
+        assert unreadable == [400, 400]
+        assert readable.status_code == status.HTTP_200_OK, readable.json()
+
+    @parameterized.expand(
+        [
+            ("a_line_break", "key\r\nX-Injected: 1", False),
+            ("too_long_a_key", "k" * 513, False),
+            ("a_key_sent_with_a_personal_api_key", "app-key", True),
+        ]
+    )
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_refuses_a_key_with(self, _name, key, with_token, mock_service_class):
+        if with_token:
+            token = self.create_personal_api_key_with_scopes(["hog_flow:write"])
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post(self._url("import_from_customerio"), {"app_api_key": key}, format="json")
+
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.json()
+        assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
+        mock_service_class.assert_not_called()
+
+    @patch("products.messaging.backend.services.customerio_import_service.CustomerIOClient")
+    @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_waits_for_a_background_import_checking_its_key(
+        self, _service_class, _start_workflow, client_class
+    ):
+        legacy: list[int] = []
+
+        def the_legacy_import_starts_while_the_key_is_checked(*args, **kwargs):
+            if not legacy:
+                legacy.append(
+                    self.client.post(
+                        self._url("import_from_customerio"), {"app_api_key": "legacy_key"}, format="json"
+                    ).status_code
+                )
+            return MagicMock()
+
+        client_class.side_effect = the_legacy_import_starts_while_the_key_is_checked
+
+        background = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_provider_imports/",
+            {"provider": "customerio", "steps": ["suppressions"], "api_key": "background_key"},
+        )
+
+        assert (background.status_code, legacy) == (201, [409])
+        assert Integration.objects.get(team=self.team, kind="customerio-app").sensitive_config == {
+            "app_api_key": "background_key"
+        }
 
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(

@@ -60,7 +60,8 @@ class MessageSuppression(TeamScopedRootMixin, UUIDModel):
     # Last SMTP diagnostic we saw, kept for visibility in the UI (e.g. the "Message expired" text).
     last_bounce_diagnostic = models.TextField(null=True, blank=True)
     # When the address last hard-bounced. Set on every row, manual entries included, and cleared when a
-    # user removes the suppression. A suppressed row with this set also blocks transactional messages.
+    # user removes the suppression. A suppressed row with this set also blocks transactional messages. An import also
+    # sets it on a complaint or manual row when the other tool blocked transactional email to that address.
     hard_bounced_at = models.DateTimeField(null=True, blank=True)
 
     # Whether the address is actively suppressed. A row can exist while still only counting

@@ -1,4 +1,4 @@
-import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
+import posthog, { BeforeSendFn, CapturedNetworkRequest, PostHogConfig } from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
@@ -17,6 +17,7 @@ import { redactMetricVariableUrls } from 'lib/utils/metricVariableUrlRedaction'
 import { networkMetricName } from 'lib/utils/networkMetricName'
 import { isOAuthMode } from 'lib/utils/oauthClient'
 import { identifyInstanceInPostHog, identifyUserInPostHog } from 'lib/utils/posthogIdentity'
+import { scrubReplayNetworkBodies } from 'lib/utils/replayNetworkBodyScrubbing'
 import { redactSensitiveUrls } from 'lib/utils/sensitiveUrlRedaction'
 import { consumeMobileHandoff, installMobileHandoff } from 'lib/utils/webMobileHandoff'
 
@@ -36,6 +37,16 @@ const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
         return { ...event, properties: { ...event.properties, $update_person_last_seen_at: false } }
     }
     return event
+}
+
+// A sent email's HTML holds the recipient's values, and the email viewers fetch it to frame it with the preview policy.
+const SENT_EMAIL_CONTENT = /\/hog_flows\/[^/?#]+\/assets\/content\//
+
+// The mask runs before the recorder buffers a request, so a sent email's body never reaches the buffer. Setting a mask
+// turns off the SDK's own body scrubbing, so the mask scrubs bodies itself.
+function maskReplayNetworkRequest(request: CapturedNetworkRequest): CapturedNetworkRequest {
+    const scrubbed = scrubReplayNetworkBodies(request)
+    return SENT_EMAIL_CONTENT.test(scrubbed.name) ? { ...scrubbed, responseBody: undefined } : scrubbed
 }
 
 let removeMobileHandoff: (() => void) | undefined
@@ -283,6 +294,7 @@ export function loadPostHogJS(): void {
                 blockSelector: '.ph-replay-block',
                 streamNetworkBody: true,
                 captureJsonLd: false,
+                maskCapturedNetworkRequestFn: maskReplayNetworkRequest,
             },
             person_profiles: 'always',
             // posthog-js patches fetch to add X-POSTHOG-* tracing headers to these hosts. In OAuth
