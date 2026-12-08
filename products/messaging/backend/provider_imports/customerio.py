@@ -76,6 +76,7 @@ NO_EXPORT_ACCESS_MESSAGE = (
     "Customer.io doesn't let this App API key export people, which Contacts needs. Use a key that can, or leave out "
     "Contacts and New people from contacts."
 )
+STORED_KEY_DELETED_MESSAGE = "The stored Customer.io App API key was deleted. Paste the key to import again."
 INVALID_CREDENTIALS_MESSAGE = (
     "Customer.io rejected the App API key. Check that it is an App API key, that it has not expired, "
     "and that you copied all of it."
@@ -159,6 +160,7 @@ class CustomerIOImportProvider(ImportProvider):
     def check_credentials(
         self, team_id: int, api_key: str | None, settings: Mapping[str, str], steps: Sequence[str]
     ) -> ImportCredentials:
+        stored_integration_id = None if api_key else customerio_config.stored_app_integration_id(team_id)
         try:
             resolved_key = customerio_config.resolve_app_api_key(team_id, api_key)
         except customerio_config.ConfigIncomplete as e:
@@ -173,9 +175,13 @@ class CustomerIOImportProvider(ImportProvider):
             raise ImportProviderUnavailable(_api_error_message(e)) from e
         if not connected:
             raise ImportCredentialsInvalid(INVALID_CREDENTIALS_MESSAGE)
-        return ImportCredentials(api_key=resolved_key)
+        return ImportCredentials(api_key=resolved_key, stored_integration_id=stored_integration_id)
 
     def store_credentials(self, team_id: int, credentials: ImportCredentials, created_by_id: int | None) -> int:
+        if credentials.stored_integration_id is not None:
+            # Someone deleted the stored key while this start checked it, and saving it would bring it back.
+            if customerio_config.stored_app_api_key(team_id, credentials.stored_integration_id) is None:
+                raise ImportCredentialsMissing(STORED_KEY_DELETED_MESSAGE)
         return customerio_config.save_app_integration(team_id, credentials.api_key, created_by_id).id
 
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:

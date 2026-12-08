@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
@@ -33,6 +34,7 @@ from products.messaging.backend.models.provider_import_run import ProviderImport
 from products.messaging.backend.presentation import provider_key_budget
 from products.messaging.backend.presentation.views.provider_imports import ProviderImportViewSet
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
+from products.messaging.backend.services.customerio_import_service import CustomerIOImportService
 
 
 @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
@@ -574,6 +576,13 @@ class TestProviderImportsAPI(APIBaseTest):
             ("oauth_token_from_an_agent", "oauth", "posthog/mcp-server", True, status.HTTP_400_BAD_REQUEST),
             ("oauth_token_reusing_the_stored_key", "oauth", "posthog/mcp-server", False, status.HTTP_201_CREATED),
             ("personal_api_key_from_a_script", "token", "python-requests/2.32", True, status.HTTP_201_CREATED),
+            (
+                "personal_api_key_that_cannot_add_integrations",
+                "token_without_integration_write",
+                "python-requests/2.32",
+                True,
+                status.HTTP_403_FORBIDDEN,
+            ),
             ("person_in_the_import_window", "session", "Mozilla/5.0", True, status.HTTP_201_CREATED),
         ]
     )
@@ -592,10 +601,11 @@ class TestProviderImportsAPI(APIBaseTest):
                 team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored"}, created_by=self.user
             )
         headers = {"User-Agent": user_agent}
-        if auth == "token":
-            headers["Authorization"] = (
-                f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:write', 'person:read'])}"
-            )
+        if auth.startswith("token"):
+            scopes = ["hog_flow:write", "person:read"]
+            if auth == "token":
+                scopes.append("integration:write")
+            headers["Authorization"] = f"Bearer {self.create_personal_api_key_with_scopes(scopes)}"
             self.client.logout()
         elif auth == "oauth":
             headers.update(self._oauth_header("hog_flow:write person:read"))
@@ -609,6 +619,25 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
         assert start_workflow.called == (expected == status.HTTP_201_CREATED)
+
+    def test_a_stored_key_deleted_while_an_import_starts_is_not_saved_again(
+        self, _mock_client_class: MagicMock, start_workflow: MagicMock
+    ) -> None:
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored"}, created_by=self.user
+        )
+
+        def deleted_while_checking(*_args: Any, **_kwargs: Any) -> bool:
+            Integration.objects.filter(team=self.team, kind="customerio-app").delete()
+            return True
+
+        with patch.object(CustomerIOImportService, "connect", side_effect=deleted_while_checking):
+            response = self.client.post(self._url(), {"provider": "customerio", "steps": ["suppressions"]})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "was deleted" in response.json()["detail"]
+        assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
+        start_workflow.assert_not_called()
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
