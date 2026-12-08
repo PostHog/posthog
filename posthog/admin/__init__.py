@@ -55,19 +55,15 @@ def register_all_admin():
     # replay grants. Unregister the lot. If we ever need operational
     # visibility, re-register with an admin that redacts the secret columns
     # (same pattern as the `OAuthApplicationAdmin` override above).
-    from posthog.models.oauth import OAuthAccessToken, OAuthGrant, OAuthIDToken, OAuthRefreshToken
-
-    for model in (OAuthAccessToken, OAuthRefreshToken, OAuthGrant, OAuthIDToken):
-        if admin.site.is_registered(model):
-            admin.site.unregister(model)
-
-    # `social_django.admin` registers an editable `UserSocialAuth` admin whose form renders
-    # `extra_data`, which holds the GitHub, GitLab and Google OAuth tokens. The user page's
-    # `UserSocialAuthInline` covers viewing and deleting these rows without the tokens.
+    # `social_django.admin` does the same for `UserSocialAuth`, whose `extra_data` holds the
+    # social login access token.
     from social_django.models import UserSocialAuth
 
-    if admin.site.is_registered(UserSocialAuth):
-        admin.site.unregister(UserSocialAuth)
+    from posthog.models.oauth import OAuthAccessToken, OAuthGrant, OAuthIDToken, OAuthRefreshToken
+
+    for model in (OAuthAccessToken, OAuthRefreshToken, OAuthGrant, OAuthIDToken, UserSocialAuth):
+        if admin.site.is_registered(model):
+            admin.site.unregister(model)
 
 
 # :KRUDGE: OAuth models live in the `posthog` app, so by default they appear
