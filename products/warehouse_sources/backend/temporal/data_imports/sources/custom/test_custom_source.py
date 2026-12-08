@@ -1866,7 +1866,7 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         assert "presigned_redirect_host_pattern" not in client_config
         assert client_config["allowed_hosts"] == ["https://api.example.com"]
         assert client_config["follow_redirects_within_allowed_hosts"] is True
-        assert "allow_redirects" not in client_config
+        assert client_config["allow_redirects"] is False
         assert client_config["base_url"] == manifest["client"]["base_url"]
 
     @parameterized.expand(
@@ -2031,6 +2031,27 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
                 list(cast(Any, response.items()))
 
         assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
+        assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
+
+    def test_sync_honors_manifest_redirect_opt_out(self):
+        manifest = _minimal_manifest()
+        manifest["client"]["allow_redirects"] = False
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        script = [ScriptedResponse(status=301, headers={"Location": "https://api.example.com/users/"})]
+        with scripted_network(script) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="stored-token"), inputs
+            )
+            with self.assertRaises(ValueError) as raised:
+                list(cast(Any, response.items()))
+
+        assert [request.path for request in network.requests_log] == ["/users"]
         assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
 
     def test_sync_follows_redirect_within_manifest_origins(self):

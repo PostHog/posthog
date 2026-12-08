@@ -1262,6 +1262,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             OOB_DOMAIN_REFUSAL: "A host in the manifest uses a domain PostHog does not connect to. Update the manifest to use a host on a domain you control.",
             # The sync pins requests and redirects to the manifest's origins (see `source_for_pipeline`).
             # A refusal recurs on every retry until the manifest changes.
+            "Unexpected redirect": "The upstream API redirected a request, and this source's manifest turns redirects off. Change the resource's path in the manifest to the final URL, or allow redirects, then try again.",
             "Refusing to send request": "A request in this sync pointed somewhere the manifest doesn't allow: a host the manifest doesn't name, or a scheme or port other than the one it declares for that host. A pagination link or a redirect to another host are examples. Check the paginator and resource URLs in the manifest, or use the final URL after any redirect, then try again.",
         }
 
@@ -1599,9 +1600,11 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                     "client": {
                         **_without_engine_overrides(manifest["client"]),
                         # Every request, paginator next links and redirects included, stays on the
-                        # origins the credential re-entry check compares on edit.
+                        # origins the credential re-entry check compares on edit. A manifest that
+                        # turns redirects off gets none followed.
                         "allowed_hosts": _manifest_data_origins(manifest),
-                        "follow_redirects_within_allowed_hosts": True,
+                        "allow_redirects": False,
+                        "follow_redirects_within_allowed_hosts": manifest["client"].get("allow_redirects") is not False,
                     },
                     "resources": engine_resources,
                 },
