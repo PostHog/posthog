@@ -156,26 +156,39 @@ class TestRemoveUserByUuid(BaseTest):
         assert (cohort.id, person.id) not in get_active_fake()._cohort_members
         mock_record.assert_called_once()
 
-    @patch(
-        "products.cohorts.backend.models.util.remove_person_from_static_cohort",
-        side_effect=ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS),
+    @parameterized.expand(
+        [
+            ("mutation_refusal_asks_the_caller_to_retry", TOO_MANY_MUTATIONS, StaticCohortRemovalBusy, False),
+            ("other_error_propagates_and_is_captured", 241, ServerException, True),
+        ]
     )
+    @patch("products.cohorts.backend.models.cohort.capture_exception")
+    @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
     @patch("products.cohorts.backend.tasks.remove_person_from_static_cohort_in_clickhouse.delay")
-    def test_clickhouse_mutation_refusal_changes_nothing_and_asks_the_caller_to_retry(
-        self, mock_queue_delete, _mock_remove_ch
+    def test_clickhouse_delete_failure_changes_nothing(
+        self,
+        _name,
+        error_code,
+        expected_exception,
+        expect_captured,
+        mock_queue_delete,
+        mock_remove_ch,
+        mock_capture,
     ):
+        mock_remove_ch.side_effect = ServerException("ClickHouse error", code=error_code)
         person = create_person(team=self.team, distinct_ids=["d1"])
         cohort = self._create_static_cohort()
         add_cohort_members(cohort, [person])
         removed_members_key = static_reconciliation._removed_members_key(cohort.pk)
         self.addCleanup(get_client().delete, removed_members_key)
 
-        with self.assertRaises(StaticCohortRemovalBusy):
+        with self.assertRaises(expected_exception):
             cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
 
         assert (cohort.id, person.id) in get_active_fake()._cohort_members
         assert not get_client().hexists(removed_members_key, str(person.uuid))
         mock_queue_delete.assert_not_called()
+        assert mock_capture.called == expect_captured
 
     @patch("products.cohorts.backend.models.cohort.capture_exception")
     @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
