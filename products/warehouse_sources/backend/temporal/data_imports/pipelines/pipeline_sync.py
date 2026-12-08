@@ -821,9 +821,18 @@ async def register_cdc_companion_table(
                     table_for_update.save(update_fields=["columns", "column_order"])
                     companion_table.set_columns(columns)
 
-                    if set_as_schema_table and schema_model is not None:
-                        schema_model.table = table_for_update
-                        schema_model.save(update_fields=["table", "updated_at"])
+                    if schema_model is not None:
+                        schema_update_fields: list[str] = []
+                        config = dict(schema_model.sync_type_config or {})
+                        if config.get("history_table_id") != str(table_for_update.id):
+                            config["history_table_id"] = str(table_for_update.id)
+                            schema_model.sync_type_config = config
+                            schema_update_fields.append("sync_type_config")
+                        if set_as_schema_table and schema_model.table_id != table_for_update.id:
+                            schema_model.table = table_for_update
+                            schema_update_fields.append("table")
+                        if schema_update_fields:
+                            schema_model.save(update_fields=[*schema_update_fields, "updated_at"])
 
             # get_columns() above retries against ClickHouse the same way and can also block for
             # minutes, long enough for the pooled connection to go stale. A dropped connection rolls

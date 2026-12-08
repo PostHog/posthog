@@ -438,6 +438,8 @@ def drop_history_table(
             cleared_history_pending = True
         if not keep:
             config.pop(HISTORY_NAMING_OPTION, None)
+            if config.get("history_table_id") == str(table.id):
+                config.pop("history_table_id", None)
         states = config.get(QUERY_FOLDER_STATE_KEY)
         if isinstance(states, dict):
             states.pop(query_folder_prefix, None)

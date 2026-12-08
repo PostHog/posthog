@@ -7765,6 +7765,65 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         invalidated_ids = {call.args[1] for call in mock_invalidate.call_args_list}
         assert {consolidated.id, history_table.id} <= invalidated_ids
 
+    def test_colliding_schema_names_do_not_bypass_history_table_column_selection(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_orders_history",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/orders_history/*",
+            queryable_folder="orders_history__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "valid_from": {"clickhouse": "Nullable(String)"},
+                "_ph_valid_from": {"clickhouse": "DateTime64(6)"},
+                "_ph_valid_to": {"clickhouse": "Nullable(DateTime64(6))"},
+            },
+        )
+        history_table.mark_as_history_table(ph_naming=True)
+        history_table.save(update_fields=["options"])
+
+        owning = ExternalDataSchema.objects.create(
+            name="orders",
+            team=self.team,
+            source=source,
+            should_sync=True,
+            enabled_columns=["id"],
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={"cdc_table_mode": "both", "primary_key_columns": ["id"]},
+        )
+        # Unsynced sibling whose name folds to the same companion table name with default enabled_columns=None.
+        ExternalDataSchema.objects.create(
+            name="Orders",
+            team=self.team,
+            source=source,
+            should_sync=False,
+            enabled_columns=None,
+            sync_type=None,
+        )
+
+        # Legacy name-matched lookup fails closed instead of widening via the colliding sibling,
+        # and drops a deselected user `valid_from` column on a ph-named history table.
+        legacy_fields = history_table.hogql_definition().fields
+        assert "id" in legacy_fields
+        assert "_ph_valid_from" in legacy_fields
+        assert "email" not in legacy_fields
+        assert "valid_from" not in legacy_fields
+
+        # Explicit history_table_id binding resolves the exact owning schema even if the sibling is constrained.
+        owning.sync_type_config = {**owning.sync_type_config, "history_table_id": str(history_table.id)}
+        owning.enabled_columns = ["id", "email"]
+        owning.save(update_fields=["sync_type_config", "enabled_columns"])
+        ExternalDataSchema.objects.filter(source=source, name="Orders").update(enabled_columns=["id"])
+
+        bound_fields = history_table.hogql_definition().fields
+        assert "id" in bound_fields
+        assert "email" in bound_fields
+        assert "valid_from" not in bound_fields
+
     def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(

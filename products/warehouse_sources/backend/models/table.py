@@ -1150,9 +1150,11 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             for t in candidates
             if t.external_data_source_id is not None and t.external_data_source is not None
         }
-        by_history_table_id: dict[UUID, list[ExternalDataSchema]] = {}
+        pending_by_history_table_id: dict[UUID, list[ExternalDataSchema]] = {}
+        active_by_history_table_id: dict[UUID, list[ExternalDataSchema]] = {}
+        deleted_by_history_table_id: dict[UUID, list[ExternalDataSchema]] = {}
         active_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
-        deleted_selection_by_source_and_name: dict[tuple[UUID, str], ExternalDataSchema] = {}
+        deleted_selection_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
         for schema in (
             ExternalDataSchema.objects.filter(source_id__in=source_ids)
             .filter(
@@ -1174,7 +1176,18 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                         parsed_id = UUID(raw_id)
                     except ValueError:
                         continue
-                    by_history_table_id.setdefault(parsed_id, []).append(schema)
+                    pending_by_history_table_id.setdefault(parsed_id, []).append(schema)
+            raw_history_id = config.get("history_table_id")
+            if isinstance(raw_history_id, str):
+                try:
+                    parsed_history_id = UUID(raw_history_id)
+                except ValueError:
+                    parsed_history_id = None
+                if parsed_history_id is not None:
+                    if not schema.deleted:
+                        active_by_history_table_id.setdefault(parsed_history_id, []).append(schema)
+                    elif schema.enabled_columns is not None:
+                        deleted_by_history_table_id.setdefault(parsed_history_id, []).append(schema)
             source = sources_by_id.get(schema.source_id) or schema.source
             if not schema.deleted:
                 for naming in (HISTORY_NAMING, LEGACY_HISTORY_NAMING):
@@ -1183,23 +1196,34 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             elif schema.enabled_columns is not None:
                 for naming in (HISTORY_NAMING, LEGACY_HISTORY_NAMING):
                     companion_name = build_table_name(source, companion_resource_name(schema.name, naming))
-                    deleted_selection_by_source_and_name.setdefault((schema.source_id, companion_name), schema)
+                    deleted_selection_by_source_and_name.setdefault((schema.source_id, companion_name), []).append(
+                        schema
+                    )
 
         matched: dict[UUID, list[ExternalDataSchema]] = {}
         for table in candidates:
             if table.external_data_source_id is None:
                 continue
             owners_by_id: dict[UUID, ExternalDataSchema] = {}
-            for owner in by_history_table_id.get(table.id, ()):
+            for owner in pending_by_history_table_id.get(table.id, ()):
                 owners_by_id[owner.id] = owner
-            name_key = (table.external_data_source_id, table.name)
-            active_owners = active_by_source_and_name.get(name_key, ())
-            for owner in active_owners:
-                owners_by_id.setdefault(owner.id, owner)
-            if not active_owners:
-                deleted_owner = deleted_selection_by_source_and_name.get(name_key)
-                if deleted_owner is not None:
-                    owners_by_id.setdefault(deleted_owner.id, deleted_owner)
+            id_owners = active_by_history_table_id.get(table.id)
+            if id_owners:
+                for owner in id_owners:
+                    owners_by_id.setdefault(owner.id, owner)
+            else:
+                name_key = (table.external_data_source_id, table.name)
+                active_owners = active_by_source_and_name.get(name_key, ())
+                for owner in active_owners:
+                    owners_by_id.setdefault(owner.id, owner)
+                if not active_owners:
+                    deleted_owners = (
+                        deleted_by_history_table_id.get(table.id)
+                        or deleted_selection_by_source_and_name.get(name_key)
+                        or []
+                    )
+                    for deleted_owner in deleted_owners:
+                        owners_by_id.setdefault(deleted_owner.id, deleted_owner)
             if owners_by_id:
                 matched[table.id] = list(owners_by_id.values())
         return matched
@@ -1257,7 +1281,8 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             selection_rows = [row for row in rows if row.enabled_columns is not None]
         if not selection_rows or not columns:
             return columns
-        if any(row.enabled_columns is None for row in selection_rows):
+        constrained_rows = [row for row in selection_rows if row.enabled_columns is not None]
+        if not constrained_rows:
             return columns
         from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
             CAPTURE_COLUMNS,
@@ -1268,13 +1293,11 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             filter_dwh_columns_by_enabled_columns,
         )
 
-        allowed_names: set[str] = set()
-        if self.is_history_table:
-            naming = HISTORY_NAMING if self.has_ph_history_naming else LEGACY_HISTORY_NAMING
-            allowed_names.update(naming.stamped_columns | CAPTURE_COLUMNS)
-        for row in selection_rows:
-            if row.enabled_columns is None:
-                return columns
+        # Intersect across constrained owners so an ambiguous legacy name match (e.g. `orders` vs `"Orders"`)
+        # fails closed instead of letting an unrelated sibling with `enabled_columns=None` widen the projection.
+        allowed_names: set[str] | None = None
+        for row in constrained_rows:
+            assert row.enabled_columns is not None
             raw_pks = row.sync_type_config.get("primary_key_columns")
             primary_keys = [pk for pk in raw_pks if isinstance(pk, str)] if isinstance(raw_pks, list) else None
             raw_inc = row.sync_type_config.get("incremental_field")
@@ -1286,7 +1309,12 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 incremental_field,
                 fall_back_to_all_columns=False,
             )
-            allowed_names.update(filtered.keys())
+            row_allowed = set(filtered.keys())
+            allowed_names = row_allowed if allowed_names is None else (allowed_names & row_allowed)
+        assert allowed_names is not None
+        if self.is_history_table:
+            naming = HISTORY_NAMING if self.has_ph_history_naming else LEGACY_HISTORY_NAMING
+            allowed_names.update(naming.stamped_columns | CAPTURE_COLUMNS)
         return {name: definition for name, definition in columns.items() if name in allowed_names}
 
     def _table_mask_state(self, rows: list[_OwningSchemaProjectionRow] | None = None) -> _TableMaskState:
