@@ -16,11 +16,13 @@ import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { analyticsParentBreadcrumb } from 'scenes/analytics/analyticsParentBreadcrumb'
+import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SIDE_PANEL_CONTEXT_KEY, type SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
-import { ActivityScope } from '~/types'
+import { ActivityScope, type Breadcrumb } from '~/types'
 
 import type { DashboardAction } from '../dashboard/core/dashboardContext'
 import { type Dashboard, type GridTab, activeGridTab } from '../dashboard/document/dashboardTypes'
@@ -65,6 +67,7 @@ export interface dashboardSceneLogicValues {
     activeTab: GridTab | null
     activeTabId: string | null
     boardCreationStatus: 'creating' | 'failed' | 'idle'
+    breadcrumbs: Breadcrumb[]
     disabledReasonFor: (action: DashboardAction) => string | null
     filterValues: Record<string, unknown>
     isCreatingBoard: boolean
@@ -138,6 +141,11 @@ export interface dashboardSceneLogicActions {
 export interface dashboardSceneLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        breadcrumbs: (
+            dashboard: Dashboard | null,
+            searchParams: Record<string, any>,
+            featureFlags: FeatureFlagsSet
+        ) => Breadcrumb[]
         sidePanelContext: (board: Board | null) => SidePanelSceneContext | null
         activeTab: (dashboard: Dashboard | null, activeTabId: string | null) => GridTab | null
         isCreatingBoard: (boardCreationStatus: 'creating' | 'failed' | 'idle') => boolean
@@ -222,6 +230,26 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         ],
     }),
     selectors(({ props }) => ({
+        breadcrumbs: [
+            (s) => [s.dashboard, router.selectors.searchParams, s.featureFlags],
+            (
+                dashboard: Dashboard | null,
+                searchParams: Record<string, any>,
+                featureFlags: FeatureFlagsSet
+            ): Breadcrumb[] => [
+                analyticsParentBreadcrumb(searchParams, featureFlags, {
+                    key: 'DashboardV2List',
+                    name: 'Dashboards v2',
+                    path: urls.dashboardsV2(),
+                    iconType: 'dashboard',
+                }),
+                {
+                    key: [Scene.DashboardV2, props.uid ?? 'new'],
+                    name: dashboard?.title || 'Untitled dashboard',
+                    iconType: 'dashboard',
+                },
+            ],
+        ],
         [SIDE_PANEL_CONTEXT_KEY]: [
             (s) => [s.board],
             (board: Board | null): SidePanelSceneContext | null =>

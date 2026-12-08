@@ -17,3 +17,31 @@
     border-top: 1px solid var(--border);
     border-radius: 0;
 }
+
+.ChartEditor__query + .ChartEditor__query {
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+}
+
+.ChartEditor__query-text,
+.ChartEditor__query-json {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+}
+
+.ChartEditor__query-text {
+    min-height: 6rem;
+    /* stylelint-disable-next-line property-no-unknown */
+    field-sizing: content;
+}
+
+.ChartEditor__query-json {
+    max-height: 16rem;
+    padding: 0.5rem;
+    margin: 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    background: var(--color-bg-fill-secondary);
+    border-radius: var(--radius-md, 0.375rem);
+}

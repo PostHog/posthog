@@ -25,7 +25,8 @@ export type LayoutEdit =
     /** `resized` names the tile a person resized, so a section keeps the height they chose. */
     | { edit: 'placeTiles'; grid: string; places: Record<string, TilePlace>; resized?: string }
     | { edit: 'moveTile'; id: string; grid: string; x?: number; y?: number }
-    | { edit: 'addTile'; grid: string; panel: Panel }
+    /** `id` lets the caller open the new tile right away, such as in its editor. A taken id is replaced. */
+    | { edit: 'addTile'; grid: string; panel: Panel; id?: string }
     | { edit: 'removeTile'; id: string }
     /** Shows the tile's panel on another grid too. Both tiles then share its content, such as a chart's query. */
     | { edit: 'addToGrid'; id: string; grid: string }
@@ -46,7 +47,10 @@ export type LayoutEdit =
     | { edit: 'moveTab'; id: string; before: string | null }
 
 /** Edits to what a tile holds. A panel type sends these from its own menu actions, such as a chart switching kind. */
-export type ContentEdit = { edit: 'setPanelConfig'; id: string; config: unknown }
+export type ContentEdit =
+    | { edit: 'setPanelConfig'; id: string; config: unknown }
+    /** An empty string removes the title or description. */
+    | { edit: 'setPanelText'; id: string; title?: string; description?: string }
 
 export type DashboardEdit = LayoutEdit | ContentEdit | PresentationEdit | FilterEdit
 
@@ -124,7 +128,7 @@ function newIds(dashboard: Dashboard): (prefix: string) => string {
     }
 }
 
-function newId(dashboard: Dashboard, prefix: string): string {
+export function newId(dashboard: Dashboard, prefix: string): string {
     return newIds(dashboard)(prefix)
 }
 
@@ -187,7 +191,10 @@ function addTile(dashboard: Dashboard, edit: Extract<DashboardEdit, { edit: 'add
     }
     const size = panelSize(edit.panel, sizeOf)
     const tile: Tile = {
-        id: newId(dashboard, isSectionPanel(edit.panel) ? 'section' : 'tile'),
+        id:
+            edit.id && !allTiles(dashboard).some((tile) => tile.id === edit.id)
+                ? edit.id
+                : newId(dashboard, isSectionPanel(edit.panel) ? 'section' : 'tile'),
         panel: edit.panel,
         place: bottomPlace(target, size.w, size.h),
     }
@@ -294,15 +301,10 @@ function applyOnce(dashboard: Dashboard, edit: DashboardEdit, view: View, sizeOf
                 ? changeGrid(dashboard, edit.grid, (tiles) => arrangeInColumns(tiles, grid.cols, edit.columns, sizeOf))
                 : dashboard
         }
-        case 'setPanelConfig': {
-            const edited = findTile(dashboard, edit.id)
-            const ref = edited ? panelRef(edited) : undefined
-            return changeTilesWhere(
-                dashboard,
-                (tile) => tile.id === edit.id || (!!ref && panelRef(tile) === ref),
-                (tile) => withConfig(tile, edit.config, sizeOf)
-            )
-        }
+        case 'setPanelConfig':
+            return changePanelEverywhere(dashboard, edit.id, (tile) => withConfig(tile, edit.config, sizeOf))
+        case 'setPanelText':
+            return changePanelEverywhere(dashboard, edit.id, (tile) => withText(tile, edit))
         case 'updateSection':
             return changeTileEverywhere(dashboard, edit.id, (tile) =>
                 isSection(tile) ? { ...tile, panel: { ...tile.panel, ...edit.patch } } : tile
@@ -386,4 +388,24 @@ export function applyEdit(
     const next = settleDashboard(applyOnce(dashboard, edit, view, sizeOf), sizeOf)
     // `isDashboardDocument` rejects deeper nesting, so a board saved with it could never be opened again.
     return gridTabs(next).some((tab) => nestsTooDeep(tab.tiles, 0)) ? dashboard : next
+}
+
+/** Changes a tile and every tile that shows the same shared panel. */
+function changePanelEverywhere(dashboard: Dashboard, id: string, change: (tile: Tile) => Tile): Dashboard {
+    const edited = findTile(dashboard, id)
+    const ref = edited ? panelRef(edited) : undefined
+    return changeTilesWhere(dashboard, (tile) => tile.id === id || (!!ref && panelRef(tile) === ref), change)
+}
+
+function withText(tile: Tile, text: { title?: string; description?: string }): Tile {
+    const panel: Record<string, unknown> = { ...tile.panel }
+    for (const key of ['title', 'description'] as const) {
+        const value = text[key]?.trim()
+        if (value) {
+            panel[key] = value
+        } else if (value !== undefined) {
+            delete panel[key]
+        }
+    }
+    return { ...tile, panel: panel as Tile['panel'] }
 }

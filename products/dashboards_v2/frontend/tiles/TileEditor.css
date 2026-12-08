@@ -10,12 +10,6 @@
     padding-inline-end: 3rem;
 }
 
-.TileEditor__tile-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .TileEditor__content {
     padding-bottom: 1rem;
 }
@@ -30,4 +24,15 @@
     display: flex;
     justify-content: center;
     padding-block: 2rem;
+}
+
+.TileEditor__text {
+    padding-bottom: 1rem;
+}
+
+.TileEditor__description {
+    min-height: 3.5rem;
+    max-height: 10rem;
+    /* stylelint-disable-next-line property-no-unknown */
+    field-sizing: content;
 }

@@ -258,7 +258,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
-    const [editingTileId, showEditor] = useState<string | null>(null)
+    const [editing, setEditing] = useState<{ id: string; isNew: boolean } | null>(null)
+    const showEditor = useCallback(
+        (id: string | null, isNew = false): void => setEditing(id === null ? null : { id, isNew }),
+        []
+    )
     const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
@@ -375,7 +379,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
-    const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
+    const filtersOn = !!filters && filters.kinds.length > 0 && controller.dashboard.showFilterBar !== false
     const savedDefaultTime = useMemo(() => defaultTime(boardFilters), [boardFilters])
     const applied = useMemo(
         () =>
@@ -550,7 +554,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                             </div>
                                         </div>
                                         <TileSlideshow />
-                                        <TileEditor editingTileId={editingTileId} dashboardRef={rootRef} />
+                                        <TileEditor
+                                            editingTileId={editing?.id ?? null}
+                                            isNew={editing?.isNew ?? false}
+                                            dashboardRef={rootRef}
+                                        />
                                         <LockFiltersDialog />
                                     </CapturingTileContext.Provider>
                                 </TileMountContext.Provider>

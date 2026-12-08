@@ -11,7 +11,6 @@ export function DashboardActions(): JSX.Element {
 
     return (
         <div className="DashboardActions flex flex-wrap items-center gap-1">
-            {isAbleTo('addTile') && <AddTileMenu gridId={activeTab.id} label="Add" />}
             {!isBlank && refresh && <AutoRefreshButton {...refresh} />}
             {history && isAbleTo('undo') && (
                 <>
@@ -37,6 +36,7 @@ export function DashboardActions(): JSX.Element {
                     </Button>
                 </>
             )}
+            {isAbleTo('addTile') && <AddTileMenu gridId={activeTab.id} label="Add" variant="primary" />}
             {!isBlank && <DashboardMenu />}
         </div>
     )

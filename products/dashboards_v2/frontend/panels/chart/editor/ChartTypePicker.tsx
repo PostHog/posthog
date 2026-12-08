@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@posthog/quill'
 
 import type { DataFrame } from '../../../query/queryTypes'
+import { useElementSize } from '../viz/metric/useElementSize'
 import { VIZ_SECTIONS, type VizDefinition } from '../vizTypes'
 import { ChartTypeChoices } from './ChartTypeChoices'
 
@@ -50,17 +51,29 @@ export function ChartTypePicker({
                     ))}
                 </TabsList>
             </div>
-            {sections.map((section) => (
-                <TabsContent key={section.label} value={section.label}>
-                    <ChartTypeChoices
-                        vizTypes={section.vizTypes}
-                        current={current}
-                        frames={frames}
-                        options={options}
-                        onPick={onPick}
-                    />
-                </TabsContent>
-            ))}
+            <SmoothHeight>
+                {sections.map((section) => (
+                    <TabsContent key={section.label} value={section.label}>
+                        <ChartTypeChoices
+                            vizTypes={section.vizTypes}
+                            current={current}
+                            frames={frames}
+                            options={options}
+                            onPick={onPick}
+                        />
+                    </TabsContent>
+                ))}
+            </SmoothHeight>
         </Tabs>
+    )
+}
+
+function SmoothHeight({ children }: { children: React.ReactNode }): JSX.Element {
+    const [inner, { height }] = useElementSize<HTMLDivElement>()
+    return (
+        // No height before the first measure, so the picker opens at its size instead of growing from nothing.
+        <div className="ChartTypePicker__height" style={{ height: height || undefined }}>
+            <div ref={inner}>{children}</div>
+        </div>
     )
 }

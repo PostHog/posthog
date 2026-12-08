@@ -13,7 +13,12 @@ import itertools
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from ..facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
+from ..facade.contracts import (
+    CURRENT_SCHEMA_VERSION,
+    MAX_BOARD_DESCRIPTION_LENGTH,
+    MAX_BOARD_SPEC_BYTES,
+    BoardSpecInvalid,
+)
 
 # Version 1 is the classic dashboard, which is not stored as a document.
 FIRST_SCHEMA_VERSION = 2
@@ -84,6 +89,14 @@ def check_size(spec: dict[str, Any]) -> None:
     size = len(json.dumps(spec, separators=(",", ":")).encode())
     if size > MAX_BOARD_SPEC_BYTES:
         raise BoardSpecInvalid(f"The board document is {size} bytes. The limit is {MAX_BOARD_SPEC_BYTES} bytes.")
+
+
+def check_description(spec: dict[str, Any]) -> None:
+    description = spec.get("description")
+    if isinstance(description, str) and len(description) > MAX_BOARD_DESCRIPTION_LENGTH:
+        raise BoardSpecInvalid(
+            f"The board description is {len(description)} characters. The limit is {MAX_BOARD_DESCRIPTION_LENGTH}."
+        )
 
 
 # Deeper than any real board. `json.dumps` recurses once per level, so an unbounded document could crash a save.

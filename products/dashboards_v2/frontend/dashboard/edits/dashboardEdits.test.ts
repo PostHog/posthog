@@ -305,6 +305,22 @@ describe('dashboardEdits', () => {
             { type: 'markdown', config: { text: 'new' }, ref: 'panel1' },
             { type: 'markdown', config: { text: 'new' }, ref: 'panel1' },
         ])
+
+        const named = applyEdit(edited, { edit: 'setPanelText', id: copy.id, title: ' T ', description: 'D' }, sizeOf)
+        const untitled = applyEdit(named, { edit: 'setPanelText', id: 'a', title: '  ' }, sizeOf)
+        expect(
+            [named, untitled].flatMap((board) =>
+                [findTile(board, 'a'), findTile(board, copy.id)].map((tile) => [
+                    tile?.panel.title,
+                    tile?.panel.description,
+                ])
+            )
+        ).toEqual([
+            ['T', 'D'],
+            ['T', 'D'],
+            [undefined, 'D'],
+            [undefined, 'D'],
+        ])
     })
 
     it('puts an independent copy under a duplicated tile, and moves what was below it down', () => {

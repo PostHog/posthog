@@ -408,6 +408,9 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         responses={
             200: OpenApiResponse(response=BoardDetailSerializer),
             403: _READ_ONLY,
+            400: OpenApiResponse(
+                description="The version can't be saved under today's limits, such as a long description."
+            ),
             404: _NOT_FOUND,
             409: OpenApiResponse(description="The board is not at `base_version`. Nothing was saved."),
         },
@@ -433,6 +436,8 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise exceptions.PermissionDenied("This board is read-only.")
         except BoardVersionConflict as error:
             raise _conflict(error)
+        except BoardSpecInvalid as error:
+            raise serializers.ValidationError(str(error))
         return Response(BoardDetailSerializer(board, context=self.get_serializer_context()).data)
 
     @extend_schema(responses={204: None, 403: _READ_ONLY, 404: _NOT_FOUND})

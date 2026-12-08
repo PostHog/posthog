@@ -21,6 +21,7 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
+import { MAX_DASHBOARD_DESCRIPTION_LENGTH } from '../dashboard/document/dashboardSchema'
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
 import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
@@ -287,16 +288,25 @@ function DashboardV2(): JSX.Element {
 }
 
 function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
-    const { isUnsavedBoard, isCreatingBoard, boardCreationStatus, saveAsBoardDisabledReason } =
+    const { isUnsavedBoard, isCreatingBoard, boardCreationStatus, saveAsBoardDisabledReason, disabledReasonFor } =
         useValues(dashboardSceneLogic)
-    const { saveAsBoard } = useActions(dashboardSceneLogic)
+    const { saveAsBoard, applyDashboardEdit } = useActions(dashboardSceneLogic)
+    const [blankTitle, setBlankTitle] = useState(false)
     return (
         // DashboardV2 pads itself inside the padded scene, so the header pulls back out to sit where other scenes' headers do.
-        <div className="-mx-4 -mt-4">
+        <div className="-mx-4 -mt-4 [&_.scene-description]:mx-4 [&_.scene-description]:mt-3 [&_header_h1]:max-w-[24rem]">
             <DashboardSceneMenuBar />
             <SceneTitleSection
                 name={dashboard.title}
-                description={dashboard.description}
+                description={dashboard.description ?? ''}
+                canEdit={!disabledReasonFor('setTitle')}
+                onNameChange={(title) => {
+                    setBlankTitle(!title.trim())
+                    applyDashboardEdit({ edit: 'setTitle', title })
+                }}
+                nameError={blankTitle ? 'A dashboard needs a name' : undefined}
+                descriptionMaxLength={MAX_DASHBOARD_DESCRIPTION_LENGTH}
+                onDescriptionChange={(description) => applyDashboardEdit({ edit: 'setDescription', description })}
                 resourceType={{ type: 'dashboard' }}
                 actions={
                     <>

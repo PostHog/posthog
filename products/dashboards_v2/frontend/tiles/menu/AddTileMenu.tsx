@@ -13,7 +13,9 @@ import {
 } from '@posthog/quill'
 
 import { useDashboard } from '../../dashboard/core/dashboardContext'
-import type { DashboardEdit } from '../../dashboard/edits/dashboardEdits'
+import { isSectionPanel } from '../../dashboard/document/dashboardTypes'
+import { type DashboardEdit, newId } from '../../dashboard/edits/dashboardEdits'
+import { findPanel } from '../../panels/core/panelSpec'
 
 export function AddTileMenu({
     gridId,
@@ -24,9 +26,13 @@ export function AddTileMenu({
     label?: string
     variant?: 'primary' | 'outline' | 'default'
 }): JSX.Element {
-    const { panels, onEdit } = useDashboard()
+    const { dashboard, panels, onEdit, showEditor } = useDashboard()
     const addTile = (panel: Extract<DashboardEdit, { edit: 'addTile' }>['panel']): void => {
-        onEdit({ edit: 'addTile', grid: gridId, panel })
+        const id = newId(dashboard, isSectionPanel(panel) ? 'section' : 'tile')
+        onEdit({ edit: 'addTile', grid: gridId, panel, id })
+        if (!isSectionPanel(panel) && findPanel(panels, panel.type)?.Editor) {
+            showEditor(id, true)
+        }
         // pinned: analytics property name, kept from when panels were called widgets.
         posthog.capture('dashboard v2 tile added', { widget_type: panel.type })
     }

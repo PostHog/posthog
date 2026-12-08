@@ -14,6 +14,7 @@ def prepare(spec: dict[str, JsonValue]) -> dict[str, JsonValue]:
     check_storable(spec)
     spec = upgrade(spec)
     check_size(spec)
+    schema.check_description(spec)
     return spec
 
 

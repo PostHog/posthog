@@ -1,3 +1,4 @@
+import { fitDescription } from '../../dashboard/document/dashboardSchema'
 import { type Dashboard, GRID, type GridTab, type Tile } from '../../dashboard/document/dashboardTypes'
 import { timeFilter } from '../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
@@ -217,7 +218,7 @@ export function importNewRelic(input: unknown): ImportResult {
     const dashboard: Dashboard = {
         version: 2,
         title: String(root.name || 'Imported dashboard'),
-        ...(root.description ? { description: String(root.description) } : {}),
+        ...fitDescription(root.description),
         showFilterBar: true,
         filters: [timeFilter(boardTime)],
         tabs: tabs.length > 0 ? tabs : [{ id: 'tab-1', title: 'Page 1', tiles: [] }],

@@ -6,8 +6,12 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.board_specs.backend.facade.api import upgrade
-from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION
+from products.board_specs.backend.facade.api import prepare, upgrade
+from products.board_specs.backend.facade.contracts import (
+    CURRENT_SCHEMA_VERSION,
+    MAX_BOARD_DESCRIPTION_LENGTH,
+    BoardSpecInvalid,
+)
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -28,3 +32,15 @@ class TestBoardSchemaUpgrade(SimpleTestCase):
         nested = tiles[2]["panel"]["tiles"]
         assert all("panel" in tile and "widget" not in tile for tile in [*tiles, *nested])
         assert nested[0]["panel"]["config"] == {"text": "Hello"}
+
+
+class TestBoardDescriptionLimit(SimpleTestCase):
+    @parameterized.expand([(MAX_BOARD_DESCRIPTION_LENGTH, False), (MAX_BOARD_DESCRIPTION_LENGTH + 1, True)])
+    def test_a_save_refuses_a_description_over_the_limit(self, length: int, refused: bool) -> None:
+        spec: dict[str, Any] = {"version": CURRENT_SCHEMA_VERSION, "description": "x" * length, "tabs": []}
+
+        if refused:
+            with self.assertRaises(BoardSpecInvalid):
+                prepare(spec)
+        else:
+            prepare(spec)

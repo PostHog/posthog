@@ -26,6 +26,7 @@ import { type SizeOf, sizeOfPanels } from '../../panels/core/panelSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
 import type { DashboardAction } from '../core/dashboardContext'
 import type { UnavailableReason } from '../core/DashboardUnavailable'
+import { fitDescription } from '../document/dashboardSchema'
 import type { Dashboard } from '../document/dashboardTypes'
 import { loadDashboard, saveDashboard } from '../document/sharedPanels'
 import {
@@ -36,7 +37,14 @@ import {
 } from '../document/validateDashboard'
 import { describeChanges } from '../edits/dashboardChanges'
 import { type DashboardEdit, type View, applyEdit, settleDashboard } from '../edits/dashboardEdits'
-import { type DashboardHistory, recordEdit, redoEdit, startHistory, undoEdit } from '../edits/dashboardHistory'
+import {
+    type DashboardHistory,
+    type EditRun,
+    recordEdit,
+    redoEdit,
+    startHistory,
+    undoEdit,
+} from '../edits/dashboardHistory'
 import { accessLevelOf, type Board, getBoard, updateBoard } from './boardApi'
 
 const SAVE_DELAY_MS = 1000
@@ -81,8 +89,9 @@ async function getDashboardBoard(uid: string, panels: PanelType[]): Promise<Boar
 function dashboardOf(board: Board, sizeOf: SizeOf): Dashboard {
     // Anyone who saves the board writes its spec, so an access level in it is not this viewer's. Dropping it here
     // also keeps it out of every save.
-    const { user_access_level: _, ...spec } = board.spec
-    return settleDashboard(loadDashboard(spec), sizeOf)
+    const { user_access_level: _, description, ...spec } = board.spec
+    // A board saved before the description limit would otherwise fail every save.
+    return settleDashboard(loadDashboard({ ...spec, ...fitDescription(description) }), sizeOf)
 }
 
 function unavailableReason(error: unknown): UnavailableReason {
@@ -137,8 +146,12 @@ export interface savedDashboardLogicActions {
         board: Board
         dashboard: Dashboard
     }
-    commitDashboard: (dashboard: Dashboard) => {
+    commitDashboard: (
+        dashboard: Dashboard,
+        run?: EditRun
+    ) => {
         dashboard: Dashboard
+        run: EditRun | undefined
     }
     keepMyVersion: () => {
         value: true
@@ -250,7 +263,7 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
     actions({
         /** The one entry point for edits to the layout. Drags and menus call it, so the permission check lives here only. */
         applyDashboardEdit: (edit: DashboardEdit, view?: View) => ({ edit, view }),
-        commitDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        commitDashboard: (dashboard: Dashboard, run?: EditRun) => ({ dashboard, run }),
         /** Shows another dashboard in place of this one, such as an imported one. Undo goes back to the last one. */
         openDashboard: (dashboard: Dashboard) => ({ dashboard }),
         undo: true,
@@ -292,7 +305,7 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                   )) as DashboardHistory | null,
             {
                 resetToBoard: (_, { dashboard }) => startHistory(dashboard),
-                commitDashboard: (state, { dashboard }) => state && recordEdit(state, dashboard),
+                commitDashboard: (state, { dashboard, run }) => state && recordEdit(state, dashboard, run),
                 stepHistory: (state, { step }) => state && (step === 'back' ? undoEdit(state) : redoEdit(state)),
             },
         ],
@@ -416,8 +429,10 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                 return
             }
             const next = applyEdit(dashboard, edit, values.sizeOf, view)
-            if (recordEdit(history, next) !== history) {
-                actions.commitDashboard(next)
+            // Content changes to one tile in a row, such as typing a query, undo as one step.
+            const run = edit.edit === 'setPanelConfig' ? { key: edit.id, at: Date.now() } : undefined
+            if (recordEdit(history, next, run) !== history) {
+                actions.commitDashboard(next, run)
             }
         },
         openDashboard: ({ dashboard }) => {

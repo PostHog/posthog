@@ -27,6 +27,20 @@ import {
  */
 export const MAX_TILE_ROWS = 50
 
+/** The boards API refuses a longer description (`MAX_BOARD_DESCRIPTION_LENGTH` in `products/board_specs`). */
+export const MAX_DASHBOARD_DESCRIPTION_LENGTH = 400
+
+/**
+ * A description cut to the limit, for a document from outside or saved before the limit. It counts characters as the
+ * API does, so an emoji at the cut is kept whole.
+ */
+export function fitDescription(description: unknown): { description?: string } {
+    if (!description) {
+        return {}
+    }
+    return { description: Array.from(String(description)).slice(0, MAX_DASHBOARD_DESCRIPTION_LENGTH).join('') }
+}
+
 export const tilePlaceSchema = z.object({
     x: z.int().nonnegative(),
     y: z.int().nonnegative(),
@@ -136,6 +150,7 @@ export const dashboardSchema = z.object({
      * Whether viewers see the filter bar to pick a time range and filter values. Hiding it locks the view without
      * deleting the filters: the saved default time range still applies, and the other filters wait unapplied.
      */
+    /** Missing shows the bar. */
     showFilterBar: z.boolean().optional(),
     filters: z.array(dashboardFilterSchema).optional(),
     /** The saved color theme every chart draws with, unless its tile or section picks its own. */

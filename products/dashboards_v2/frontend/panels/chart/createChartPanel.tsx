@@ -303,8 +303,8 @@ export function createChartPanel({
             />
         )
     }
-    function Editor({ panel, setConfig }: PanelEditorProps<ChartConfig>): JSX.Element {
-        return <ChartEditor panel={panel} setConfig={setConfig} vizTypes={vizTypes} />
+    function Editor(props: PanelEditorProps<ChartConfig>): JSX.Element {
+        return <ChartEditor {...props} vizTypes={vizTypes} />
     }
     const firstType = vizTypes.find((viz) => viz.type === 'line')?.type ?? vizTypes[0]?.type ?? 'line'
     return definePanel<ChartConfig, 'chart'>({

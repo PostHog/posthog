@@ -1,3 +1,4 @@
+import { fitDescription } from '../../dashboard/document/dashboardSchema'
 import {
     type Dashboard,
     GRID,
@@ -695,7 +696,7 @@ export function importGrafana(input: unknown): ImportResult {
     const dashboard: Dashboard = {
         version: 2,
         title,
-        ...(root.description ? { description: String(root.description) } : {}),
+        ...fitDescription(root.description),
         showFilterBar: true,
         filters: [timeFilter(time), ...variableFilters],
         tabs,

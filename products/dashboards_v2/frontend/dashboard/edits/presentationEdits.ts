@@ -1,5 +1,6 @@
 import { type AnnotationSettingsChange, changeAnnotationSettings } from '../../annotations/annotationSettings'
 import { type ColorThemeId, type ContentPanelParts, type TileAppearance } from '../../panels/core/panelSchema'
+import { fitDescription } from '../document/dashboardSchema'
 import { type Dashboard, type Tile, isSectionPanel } from '../document/dashboardTypes'
 import { changeTilesWhere } from '../document/tileTree'
 
@@ -14,6 +15,9 @@ export type PresentationEdit =
     | { edit: 'setColorTheme'; themeId: ColorThemeId | null }
     | { edit: 'setAnnotations'; annotations: AnnotationSettingsChange }
     | { edit: 'setHoverTooltips'; tooltips: 'single' | 'all' }
+    /** A blank title is ignored, so a dashboard always has a name. */
+    | { edit: 'setTitle'; title: string }
+    | { edit: 'setDescription'; description: string }
 
 /** A null removes the setting, so the tile goes back to its default. */
 export type AppearanceChange = { [Key in keyof TileAppearance]?: TileAppearance[Key] | null }
@@ -60,5 +64,11 @@ export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEd
         }
         case 'setHoverTooltips':
             return withChanges(dashboard, { hoverTooltips: edit.tooltips === 'single' ? null : edit.tooltips })
+        case 'setTitle': {
+            const title = edit.title.trim()
+            return title ? { ...dashboard, title } : dashboard
+        }
+        case 'setDescription':
+            return withChanges(dashboard, { description: fitDescription(edit.description.trim()).description ?? null })
     }
 }

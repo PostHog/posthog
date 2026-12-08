@@ -1,3 +1,4 @@
+import { fitDescription } from '../../dashboard/document/dashboardSchema'
 import {
     type Dashboard,
     GRID,
@@ -606,7 +607,7 @@ export function importPostHog(input: unknown, sqlVariables: SqlVariableDefinitio
     const dashboard: Dashboard = {
         version: 2,
         title: String(root.name || 'Untitled dashboard'),
-        ...(root.description ? { description: String(root.description) } : {}),
+        ...fitDescription(root.description),
         ...(tags.length > 0 ? { tags } : {}),
         showFilterBar: true,
         filters: [timeFilter(boardTime), ...variables],

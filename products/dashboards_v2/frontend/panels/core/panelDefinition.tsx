@@ -30,6 +30,10 @@ export type PanelEditorProps<Config = unknown> = {
     panel: ContentPanel<Config>
     /** Saves a new config for this panel, as one undo step. */
     setConfig: (config: Config) => void
+    /** The tile was just added, so the editor can open on the settings a new tile needs first. */
+    isNew?: boolean
+    /** Why the config can't be changed right now, such as a save conflict. Fields show it and take no input. */
+    disabledReason?: string | null
 }
 
 export type PanelDefinition<Config, Type extends string = string> = PanelSpec<Config, Type> & {
@@ -63,7 +67,12 @@ export type PanelType<Type extends string = string> = PanelTypeSpec<Type> & {
     Loading?: SavedPart
     HeaderExtra?: SavedPart
     Footer?: SavedPart
-    Editor?: ComponentType<{ panel: SavedPanel; setConfig: (config: unknown) => void }>
+    Editor?: ComponentType<{
+        panel: SavedPanel
+        setConfig: (config: unknown) => void
+        isNew?: boolean
+        disabledReason?: string | null
+    }>
     menuActions?: (
         actions: MenuAction[],
         context: PanelMenuContext<SavedPanel['config']> & { panel: SavedPanel }
@@ -105,9 +114,13 @@ export function definePanel<Config, const Type extends string>(
         Footer: part(definition.Footer),
         Editor:
             Editor &&
-            function CheckedEditor({ panel, setConfig }) {
+            function CheckedEditor({ panel, setConfig, isNew, disabledReason }) {
                 const typed = checked(panel)
-                return typed && <Editor panel={typed} setConfig={setConfig} />
+                return (
+                    typed && (
+                        <Editor panel={typed} setConfig={setConfig} isNew={isNew} disabledReason={disabledReason} />
+                    )
+                )
             },
         menuActions:
             menuActions &&

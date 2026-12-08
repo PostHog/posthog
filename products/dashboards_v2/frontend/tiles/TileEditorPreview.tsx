@@ -10,14 +10,22 @@ import { ContentTile } from './core/ContentTile'
 // The same curve and time as quill's drawer, so the tile and the panel move together.
 const FLIGHT = { duration: 250, easing: 'cubic-bezier(0.215, 0.61, 0.355, 1)' }
 
-const MOST_GROWTH = 1.5
+// A small tile grows to fill most of the room beside the panel, so its chart is easy to read while editing.
+const MOST_GROWTH = 2.5
+
+// Past this height a tile is mostly empty space, such as a big number grown to fill the room.
+const MOST_HEIGHT_PX = 480
 
 type Pose = { transform: string; opacity: string }
 
 const LIFTED: Pose = { transform: 'none', opacity: '1' }
 
 function liftedScale(tile: DOMRect, room: DOMRect): number {
-    return Math.min(MOST_GROWTH, room.width / tile.width, room.height / tile.height)
+    return Math.min(
+        MOST_GROWTH,
+        room.width / tile.width,
+        Math.min(room.height, Math.max(tile.height, MOST_HEIGHT_PX)) / tile.height
+    )
 }
 
 function poseInGrid(cell: HTMLElement, room: HTMLElement): Pose {
