@@ -25,6 +25,9 @@ from django.utils.timezone import now
 import orjson
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import NotFound
+from rest_framework.request import Request
+from rest_framework.test import APIRequestFactory
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
@@ -62,6 +65,7 @@ from products.event_definitions.backend.facade.testing import create_property_de
 from products.event_definitions.backend.models import PropertyDefinition
 from products.groups.backend.facade.api import create_group_type_detail_dashboard
 from products.groups.backend.presentation.views import (
+    GroupsTypesViewSet,
     GroupTypeMetadataUpdateRequestSerializer,
     _decode_groups_cursor,
     _encode_groups_cursor,
@@ -1795,6 +1799,16 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
             resource_id=str(self.team.id),
             access_level="member",
         )
+
+    def test_write_requires_owning_team(self) -> None:
+        view = GroupsTypesViewSet()
+        view.request = Request(APIRequestFactory().delete("/"))
+        environment = Team(id=self.team.id, project_id=0, organization=self.organization)
+
+        with patch.object(view, "_get_team_from_request", return_value=environment):
+            for _ in range(2):
+                with self.assertRaises(NotFound):
+                    _ = view.team
 
     def test_delete(self):
         group_type_data = {

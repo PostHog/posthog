@@ -185,7 +185,12 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         team = super().team
         if self.request.method in SAFE_METHODS or team.pk == team.project_id:
             return team
-        return Team.objects.select_related("organization").get(pk=team.project_id)
+        try:
+            return Team.objects.select_related("organization").get(pk=team.project_id)
+        except Team.DoesNotExist:
+            # The base cached property stores the request team under the same key.
+            self.__dict__.pop("team", None)
+            raise NotFound("Project not found.")
 
     def _require_project_admin(self) -> None:
         user_access_control = self.user_access_control
