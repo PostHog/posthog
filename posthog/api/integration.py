@@ -161,6 +161,7 @@ from posthog.models.integration import (
     resolve_aliased_oauth_kind,
 )
 from posthog.models.integration.auth_types import default_auth_type
+from posthog.models.integration.email import EmailDomainCheckThrottled
 from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
@@ -178,6 +179,7 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
+from posthog.token_bucket import Budget, consume_or_local
 from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -208,6 +210,14 @@ class EmailProviderUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_code = "email_provider_unavailable"
     default_detail = "Couldn't reach the email provider to check this domain. Try again in a moment."
+
+
+# email/verify and Domain Connect setup ask SES to verify the domain inside the request. The default throttles skip the
+# browser, so these budgets cap it there too. The per-domain one keeps one sender from using up the project's budget.
+EMAIL_DOMAIN_VERIFY_BUDGET = Budget(burst=30, per_hour=300)
+EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET = Budget(burst=10, per_hour=60)
+# Each worker's own limit while Redis is down, no faster than the per-domain budget.
+EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET = Budget(burst=3, per_hour=60)
 
 
 class SlackIntegrationInactiveError(APIException):
@@ -1062,6 +1072,11 @@ class IntegrationSerializer(serializers.Serializer):
             return None
         return LinearIntegration(obj).authorized_before_webhooks()
 
+    def validate_config(self, value: Any) -> Any:
+        if value is not None and not isinstance(value, dict):
+            raise ValidationError("Config must be a JSON object.")
+        return value
+
     def validate_kind(self, value: str) -> str:
         if value == IntegrationKind.SLACK_POSTHOG_CODE.value:
             raise ValidationError("This integration kind is deprecated and can no longer be created.")
@@ -1522,6 +1537,12 @@ class IntegrationSerializer(serializers.Serializer):
             )
 
         elif validated_data["kind"] in OauthIntegration.supported_kinds:
+            config = validated_data.get("config")
+            if not config or not isinstance(config, dict):
+                raise ValidationError({"config": "Config must be provided."})
+            if not isinstance(config.get("code"), str) or not config["code"]:
+                raise ValidationError({"config": "OAuth authorization code must be provided."})
+
             # Stripe marketplace installs redirect to /integrations/stripe/callback without
             # a PostHog-minted CSRF state token — Stripe drives the OAuth flow itself.
             # Stripe's Connect-OAuth flow (used by stripe_api_access_type: oauth) does not
@@ -1529,7 +1550,6 @@ class IntegrationSerializer(serializers.Serializer):
             # Stripe Apps install-link OAuth. If a signature is present we verify it; if
             # absent we fall through to the conflict guard for defense-in-depth.
             if validated_data["kind"] == "stripe":
-                config = validated_data["config"]
                 stripe_user_id = config.get("stripe_user_id")
                 state = config.get("state")
                 if stripe_user_id and not state:
@@ -1583,7 +1603,7 @@ class IntegrationSerializer(serializers.Serializer):
 
             try:
                 instance = OauthIntegration.integration_from_oauth_response(
-                    validated_data["kind"], team_id, request.user, validated_data["config"]
+                    validated_data["kind"], team_id, request.user, config
                 )
             except NotImplementedError:
                 raise ValidationError("Kind not configured")
@@ -2546,7 +2566,7 @@ class IntegrationViewSet(
                 "name": account["name"],
                 "reference": account["reference"],
             }
-            for account in linkedin_ads.list_linkedin_ads_accounts()["elements"]
+            for account in linkedin_ads.list_linkedin_ads_accounts().get("elements", [])
         ]
 
         return Response({"adAccounts": accounts})
@@ -3187,7 +3207,10 @@ class IntegrationViewSet(
 
     @extend_schema(
         request=None,
-        responses={200: EmailDomainVerificationSerializer},
+        responses={
+            200: EmailDomainVerificationSerializer,
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+        },
         summary="Verify an email sending domain",
         description="Ask SES to check the domain's DNS records again. When SES has verified the domain, mark "
         "the domain's senders as verified so they can send. Call it once email/status reports status verified.",
@@ -3195,6 +3218,7 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=True, url_path="email/verify")
     def email_verify(self, request: Request, **kwargs: Any) -> Response:
         email = self._get_email_integration()
+        self._consume_email_verify_budget(email.integration.config.get("domain", ""))
         verification_result = email.verify(
             on_domain_verified=lambda: self._report_email_domain_verified(request, email.integration)
         )
@@ -3204,6 +3228,10 @@ class IntegrationViewSet(
         query_serializer=EmailDomainStatusQuerySerializer,
         responses={
             200: EmailDomainStatusSerializer,
+            429: OpenApiResponse(
+                description="The project checked its sending domains too many times and no earlier result is "
+                "recorded. Poll again after Retry-After."
+            ),
             503: OpenApiResponse(
                 description="The email provider could not be reached. The error code is email_provider_unavailable. "
                 "Nothing changed, so poll again."
@@ -3219,12 +3247,19 @@ class IntegrationViewSet(
         if instance.kind != "email":
             raise ValidationError("email/status is only supported for email integrations")
         try:
-            report = EmailIntegration(instance).status(
-                refresh=request.validated_query_data["refresh"],
-            )
+            report = EmailIntegration(instance).status(refresh=request.validated_query_data["refresh"])
         except EmailProviderUnavailableError as error:
             raise EmailProviderUnavailable() from error
         return Response(EmailDomainStatusSerializer(report).data)
+
+    def _consume_email_verify_budget(self, domain: str) -> None:
+        for key, budget in (
+            (f"email_domain_verify_domain_rate:{self.team_id}:{domain}", EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET),
+            (f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_VERIFY_BUDGET),
+        ):
+            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET)
+            if not decision.allowed:
+                raise EmailDomainCheckThrottled(decision.retry_after)
 
     def _report_email_domain_verified(self, request: Request, instance: IntegrationRecord) -> None:
         report_user_action(
@@ -3302,7 +3337,10 @@ class IntegrationViewSet(
 
     @validated_request(
         DomainConnectApplyUrlRequestSerializer,
-        responses={200: DomainConnectApplyUrlResponseSerializer},
+        responses={
+            200: DomainConnectApplyUrlResponseSerializer,
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+        },
         summary="Generate a Domain Connect apply URL",
         description=(
             "Build the signed URL that sends a person to their DNS host to approve the records for an email "
@@ -3322,6 +3360,11 @@ class IntegrationViewSet(
         if context == "email":
             integration_id = data["integration_id"]
             try:
+                # Checked like email/verify, before the budget, so a request that can't edit the sender spends none.
+                sender = IntegrationManager.email.credentials.get(self.team_id, integration_id)
+                self.check_object_permissions(request, sender)
+                # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
+                self._consume_email_verify_budget(sender.config.get("domain", ""))
                 resolved = resolve_email_context(
                     integration_id,
                     self.team_id,

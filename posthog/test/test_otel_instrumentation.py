@@ -10,10 +10,12 @@ from typing import NoReturn
 
 from unittest import mock
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
 import boto3
 import httpx
+import redis
 import httpcore
 import requests
 import responses
@@ -27,6 +29,7 @@ from opentelemetry.instrumentation.asgi import (
 )
 from opentelemetry.instrumentation.botocore import BotocoreInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.instrumentation.wsgi import (
     collect_request_attributes as wsgi_collect_request_attributes,
@@ -47,6 +50,7 @@ from posthog.otel_instrumentation import (
     initialize_otel,
     instrument_botocore,
     instrument_httpx_client,
+    instrument_redis,
     instrument_requests_client,
 )
 
@@ -626,6 +630,25 @@ class TestOutboundCallSpans(SimpleTestCase):
         self.assertEqual(dict(span.attributes or {})["http.url"], "https://api.example.com")
         self.assertEqual(span.status.status_code, StatusCode.ERROR if fail else StatusCode.UNSET)
         self.assertNotIn("secret", _everything_recorded(span))
+
+    def test_redis_spans_record_no_keys_or_values(self) -> None:
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(self.exporter))
+        instrument_redis(provider)
+        self.addCleanup(RedisInstrumentor().uninstrument)
+        client = redis.Redis.from_url(settings.REDIS_URL)
+        key = "provisioning_deep_link:secret-login-token"
+
+        client.set(key, "secret-link-data", ex=60)
+        client.get(key)
+        with client.pipeline() as pipeline:
+            pipeline.get(key).delete(key)
+            pipeline.execute()
+
+        spans = self.exporter.get_finished_spans()
+        self.assertEqual(len(spans), 3)
+        for span in spans:
+            self.assertNotIn("secret", f"{span.name} {_everything_recorded(span)}")
 
     def test_failed_s3_call_records_only_the_exception_type(self) -> None:
         client = boto3.client(

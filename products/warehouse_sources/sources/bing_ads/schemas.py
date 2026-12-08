@@ -10,6 +10,17 @@ class BingAdsResource(str, Enum):
     AD_PERFORMANCE_REPORT = "ad_performance_report"
     DESTINATION_URL_PERFORMANCE_REPORT = "destination_url_performance_report"
     KEYWORD_PERFORMANCE_REPORT = "keyword_performance_report"
+    CAMPAIGN_PERFORMANCE_REPORT_HOURLY = "campaign_performance_report_hourly"
+    KEYWORD_PERFORMANCE_REPORT_HOURLY = "keyword_performance_report_hourly"
+
+
+DAILY_AGGREGATION = "Daily"
+HOURLY_AGGREGATION = "Hourly"
+
+# Microsoft keeps daily performance data for 36 months and hourly data for 6. A report whose end
+# date is older than that is rejected with InvalidCustomDateRangeEnd.
+DAILY_RETENTION_MONTHS = 36
+HOURLY_RETENTION_MONTHS = 6
 
 
 REPORT_CONFIG: dict[BingAdsResource, dict] = {
@@ -48,7 +59,62 @@ REPORT_CONFIG: dict[BingAdsResource, dict] = {
         "scope_type": "AccountThroughAdGroupReportScope",
         "report_name": "Keyword Performance Report",
     },
+    BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT_HOURLY: {
+        "report_type": "CampaignPerformanceReportRequest",
+        "column_array_type": "ArrayOfCampaignPerformanceReportColumn",
+        "column_field": "CampaignPerformanceReportColumn",
+        "scope_type": "AccountThroughCampaignReportScope",
+        "report_name": "Campaign Performance Report (Hourly)",
+        "aggregation": HOURLY_AGGREGATION,
+    },
+    BingAdsResource.KEYWORD_PERFORMANCE_REPORT_HOURLY: {
+        "report_type": "KeywordPerformanceReportRequest",
+        "column_array_type": "ArrayOfKeywordPerformanceReportColumn",
+        "column_field": "KeywordPerformanceReportColumn",
+        "scope_type": "AccountThroughAdGroupReportScope",
+        "report_name": "Keyword Performance Report (Hourly)",
+        "aggregation": HOURLY_AGGREGATION,
+    },
 }
+
+# Columns the hourly tables leave out. Microsoft rejects the impression-share columns with error 2053
+# at hourly aggregation, returns meaningless values for the top-impression columns, and scores quality
+# once a day, so none of them describe an hour.
+_HOURLY_UNSUPPORTED_COLUMNS = {
+    "AbsoluteTopImpressionRatePercent",
+    "AbsoluteTopImpressionSharePercent",
+    "AdRelevance",
+    "ExpectedCtr",
+    "ImpressionLostToBudgetPercent",
+    "ImpressionLostToRankAggPercent",
+    "ImpressionSharePercent",
+    "LandingPageExperience",
+    "QualityScore",
+    "TopImpressionRatePercent",
+    "TopImpressionSharePercent",
+}
+
+
+def _hourly_schema(resource_name: str, daily: dict, grain_key: str) -> dict:
+    """The hourly variant of a daily report: one row per grain, date, UTC hour and device type.
+
+    `Hour` is not a Bing column. Bing packs the hour into `TimePeriod` ("<date>|<hour>"), and the
+    client splits it out so `TimePeriod` stays a plain date that the daily partitioning and
+    incremental sync already handle.
+    """
+    return {
+        **daily,
+        "resource_name": resource_name,
+        "primary_key": [grain_key, "TimePeriod", "Hour", "DeviceType"],
+        "field_names": sorted(
+            {*(field for field in daily["field_names"] if field not in _HOURLY_UNSUPPORTED_COLUMNS), "DeviceType"}
+        ),
+        "retention_months": HOURLY_RETENTION_MONTHS,
+        # An hourly report has up to 24 rows per device type for each daily row, so each request
+        # covers one month instead of a year to keep Bing's report generation inside its timeout.
+        "chunk_months": 1,
+        "should_sync_default": False,
+    }
 
 
 RESOURCE_SCHEMAS: dict[BingAdsResource, dict] = {
@@ -253,3 +319,15 @@ RESOURCE_SCHEMAS: dict[BingAdsResource, dict] = {
         "filter_field_names": [("TimePeriod", IncrementalFieldType.Date)],
     },
 }
+
+
+RESOURCE_SCHEMAS[BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT_HOURLY] = _hourly_schema(
+    BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT_HOURLY.value,
+    RESOURCE_SCHEMAS[BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT],
+    grain_key="CampaignId",
+)
+RESOURCE_SCHEMAS[BingAdsResource.KEYWORD_PERFORMANCE_REPORT_HOURLY] = _hourly_schema(
+    BingAdsResource.KEYWORD_PERFORMANCE_REPORT_HOURLY.value,
+    RESOURCE_SCHEMAS[BingAdsResource.KEYWORD_PERFORMANCE_REPORT],
+    grain_key="KeywordId",
+)

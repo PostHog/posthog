@@ -66,7 +66,7 @@ import type {
     DataColorThemeApi,
     DeleteTileRequestApi,
     MoveTileRequestApi,
-    PaginatedBoardSummaryListApi,
+    PaginatedBoardListItemListApi,
     PaginatedBoardVersionListApi,
     PaginatedDashboardBasicListApi,
     PaginatedDashboardTemplateListApi,
@@ -269,8 +269,8 @@ export const dashboardV2BoardsList = async (
     projectId: string,
     params?: DashboardV2BoardsListParams,
     options?: RequestInit
-): Promise<PaginatedBoardSummaryListApi> => {
-    return apiMutator<PaginatedBoardSummaryListApi>(getDashboardV2BoardsListUrl(projectId, params), {
+): Promise<PaginatedBoardListItemListApi> => {
+    return apiMutator<PaginatedBoardListItemListApi>(getDashboardV2BoardsListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

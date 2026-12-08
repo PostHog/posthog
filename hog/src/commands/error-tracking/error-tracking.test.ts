@@ -8,6 +8,7 @@ import {
     readFileSync,
     rmSync,
     symlinkSync,
+    truncateSync,
     writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -710,6 +711,63 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
+        ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', true],
+        ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', true],
+        ['a folder without --include-source', (folder: string) => folder, 'usage_error', false],
+    ])('--source-root fails for %s', async (_name, sourceRoot, code, includeSource) => {
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+
+        const result = await runHog(
+            [
+                'et',
+                'upload',
+                'checkout',
+                '--dry-run',
+                ...(includeSource ? ['--include-source'] : []),
+                '--source-root',
+                sourceRoot(folder),
+            ],
+            { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true }
+        )
+
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+    })
+
+    test('--source-root without a readable source inside it warns and uploads the binary without sources', async () => {
+        const sources = '/tmp/hog-parity-native'
+        // A string comparison would count the sources as inside this sibling, whose name is a prefix of theirs.
+        const sourceRoot = '/tmp/hog-parity-nat'
+        rmSync(sources, { recursive: true, force: true })
+        cpSync(join(NATIVE, '../src'), sources, { recursive: true })
+        mkdirSync(sourceRoot, { recursive: true })
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+        const plan = (args: string[]): Promise<HogRun> =>
+            runHog(['et', 'upload', 'checkout', '--dry-run', ...args], {
+                env: { CLAUDECODE: '1' },
+                cwd: folder,
+                useDisk: true,
+            })
+
+        try {
+            const withoutSources = await plan([])
+            const scoped = await plan(['--include-source', '--source-root', sourceRoot])
+
+            expect(scoped.exitCode).toBe(EXIT_SUCCESS)
+            const output = scoped.json(UploadOutput)
+            expect(output.warnings).toEqual([
+                expect.stringContaining(`no readable source files inside ${sourceRoot} for checkout`),
+            ])
+            expect(output.symbolSets[0]!.contentHash).toBe(withoutSources.json(UploadOutput).symbolSets[0]!.contentHash)
+        } finally {
+            rmSync(sources, { recursive: true, force: true })
+            rmSync(sourceRoot, { recursive: true, force: true })
+        }
+    })
+
+    test.each([
         ['an absolute path', (outside: string) => outside],
         ['a path that climbs out with ..', (outside: string) => join('..', basename(outside))],
         [
@@ -1178,6 +1236,23 @@ describe('hog error-tracking upload', () => {
         ])
     })
 
+    test('--mapping puts the mapping into the bundle, so bundle and process agree on its new ID', async () => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        const BundleId = z.object({ id: z.string() })
+        const hog = (args: string[]): ReturnType<typeof runHog> =>
+            runHog(['et', ...args, '--dry-run'], { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true })
+
+        const plain = (await hog(['bundle', 'app'])).json(BundleId)
+        const mapped = (await hog(['bundle', 'app', '--mapping', 'build/mapping.txt'])).json(BundleId)
+        const processed = await hog(['process', 'app', '--kind', 'jvm', '--mapping', 'build/mapping.txt'])
+
+        expect(mapped.id).not.toBe(plain.id)
+        expect(processed.exitCode).toBe(EXIT_SUCCESS)
+        expect(processed.json(UploadOutput).symbolSets).toEqual([
+            expect.objectContaining({ kind: 'jvm', chunkId: mapped.id }),
+        ])
+    })
+
     test.each([
         ['a failed upload leaves no', [], EXIT_NEEDS_PERSON, false],
         ['a dry run keeps the', ['--dry-run'], EXIT_SUCCESS, true],
@@ -1198,21 +1273,48 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
-        ['upload of a source folder', ['upload', 'app', '--kind', 'jvm'], 'jvm_sources_not_bundled'],
+        ['upload of a source folder', ['upload', 'app', '--kind', 'jvm'], 'jvm_sources_not_bundled', EXIT_USAGE],
         [
             '--meta-out without a JVM bundle',
             ['upload', 'build', '--map-id', 'map-1', '--meta-out', 'out'],
             'meta_out_needs_one_jvm_bundle',
+            EXIT_USAGE,
         ],
-    ])('%s fails before any request', async (_name, args, code) => {
-        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        [
+            '--mapping without JVM source folders',
+            ['process', 'build', '--map-id', 'map-1', '--mapping', 'build/mapping.txt'],
+            'mapping_needs_jvm_sources',
+            EXIT_USAGE,
+        ],
+        [
+            '--mapping with a path that does not exist',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/missing.txt'],
+            'proguard_mapping_not_found',
+            EXIT_FAILURE,
+        ],
+        [
+            '--mapping with a file that is not a mapping',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'app/build.gradle.kts'],
+            'invalid_proguard_mapping',
+            EXIT_FAILURE,
+        ],
+        [
+            '--mapping with a file larger than PostHog reads',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/huge.txt'],
+            'proguard_mapping_too_large',
+            EXIT_FAILURE,
+        ],
+    ])('%s fails before any request', async (_name, args, code, exitCode) => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING, 'build/huge.txt': '' })
+        // A sparse file, so no row writes the 513 MB that make it larger than the limit.
+        truncateSync(join(folder, 'build/huge.txt'), 513 * 1024 * 1024)
         const result = await runHog(['et', ...args, '--dry-run'], {
             env: { CLAUDECODE: '1' },
             cwd: folder,
             useDisk: true,
         })
 
-        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.exitCode).toBe(exitCode)
         expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
         expect(result.requests).toEqual([])
     })

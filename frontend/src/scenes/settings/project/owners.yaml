@@ -5,3 +5,5 @@ rules:
       owners: team-surfaces
     - match: ['/Workload*', '/workload*']
       owners: team-growth
+    - match: '/ProjectDangerZone.test.tsx'
+      owners: team-platform-features

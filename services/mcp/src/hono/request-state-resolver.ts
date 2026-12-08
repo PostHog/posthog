@@ -45,7 +45,6 @@ import {
     MCP_SKILLS_EXTENSION_FLAG,
     MCP_INBOX_FIRST_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
-    MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from './constants'
 import { type GetStartedExperiment, MCP_GET_STARTED_FLAG, resolveGetStartedExperiment } from './get-started'
@@ -292,7 +291,6 @@ export class RequestStateResolver {
         // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_SKILLS_EXTENSION_FLAG the same skills
         // served through the skills protocol extension, MCP_INBOX_FIRST_FLAG and MCP_SELF_DRIVING_NUDGE_FLAG a prompt
         // section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
-        // MCP_SERVED_SKILLS_LIST_FLAG limits `learn` to the served skills, and each served skill can name a flag of its own.
         const allFlagKeys = [
             ...new Set([
                 ...getRequiredFeatureFlags(),
@@ -300,7 +298,6 @@ export class RequestStateResolver {
                 MCP_GATEWAY_FLAG,
                 MCP_EXEC_SKILLS_FEATURE_FLAG,
                 MCP_SKILLS_EXTENSION_FLAG,
-                MCP_SERVED_SKILLS_LIST_FLAG,
                 MCP_CURSOR_EXEC_MODE_FLAG,
                 MCP_INTERVIEW_RECRUITMENT_FLAG,
                 MCP_INTENT_PROMPT_FLAG,

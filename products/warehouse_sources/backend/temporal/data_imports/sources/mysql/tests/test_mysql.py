@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.generated_
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql import (
     _MAX_CONNECT_ATTEMPTS,
     _MYSQL_SAFE_CONVERSIONS,
+    _PROXY_BACKEND_CONNECTION_REFUSED_ERROR,
     _SSH_HANDSHAKE_EOF_ERROR,
     CONNECT_TIMEOUT_SECONDS,
     HANDSHAKE_READ_TIMEOUT_SECONDS,
@@ -1390,6 +1391,15 @@ class TestIsTransientConnectDrop:
             )
         )
 
+    def test_does_not_match_proxy_backend_connection_refused(self):
+        # A proxy (e.g. ProxySQL) relays its own ECONNREFUSED reaching its backend as a genuine
+        # 2013 error packet. It's a deterministic config error (the backend is down or
+        # misconfigured), not a self-healing mid-handshake drop, so retrying it in-process just
+        # delays the friendly non-retryable message.
+        assert not _is_transient_connect_drop(
+            pymysql.err.OperationalError(2013, _PROXY_BACKEND_CONNECTION_REFUSED_ERROR)
+        )
+
     @pytest.mark.parametrize(
         "message",
         [
@@ -2485,6 +2495,19 @@ class TestMySQLSourceNonRetryableErrors:
         assert friendly is not None, f"Connect failure should surface a friendly message: {error_msg}"
         assert "SSH tunnel" in friendly
         assert "example.com" not in friendly
+
+    def test_proxy_backend_connection_refused_is_non_retryable(self, source):
+        # A proxy (e.g. ProxySQL) can relay its own ECONNREFUSED reaching its backend as a 2013
+        # error, distinct from the 2003 "Can't connect" shape the cases above match — without its
+        # own entry this surfaces as uncaught error-tracking noise instead of stopping the sync.
+        error_msg = f'(2013, "{_PROXY_BACKEND_CONNECTION_REFUSED_ERROR}")'
+        non_retryable = source.get_non_retryable_errors()
+        friendly = next(
+            (message for pattern, message in non_retryable.items() if pattern in error_msg),
+            None,
+        )
+        assert friendly is not None, f"Proxy-relayed connection-refused error should be non-retryable: {error_msg}"
+        assert "connection refused" in friendly.lower()
 
     def test_tidb_cloud_access_denied_surfaces_actionable_message(self, source):
         # TiDB Cloud's ER_ACCESS_DENIED_ERROR wording doesn't contain the standard MySQL

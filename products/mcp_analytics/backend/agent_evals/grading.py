@@ -7,7 +7,7 @@ from typing import Any
 
 from posthog.dataclasses import frozen
 
-from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
+from products.mcp_analytics.backend.agent_evals.agent_loop import INFRASTRUCTURE_FAILURES, AgentTrial
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 
 # The names the dispatcher goes by, including the pair a server lists when it splits reads from writes.
@@ -115,6 +115,8 @@ class GradedReport:
     started_at: str
     tool_names: tuple[str, ...]
     scenarios_digest: str
+    # Of the run report file as it was graded, so grades cannot be paired with a report edited since.
+    run_digest: str
     grader_models: dict[str, str]
     grades: tuple[TrialGrade, ...]
 
@@ -134,8 +136,8 @@ async def grade_trial(scenario: Scenario, trial: AgentTrial, graders: Mapping[st
 
 
 async def _gated(name: str, grader: Grader, scenario: Scenario, trial: AgentTrial) -> Verdict:
-    if trial.outcome == "mcp_error":
-        return Verdict(grader=name, passed=None, score=None, rationale="mcp_error: infrastructure failure")
+    if trial.outcome in INFRASTRUCTURE_FAILURES:
+        return Verdict(grader=name, passed=None, score=None, rationale=f"{trial.outcome}: infrastructure failure")
     if trial.outcome == "answered" or grader in GRADES_WITHOUT_AN_ANSWER:
         return await _run_grader(name, grader, scenario, trial)
     return Verdict(grader=name, passed=False, score=None, rationale=trial.outcome)

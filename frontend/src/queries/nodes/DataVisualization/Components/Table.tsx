@@ -311,6 +311,7 @@ export const Table = (props: TableProps): JSX.Element => {
         isColumnPinned,
         isPinningEnabled,
         isTransposed,
+        isTextWrapped,
         hasSortedTable,
         hasMoreData,
         hogVm,
@@ -492,7 +493,10 @@ export const Table = (props: TableProps): JSX.Element => {
                 const columnFormat = getColumnFormat(response, sourceColumnName)
 
                 const content = (
-                    <div className="truncate" title={getCellTitle(cell)}>
+                    <div
+                        className={isTextWrapped ? 'w-max max-w-full whitespace-pre-wrap break-words' : 'truncate'}
+                        title={getCellTitle(cell)}
+                    >
                         {renderColumn(
                             sourceColumnName,
                             cell.formattedValue,
@@ -550,7 +554,11 @@ export const Table = (props: TableProps): JSX.Element => {
                 </LemonBanner>
             )}
             <LemonTable
-                className={cn('DataVisualizationTable', !props.embedded && '[&>.ScrollableShadows]:max-h-[70vh]')}
+                className={cn(
+                    'DataVisualizationTable',
+                    isTextWrapped && 'DataVisualizationTable--wrap-text',
+                    !props.embedded && '[&>.ScrollableShadows]:max-h-[70vh]'
+                )}
                 stickyHeader
                 rowKey="rowIndex"
                 dataSource={tableRows}

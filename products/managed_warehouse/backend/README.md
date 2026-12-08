@@ -224,6 +224,28 @@ A run that is no longer the latest prepared snapshot still publishes after a suc
 
 The registered objects are permanent DuckLake data files, not staging files. Old generations remain reachable through DuckLake snapshots until snapshot expiration and old-file cleanup make them eligible for object deletion. Choose the bucket lifecycle policy with that retention behavior in mind.
 
+With the `managed-warehouse-gigahog-imports-shadow` flag on, a DuckLake-backed organization also registers each completed import in Gigahog.
+The DuckLake registration runs as before.
+The completion trigger starts a second run of `ducklake-register.data-imports` with `destination` set to `gigahog`.
+That run has its own workflow id (the primary id with a `-gigahog` suffix), its own `register_gigahog` job type, and a `destination` label on its metrics, so the two runs never share state and a failure of one does not affect the other.
+The trigger starts the shadow run only when the flag answers on, and it evaluates the flag from the local flag definitions only, with no flags request.
+Without a local answer it starts nothing, so the loader process needs flag definitions loaded for shadow runs to start.
+The next sync registers the current generation.
+The run's gate evaluates the flag with the request fallback, retries when the flag gives no answer, and skips a hoglake-backed organization, whose primary registration already writes to Gigahog.
+The worker needs the Gigahog settings: `GIGAHOG_URL`, `GIGAHOG_IMPORTS_CATALOG`, `GIGAHOG_IMPORTS_DATA_PATH`, `GIGAHOG_IMPORTS_TOKEN_URL`, `GIGAHOG_IMPORTS_CLIENT_ID` and `GIGAHOG_IMPORTS_CLIENT_SECRET`.
+A worker without `GIGAHOG_URL` skips the shadow run.
+The team's Gigahog import namespace must exist before the first shadow run.
+Without it the shadow run fails and retries on later syncs, and the DuckLake run is not affected.
+Shadow runs do not show in the Data ops job status.
+
+Turn the flag on only after the web and the worker deployments both run this change.
+A worker without it ignores the unknown `destination` field and runs the second start as another DuckLake registration of the same import.
+A web pod without it cannot decode a `register_gigahog` job row.
+
+Known limit: deleting a warehouse source or schema removes only the original bucket prefix and does not drop the registered table.
+This applies to the DuckLake copy of an import, and so also to its Gigahog copy.
+Do not enable the flag for an organization that needs deleted data to leave the managed warehouse.
+
 ## Required permissions
 
 Temporal workers must be able to:

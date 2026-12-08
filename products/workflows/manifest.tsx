@@ -129,6 +129,8 @@ export const manifest: ProductManifest = {
             return urls.workflows()
         },
         '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
+        // Without this, '/workflows/:id/:tab' reads 'library' as a workflow id and shows the not-found page.
+        '/workflows/library/templates': () => urls.workflows('library'),
     },
     urls: {
         workflows: (tab?: WorkflowsSceneTab): string => `/workflows${tab ? `/${tab}` : ''}`,

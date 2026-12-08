@@ -52,6 +52,12 @@ class TestIsAiEventsEnabled:
 # BaseTest has warmed its cache. Declare the access rather than depend on test order.
 @pytest.mark.django_db
 class TestQueryAiEvents:
+    # The executor is stubbed, so nothing reads the catalog of the events fallback, and a Mock team cannot build one.
+    @pytest.fixture(autouse=True)
+    def _stub_catalog(self):
+        with patch("posthog.hogql_queries.ai.ai_table_resolver.Database"):
+            yield
+
     def _make_query(self):
         return ast.SelectQuery(
             select=[ast.Field(chain=["trace_id"])],

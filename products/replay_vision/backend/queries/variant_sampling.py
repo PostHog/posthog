@@ -21,11 +21,7 @@ import structlog
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
-from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.query import execute_hogql_query
 
-from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -34,6 +30,7 @@ if TYPE_CHECKING:
     from products.replay_vision.backend.scope.experiment import ExperimentScope
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.replay_vision.backend.queries.scanner_candidate_query import execute_candidate_query
 
 logger = structlog.get_logger(__name__)
 
@@ -206,20 +203,19 @@ def _variant_exposure_counts(
         group_by=[ast.Field(chain=["variant"])],
     )
     try:
-        with tags_context(product=Product.REPLAY_VISION, feature=Feature.ENRICHMENT, scanner_id=scanner_id):
-            response = execute_hogql_query(
-                counts_query,
-                team=team,
-                query_type="ReplayVisionVariantExposureCountsQuery",
-                settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
-                ch_user=ClickHouseUser.REPLAY_VISION,
-            )
+        rows = execute_candidate_query(
+            counts_query,
+            team=team,
+            query_type="ReplayVisionVariantExposureCountsQuery",
+            max_execution_time_seconds=max_execution_time_seconds,
+            scanner_id=scanner_id,
+        )
     except Exception:
         logger.warning(
             "replay_vision.variant_exposure_counts_failed", experiment_id=experiment_id, scanner_id=scanner_id
         )
         return None
     counts: dict[str, float] = dict.fromkeys(linkage.requested_variants, 0.0)
-    for row in response.results or []:
+    for row in rows:
         counts[str(row[0])] = float(row[1])
     return counts

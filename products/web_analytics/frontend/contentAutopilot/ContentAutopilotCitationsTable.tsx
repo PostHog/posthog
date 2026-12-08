@@ -37,8 +37,14 @@ export const ContentAutopilotCitationsTable = ({
             rowExpandable: (citation) => citation.answer_snippet !== null,
             onRowExpand: onExpand,
             expandedRowRender: (citation) => (
-                <div className="p-2">
+                <div className="flex flex-col gap-2 p-2">
+                    {citation.notice ? (
+                        <Text size="xs" variant="muted" className="m-0">
+                            {citation.notice}
+                        </Text>
+                    ) : null}
                     <ContentAutopilotAnswerText
+                        engine={citation.engine}
                         text={fullAnswers[citation.id] ?? citation.answer_snippet ?? ''}
                         mentions={null}
                         sentences={[]}

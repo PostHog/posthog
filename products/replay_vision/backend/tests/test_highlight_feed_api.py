@@ -19,7 +19,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.api.scanners.highlight_feed import HighlightFeedQuerySerializer
 from products.replay_vision.backend.highlight_builds import build_highlight_feed
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -182,6 +182,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         scanner = self._create_scanner(name="m")
         for i in range(30):
             self._ranked_observation(scanner, f"hit-{i}", 10 + i, "failure" if i < 6 else "routine", 0.9 - i / 100)
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
 
         first = self.client.get(f"{self.feed_url}?limit=3").json()
         assert first["has_more"] is True
@@ -201,6 +202,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         scanner = self._create_scanner(name="m")
         for index in range(12):
             self._ranked_observation(scanner, f"row-{index}", 120 + index, "failure", 0.9 - index / 20)
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
         first = self.client.get(self.feed_url, {"limit": "20"}).json()
         # A row that tops the scanner lands, and a later build ranks it.
         with time_machine.travel(timezone.now() + timedelta(seconds=1), tick=False):
@@ -221,6 +223,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         for index in range(6):
             self._ranked_observation(scanner, f"leaving-{index}", 1430 + index, "failure", 0.9 - index / 100)
             self._ranked_observation(scanner, f"staying-{index}", 60 + index, "failure", 0.5 - index / 100)
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
         built = self.client.get(self.feed_url, {"date_from": "-1d", "limit": "20"}).json()
         assert any(item["observation"]["session_id"].startswith("leaving") for item in built["results"])
 
@@ -234,6 +237,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         scanner = self._create_scanner(name="m")
         for index in range(10):
             self._ranked_observation(scanner, f"s-{index}", 10 + index, "failure", 0.9 - index / 100)
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
         built = self.client.get(self.feed_url, {"date_from": "-1d", "limit": "20"}).json()["results"]
         deleted = built[0]["observation"]
         ReplayObservation.objects.filter(id=deleted["id"]).delete()
@@ -308,7 +312,10 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
 
         with (
             patch("products.replay_vision.backend.highlight_feed_page.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
-            patch("products.replay_vision.backend.highlight_rank.HIGHLIGHT_PICK_GROUP_CANDIDATES", group_candidates),
+            patch(
+                "products.replay_vision.backend.highlight_rank.feed_selection.HIGHLIGHT_PICK_GROUP_CANDIDATES",
+                group_candidates,
+            ),
         ):
             items = self.client.get(self.feed_url).json()["results"]
         picked = {item["observation"]["session_id"] for item in items if item["reason"]["kind"] == "embedding_pick"}
@@ -594,6 +601,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         scanner.experiment_targeting = None
         scanner.save()
 
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
         first = self.client.get(self.feed_url, {"limit": 1}).json()
         self.assertEqual(len(first["results"]), 1)
         # The second page reads the same build as the first, so access has to be checked again on the page itself.

@@ -340,6 +340,45 @@ export class PostHogRateLimitError extends PostHogApiError {
     }
 }
 
+export interface PostHogRefusalErrorOptions {
+    code: string
+    body: string
+    url: string
+    method: string
+}
+
+/** A 429 whose `code` names a limit that a retry does not clear. See `getApiRefusalCode`. */
+export class PostHogRefusalError extends PostHogApiError {
+    public readonly code: string
+
+    constructor(options: PostHogRefusalErrorOptions) {
+        super({
+            status: 429,
+            statusText: 'Too Many Requests',
+            body: options.body,
+            url: options.url,
+            method: options.method,
+            message: `PostHog refused ${options.method} ${formatSafeRequestTarget(options.url)} (429, code: ${options.code}). This is a limit on the account or project, not an API rate limit, so sending the same request again does not help. The reason below says what to change.`,
+        })
+        this.name = 'PostHogRefusalError'
+        this.code = options.code
+    }
+}
+
+// The scout run gates in `products/signals/backend/scout_harness/run_gates.py` whose limit a short wait does not clear.
+// A 429 code that is not listed here stays a rate limit, because other endpoints send a code with a limit that
+// refills, for example `agent_run_rate_limited` and `workflow_cooldown`, and a retry is correct for those.
+const REFUSAL_CODES = new Set(['scout_spend_limit_reached', 'daily_run_budget', 'daily_report_limit', 'quota_limited'])
+
+/** A refusal sends no Retry-After, because waiting does not clear a spent budget. A 429 with one stays a rate limit. */
+export function getApiRefusalCode(status: number, body: string, retryAfterSeconds: number | null): string | undefined {
+    if (status !== 429 || retryAfterSeconds !== null) {
+        return undefined
+    }
+    const { code } = parseApiErrorIdentifiers(body)
+    return code && REFUSAL_CODES.has(code) ? code : undefined
+}
+
 /** True for an error raised by a request deadline, as opposed to a cancellation or a network fault. */
 export function isTimeoutError(error: unknown): boolean {
     return error instanceof Error && error.name === 'TimeoutError'
@@ -675,7 +714,7 @@ export function parseApiErrorIdentifiers(body: string): ApiErrorIdentifiers {
 }
 
 export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | 'memory_limit' | undefined {
-    if (error.status === 429) {
+    if (error.status === 429 && getApiRefusalCode(error.status, error.body, error.retryAfterSeconds) === undefined) {
         return 'rate_limited'
     }
     if (error.status === 503) {

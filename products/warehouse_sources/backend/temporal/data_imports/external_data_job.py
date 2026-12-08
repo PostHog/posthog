@@ -420,7 +420,6 @@ Transient_Error_Messages: dict[str, str] = {
     "(EAUTHQUERY)": TRANSIENT_POOLER_MESSAGE,
     # PostHog's own egress proxy refusing the CONNECT. Nothing on the customer's side is wrong, so
     # this message asks nothing of them.
-    "Cannot connect to proxy": TRANSIENT_EGRESS_MESSAGE,
     **dict.fromkeys(TRANSIENT_EGRESS_PROXY_ERRORS, TRANSIENT_EGRESS_MESSAGE),
     # A vendor API that was down or overloaded, in the wording `requests.raise_for_status()` builds:
     # "<status> Server Error: <reason> for url: <url>". REST sources retry these in their transport

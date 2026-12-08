@@ -225,16 +225,18 @@ class TestCredentialRedaction:
 
 class TestTokenPagination:
     @pytest.mark.parametrize(
-        ("endpoint", "data_key", "token_key"),
+        ("endpoint", "path", "data_key", "token_key"),
         [
-            ("users", "data", "next"),
+            ("users", "/api/v1/users", "data", "next"),
             # Saved log searches return their continuation token under `token`, not `next`.
-            ("log_searches", "logSearches", "token"),
-            ("metrics_searches", "metricsSearches", "next"),
+            ("log_searches", "/api/v1/logSearches", "logSearches", "token"),
+            ("metrics_searches", "/api/v2/metricsSearches", "metricsSearches", "next"),
+            ("budget_usages", "/api/v1/budgets/usage", "data", "next"),
+            ("macros", "/api/v2/macros", "data", "next"),
         ],
     )
     def test_yields_pages_saves_token_after_yield_and_sends_it(
-        self, endpoint: str, data_key: str, token_key: str
+        self, endpoint: str, path: str, data_key: str, token_key: str
     ) -> None:
         result = _driver().run(
             endpoint,
@@ -247,6 +249,7 @@ class TestTokenPagination:
         assert result.items == [[{"id": "r1"}], [{"id": "r2"}]]
         assert [s.token for s in result.saved_states] == ["tok-2"]
         assert result.params("token") == [None, "tok-2"]
+        assert [r.path for r in result.requests] == [path, path]
 
     def test_ot_collectors_page_with_a_post_body(self) -> None:
         page_size = SUMO_LOGIC_ENDPOINTS["ot_collectors"].page_size
@@ -278,11 +281,20 @@ class TestTokenPagination:
 
 
 class TestOffsetPagination:
-    def test_advances_offset_and_terminates_on_short_page(self) -> None:
-        page_size = SUMO_LOGIC_ENDPOINTS["monitors"].page_size
+    @pytest.mark.parametrize(
+        ("endpoint", "expected_path", "expected_query"),
+        [
+            ("monitors", "/api/v1/monitors/search", "type:monitor"),
+            ("parsers", "/api/v1/parsers/search", "type:parser"),
+        ],
+    )
+    def test_advances_offset_and_terminates_on_short_page(
+        self, endpoint: str, expected_path: str, expected_query: str
+    ) -> None:
+        page_size = SUMO_LOGIC_ENDPOINTS[endpoint].page_size
 
         result = _driver().run(
-            "monitors",
+            endpoint,
             [
                 _response([{"item": {"id": i}, "path": f"/m/{i}"} for i in range(page_size)]),
                 _response([{"item": {"id": "last"}, "path": "/m/last"}]),
@@ -293,8 +305,9 @@ class TestOffsetPagination:
         assert result.items[0][0] == {"id": 0, "path": "/m/0"}
         assert result.items[1] == [{"id": "last", "path": "/m/last"}]
         assert [s.offset for s in result.saved_states] == [page_size]
+        assert [r.path for r in result.requests] == [expected_path, expected_path]
         assert result.requests[1].param("offset") == str(page_size)
-        assert result.requests[1].param("query") == "type:monitor"
+        assert result.requests[1].param("query") == expected_query
 
 
 class TestCollectorFanOut:

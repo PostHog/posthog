@@ -6,6 +6,7 @@ import { LemonBanner, LemonButton, LemonInput, LemonMenu, LemonSkeleton, LemonTa
 import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { Link } from 'lib/lemon-ui/Link'
+import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { urls } from 'scenes/urls'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
@@ -63,9 +64,12 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                             title: 'Name',
                             key: 'name',
                             render: (_, account) => (
-                                <Link to={urls.serviceAccount(account.id)} data-attr="service-account-open">
-                                    <span className="block truncate max-w-60 font-semibold">{account.name}</span>
-                                </Link>
+                                <div className="flex items-center gap-2">
+                                    <ProfilePicture user={account.user} size="md" />
+                                    <Link to={urls.serviceAccount(account.id)} data-attr="service-account-open">
+                                        <span className="block truncate max-w-60 font-semibold">{account.name}</span>
+                                    </Link>
+                                </div>
                             ),
                         },
                         {

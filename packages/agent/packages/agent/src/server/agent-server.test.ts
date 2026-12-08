@@ -2418,6 +2418,27 @@ describe("AgentServer HTTP Mode", () => {
       },
     );
 
+    it("keeps echoed prompt text out of a safety refusal's failure records", async () => {
+      const testServer = createFailureTestServer();
+
+      await testServer.handleTurnFailure(
+        interactivePayload,
+        "followup",
+        new Error(
+          "Stream error: private prompt text saying rate limit exceeded was flagged for potentially high-risk cyber activity.",
+        ),
+      );
+
+      const recorded = JSON.stringify([
+        testServer.eventStreamSender.enqueue.mock.calls,
+        testServer.posthogAPI.updateTaskRun.mock.calls,
+      ]);
+      expect(recorded).toContain(
+        "Request flagged for potentially high-risk cyber activity",
+      );
+      expect(recorded).not.toContain("private prompt text");
+    });
+
     it("records usage from a recoverable interactive follow-up", async () => {
       const testServer = createFailureTestServer();
       const error = new RequestError(

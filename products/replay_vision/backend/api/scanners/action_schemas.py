@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from posthog.api.shared import UserBasicSerializer
 from posthog.models.integer_field_bounds import BIG_INTEGER_FIELD_MAX
 
+from products.replay_vision.backend.api.schema_fields import ScannerConfigField
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
 from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.impact import DEFAULT_IMPACT_WINDOW_DAYS
@@ -453,7 +454,7 @@ class DraftScannerResponseSerializer(serializers.Serializer):
     scanner_type = serializers.ChoiceField(
         choices=ScannerType.choices, help_text="The scanner type the draft picked for the goal."
     )
-    scanner_config = serializers.JSONField(
+    scanner_config = ScannerConfigField(
         help_text="Type-specific config for the drafted `scanner_type`; always includes `prompt`."
     )
     rationale = serializers.CharField(
@@ -497,6 +498,14 @@ class DraftScannerResponseSerializer(serializers.Serializer):
     )
     free_only = serializers.BooleanField(
         help_text="Whether the draft runs only on the organization's free monthly credits. Pass it on to create."
+    )
+    scope = scanner_fields.ScannerScopeField(
+        allow_null=True,
+        help_text=(
+            "The experiment the draft watches, to pass on to create. Null when the draft watches "
+            "every session the filters match, and on a project without `vision-scanner-scope`, "
+            "where a drafted experiment stays in the experiment type's `scanner_config` instead."
+        ),
     )
     estimated_monthly_observations = serializers.IntegerField(
         allow_null=True,

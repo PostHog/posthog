@@ -32,9 +32,8 @@ from products.experiments.backend.facade.contracts import MAX_SESSION_CONTEXT_BA
 from products.experiments.backend.models.experiment import Experiment, ExperimentSavedMetric, ExperimentToSavedMetric
 from products.experiments.backend.session_context import _bounded_metadata_ids, _query_stamped_flag_properties
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.session_replay.backend.facade.testing import produce_replay_summary
-from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.testing import create_recording_row, produce_replay_summary
 
 from ee.api.test.base import APILicensedTest
 
@@ -985,9 +984,9 @@ class TestSessionExperimentContext(ClickhouseTestMixin, APILicensedTest):
         self._create_day_two_recording_with_exposure()
         flush_persons_and_events()
 
-        blocked = SessionRecording.objects.create(team=self.team, session_id=SESSION_ID)
+        blocked_id = create_recording_row(team_id=self.team.id, session_id=SESSION_ID)
         AccessControl.objects.create(
-            team=self.team, resource="session_recording", resource_id=str(blocked.id), access_level="none"
+            team=self.team, resource="session_recording", resource_id=blocked_id, access_level="none"
         )
 
         assert self._get_session_context().status_code == status.HTTP_403_FORBIDDEN
@@ -1318,16 +1317,14 @@ class TestSessionExperimentContext(ClickhouseTestMixin, APILicensedTest):
         # Sessions register their metrics in window order, and windows follow the metadata
         # lookup's dict order — which follows ClickHouse row order. Pin it so the first
         # session's metric deterministically takes the only patched slot.
-        original_get_group_metadata = SessionReplayEvents.get_group_metadata
+        original_recordings_metadata = session_replay_api.recordings_metadata
 
-        def _ordered_metadata(
-            replay_events: SessionReplayEvents, session_ids: list[str], team: Team, **kwargs: Any
-        ) -> dict[str, Any]:
-            metadata = original_get_group_metadata(replay_events, session_ids, team, **kwargs)
+        def _ordered_metadata(**kwargs: Any) -> dict[str, Any]:
+            metadata = original_recordings_metadata(**kwargs)
             return {session_id: metadata[session_id] for session_id in (SESSION_ID, second_session_id)}
 
         with (
-            patch.object(SessionReplayEvents, "get_group_metadata", _ordered_metadata),
+            patch.object(session_replay_api, "recordings_metadata", _ordered_metadata),
             patch("products.experiments.backend.metric_events.MAX_SCANNED_METRICS", 1),
         ):
             response = self._post_session_contexts([SESSION_ID, second_session_id])

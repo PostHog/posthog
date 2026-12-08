@@ -42,6 +42,7 @@ class IssueTaggerOutcome(StrEnum):
     FAILED = "failed"
     EVENT_MISSING = "event_missing"
     WORKER_BUSY = "worker_busy"
+    MODEL_BUSY = "model_busy"
 
 
 @dataclasses.dataclass(frozen=True)

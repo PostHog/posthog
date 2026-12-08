@@ -16,9 +16,6 @@ import {
     TableRow,
     Spinner,
     Text,
-    Tooltip,
-    TooltipContent,
-    TooltipTrigger,
     cn,
 } from '@posthog/quill'
 
@@ -31,7 +28,7 @@ import { urls } from 'scenes/urls'
 import { dataQualityOverviewLogic } from 'products/data_quality/frontend/overview/dataQualityOverviewLogic'
 
 import { sortDirectionFor } from '../catalogSort'
-import { humanizeDefinitionKind, metricDisplayName } from '../common'
+import { humanizeDefinitionKind, metricDisplayName, metricHasExecutableDefinition } from '../common'
 import { CatalogChecksSummary } from '../components/CatalogChecksSummary'
 import { isPlainRowClick } from '../components/isPlainRowClick'
 import { PageSelectionCheckbox } from '../components/PageSelectionCheckbox'
@@ -54,6 +51,7 @@ import { MetricOwnerCombobox } from './MetricOwnerCombobox'
 
 const WIDE_ONLY_CELL = 'hidden @min-[40rem]/main-content:table-cell'
 const NARROW_ONLY = '@min-[40rem]/main-content:hidden'
+const LINEAGE_CELL = 'hidden @min-[56rem]/main-content:table-cell'
 const EXTRA_WIDE_ONLY_CELL = 'hidden @min-[72rem]/main-content:table-cell'
 
 const STATUS_LABELS: Record<string, string> = {
@@ -87,26 +85,19 @@ function StatusBadges({ metric, list }: MetricListCellProps): JSX.Element {
     )
 }
 
-function SourceBadge({ metric }: { metric: DataCatalogMetricApi }): JSX.Element {
-    if (metric.created_source !== 'ai_generated') {
-        return (
-            <Text size="xs" variant="muted">
-                User
-            </Text>
-        )
+function LineageCell({ metric }: { metric: DataCatalogMetricApi }): JSX.Element {
+    if (!metricHasExecutableDefinition(metric)) {
+        return <MutedCellText>No lineage</MutedCellText>
     }
     return (
-        <Tooltip>
-            <TooltipTrigger render={<span className="inline-flex" />}>
-                <Badge variant="info">AI</Badge>
-            </TooltipTrigger>
-            <TooltipContent>
-                <div className="flex flex-col gap-1">
-                    {metric.ai_model && <span>Model: {metric.ai_model}</span>}
-                    {metric.reasoning && <span>{metric.reasoning}</span>}
-                </div>
-            </TooltipContent>
-        </Tooltip>
+        <Button
+            variant="outline"
+            size="xs"
+            render={<LinkPrimitive to={urls.dataCatalogMetric(metric.name, 'lineage')} />}
+            data-attr="data-catalog-metrics-see-lineage"
+        >
+            See lineage
+        </Button>
     )
 }
 
@@ -217,8 +208,8 @@ function MetricRow({ metric, list, selected }: MetricListCellProps & { selected:
             <TableCell valign="top" className={EXTRA_WIDE_ONLY_CELL}>
                 <Badge>{humanizeDefinitionKind(metric.definition_kind)}</Badge>
             </TableCell>
-            <TableCell valign="top" className={EXTRA_WIDE_ONLY_CELL}>
-                <SourceBadge metric={metric} />
+            <TableCell valign="top" className={LINEAGE_CELL}>
+                <LineageCell metric={metric} />
             </TableCell>
             <TableCell valign="top" className={WIDE_ONLY_CELL}>
                 <OwnerCell metric={metric} />
@@ -268,7 +259,7 @@ export function CatalogMetricsTable({ list }: { list: MetricsListKey }): JSX.Ele
                         )}
                         <SortableTableHead label="Checks" className={WIDE_ONLY_CELL} {...sortProps('checks')} />
                         <TableHead className={EXTRA_WIDE_ONLY_CELL}>Definition</TableHead>
-                        <TableHead className={EXTRA_WIDE_ONLY_CELL}>Source</TableHead>
+                        <TableHead className={LINEAGE_CELL}>Lineage</TableHead>
                         <SortableTableHead label="Owner" className={WIDE_ONLY_CELL} {...sortProps('owner')} />
                         <SortableTableHead label="Last updated" className={WIDE_ONLY_CELL} {...sortProps('updated')} />
                         <TableHead className="w-0">

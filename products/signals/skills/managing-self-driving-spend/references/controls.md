@@ -24,12 +24,13 @@ There are two kinds of control:
 
 ## Limits
 
-| Control            | How it works                                                                                                                                                                                                                              | How to change it                                                                                                                                          | What the user loses                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Spend limit        | A monthly cap on Self-driving spend, on the `inbox` row. When spend reaches it, new signals are dropped, scout runs are skipped, and research pauses until the next billing period. It caps the bill but does not make spend more useful. | Read with `posthog:billing-limits-get`. Set it on the billing page. No tool.                                                                              | Signals that arrive after the limit are lost for good. They do not come back next period. |
-| Daily report limit | Caps how many new reports become visible each day, in the project timezone. When the cap is reached, new signals are dropped, scout runs are skipped, and research pauses until midnight. It only saves money on days with spikes.        | `max_reports_per_day`. Read it with `posthog:inbox-project-settings-get` and change it with `posthog:inbox-project-settings-update`. Null means no limit. | Signals that arrive after the cap are lost for good. They are not held for the next day.  |
+| Control            | How it works                                                                                                                                                                                                                                                         | How to change it                                                                                                                                          | What the user loses                                                                       |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Billing limit      | A monthly cap on Self-driving spend for the whole organization, on the `inbox` row. When spend reaches it, new signals are dropped, scout runs are skipped, and research pauses until the next billing period. It caps the bill but does not make spend more useful. | Read with `posthog:billing-limits-get`. Set it on the billing page. No tool.                                                                              | Signals that arrive after the limit are lost for good. They do not come back next period. |
+| Daily report limit | Caps how many new reports become visible each day, in the project timezone. When the cap is reached, new signals are dropped, scout runs are skipped, and research pauses until midnight. It only saves money on days with spikes.                                   | `max_reports_per_day`. Read it with `posthog:inbox-project-settings-get` and change it with `posthog:inbox-project-settings-update`. Null means no limit. | Signals that arrive after the cap are lost for good. They are not held for the next day.  |
 
 Both limits drop signals rather than queue them. When you recommend one, say that issues found after it is reached never reach the inbox.
+Neither limit caps one scout. When the user wants to cap what one scout costs, use its scout spend limit (see [Scout spend limits](#scout-spend-limits)), which stops only that scout's runs and drops no signals.
 
 `posthog:scout-metadata-get` shows the scout run limits the project runs under: `max_runs_per_tick`, `max_runs_per_day` (null means no daily cap), `runs_today`, and `runs_remaining_today`.
 PostHog sets these limits, and the user cannot change them. Use them to check whether a proposed schedule fits, not as a control.
@@ -99,12 +100,13 @@ Narrowing settings, such as Linear teams, apply first, and the filter narrows fu
 
 ## Scouts
 
-| Control                 | How it works                                                                                                                           | How to change it                                                                                                      | What the user loses                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Pause a scout           | Stops its scheduled runs and its workflow runs. Its past reports stay.                                                                 | `posthog:scout-config-update` with `enabled: false`                                                                   | Everything that scout would find                                |
-| Run a scout less often  | Spend falls in proportion to runs. Going from hourly to every 6 hours cuts that scout's spend by about five sixths.                    | `posthog:scout-config-update` with a larger `run_interval_minutes`, or a cron schedule                                | Findings arrive later                                           |
-| Add a pre-check         | A HogQL query runs before each scheduled run. When it finds nothing new, the run does not start, so there is no sandbox or model call. | Test with `posthog:scout-config-precheck-test`, then save with `posthog:scout-config-update` and `precheck_query`     | A query that is too strict hides real activity from the scout   |
-| Trigger from a workflow | A workflow's "Run scout" step starts a run when an event fires. Spend then follows the events, not the clock.                          | Add the step to a workflow, then slow the scout's schedule to a backstop. See [Workflow triggers](#workflow-triggers) | Anything the event does not announce waits for the backstop run |
+| Control                 | How it works                                                                                                                           | How to change it                                                                                                             | What the user loses                                              |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Pause a scout           | Stops its scheduled runs and its workflow runs. Its past reports stay.                                                                 | `posthog:scout-config-update` with `enabled: false`                                                                          | Everything that scout would find                                 |
+| Run a scout less often  | Spend falls in proportion to runs. Going from hourly to every 6 hours cuts that scout's spend by about five sixths.                    | `posthog:scout-config-update` with a larger `run_interval_minutes`, or a cron schedule                                       | Findings arrive later                                            |
+| Add a pre-check         | A HogQL query runs before each scheduled run. When it finds nothing new, the run does not start, so there is no sandbox or model call. | Test with `posthog:scout-config-precheck-test`, then save with `posthog:scout-config-update` and `precheck_query`            | A query that is too strict hides real activity from the scout    |
+| Trigger from a workflow | A workflow's "Run scout" step starts a run when an event fires. Spend then follows the events, not the clock.                          | Add the step to a workflow, then slow the scout's schedule to a backstop. See [Workflow triggers](#workflow-triggers)        | Anything the event does not announce waits for the backstop run  |
+| Set a scout spend limit | Caps what one scout spends in a rolling window. At the limit, no new run of that scout starts, whatever starts it.                     | `posthog:scout-config-update` with `spend_limit_usd` and `spend_limit_window`. See [Scout spend limits](#scout-spend-limits) | Runs that the limit stops, until earlier spend leaves the window |
 
 When `run_cron_schedule` is set, it decides when the scout runs, not `run_interval_minutes`. Read the schedule from the one that applies, and change that one.
 
@@ -120,6 +122,41 @@ The system pauses and warns scouts on its own, and a recommendation that repeats
 
 For a scout that is `pending_pause` with `ignored`, say that it will pause on its own and its spend will stop, and recommend nothing more unless the user wants it to stop sooner.
 For a paused scout, explain its past spend and recommend no control.
+
+### Scout spend limits
+
+A scout spend limit caps what one scout costs. It is a setting on the scout, not the billing limit, and it drops no signals.
+
+- `spend_limit_usd` is the most the scout may spend in its window, in USD, not AI credits. `spend_limit_window` is `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). The window rolls: it is not a calendar day, week, or month.
+- Set both fields together, or set both to null to remove the limit. Change them with `posthog:scout-config-update`.
+- The limit is checked before a run starts, never during one. So a scout can go over its limit by the cost of one run. Set the limit at least one run's cost below the most the user wants to spend.
+- At the limit, the scout stays enabled and keeps its `status`. It is not a pause. Scheduled runs, "Run now", workflow "Run scout" steps, trials, and report checks do not start. A run that is refused returns `scout_spend_limit_reached`, and a report check waits and tries again.
+- The scout runs again when earlier spend leaves the window, or when the user raises or removes the limit.
+- Private trial runs do not count toward the limit.
+- The project must have the `scouts-spend-limit` feature flag on. Without it, the update refuses to set a limit, and a stored limit is ignored. Removing a limit always works.
+- On a scout with `lifecycle_locked` on, only the scout's acting user or a project admin can change the limit. A scout cannot change its own limit.
+
+`posthog:scout-config-retrieve` returns the current state. `posthog:scout-config-list` does not.
+
+- `spend_in_window_usd`: what the scout spent in its current window.
+- `spend_limit_reached`: true when the scout is at or over its limit, so no new run starts.
+- `spend_limit_resumes_at`: the earliest time runs can start again if the scout spends nothing more. It is an estimate, because a run in progress can still add cost.
+
+All three are null, or false for `spend_limit_reached`, when the scout has no limit or the project does not have the flag on.
+A scout with `spend_limit_reached` true has no new runs, but nothing is broken. Say that it is at its spend limit and give `spend_limit_resumes_at`.
+
+When a scout spend limit fits:
+
+- The user wants a hard ceiling on one scout, whatever starts its runs. It is the only scout control that also stops manual, workflow, and report check runs.
+- A scout has bursts of runs, such as a workflow trigger on an event that sometimes fires often.
+
+When another control fits better:
+
+- A query can tell that nothing is new: use a pre-check. It skips empty runs and keeps the useful ones, where a limit stops useful runs too.
+- The scout runs more often than anyone reads its reports: use a slower schedule. It spreads runs evenly, where a limit lets runs go early in the window and then stops them all.
+- The user wants to cap all of Self-driving: that is the billing limit, on the billing page.
+
+A limit near the scout's normal spend stops it partway through most windows. Estimate the scout's spend per window from its recent runs before you suggest a value, and say how often the limit would stop it.
 
 ### Pre-checks
 
@@ -169,7 +206,7 @@ What to know before you recommend it:
 - A scout starts at most one workflow run every 30 minutes, the coordinator's tick. A fire that arrives while the scout is busy, inside those 30 minutes or while one of its runs is live, waits in a queue of up to 20 per scout, and the oldest drops first when the queue is full.
   The coordinator drains the queue on its next tick: the scout's next scheduled run takes the waiting fires, or one extra workflow run starts for them. Either way, a burst of fires costs about one run per tick, not one run per fire.
   When the step sets `when_busy` to `skip`, a busy scout drops the fire instead of queueing it.
-- The spend limit and the daily report limit stop workflow runs too.
+- The billing limit, the daily report limit, and the scout's own spend limit stop workflow runs too.
 
 The `authoring-scouts` skill covers the step's note, the queue of waiting triggers, and what the scout's skill must say, under "Workflow-triggered runs". Read it before you set one up.
 
@@ -181,6 +218,7 @@ The `authoring-scouts` skill covers the step's note, the queue of waiting trigge
 | A query can tell that nothing is new                          | Pre-check                              |
 | Findings are read on a fixed rhythm, such as a morning review | Cron schedule                          |
 | A specific event says there is work                           | Workflow trigger, with a slow backstop |
+| One scout must never cost more than a set amount              | Scout spend limit                      |
 | Nobody reads the reports                                      | Pause                                  |
 
 ### Runs a schedule does not control
@@ -199,6 +237,7 @@ Its trigger is in `system.scout_runs.metadata.triggered_by`, and an absent value
 
 Runs of the report validation scout and the health checks scout, as PostHog ships them, are exempt from billing whatever started them.
 Neither a schedule nor a pre-check changes the off-schedule runs. When they hold much of a scout's spend, say so, and name what starts them instead of recommending a schedule change.
+A scout spend limit stops runs from every trigger in the table, so it is the one scout control that caps them all.
 
 ### Scout report actions
 

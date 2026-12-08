@@ -1,7 +1,7 @@
 import { combineUrl } from 'kea-router'
 
 import { type TraceLinkParams, traceUrl } from 'lib/components/ViewTraceButton/traceUrl'
-import { dayjs } from 'lib/dayjs'
+import { Dayjs, dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 import type { DateRange } from '~/queries/schema/schema-general'
@@ -21,6 +21,30 @@ export function tracingUrlForService(serviceName: string, { dateRange }: { dateR
         serviceNames: [serviceName],
         ...(dateRange ? { dateRange: JSON.stringify(dateRange) } : {}),
     }).url
+}
+
+/** Spans of one replay session, matched server-side on every session-id key the team reads. */
+export function tracingUrlForSession(sessionId: string, { dateRange }: { dateRange?: DateRange } = {}): string {
+    return combineUrl(urls.tracing(), {
+        sessionId,
+        ...(dateRange ? { dateRange: JSON.stringify(dateRange) } : {}),
+    }).url
+}
+
+/** How far a recording's trace window reaches past its first and last snapshot. */
+export const RECORDING_TRACE_WINDOW_PADDING_MINUTES = 5
+
+/**
+ * Spans of one recording, over the recording's time span padded on both sides, because requests that
+ * start just before the first snapshot or finish after the last one still belong to the session.
+ */
+export function tracingUrlForRecording(sessionId: string, start: Dayjs, end: Dayjs): string {
+    return tracingUrlForSession(sessionId, {
+        dateRange: {
+            date_from: start.subtract(RECORDING_TRACE_WINDOW_PADDING_MINUTES, 'minute').toISOString(),
+            date_to: end.add(RECORDING_TRACE_WINDOW_PADDING_MINUTES, 'minute').toISOString(),
+        },
+    })
 }
 
 /** The product's docs, linked from the empty states and from surfaces that need instrumenting. */

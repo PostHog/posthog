@@ -19,6 +19,7 @@ from rest_framework import status
 
 from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Organization, Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.storage.object_storage import ObjectStorageError
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -31,6 +32,7 @@ from products.autoresearch.backend.models import (
     AutoresearchIteration,
     AutoresearchModel,
     AutoresearchPipeline,
+    AutoresearchProjectSettings,
     AutoresearchRun,
     AutoresearchSuggestion,
     AutoresearchTrainingRun,
@@ -44,6 +46,7 @@ from products.autoresearch.backend.presentation.views.serializers import (
     ValidationWarningSerializer,
 )
 from products.autoresearch.backend.testing import TeamScopedTestMixin, fake_task_run_spend
+from products.tasks.backend.facade.model_listing_testing import serve_gateway_listing
 from products.tasks.backend.models import Task
 
 MOCK_VALIDATION_OK = ValidationResult(
@@ -442,6 +445,14 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert resp.json()["id"] == str(pipeline.id)
         assert resp.json()["target_definition"] == {"type": "event"}
 
+    def test_retrieve_pipeline_while_the_model_listing_is_unavailable(self):
+        pipeline = self._make_pipeline()
+
+        with serve_gateway_listing(()):
+            resp = self.client.get(f"{self.base_url}/{pipeline.id}/")
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+
     @parameterized.expand(
         [
             ("first_champion_rolled_back", AutoresearchPipeline.Status.BOOTSTRAPPING, False, "The champion fit failed"),
@@ -596,6 +607,30 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             resp = self.client.post(f"{self.base_url}/", {"name": "New", "target_event": "$signup"}, format="json")
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert not AutoresearchPipeline.objects.for_team(self.team.pk).filter(name="New").exists()
+
+    @parameterized.expand(
+        [
+            ("training_agent", Task.OriginProduct.AUTORESEARCH, "agent"),
+            ("user_driven_sandbox", Task.OriginProduct.POSTHOG_AI, "user"),
+            ("person", None, "user"),
+        ]
+    )
+    def test_a_suggestion_from_the_training_agent_is_an_agent_suggestion(
+        self, _name: str, origin_product: str | None, expected_source: str
+    ):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        url = f"{self.base_url}/{pipeline.id}/suggestions/"
+        body = {"prompt": "Try recency features"}
+        if origin_product is None:
+            resp = self.client.post(url, body, format="json")
+        else:
+            sandbox, token = self._as_sandbox_task(self._sandbox_task_id(origin_product))
+            with sandbox, token:
+                resp = self.client.post(url, body, format="json")
+
+        # Only a person's suggestion ends a pipeline's refresh mode.
+        assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+        assert resp.json()["source"] == expected_source
 
     def test_user_driven_sandbox_cannot_start_training(self):
         pipeline = self._make_pipeline()
@@ -1177,6 +1212,37 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("refresh", "refresh", status.HTTP_200_OK),
+            ("search_hands_back_to_verdicts", "search", status.HTTP_200_OK),
+            ("waiting_is_set_by_evidence_only", "waiting_for_outcomes", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_a_person_sets_the_research_mode(self, _name: str, research_mode: str, expected_status: int):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        pipeline.research_mode = AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+        pipeline.research_mode_source = AutoresearchPipeline.ResearchModeSource.AGENT
+        pipeline.research_mode_reason = "The target event stopped arriving."
+        pipeline.save()
+
+        resp = self.client.patch(f"{self.base_url}/{pipeline.id}/", {"research_mode": research_mode}, format="json")
+
+        assert resp.status_code == expected_status, resp.json()
+        pipeline.refresh_from_db()
+        if expected_status == status.HTTP_200_OK:
+            body = resp.json()
+            assert (body["research_mode"], body["research_mode_source"], body["research_mode_reason"]) == (
+                research_mode,
+                "person",
+                None,
+            )
+            assert body["research_mode_changed_at"] is not None
+            assert pipeline.research_mode == research_mode
+        else:
+            assert resp.json()["attr"] == "research_mode"
+            assert pipeline.research_mode == AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+
+    @parameterized.expand(
+        [
             ("live_run", AutoresearchPipeline.Status.RUNNING, True),
             ("paused", AutoresearchPipeline.Status.PAUSED, False),
         ]
@@ -1397,6 +1463,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             "max_live_pipelines": 2,
             "live_pipelines": 1,
             "max_training_spend_usd_per_month": 40,
+            "training_spend_ceiling_usd_per_month": 40,
             "training_spend_usd": 12.75,
             "training_spend_resets_at": "2026-12-01T00:00:00Z",
             "max_training_runs_per_day_source": "default",
@@ -1404,6 +1471,72 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             "max_live_pipelines_source": "default",
             "max_training_spend_usd_per_month_source": "project",
         }
+
+    def _with_spend_ceiling(self, ceiling: int):
+        return patch(
+            "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload",
+            return_value={"team_configs": {str(self.team.pk): {"max_training_spend_usd_per_month": ceiling}}},
+        )
+
+    def test_patching_the_training_budget_stores_it_and_logs_who_changed_it(self):
+        with self._with_spend_ceiling(40):
+            set_resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": 25}, format="json"
+            )
+            cleared_resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": None}, format="json"
+            )
+
+        assert set_resp.status_code == status.HTTP_200_OK, set_resp.content
+        assert set_resp.json()["max_training_spend_usd_per_month"] == 25
+        assert set_resp.json()["max_training_spend_usd_per_month_source"] == "project_setting"
+        assert cleared_resp.json()["max_training_spend_usd_per_month"] == 40
+        assert cleared_resp.json()["max_training_spend_usd_per_month_source"] == "project"
+        logged = [
+            (row.activity, row.user_id, [(c["field"], c["before"], c["after"]) for c in (row.detail or {})["changes"]])
+            for row in ActivityLog.objects.filter(team_id=self.team.pk, scope="AutoresearchProjectSettings").order_by(
+                "created_at"
+            )
+        ]
+        assert logged == [
+            ("created", self.user.pk, [("max_training_spend_usd_per_month", None, 25)]),
+            ("updated", self.user.pk, [("max_training_spend_usd_per_month", 25, None)]),
+        ]
+
+    @parameterized.expand(
+        [
+            ("above_the_ceiling", {"max_training_spend_usd_per_month": 41}, "max_training_spend_usd_per_month", "$40"),
+            (
+                "a_staff_only_limit",
+                {"max_training_spend_usd_per_month": 10, "max_training_runs_per_day": 50},
+                "max_training_runs_per_day",
+                "Only staff",
+            ),
+        ]
+    )
+    def test_patching_limits_refuses_what_a_project_cannot_set(
+        self, _name: str, body: dict, error_attr: str, error_text: str
+    ):
+        with self._with_spend_ceiling(40):
+            resp = self.client.patch(f"{self.base_url}/limits/", body, format="json")
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.content
+        assert resp.json()["attr"] == error_attr
+        assert error_text in resp.json()["detail"]
+        assert not AutoresearchProjectSettings.objects.for_team(self.team.pk).exists()
+
+    @parameterized.expand(
+        [("training_agent", Task.OriginProduct.AUTORESEARCH), ("user_driven", Task.OriginProduct.POSTHOG_AI)]
+    )
+    def test_no_sandbox_can_change_the_training_budget(self, _name: str, origin_product: str):
+        sandbox, token = self._as_sandbox_task(self._sandbox_task_id(origin_product))
+        with sandbox, token, self._with_spend_ceiling(40):
+            resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": 40}, format="json"
+            )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert not AutoresearchProjectSettings.objects.for_team(self.team.pk).exists()
 
     # ──────────────────────────────────── update restrictions ─────────────────────────────────────
 
@@ -1466,19 +1599,19 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             (
                 "effort_the_model_lacks",
                 {},
-                {"agent_model": "gpt-5", "agent_reasoning_effort": "max"},
+                {"agent_model": "gpt-5.5", "agent_reasoning_effort": "max"},
                 "agent_reasoning_effort",
             ),
             ("unknown_effort_on_the_default_model", {}, {"agent_reasoning_effort": "turbo"}, "agent_reasoning_effort"),
             (
                 "effort_against_the_stored_model",
-                {"agent_model": "gpt-5"},
+                {"agent_model": "gpt-5.5"},
                 {"agent_reasoning_effort": "max"},
                 "agent_reasoning_effort",
             ),
             (
                 "clearing_the_model",
-                {"agent_model": "gpt-5", "agent_reasoning_effort": "high"},
+                {"agent_model": "gpt-5.5", "agent_reasoning_effort": "high"},
                 {"agent_model": None},
                 None,
             ),

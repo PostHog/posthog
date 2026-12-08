@@ -1455,7 +1455,11 @@ def validate_credentials(
         if response.status_code == 200:
             return True, None
         if response.status_code == 401:
-            return False, "Invalid Sentry auth token. Please update your token and reconnect."
+            return (
+                False,
+                "Your Sentry auth token is invalid or has been revoked. "
+                "Create a new personal token in your Sentry account settings, then reconnect.",
+            )
         if response.status_code == 403:
             return (
                 False,

@@ -13,6 +13,7 @@ The user picks an output column; we do the rest. Two filters go in, and they do 
    somewhere the planner cannot fully honour.
 """
 
+import dataclasses
 from typing import Any, Optional, Union
 
 from posthog.hogql import ast
@@ -38,7 +39,7 @@ def inject_incremental_filter(
     query: str,
     *,
     incremental_key: str,
-    since: Any,
+    since: IncrementalKeyValue | None = None,
     until: IncrementalKeyValue | None = None,
     include_null_keys: bool = False,
 ) -> SelectLike:
@@ -56,7 +57,7 @@ def apply_incremental_filter(
     node: SelectLike,
     *,
     incremental_key: str,
-    since: Any,
+    since: IncrementalKeyValue | None = None,
     until: IncrementalKeyValue | None = None,
     include_null_keys: bool = False,
 ) -> SelectLike:
@@ -73,7 +74,7 @@ def narrow_to_incremental_window(
     node: SelectLike,
     *,
     incremental_key: str,
-    since: Any,
+    since: IncrementalKeyValue | None = None,
     until: IncrementalKeyValue | None = None,
     include_null_keys: bool = False,
 ) -> SelectLike:
@@ -96,6 +97,58 @@ def parse_model_query(sql: str) -> SelectLike:
     start bound to NULL. Only SQL that names the placeholder pays for the binding clone."""
     node = parse_select(sql)
     return bind_window_start(node, None) if WINDOW_START_PLACEHOLDER in sql else node
+
+
+def ungrouped_key_rows(
+    query: str,
+    *,
+    incremental_key: str,
+    since: IncrementalKeyValue | None = None,
+    until: IncrementalKeyValue | None = None,
+) -> SelectLike:
+    """``query`` with its grouping removed, so a probe for key values reads source rows and a
+    ``LIMIT 1`` over it can stop at the first one instead of aggregating all of history."""
+    node = _ungroup(parse_model_query(query))
+    if since is None and until is None:
+        return node
+    return apply_incremental_filter(node, incremental_key=incremental_key, since=since, until=until)
+
+
+_ROW_SHAPING_CLAUSES: dict[str, None] = dict.fromkeys(
+    (
+        "distinct",
+        "having",
+        "qualify",
+        "group_by",
+        "group_by_mode",
+        "order_by",
+        "interpolate",
+        "limit",
+        "limit_by",
+        "limit_with_ties",
+        "limit_percent",
+        "offset",
+    )
+)
+
+
+def _ungroup(node: SelectLike) -> SelectLike:
+    if isinstance(node, ast.SelectSetQuery):
+        node.initial_select_query = _ungroup(node.initial_select_query)
+        for set_node in node.subsequent_select_queries:
+            set_node.select_query = _ungroup(set_node.select_query)
+        return node
+    return dataclasses.replace(node, select=[_without_aggregate(item) for item in node.select], **_ROW_SHAPING_CLAUSES)
+
+
+def _without_aggregate(item: ast.Expr) -> ast.Expr:
+    # Deferred: posthog.hogql.property pulls in posthog.schema, which must stay off the django.setup() path.
+    from posthog.hogql.property import has_aggregation  # noqa: PLC0415
+
+    if not has_aggregation(item):
+        return item
+    null = ast.Constant(value=None)
+    return ast.Alias(alias=item.alias, expr=null) if isinstance(item, ast.Alias) else null
 
 
 def bind_window_start(node: SelectLike, since: Any) -> SelectLike:
@@ -181,7 +234,7 @@ def _push_predicate(
     node: SelectLike,
     *,
     incremental_key: str,
-    since: Any,
+    since: IncrementalKeyValue | None,
     until: IncrementalKeyValue | None,
     include_null_keys: bool,
 ) -> SelectLike:
@@ -214,11 +267,16 @@ def _push_predicate(
 
 
 def _window_predicate(
-    key: ast.Expr, since: Any, until: IncrementalKeyValue | None, include_null_keys: bool
+    key: ast.Expr, since: IncrementalKeyValue | None, until: IncrementalKeyValue | None, include_null_keys: bool
 ) -> ast.Expr:
-    bounded: ast.Expr = _compare(key, ast.CompareOperationOp.GtEq, since)
-    if until is not None:
-        bounded = ast.And(exprs=[bounded, _compare(key, ast.CompareOperationOp.Lt, until)])
+    bounds: list[ast.Expr] = [
+        _compare(key, op, value)
+        for op, value in ((ast.CompareOperationOp.GtEq, since), (ast.CompareOperationOp.Lt, until))
+        if value is not None
+    ]
+    if not bounds:
+        raise ValueError("A window needs at least one bound")
+    bounded: ast.Expr = bounds[0] if len(bounds) == 1 else ast.And(exprs=bounds)
     if not include_null_keys:
         return bounded
     # isNull() rather than a compare with NULL: the printer treats a field over events.timestamp
@@ -226,7 +284,7 @@ def _window_predicate(
     return ast.Or(exprs=[bounded, ast.Call(name="isNull", args=[clone_expr(key)])])
 
 
-def _compare(key: ast.Expr, op: ast.CompareOperationOp, value: Any) -> ast.CompareOperation:
+def _compare(key: ast.Expr, op: ast.CompareOperationOp, value: IncrementalKeyValue) -> ast.CompareOperation:
     return ast.CompareOperation(left=clone_expr(key), right=ast.Constant(value=value), op=op)
 
 
@@ -234,7 +292,7 @@ def wrap_with_incremental_guard(
     node: SelectLike,
     *,
     incremental_key: str,
-    since: Any,
+    since: IncrementalKeyValue | None = None,
     until: IncrementalKeyValue | None = None,
     include_null_keys: bool = False,
 ) -> ast.SelectQuery:

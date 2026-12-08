@@ -10,10 +10,13 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from posthog.api.tagged_item import current_tag_names
 from posthog.dataclasses import frozen
 
-from products.messaging.backend.facade.contracts import MessageTemplateListFilter
+from products.messaging.backend.facade.contracts import MessageTemplateListFilter, TemplateNotSendable
+from products.messaging.backend.models.message_category import MessageCategoryType
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.services import message_templates as templates_service
+from products.messaging.backend.services.categories import check_category_sendable
 from products.messaging.backend.services.lazy_list import LazyList
+from products.workflows.backend.facade.api import WorkflowNotFound, get_workflow_summary
 
 
 class MessageTemplateMissing(Exception):
@@ -126,6 +129,51 @@ def get_template(team_id: int, template_id: UUID | str, *, with_tags: bool = Tru
         return _to_contract(templates_service.team_template(team_id, template_id), with_tags=with_tags)
     except (MessageTemplate.DoesNotExist, ValidationError, ValueError, TypeError) as e:
         raise MessageTemplateMissing() from e
+
+
+@frozen
+class TemplateTestCategory:
+    """How a test of a saved template is classified, the same way its live send is."""
+
+    sensitive: bool
+    message_category_id: UUID | None
+    message_category_type: str | None
+
+
+def _workflow_exists(team_id: int, hog_flow_id: UUID) -> bool:
+    try:
+        get_workflow_summary(team_id=team_id, workflow_id=str(hog_flow_id))
+    except WorkflowNotFound:
+        return False
+    return True
+
+
+def get_template_test_category(team_id: int, template_id: UUID | str) -> TemplateTestCategory:
+    """Raises `MessageTemplateMissing` for a template the team doesn't have or deleted, `TemplateNotSendable` for
+    one that isn't an email, and `MarketingTemplate` for a transactional template in a marketing category. A template
+    whose workflow was deleted is no longer transactional, so its test sends in its saved category, while its live
+    send is refused until it is made transactional again."""
+    try:
+        template = templates_service.team_template_with_any_category(team_id, template_id)
+    except (MessageTemplate.DoesNotExist, ValidationError, ValueError, TypeError) as e:
+        raise MessageTemplateMissing() from e
+    if template.type not in ("email", ""):
+        raise TemplateNotSendable("The template isn't an email template.")
+    category = (
+        template.message_category
+        if template.message_category and template.message_category.team_id == team_id
+        else None
+    )
+    category_type = category.category_type if category else None
+    if template.transactional_hog_flow_id and _workflow_exists(team_id, template.transactional_hog_flow_id):
+        if category_type is not None:
+            check_category_sendable(category_type)
+        category_type = MessageCategoryType.TRANSACTIONAL.value
+    return TemplateTestCategory(
+        sensitive=template.sensitive,
+        message_category_id=category.id if category else None,
+        message_category_type=category_type,
+    )
 
 
 @frozen

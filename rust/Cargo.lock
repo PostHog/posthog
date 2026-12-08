@@ -2299,6 +2299,7 @@ dependencies = [
  "redis",
  "reqwest 0.12.28",
  "rstest",
+ "rustls 0.23.46",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -3152,6 +3153,8 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "futures-timer",
+ "metrics",
+ "metrics-util",
  "redis",
  "serde-pickle",
  "testcontainers",
@@ -3216,6 +3219,23 @@ dependencies = [
  "sqlx",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "common-worker-routing"
+version = "0.1.0"
+dependencies = [
+ "dashmap 6.2.1",
+ "futures",
+ "k8s-awareness",
+ "kube",
+ "metrics",
+ "metrics-util",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -4828,6 +4848,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rstest",
  "rust_decimal",
+ "rustls 0.23.46",
  "semver",
  "serde",
  "serde-pickle",
@@ -6553,6 +6574,7 @@ dependencies = [
  "common-continuous-profiling",
  "common-kafka-consumer",
  "common-log-redaction",
+ "common-worker-routing",
  "dashmap 6.2.1",
  "envconfig",
  "futures",
@@ -7713,6 +7735,7 @@ dependencies = [
  "chrono",
  "common-alloc",
  "common-database",
+ "common-log-redaction",
  "fernet",
  "futures",
  "hashbrown 0.17.1",
@@ -9948,9 +9971,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.15.2"
+version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "560392bbfa6224116582186b676f8fc8ed23cc34f4fd8972c9db404f6b618eb9"
+checksum = "47cc530042e1231b17be344468d3026873e5ad24489600c9a2130012166cdf33"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",

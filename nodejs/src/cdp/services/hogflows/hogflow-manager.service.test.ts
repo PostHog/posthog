@@ -11,7 +11,7 @@ import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 import { Hub } from '~/types'
 
 import { hideHogFlowsFromReplica, insertHogFlow } from '../../_tests/fixtures-hogflows'
-import { HogFlowManagerService } from './hogflow-manager.service'
+import { HogFlowManagerService, assertEmailBodiesNotStrippedWhereSent } from './hogflow-manager.service'
 
 describe('HogFlowManager', () => {
     jest.setTimeout(2000)
@@ -514,7 +514,7 @@ describe('HogFlowManager', () => {
         })
     })
 
-    describe('email design', () => {
+    describe('email design and bodies', () => {
         const emailValue = {
             to: { email: '{{ person.properties.email }}' },
             subject: 'Hi',
@@ -522,15 +522,27 @@ describe('HogFlowManager', () => {
             text: 'Hi',
         }
         const design = { body: { rows: [{ cells: [1] }] } }
+        const bytecode = {
+            subject: ['_H', 1, 32, 'Hi'],
+            html: ['_H', 1, 32, '<p>Hi</p>'],
+            text: ['_H', 1, 32, 'Hi'],
+        }
+        const customerBody = { design: 'customer value', html: '<b>customer</b>', text: 'customer' }
 
-        it.each([true, false])(
-            'with loadWithoutEmailDesign=%s, reads email steps with or without their design and leaves other inputs alone',
-            async (loadWithoutEmailDesign) => {
+        it.each([
+            [false, false],
+            [true, false],
+            [false, true],
+            [true, true],
+        ])(
+            'with loadWithoutEmailDesign=%s and loadWithoutEmailBodies=%s, strips only those parts of email steps (the bodies take the design with them) and leaves other inputs alone',
+            async (loadWithoutEmailDesign, loadWithoutEmailBodies) => {
                 manager = new HogFlowManagerService(
                     hub.postgres,
                     hub.pubSub,
                     hub.encryptedFields,
-                    loadWithoutEmailDesign
+                    loadWithoutEmailDesign,
+                    loadWithoutEmailBodies
                 )
                 const flow = await insertHogFlow(
                     hub.postgres,
@@ -544,7 +556,7 @@ describe('HogFlowManager', () => {
                                     type: 'function',
                                     config: {
                                         template_id: 'template-webhook',
-                                        inputs: { body: { value: { design: 'customer value' } } },
+                                        inputs: { body: { value: customerBody } },
                                     },
                                 },
                                 email: {
@@ -563,7 +575,14 @@ describe('HogFlowManager', () => {
                                 },
                                 sandbox: {
                                     type: 'email_sandbox',
-                                    config: { inputs: { email: { value: { ...emailValue, design } } } },
+                                    config: { inputs: { email: { value: { ...emailValue, design }, bytecode } } },
+                                },
+                                compiled_as_one: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: { ...emailValue }, bytecode: ['_H', 1, 32, 'Hi'] } },
+                                    },
                                 },
                                 exit: { type: 'exit', config: {} },
                             },
@@ -573,15 +592,33 @@ describe('HogFlowManager', () => {
                 )
                 const inputsOf = (loaded: HogFlow | null): unknown[] =>
                     loaded!.actions.map((action) => (action.config as { inputs?: unknown }).inputs)
+                const { html, text, ...emailWithoutBodies } = emailValue
                 const emailInputs = {
-                    email: { value: loadWithoutEmailDesign ? emailValue : { ...emailValue, design } },
+                    email: {
+                        value: {
+                            ...(loadWithoutEmailBodies ? emailWithoutBodies : { ...emailWithoutBodies, html, text }),
+                            ...(loadWithoutEmailDesign || loadWithoutEmailBodies ? {} : { design }),
+                        },
+                    },
                 }
+                const { html: _html, text: _text, ...bytecodeWithoutBodies } = bytecode
                 const expected = [
                     undefined,
-                    { body: { value: { design: 'customer value' } } },
+                    { body: { value: customerBody } },
                     emailInputs,
                     { email: { value: ['not an object'] } },
-                    emailInputs,
+                    {
+                        email: {
+                            ...emailInputs.email,
+                            bytecode: loadWithoutEmailBodies ? bytecodeWithoutBodies : bytecode,
+                        },
+                    },
+                    {
+                        email: {
+                            value: loadWithoutEmailBodies ? emailWithoutBodies : emailValue,
+                            bytecode: ['_H', 1, 32, 'Hi'],
+                        },
+                    },
                     undefined,
                 ]
 
@@ -599,6 +636,26 @@ describe('HogFlowManager', () => {
                 expect(inputsOf(reloaded)).toEqual(expected)
             }
         )
+    })
+
+    it.each([
+        [true, { cdpApi: true, appManagementSingleton: true }, true],
+        [true, { cdpCyclotronWorkerHogFlow: true }, true],
+        [true, { cdpCyclotronWorkerEmail: true }, true],
+        [true, { cdpCyclotronWorkerEmailSandbox: true }, true],
+        [true, { cdpRerunWorker: true }, true],
+        [true, { cdpProcessedEvents: true, cdpCyclotronWorkerHogFlow: true }, true],
+        [true, { cdpProcessedEvents: true }, false],
+        [true, { cdpHogflowSubscriptionMatcher: true, cdpApi: false }, false],
+        [true, {}, true],
+        [false, { cdpApi: true }, false],
+    ])('with the switch %s, starting %j refuses: %s', (loadWithoutEmailBodies, capabilities, refuses) => {
+        const start = (): void => assertEmailBodiesNotStrippedWhereSent(loadWithoutEmailBodies, capabilities)
+        if (refuses) {
+            expect(start).toThrow('CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES')
+        } else {
+            expect(start).not.toThrow()
+        }
     })
 
     describe('encrypted inputs', () => {

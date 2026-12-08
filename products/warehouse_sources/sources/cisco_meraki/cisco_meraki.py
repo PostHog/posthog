@@ -2,8 +2,8 @@ import re
 import json
 import math
 import hashlib
-from collections.abc import Iterator
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,6 +22,8 @@ from products.warehouse_sources.sources.cisco_meraki.settings import (
     PERMISSION_ERROR,
     REGION_ERROR,
     REGION_HOSTS,
+    SECURITY_EVENTS_LOOKBACK_MARGIN_SECONDS,
+    SECURITY_EVENTS_MAX_LOOKBACK_SECONDS,
     UPLINK_USAGE_MAX_TIMESPAN_SECONDS,
     UPLINK_USAGE_MIN_TIMESPAN_SECONDS,
     MerakiEndpoint,
@@ -36,9 +38,11 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    format_datetime,
     frozen,
     make_tracked_adapter,
     parse_datetime_value,
+    resolve_incremental_start,
     rest_api_resource,
     schema_for_resource,
 )
@@ -189,9 +193,14 @@ def _network_product_types(network: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _appliance_networks(network: dict[str, Any]) -> list[dict[str, Any]]:
-    # Only security appliance networks have uplink usage. Other networks reject the request.
-    return [network] if "appliance" in (network.get("productTypes") or []) else []
+def _networks_with_product_types(
+    product_types: frozenset[str],
+) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    # Networks without a matching product type reject the request.
+    def keep(network: dict[str, Any]) -> list[dict[str, Any]]:
+        return [network] if product_types.intersection(network.get("productTypes") or []) else []
+
+    return keep
 
 
 def _timespan_since(last_value: Any, minimum: int, maximum: int) -> int:
@@ -202,9 +211,30 @@ def _timespan_since(last_value: Any, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, elapsed))
 
 
+def _content_id(content: Any) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
 def _with_event_id(event: dict[str, Any]) -> dict[str, Any]:
-    content = json.dumps(event, sort_keys=True, separators=(",", ":"), default=str)
-    return {"id": hashlib.sha256(content.encode()).hexdigest(), **event}
+    return {"id": _content_id(event), **event}
+
+
+def _with_traffic_id(row: dict[str, Any]) -> dict[str, Any]:
+    rule = [row.get(key) for key in ("networkId", "application", "destination", "protocol", "port")]
+    return {"id": _content_id(rule), **row}
+
+
+def _security_event_window(
+    should_use_incremental_field: bool, db_incremental_field_last_value: Any, now: datetime | None = None
+) -> dict[str, Any]:
+    current = now or datetime.now(UTC)
+    max_lookback = timedelta(seconds=SECURITY_EVENTS_MAX_LOOKBACK_SECONDS)
+    start = resolve_incremental_start(
+        should_use_incremental_field, db_incremental_field_last_value, default=max_lookback, now=current
+    )
+    if current - start > max_lookback - timedelta(seconds=SECURITY_EVENTS_LOOKBACK_MARGIN_SECONDS):
+        return {"timespan": SECURITY_EVENTS_MAX_LOOKBACK_SECONDS}
+    return {"t0": format_datetime(start, "iso_z")}
 
 
 def _network_source(
@@ -249,7 +279,11 @@ def _network_source(
         if is_uplink_usage
         else None
     )
-    parent_data_map = _network_product_types if is_event_log else _appliance_networks if is_uplink_usage else None
+    parent_data_map: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
+    if is_event_log:
+        parent_data_map = _network_product_types
+    elif endpoint.network_product_types is not None:
+        parent_data_map = _networks_with_product_types(endpoint.network_product_types)
 
     resource = cast(
         Resource,
@@ -276,6 +310,8 @@ def _network_source(
     )
     if is_event_log:
         resource = resource.add_map(_with_event_id)
+    elif endpoint.name == "network_traffic":
+        resource = resource.add_map(_with_traffic_id)
 
     return SourceResponse(
         name=endpoint.name,
@@ -283,8 +319,8 @@ def _network_source(
         primary_keys=list(endpoint.primary_keys),
         on_complete=manager.clear_state,
         # Each network's event log arrives newest first, so the watermark advances only when the sync completes.
-        # Uplink usage arrives as one series for each network, so it has no order across the table.
-        sort_mode="desc" if is_event_log else None if is_uplink_usage else "asc",
+        # Single-page tables arrive as one series for each network, so they have no order across the table.
+        sort_mode="desc" if is_event_log else None if not endpoint.paginated else "asc",
         **_partitioning(endpoint),
     )
 
@@ -418,6 +454,10 @@ def cisco_meraki_source(
             db_incremental_field_last_value,
         )
 
+    is_security_events = endpoint.name == "appliance_security_events"
+    params: dict[str, Any] = {"perPage": endpoint.page_size, **endpoint.params}
+    if is_security_events:
+        params.update(_security_event_window(should_use_incremental_field, db_incremental_field_last_value))
     rest_config: RESTAPIConfig = {
         "client": client_config(config, api_version),
         "resources": [
@@ -426,7 +466,7 @@ def cisco_meraki_source(
                 "endpoint": {
                     "path": _organization_path(endpoint.path, config),
                     "data_selector": "$",
-                    "params": {"perPage": endpoint.page_size},
+                    "params": params,
                 },
             }
         ],
@@ -455,9 +495,14 @@ def cisco_meraki_source(
         resume_hook=save_checkpoint,
         initial_paginator_state={"next_url": resume.next_url} if resume and resume.next_url else None,
     )
+    if is_security_events:
+        resource = resource.add_map(_with_event_id)
     return SourceResponse(
         name=endpoint_name,
         items=lambda: resource,
         primary_keys=list(endpoint.primary_keys),
         on_complete=manager.clear_state,
+        # The request sorts events by detection time, and the pages of one organization form one series.
+        sort_mode="asc" if is_security_events else None,
+        **_partitioning(endpoint),
     )

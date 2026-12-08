@@ -69,6 +69,7 @@ from products.data_modeling.backend.presentation.views.edge import EdgeSerialize
 from products.data_modeling.backend.presentation.views.metric_visibility import (
     DELETE_DENIED,
     EDIT_DENIED,
+    READ_DENIED,
     TABLE_EDIT_DENIED,
     MetricNodeVisibilityMixin,
 )
@@ -564,11 +565,6 @@ class NodePagination(BoundedPageNumberPagination):
     page_size = 1000
 
 
-# Nodes expose warehouse view/table names, types, edges, and the error that suspended a
-# materialization, so reading them needs the same warehouse access as reading the views themselves.
-_READ_DENIED = "Reading data models requires data warehouse read access."
-
-
 # TODO: consolidate graph traversal logic. similar implementations exist in:
 # - products/data_modeling/backend/temporal/workflows/execute_dag.py (_get_edge_lookup, _get_downstream_lookup)
 # - products/data_modeling/backend/graph.py (Graph) — shared in-memory graph used by the list and lineage endpoints
@@ -730,7 +726,7 @@ class NodeViewSet(
     @action(methods=["GET"], detail=True)
     def frequency_bounds(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         """The cadences this view could refresh at, and what pinning it to each one would delay downstream."""
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
         node = self.get_object()
         resolved = saved_query_target_bounds(self.team_id, node.saved_query_id) if node.saved_query_id else None
         if resolved is None:
@@ -817,11 +813,11 @@ class NodeViewSet(
         ]
     )
     def retrieve(self, request, *args, **kwargs):
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
         return super().retrieve(request, *args, **kwargs)
 
     def list(self, request, *args, **kwargs):
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
 
         queryset = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(queryset)
@@ -980,7 +976,7 @@ class NodeViewSet(
         """How many of the models the list shows have failed their last run or are suspended."""
         count = failing_model_count(self.team, self.user_access_control)
         if count is None:
-            raise PermissionDenied(_READ_DENIED)
+            raise PermissionDenied(READ_DENIED)
         return response.Response(NodeAttentionCountSerializer({"count": count}).data)
 
     @extend_schema(
@@ -1051,7 +1047,7 @@ class NodeViewSet(
     @action(methods=["POST"], detail=True)
     def watch(self, req: request.Request, *args, **kwargs) -> response.Response:
         """Get failure notifications for this node. Watching a node you already watch changes nothing."""
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
         node = self.get_object()
         self._require_node_read_access(node)
         return self._set_node_watching(node, req, watching=True)

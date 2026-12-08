@@ -100,19 +100,37 @@ def _collect(endpoint: str, manager: _FakeResumableManager, today: date, monkeyp
 
 
 class TestGetRowsReference:
-    def test_single_request_with_static_params_and_json_format(self, monkeypatch: Any) -> None:
-        calls = _install_fake_fetch(monkeypatch, lambda path, params: {"teams": [{"id": 7, "name": "Core"}]})
-        rows = _collect("teams", _FakeResumableManager(), date(2026, 3, 10), monkeypatch)
-
-        assert rows == [{"id": 7, "name": "Core"}]
-        assert calls == [
-            {
-                "path": "teams/list_teams",
+    @pytest.mark.parametrize(
+        "endpoint,payload,expected_rows,expected_call",
+        [
+            (
+                "teams",
+                {"teams": [{"id": 7, "name": "Core"}]},
+                [{"id": 7, "name": "Core"}],
                 # `format=json` is mandatory (the API otherwise defaults to CSV); hierarchy params
                 # are what makes list_teams return the whole tree.
-                "params": {"format": "json", "hierarchy_level": "1", "include_children": "true"},
-            }
-        ]
+                {
+                    "path": "teams/list_teams",
+                    "params": {"format": "json", "hierarchy_level": "1", "include_children": "true"},
+                },
+            ),
+            (
+                "allocations_filter_fields",
+                {"role": ["engineer", "manager"], "location": ["remote"]},
+                [{"role": ["engineer", "manager"], "location": ["remote"]}],
+                # A lookup, not a windowed aggregate: no date params and no injected window columns.
+                {"path": "allocations/filter_fields", "params": {"format": "json"}},
+            ),
+        ],
+    )
+    def test_single_request_with_static_params_and_json_format(
+        self, endpoint: str, payload: Any, expected_rows: list[dict], expected_call: dict, monkeypatch: Any
+    ) -> None:
+        calls = _install_fake_fetch(monkeypatch, lambda path, params: payload)
+        rows = _collect(endpoint, _FakeResumableManager(), date(2026, 3, 10), monkeypatch)
+
+        assert rows == expected_rows
+        assert calls == [expected_call]
 
 
 class TestGetRowsMonthWindowed:
@@ -197,6 +215,13 @@ class TestGetRowsEntityFanOut:
                 {"teams": [{"id": 1, "children": [{"id": 2, "children": [{"id": 3}]}]}]},
                 "team_id",
                 ["1", "2", "3"],
+            ),
+            (
+                "devex_insights_by_team",
+                "teams/list_teams",
+                {"teams": [{"id": 4, "children": [{"id": 5}]}]},
+                "team_id",
+                ["4", "5"],
             ),
             (
                 "allocations_by_work_category_team",

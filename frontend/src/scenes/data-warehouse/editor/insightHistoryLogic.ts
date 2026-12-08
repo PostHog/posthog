@@ -5,10 +5,11 @@ import api from 'lib/api'
 import {
     ActivityChange,
     ActivityLogItem,
-    actorEmailForLogItem,
+    actorPictureUser,
     userNameForLogItem,
 } from 'lib/components/ActivityLog/humanizeActivity'
 
+import type { UserTypeEnumApi } from '~/generated/core/api.schemas'
 import { ActivityScope } from '~/types'
 
 export interface InsightHistoryLogicProps {
@@ -21,6 +22,7 @@ export interface InsightQueryVersion {
     createdAt: string
     authorName: string
     email?: string | null
+    authorType?: UserTypeEnumApi
     isSystem: boolean
     /** SQL before this edit — the previous version, used as the diff base */
     beforeSql: string
@@ -169,11 +171,14 @@ export const insightHistoryLogic = kea<insightHistoryLogicType>([
                         if (!queryChange) {
                             return null
                         }
+                        const authorName = userNameForLogItem(logItem)
+                        const picture = actorPictureUser(logItem, authorName)
                         return {
                             id: logItem.id,
                             createdAt: logItem.created_at,
-                            authorName: userNameForLogItem(logItem),
-                            email: actorEmailForLogItem(logItem) ?? undefined,
+                            authorName,
+                            email: picture.email || undefined,
+                            authorType: picture.type,
                             isSystem: !!logItem.is_system,
                             beforeSql: getChangeSql(queryChange.before) ?? '',
                             afterSql: getChangeSql(queryChange.after) ?? '',

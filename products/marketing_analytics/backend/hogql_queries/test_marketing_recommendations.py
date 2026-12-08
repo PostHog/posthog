@@ -11,11 +11,13 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     SEARCH_CONSOLE_PERFORMANCE_URL,
     SEARCH_CONSOLE_URL,
     Ad,
+    AdGroupAds,
     CampaignStats,
     ExcludedSearch,
     FlaggedAd,
     Keyword,
     KeywordTracking,
+    NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
     PolicyTopic,
@@ -1740,6 +1742,128 @@ class TestMarketingRecommendations(SimpleTestCase):
             )
             for rec in rows
         ] == ([("account", "Acme Ads", expected[0], expected[1])] if expected else [])
+
+    @parameterized.expand(
+        [
+            (
+                "partners_cost_more",
+                {"targets_search_partners": True},
+                (120.0, "estimated", "Include Google search partners"),
+            ),
+            (
+                "partners_convert_almost_as_well",
+                {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=200, conversions=4)},
+                None,
+            ),
+            (
+                "partners_spend_little",
+                {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=40, conversions=0)},
+                None,
+            ),
+            ("partners_off", {"targets_search_partners": False}, None),
+            (
+                "display_without_conversions",
+                {"targets_display": True},
+                (200.0, "measured", "Include Google Display Network"),
+            ),
+            (
+                "display_below_the_cost_of_one_conversion",
+                {"targets_display": True, "display_spend": NetworkSpend(cost=55, conversions=0)},
+                None,
+            ),
+            (
+                "partners_and_display",
+                {"targets_search_partners": True, "targets_display": True},
+                (320.0, "estimated", "Include Google search partners and Include Google Display Network"),
+            ),
+            (
+                "too_few_google_search_conversions",
+                {"targets_search_partners": True, "google_search_spend": NetworkSpend(cost=400, conversions=10)},
+                None,
+            ),
+            ("paused", {"targets_search_partners": True, "primary_status": "PAUSED"}, None),
+            ("not_search", {"targets_search_partners": True, "channel_type": "PERFORMANCE_MAX"}, None),
+        ]
+    )
+    def test_search_settings_flag_defaults_that_spend_outside_google_search(
+        self, _name: str, settings: dict[str, object], expected: tuple[float, str, str] | None
+    ) -> None:
+        campaign = _campaign(
+            **{
+                "google_search_spend": NetworkSpend(cost=800, conversions=20),
+                "search_partners_spend": NetworkSpend(cost=200, conversions=2),
+                "display_spend": NetworkSpend(cost=200, conversions=0),
+                **settings,
+            }
+        )
+
+        rows = [rec for rec in recommend(_inputs((campaign,))) if rec.rule == "search_settings"]
+
+        assert [(rec.subject, rec.impact, rec.impactType, (rec.steps or [])[-1].text) for rec in rows] == (
+            [
+                (
+                    "Search",
+                    expected[0],
+                    expected[1],
+                    f"Open its settings, expand Networks, clear {expected[2]}, and save.",
+                )
+            ]
+            if expected
+            else []
+        )
+
+    @parameterized.expand(
+        [
+            ("no_ads", 0, None, 200.0, 0.0, {}, ("Add a responsive search ad", 2)),
+            ("one_strong_ad", 1, "GOOD", 200.0, 1500.0, {}, ("Add a second responsive search ad", 2)),
+            (
+                "one_weak_ad",
+                1,
+                "AVERAGE",
+                200.0,
+                1500.0,
+                {},
+                ("Add a second responsive search ad and improve ad strength", 3),
+            ),
+            ("two_weak_ads", 2, "AVERAGE", 200.0, 1500.0, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", 2, "EXCELLENT", 200.0, 1500.0, {}, None),
+            ("two_ads_not_rated_yet", 2, None, 200.0, 1500.0, {}, None),
+            ("too_few_impressions_to_test", 1, "AVERAGE", 200.0, 900.0, {}, None),
+            ("no_ads_with_few_impressions", 0, None, 200.0, 900.0, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", 0, None, 9.0, 1500.0, {}, None),
+            ("paused_campaign", 0, None, 200.0, 1500.0, {"primary_status": "PAUSED"}, None),
+            ("not_search", 0, None, 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, None),
+        ]
+    )
+    def test_ad_copy_asks_for_two_responsive_search_ads_rated_good_or_better(
+        self,
+        _name: str,
+        responsive_search_ads: int,
+        best_ad_strength: str | None,
+        cost: float,
+        impressions: float,
+        campaign: dict[str, object],
+        expected: tuple[str, int] | None,
+    ) -> None:
+        ad_group = AdGroupAds(
+            campaign_id="c1",
+            ad_group_id="g1",
+            name="Pricing",
+            cost=cost,
+            impressions=impressions,
+            responsive_search_ads=responsive_search_ads,
+            best_ad_strength=best_ad_strength,
+        )
+        inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]
+
+        assert [(rec.level, rec.subject, rec.campaign, rec.action, len(rec.steps or [])) for rec in rows] == (
+            [("ad_group", "Pricing", "Search", *expected)] if expected else []
+        )
+        for rec in rows:
+            assert (rec.identity.campaign_id, rec.identity.subject) == ("c1", "g1")
+            validate_identity(rec.identity)
 
 
 class TestHiddenSearchSpend(SimpleTestCase):

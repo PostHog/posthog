@@ -493,6 +493,8 @@ class TestRecalculationActivities(BaseTest):
             (ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE, True),
             (ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY, True),
             (ExperimentMetricsRecalculation.Trigger.HEAL_LATEST_RUN, True),
+            (ExperimentMetricsRecalculation.Trigger.API_RETRY, True),
+            (ExperimentMetricsRecalculation.Trigger.API, False),
             (ExperimentMetricsRecalculation.Trigger.EXPERIMENT_CONFIG_CHANGE, False),
             (ExperimentMetricsRecalculation.Trigger.COLD_RUN, False),
             (ExperimentMetricsRecalculation.Trigger.SCHEDULED, False),

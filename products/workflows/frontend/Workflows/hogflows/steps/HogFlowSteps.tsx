@@ -10,6 +10,7 @@ import {
     IconDecisionTree,
     IconEye,
     IconFilter,
+    IconFlask,
     IconHourglass,
     IconLeave,
     IconLetter,
@@ -30,6 +31,8 @@ import { workflowLogic } from '../../workflowLogic'
 import { HogFlowAction } from '../types'
 import { sandboxRecipient } from './email/emailStepVariants'
 import { StepEmailSandboxConfiguration } from './email/StepEmailSandboxConfiguration'
+import { ABTestDraftAction, StepABTestConfiguration } from './StepABTest'
+import { StepABTestExperiment } from './StepABTestExperiment'
 import { StepConditionalBranchConfiguration } from './StepConditionalBranch'
 import { StepDelayConfiguration } from './StepDelay'
 import { getDelayDescription } from './stepDelayLogic'
@@ -125,6 +128,27 @@ function getFunctionPreviews(
 const HogFlowStepConfigs: Partial<{
     [K in HogFlowAction['type']]: HogFlowStepBuilder<K>
 }> = {
+    ab_test: {
+        type: 'ab_test',
+        icon: () => <IconFlask />,
+        color: (_, isDarkModeOn) => (isDarkModeOn ? '#D6247B' : '#9a004d'),
+        getPreviews: (action) => {
+            const [control, challenger] = 'experiment_id' in action.config ? [] : action.config.arms
+            const split = control && challenger ? `${control.weight}/${challenger.weight}` : 'A/B test'
+            return [{ label: challenger?.holdout ? `${split} · holdout` : split }]
+        },
+        renderConfiguration: (node) =>
+            'experiment_id' in node.data.config ? (
+                <StepABTestExperiment
+                    key={node.id}
+                    experimentId={node.data.config.experiment_id}
+                    holdout={node.data.config.holdout}
+                    arms={node.data.config.arms}
+                />
+            ) : (
+                <StepABTestConfiguration key={node.id} node={node as Node<ABTestDraftAction>} />
+            ),
+    },
     conditional_branch: {
         type: 'conditional_branch',
         icon: () => <IconDecisionTree />,

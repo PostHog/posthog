@@ -1,6 +1,6 @@
 import type { AEOPromptStatsApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPT_STATS } from './contentAutopilotStoryFixtures'
-import { promptConsensusMatrix, promptReportKpis, promptSentimentSummary } from './promptReport'
+import { promptConsensusMatrix, promptEngineRows, promptReportKpis, promptSentimentSummary } from './promptReport'
 
 const day = (
     date: string,
@@ -60,6 +60,46 @@ describe('promptReport', () => {
             expect(kpis.visibility).toEqual({ average: null, latest: null, latestDate: null, delta: null })
             expect(kpis.citation).toEqual(kpis.visibility)
         })
+    })
+
+    it('counts each engine over the same days as the tiles, not over the whole history', () => {
+        const report = stats(
+            [
+                day('2026-09-01', 'openai-web-search', { checks: 2, cited: 1, mentioned: 2, avg_position: 3 }),
+                day('2026-09-02', 'claude-web-search', { checks: 2, failed: 1, mentioned: 1 }),
+                day('2026-09-03', 'openai-web-search', { checks: 2, cited: 2, mentioned: 2, avg_position: 1 }),
+                day('2026-09-04', 'exa-answer', { failed: 1 }),
+            ],
+            {
+                engines: EXAMPLE_PROMPT_STATS.engines.map((engine) => ({
+                    ...engine,
+                    checks: engine.checks + 50,
+                    mention_rate: 0.1,
+                })),
+            }
+        )
+
+        expect(promptEngineRows(report)).toEqual([
+            {
+                engine: 'claude-web-search',
+                checks: 2,
+                failed: 1,
+                mention_rate: 1,
+                citation_rate: 0,
+                avg_position: null,
+            },
+            {
+                engine: 'openai-web-search',
+                checks: 4,
+                failed: 0,
+                mention_rate: 1,
+                citation_rate: 0.75,
+                avg_position: 5 / 3,
+            },
+        ])
+        expect(promptEngineRows(report).reduce((sum, row) => sum + row.checks - row.failed, 0)).toBe(
+            promptReportKpis(report).answers
+        )
     })
 
     it('builds the consensus matrix in engine order and drops engines without answers', () => {

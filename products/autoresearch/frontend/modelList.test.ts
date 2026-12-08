@@ -13,6 +13,7 @@ function pipeline(overrides: Partial<AutoresearchPipelineApi>): AutoresearchPipe
         champion_realized_auc: null,
         champion_lift_at_10: null,
         champion_is_preliminary: null,
+        research_mode: 'search',
         ...overrides,
     } as AutoresearchPipelineApi
 }
@@ -36,6 +37,7 @@ const PIPELINES = [
         created_at: '2026-01-06T00:00:00Z',
     }),
     pipeline({ name: 'Zeta flags', target_event: '$feature_flag_called', created_at: '2026-01-01T00:00:00Z' }),
+    pipeline({ name: 'Theta needs attention', research_mode: 'needs_attention', created_at: '2025-12-30T00:00:00Z' }),
 ]
 
 describe('filterAndSortPipelines', () => {
@@ -50,6 +52,7 @@ describe('filterAndSortPipelines', () => {
                 'Delta not live',
                 'Zeta flags',
                 'Eta weak',
+                'Theta needs attention',
             ],
         },
         {
@@ -58,6 +61,7 @@ describe('filterAndSortPipelines', () => {
                 'Alpha draft',
                 'Gamma paused',
                 'Delta not live',
+                'Theta needs attention',
                 'Eta weak',
                 'Epsilon retrying',
                 'beta live',
@@ -73,6 +77,7 @@ describe('filterAndSortPipelines', () => {
                 'Epsilon retrying',
                 'Eta weak',
                 'Gamma paused',
+                'Theta needs attention',
                 'Zeta flags',
             ],
         },

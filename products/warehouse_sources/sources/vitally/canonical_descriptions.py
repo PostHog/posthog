@@ -187,4 +187,19 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://docs.vitally.io/en/articles/9880869-rest-api-project-templates",
         "columns": _columns(name="The title of the project category."),
     },
+    "Custom_Fields": {
+        "description": "A custom trait definition that names and types the trait keys set on a Vitally model or custom object.",
+        "docs_url": "https://docs.vitally.io/en/articles/9880864-rest-api-custom-traits",
+        "columns": {
+            "id": "Unique identifier for the trait in Vitally.",
+            "created_at": "Time at which the trait was created in Vitally.",
+            "label": "The user-facing label of the trait.",
+            "path": "The key of the trait in the traits of the model, used to set the trait through the API.",
+            "type": "The data type of the trait, for example string or datetime.",
+            "options": "The configured options of the trait, as label and value pairs, when the trait has options.",
+            "model": "The Vitally model the trait belongs to, for example users, accounts or customObjects.",
+            "custom_object_id": "ID of the custom object the trait belongs to. Empty for traits of other models.",
+            "trait_key": "Unique key of the row, built from the model, the custom object ID and the trait path.",
+        },
+    },
 }

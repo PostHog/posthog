@@ -1,4 +1,5 @@
 import io
+import json
 import asyncio
 import logging
 import tempfile
@@ -32,6 +33,7 @@ SCENARIO = Scenario(
     id="flags-list-active", intent="List all our active feature flags.", success_criteria="Returns the flags."
 )
 CONFIG = RunConfig(
+    suite="flags",
     url="http://localhost:8787/mcp/cap-secret",
     headers={},
     scenarios=(SCENARIO,),
@@ -41,6 +43,14 @@ CONFIG = RunConfig(
     effort="medium",
     max_turns=3,
 )
+SERVER_URL = "https://mcp.example.com/mcp/cap-secret"
+API_KEY, TOKEN = "key-12345678", "tok-s3cr3t7-456"
+CREDENTIAL_HEADERS = {
+    "x-posthog-read-only": "true",
+    "User-Agent": "eval runner a",
+    "X-Api-Key": API_KEY,
+    "Authorization": f"Bearer {TOKEN}",
+}
 ANSWERED = AgentTrial(
     scenario_id=SCENARIO.id,
     trial=1,
@@ -62,15 +72,20 @@ class TestRunnerBoundaries(SimpleTestCase):
                 "401 for 'HTTPS://MCP.Example.com:443/mcp/cap%2Dsecret'",
                 "401 for 'https://MCP.Example.com:443'",
             ),
-            ("header_value", "rejected X-Api-Key k-123", "rejected X-Api-Key [redacted]"),
+            ("header_value", f"rejected X-Api-Key {API_KEY}", "rejected X-Api-Key [redacted]"),
+            ("a_credential_under_its_scheme", f"rejected Bearer {TOKEN}", "rejected Bearer [redacted]"),
+            (
+                "a_header_that_is_no_credential",
+                "read-only is true for eval runner a",
+                "read-only is true for eval runner a",
+            ),
+            ("a_malformed_url", "upstream http://[oops failed", "upstream [redacted] failed"),
         ]
     )
-    def test_recorded_failures_carry_neither_a_path_nor_a_header_value(
+    def test_recorded_failures_carry_neither_a_path_nor_a_credential(
         self, _name: str, message: str, expected: str
     ) -> None:
-        config = dataclasses.replace(
-            CONFIG, url="https://mcp.example.com/mcp/cap-secret", headers={"X-Api-Key": "k-123"}
-        )
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
 
         assert runner.describe_failure(ConnectionError(message), config) == expected
 
@@ -106,6 +121,9 @@ class TestRunnerBoundaries(SimpleTestCase):
             ("userinfo", "https://u:p@mcp.example.com/mcp"),
             ("fragment", "https://mcp.example.com/mcp#k"),
             ("not_http", "ftp://mcp.example.com/mcp"),
+            ("a_port_out_of_range", "https://mcp.example.com:99999/mcp"),
+            ("port_zero", "https://mcp.example.com:0/mcp"),
+            ("unparseable", "http://[oops/mcp"),
         ]
     )
     def test_a_url_that_could_carry_credentials_is_rejected(self, _name: str, url: str) -> None:
@@ -123,7 +141,12 @@ class TestRunnerBoundaries(SimpleTestCase):
         assert _headers(raw, token) == expected
 
     @parameterized.expand(
-        [("no_separator", "x-posthog-project-id"), ("empty_name", ": 2"), ("control_character", "X-Api-Key: a\rb")]
+        [
+            ("no_separator", "x-posthog-project-id"),
+            ("empty_name", ": 2"),
+            ("control_character", "X-Api-Key: a\rb"),
+            ("a_cookie", "cookie: session=abc; theme=1"),
+        ]
     )
     def test_a_malformed_header_is_rejected(self, _name: str, raw: str) -> None:
         with self.assertRaises(CommandError):
@@ -284,6 +307,65 @@ class TestToolAllowlist(SimpleTestCase):
 
         assert reached == ["exec-read"]
         assert [outcome.is_error for outcome in outcomes] == [True, False]
+
+    @parameterized.expand(
+        [
+            ("a_credential", f"2 flags for {TOKEN}", "2 flags for [redacted]"),
+            ("an_api_key", f"key {API_KEY} accepted", "key [redacted] accepted"),
+            ("a_header_that_is_no_credential", '{"active": true, "name": "construed", "by": "eval runner a"}', None),
+            ("a_link_to_the_server", f"see {SERVER_URL}/flags/1", None),
+            ("a_credential_too_short_to_hide", "the dev server", None, {"Authorization": "Bearer dev"}),
+        ]
+    )
+    def test_a_credential_a_tool_returns_never_reaches_the_agent(
+        self, _name: str, text: str, expected: str | None, headers: dict[str, str] = CREDENTIAL_HEADERS
+    ) -> None:
+        class Session(_Catalog):
+            async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
+                return CallToolResult(content=[TextContent(type="text", text=text)])
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Session, None]]:
+            yield Session(("exec-read",)), None
+
+        outcomes: list[ToolOutcome] = []
+
+        async def fake_run_trial(scenario: Scenario, trial: int, max_turns: int, deps: TrialDeps) -> AgentTrial:
+            outcomes.append(await deps.call_tool("exec-read", {}))
+            return ANSWERED
+
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=headers)
+        offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
+            asyncio.run(runner._run_scenario(config, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
+
+        assert [outcome.text for outcome in outcomes] == [expected or text]
+
+    def test_a_credential_in_the_catalog_reaches_neither_the_agent_nor_the_report(self) -> None:
+        class Catalog:
+            async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+                leaf = {"default": API_KEY, "enum": ["true", "false"], "maxLength": 64}
+                schema = {"type": "object", "properties": {"name": leaf}}
+                tool = Tool(name="exec-read", description=f"Send {API_KEY}", inputSchema=schema)
+                return ListToolsResult(tools=[tool])
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Catalog, str]]:
+            yield Catalog(), f"Connected with {TOKEN}"
+
+        sent: list[object] = []
+
+        async def fake_run_scenario(config: RunConfig, client: object, system: object, tools: object, *args: object):
+            sent.extend([system, tools])
+            return ANSWERED
+
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "_run_scenario", fake_run_scenario):
+            report = asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
+
+        carried = json.dumps(sent) + report.to_json()
+        assert [secret for secret in (API_KEY, TOKEN) if secret in carried] == []
+        assert '{"default": "[redacted]", "enum": ["true", "false"], "maxLength": 64}' in carried
 
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
