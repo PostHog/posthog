@@ -361,7 +361,7 @@ def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
 
 
-_SELF_IMPROVEMENT_POST_KIND = "Suggestion for this scout"
+_SELF_IMPROVEMENT_POST_KIND = "Suggestion"
 # What separates the skill name from the topic. A bare hyphen counts only between spaces, because
 # skill names are hyphenated and one name can be the start of another.
 _SKILL_SEGMENT_SEPARATOR = re.compile(r"\s+-\s+|\s*[–—:]\s*")
@@ -387,8 +387,9 @@ def _report_post_heading(
     fallback_lead: str,
     brief_leads_fallback: bool = True,
 ) -> tuple[list[dict], str]:
-    """The context line and header that open a report post, and the post's notification text.
+    """The one line that opens a report post, and the post's notification text.
 
+    The line is the title in bold, then the scout, then the kind of post.
     The notification text carries the brief when the report has one, else the title. A note post
     sets `brief_leads_fallback` off, because its text names the report the note was added to."""
     title = " ".join((report.title or "").split())
@@ -398,9 +399,20 @@ def _report_post_heading(
         title = _self_improvement_topic(title, run.skill_name)
     title = title or "New scout report"
     header = title if len(title) <= 150 else title[:147].rstrip() + "..."
+    # A rich text element is plain text with a style, so a title or a scout name is never read as markup.
     blocks: list[dict] = [
-        _scout_post_context_block(kind, scout_name),
-        {"type": "header", "text": {"type": "plain_text", "text": header}},
+        {
+            "type": "rich_text",
+            "elements": [
+                {
+                    "type": "rich_text_section",
+                    "elements": [
+                        {"type": "text", "text": header, "style": {"bold": True}},
+                        {"type": "text", "text": f" · {scout_name} · {kind}"},
+                    ],
+                }
+            ],
+        }
     ]
     fallback_text = (_report_brief(report) if brief_leads_fallback else "") or header[:200]
     return blocks, f"{fallback_lead}: {escape_slack_mrkdwn(fallback_text)}"
@@ -445,7 +457,7 @@ def build_scout_report_slack_message(
 ) -> tuple[list[dict], str]:
     scout_name = _scout_name(run)
     blocks, fallback = _report_post_heading(
-        report, run, scout_name, kind="New report", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
+        report, run, scout_name, kind="New", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
     )
     if brief := _report_brief(report):
         blocks.append(_report_brief_block(brief))
@@ -574,7 +586,7 @@ def build_scout_report_thread_slack_messages(
     thread, because the brief already says what the report found."""
     scout_name = _scout_name(run)
     lead_blocks, fallback = _report_post_heading(
-        report, run, scout_name, kind="New report", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
+        report, run, scout_name, kind="New", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
     )
 
     chunks = _report_summary_chunks(report)
@@ -607,7 +619,7 @@ def build_scout_report_note_slack_message(
         report,
         run,
         scout_name,
-        kind="Update to a report",
+        kind="Update",
         fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on",
         brief_leads_fallback=False,
     )

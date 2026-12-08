@@ -350,7 +350,7 @@ class TestScoutSlackDelivery(BaseTest):
         assert call["channel"] == sent_channel
         assert call["client_msg_id"] == delivery_id
         assert "thread_ts" not in call
-        markdown = call["blocks"][2]["text"]
+        markdown = call["blocks"][1]["text"]
         assert "**Checkout**" in markdown
         assert "<!channel>" not in markdown
         assert "&lt;!channel&gt;" in markdown
@@ -437,7 +437,7 @@ class TestScoutSlackDelivery(BaseTest):
 
         posts = fake_client.chat_postMessage.call_args_list
         if not updated_in_place:
-            assert "Edited draft with a new date." in posts[-1].kwargs["blocks"][2]["text"]
+            assert "Edited draft with a new date." in posts[-1].kwargs["blocks"][1]["text"]
             if inbox_row_only:
                 fake_client.chat_update.assert_not_called()
             return
@@ -445,7 +445,7 @@ class TestScoutSlackDelivery(BaseTest):
         update = fake_client.chat_update.call_args.kwargs
         assert update["channel"] == posted_channel
         assert update["ts"] == "1785418710.000100"
-        assert "Edited draft with a new date." in update["blocks"][2]["text"]
+        assert "Edited draft with a new date." in update["blocks"][1]["text"]
 
     def test_note_only_edit_delivers_the_note_instead_of_the_report(self) -> None:
         # Without the edit_note branch a note-only edit re-posts the full report message, which is
@@ -477,10 +477,10 @@ class TestScoutSlackDelivery(BaseTest):
 
         call = fake_client.chat_postMessage.call_args_list[0].kwargs
         assert call["client_msg_id"] == delivery_id
-        context = call["blocks"][0]["elements"][0]["text"]
-        assert context.startswith("*Update to a report* · Scout · ")
-        assert call["blocks"][1]["text"]["text"] == "Checkout failures"
-        markdown = call["blocks"][2]["text"]
+        title, scout_and_kind = call["blocks"][0]["elements"][0]["elements"]
+        assert title == {"type": "text", "text": "Checkout failures", "style": {"bold": True}}
+        assert scout_and_kind["text"].endswith(" · Update")
+        markdown = call["blocks"][1]["text"]
         assert "**error rate**" in markdown
         assert "<!channel>" not in markdown
         assert "&lt;!channel&gt;" in markdown
@@ -492,22 +492,22 @@ class TestScoutSlackDelivery(BaseTest):
 
     @parameterized.expand(
         [
-            ("new_report", False, None, None, "New report", "Skip retried checkout errors"),
+            ("new_report", False, None, None, "New", "Skip retried checkout errors"),
             (
                 "new_report_with_brief",
                 False,
                 None,
                 "Retried errors count twice.",
-                "New report",
+                "New",
                 "Retried errors count twice.",
             ),
-            ("threaded_report", True, None, None, "New report", "Skip retried checkout errors"),
+            ("threaded_report", True, None, None, "New", "Skip retried checkout errors"),
             (
                 "update",
                 False,
                 "Seen again today",
                 "Retried errors count twice.",
-                "Update to a report",
+                "Update",
                 "Skip retried checkout errors",
             ),
         ]
@@ -548,12 +548,14 @@ class TestScoutSlackDelivery(BaseTest):
             posted[title] = fake_client.chat_postMessage.call_args_list[0].kwargs
 
         finding = posted[finding_title]
-        assert finding["blocks"][0]["elements"][0]["text"].startswith(f"*{finding_kind}* · Scout · ")
-        assert finding["blocks"][1]["text"]["text"] == finding_title
+        finding_heading = finding["blocks"][0]["elements"][0]["elements"]
+        assert finding_heading[0]["text"] == finding_title
+        assert finding_heading[1]["text"].endswith(f" · {finding_kind}")
 
         suggestion = posted[suggestion_title]
-        assert suggestion["blocks"][0]["elements"][0]["text"].startswith("*Suggestion for this scout* · Scout · ")
-        assert suggestion["blocks"][1]["text"]["text"] == "Skip retried checkout errors"
+        suggestion_heading = suggestion["blocks"][0]["elements"][0]["elements"]
+        assert suggestion_heading[0]["text"] == "Skip retried checkout errors"
+        assert suggestion_heading[1]["text"].endswith(" · Suggestion")
         assert suggestion["text"].startswith("Suggestion for ")
         assert suggestion["text"].endswith(f": {notification_text}")
 
@@ -677,7 +679,7 @@ class TestScoutSlackDelivery(BaseTest):
         calls = fake_client.chat_postMessage.call_args_list
         lead = calls[0].kwargs
         assert "thread_ts" not in lead
-        assert lead["blocks"][1]["text"]["text"] == "Checkout failures"
+        assert lead["blocks"][0]["elements"][0]["elements"][0]["text"] == "Checkout failures"
         replies = calls[1:]
         assert len(replies) > 1
         assert all(reply.kwargs["thread_ts"] == "1785418710.000500" for reply in replies)
@@ -826,9 +828,9 @@ class TestScoutSlackDelivery(BaseTest):
 
         posts = fake_client.chat_postMessage.call_args_list
         lead = posts[0].kwargs
-        assert lead["blocks"][1]["text"]["text"] == "Checkout failures"
-        assert lead["blocks"][2]["type"] == "rich_text"
-        assert lead["blocks"][2]["elements"][0]["elements"][0]["text"] == "Checkout p99 doubled. Needs an owner."
+        assert lead["blocks"][0]["elements"][0]["elements"][0]["text"] == "Checkout failures"
+        assert lead["blocks"][1]["type"] == "rich_text"
+        assert lead["blocks"][1]["elements"][0]["elements"][0]["text"] == "Checkout p99 doubled. Needs an owner."
         assert lead["text"].endswith(": Checkout p99 doubled. Needs an owner.")
         lead_markdown = [block["text"] for block in lead["blocks"] if block["type"] == "markdown"]
         if thread_reports:
@@ -845,7 +847,7 @@ class TestScoutSlackDelivery(BaseTest):
 
         update = fake_client.chat_update.call_args_list[0].kwargs
         assert update["ts"] == "1785418710.000100"
-        assert update["blocks"][2]["elements"][0]["elements"][0]["text"] == "<!channel> Checkout p99 tripled."
+        assert update["blocks"][1]["elements"][0]["elements"][0]["text"] == "<!channel> Checkout p99 tripled."
         assert update["text"].endswith(": &lt;!channel&gt; Checkout p99 tripled.")
 
     @parameterized.expand(
@@ -1504,8 +1506,8 @@ class TestScoutSlackDelivery(BaseTest):
             )
 
         rejected, resent = (call.kwargs["blocks"] for call in fake_client.chat_postMessage.call_args_list[:2])
-        assert [b["type"] for b in rejected] == ["context", "header", "markdown", "section", "image", "actions"]
-        assert [b["type"] for b in resent] == ["context", "header", "markdown", "actions"]
+        assert [b["type"] for b in rejected] == ["rich_text", "markdown", "section", "image", "actions"]
+        assert [b["type"] for b in resent] == ["rich_text", "markdown", "actions"]
 
     @parameterized.expand([("shorter_summary_fits", 1, True), ("shorter_summary_still_too_long", 2, False)])
     def test_report_too_long_for_slack_is_resent_with_a_shorter_summary(
