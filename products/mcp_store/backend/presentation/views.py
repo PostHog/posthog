@@ -37,7 +37,12 @@ from posthog.event_usage import report_user_action
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models import User
 from posthog.models.scoping.manager import resolve_effective_team_id
-from posthog.permissions import DenyMCPBuiltInAgentOAuth, DenyWorkloadAccessToken, get_authenticator_scopes
+from posthog.permissions import (
+    DenyMCPBuiltInAgentOAuth,
+    DenyWorkloadAccessToken,
+    get_authenticator_scopes,
+    request_subject,
+)
 from posthog.rate_limit import (
     MCPOAuthBurstThrottle,
     MCPOAuthRedirectBurstThrottle,
@@ -47,6 +52,9 @@ from posthog.rate_limit import (
     MCPProxySustainedThrottle,
 )
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.cdp.backend.presentation.icons import CDPIconsService
 
 from ..agents import credential_owner_eligible, eligible_credential_owners, sync_built_in_agents
@@ -856,17 +864,11 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             installation.save(update_fields=[*update_fields, "updated_at"])
 
     def _is_project_admin(self) -> bool:
-        """True for organization admins/owners, or users explicitly granted
-        admin on this project via access controls.
-
-        Deliberately NOT `effective_membership_level`: on a project with no
-        access controls configured, that defaults to admin for every org
-        member (open-project semantics), which would let any member share,
-        unshare, or delete team-wide MCP credentials. `explicit=True` skips
-        that default, so regular members fail closed."""
-        if self.user_access_control.is_organization_admin:
-            return True
-        return bool(self.user_access_control.check_access_level_for_object(self.team, "admin", explicit=True))
+        """Whether this member can administer project-wide MCP credentials."""
+        subject = request_subject(self.request)
+        return authorization.check(
+            resource=Resource.organization(self.team.organization_id), action=Action.EDIT, subject=subject
+        ) or authorization.check(resource=Resource.project(self.team_id), action=Action.MANAGE_ACCESS, subject=subject)
 
     def _require_admin_for_shared_scope(self, scope: str) -> None:
         """Creating a team-wide shared MCP server is admin-only.

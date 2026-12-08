@@ -24,8 +24,12 @@ from posthog.auth import (
     SessionAuthentication,
 )
 from posthog.models import Organization, Team
+from posthog.permissions import request_subject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.signals.backend.facade.api import get_scout_trial_skill_override
 
 from ..models.skills import LLMSkill
@@ -139,8 +143,10 @@ class SkillAccessMixin(_SkillViewBase):
     def _visible_skills_queryset(self) -> QuerySet[LLMSkill]:
         """Every active skill row this caller may read. `list` and every by-name read share it, so
         a name the list returned can never be denied by a read as if it did not exist."""
-        return self.user_access_control.filter_queryset_by_access_level(
-            get_active_skill_queryset(self.team), resource="llm_skill"
+        return filter_queryset(
+            get_active_skill_queryset(self.team),
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=self.team.pk),
+            subject=request_subject(self.request),
         )
 
     def _skill_not_found_response(self, skill_name: str, version: int | None = None) -> Response:

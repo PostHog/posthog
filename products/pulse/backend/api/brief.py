@@ -25,6 +25,9 @@ from posthog.slo.types import SloArea, SloConfig, SloOperation
 from posthog.temporal.common.client import sync_connect
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.dashboards.backend.facade import api as dashboards_api
 from products.product_analytics.backend.facade.models import Insight
 from products.pulse.backend.config import WORKFLOW_EXECUTION_TIMEOUT
@@ -48,8 +51,10 @@ def _validate_anchor_access(*, anchors: dict, team_id: int, user_access_control:
     insight_short_ids = set(anchors.get("insights") or [])
     if insight_short_ids:
         accessible_insight_short_ids = set(
-            user_access_control.filter_queryset_by_access_level(
-                Insight.objects.filter(team_id=team_id, deleted=False, short_id__in=insight_short_ids)
+            filter_queryset(
+                Insight.objects.filter(team_id=team_id, deleted=False, short_id__in=insight_short_ids),
+                resource=Resource(type=ResourceType.INSIGHT, project_id=team_id),
+                subject=Subject(user_id=user_access_control.user.pk),
             ).values_list("short_id", flat=True)
         )
         if accessible_insight_short_ids != insight_short_ids:

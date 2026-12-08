@@ -3,6 +3,9 @@ from django.db.models import QuerySet
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.product_analytics.backend.facade.models import Insight
 from products.pulse.backend.config import BriefSettings
 from products.pulse.backend.models import BriefConfig
@@ -37,6 +40,8 @@ class AnchoredInsightsSource:
         insight_short_ids = (config.anchors.get("insights") if config else None) or []
         if not insight_short_ids:
             return Insight.objects.none()
-        return user_access_control.filter_queryset_by_access_level(
-            Insight.objects.filter(team=team, deleted=False, short_id__in=insight_short_ids).distinct()
+        return filter_queryset(
+            Insight.objects.filter(team=team, deleted=False, short_id__in=insight_short_ids).distinct(),
+            resource=Resource(type=ResourceType.INSIGHT, project_id=team.id),
+            subject=Subject(user_id=user_access_control.user.pk),
         )

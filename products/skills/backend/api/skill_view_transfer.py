@@ -17,9 +17,12 @@ from rest_framework.response import Response
 from posthog.api.monitoring import monitor
 from posthog.auth import OAuthAccessTokenAuthentication
 from posthog.models import User
-from posthog.permissions import posthog_feature_flag_value
+from posthog.permissions import posthog_feature_flag_value, request_subject
 from posthog.renderers import SafeJSONRenderer
 
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.skills.backend.api.metrics import skills_track_latency
 
 from ..marketplace.adapters import (
@@ -150,8 +153,10 @@ class SkillTransferActionsMixin(SkillAccessMixin):
 
         # Same object-level filter the list endpoint applies, so the bundle never carries a skill the
         # list would hide from this user.
-        readable_skills = self.user_access_control.filter_queryset_by_access_level(
-            LLMSkill.objects.filter(team=self.team), resource="llm_skill"
+        readable_skills = filter_queryset(
+            LLMSkill.objects.filter(team=self.team),
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=self.team.pk),
+            subject=request_subject(request),
         )
         bundle = build_skill_bundle(
             self.team,
