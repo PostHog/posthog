@@ -235,7 +235,13 @@ function serviceAccountMembershipActivityDescriber(
     return {
         summary: activityLogSummary(
             logItem,
-            action.title,
+            typeof previousName === 'string' ? (
+                <>
+                    {action.title} from <strong className="ph-no-capture">{previousName}</strong> to
+                </>
+            ) : (
+                action.title
+            ),
             <>
                 <UserNameWithEmail name={accountName} /> in {nameOrLinkToOrganization(organizationName)}
             </>

@@ -91,7 +91,7 @@ describe('organizationActivityDescriber', () => {
 
     it('describes a renamed service account with its previous name', () => {
         const logItem = makeInviteLogItem({ user_name: 'Deploy', user_type: 'service_account' })
-        const { description } = organizationActivityDescriber({
+        const { description, summary } = organizationActivityDescriber({
             ...logItem,
             scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
             activity: 'renamed',
@@ -111,5 +111,6 @@ describe('organizationActivityDescriber', () => {
         expect(render(description as JSX.Element).container.textContent).toBe(
             'Grace Hopper renamed service account CI to Deploy in organization Analytics Inc'
         )
+        expect(render(<>{summary?.action}</>).container.textContent).toBe('Renamed a service account from CI to')
     })
 })
