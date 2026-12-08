@@ -20,8 +20,17 @@ from pyarrow import flight
 from posthog.test.waiting import wait_until
 
 from products.warehouse_sources.backend.facade.connector_gateway import (
+    ActionRequest,
     ActionResponse,
-    GatewayErrorKind,
+    PreviewResourceArgs,
+    PreviewResourceResult,
+    ResolvedConfig,
+    SourceError,
+    SourceErrorCode,
+    TeamContext,
+    TransportError,
+    TransportErrorKind,
+    build_request as build_contract_request,
     decode_response,
     encode_request,
 )
@@ -30,8 +39,11 @@ from ..actions import Deadline
 from ..dispatch import CallBounced, ForkserverDispatcher, ForkserverEndpoint, InlineDispatcher
 from ..framing import EVENT_EXIT, MAX_HEADER_BYTES, ExitReason, encode_message
 from ..isolation import ForkserverConfig, ForkserverProcess, StartupError
-from .conftest import ACTION, JWT_KEY, build_request, call_headers
-from .handlers import REGISTRY as HANDLERS
+from .conftest import JWT_KEY, call_headers
+from .handlers import (
+    ACTION,
+    REGISTRY as HANDLERS,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the forkserver uses Linux process controls")
 
@@ -81,8 +93,30 @@ def dispatcher(forkserver: ForkserverProcess) -> ForkserverDispatcher:
     return ForkserverDispatcher([forkserver.endpoint], [ACTION])
 
 
-def _run(dispatcher: Any, behaviour: str, *, seconds: float = 10, **args: Any) -> ActionResponse:
-    return dispatcher.dispatch(build_request(args={"behaviour": behaviour, **args}), _deadline(seconds))
+def _request(behaviour: str, *, request_id: str = "req-1", **inputs: Any) -> ActionRequest:
+    # The test handlers read their behaviour from the job inputs, the one free-form part of a request.
+    return build_contract_request(
+        action=ACTION,
+        request_id=request_id,
+        team=TeamContext(team_id=7, organization_id="org-1", region="us"),
+        args=PreviewResourceArgs(resource_name="test"),
+        config=ResolvedConfig(source_type="Postgres", job_inputs={"behaviour": behaviour, **inputs}),
+    )
+
+
+def _row(response: ActionResponse) -> dict[str, Any]:
+    assert response.ok, response.error
+    assert isinstance(response.result, PreviewResourceResult)
+    return response.result.rows[0]
+
+
+def _transport_error(response: ActionResponse) -> TransportError:
+    assert isinstance(response.error, TransportError), response.error
+    return response.error
+
+
+def _run(dispatcher: Any, behaviour: str, *, seconds: float = 10, **inputs: Any) -> ActionResponse:
+    return dispatcher.dispatch(_request(behaviour, **inputs), _deadline(seconds))
 
 
 @contextmanager
@@ -102,35 +136,36 @@ def _call_in_flight(dispatcher: ForkserverDispatcher, tmp_path: Path) -> Iterato
     assert [response.ok for response in responses] == [True]
 
 
-@pytest.mark.parametrize("behaviour", ["ok", "source_error", "internal"])
+@pytest.mark.parametrize("behaviour", ["ok", "source_error", "token_refresh", "internal"])
 def test_handler_results_map_as_inline(dispatcher: ForkserverDispatcher, behaviour: str) -> None:
     isolated = _run(dispatcher, behaviour)
     inline = _run(InlineDispatcher(HANDLERS), behaviour)
 
     assert (isolated.ok, isolated.error) == (inline.ok, inline.error)
     if behaviour == "ok":
-        assert isolated.result != inline.result, "the handler ran in the test process"
+        assert _row(isolated) != _row(inline), "the handler ran in the test process"
 
 
 @pytest.mark.parametrize(
     "behaviour, kind, message, reason",
     [
-        ("allocate", GatewayErrorKind.RESOURCE_LIMIT, "went over its memory limit", "resource_limit"),
-        ("burn_cpu", GatewayErrorKind.RESOURCE_LIMIT, "went over its CPU time limit", "resource_limit"),
-        ("exit", GatewayErrorKind.CHILD_CRASHED, "stopped: exit code 3", "child_crashed"),
-        ("segfault", GatewayErrorKind.CHILD_CRASHED, "stopped: signal SIGSEGV", "child_crashed"),
+        ("allocate", TransportErrorKind.RESOURCE_LIMIT, "went over its memory limit", "resource_limit"),
+        ("burn_cpu", TransportErrorKind.RESOURCE_LIMIT, "went over its CPU time limit", "resource_limit"),
+        ("exit", TransportErrorKind.CHILD_CRASHED, "exit code 3", "child_crashed"),
+        ("segfault", TransportErrorKind.CHILD_CRASHED, "signal SIGSEGV", "child_crashed"),
     ],
 )
 def test_child_failures_map_to_error_kinds(
-    dispatcher: ForkserverDispatcher, behaviour: str, kind: GatewayErrorKind, message: str, reason: str
+    dispatcher: ForkserverDispatcher, behaviour: str, kind: TransportErrorKind, message: str, reason: str
 ) -> None:
     before = _exits(reason)
 
     response = _run(dispatcher, behaviour)
 
-    assert response.error is not None
-    assert (response.error.kind, response.error.retry_safe) == (kind, False)
-    assert message in response.error.message
+    error = _transport_error(response)
+    assert (error.kind, error.retry_safe) == (kind, False)
+    # A crash's signal or exit code is a diagnostic, so it is in the hidden `detail`.
+    assert message in f"{error.message} {error.detail}"
     assert _exits(reason) == before + 1
 
 
@@ -141,8 +176,7 @@ def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
     with _call_in_flight(dispatcher, tmp_path):
         response = _run(dispatcher, "limits", seconds=4.5)
 
-    assert response.ok, response.error
-    limits = response.result
+    limits = _row(response)
     assert limits["no_new_privs"] == "1"
     assert limits["dumpable"] == 0
     assert limits["core"] == [0, 0]
@@ -158,27 +192,26 @@ def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
 def test_refusal_from_a_child_is_not_retryable(dispatcher: ForkserverDispatcher) -> None:
     response = _run(dispatcher, "forge_refusal")
 
-    assert response.error is not None
-    assert (response.error.kind, response.error.retry_safe) == (GatewayErrorKind.INTERNAL, False)
+    error = _transport_error(response)
+    assert (error.kind, error.retry_safe) == (TransportErrorKind.INTERNAL, False)
 
 
 def test_child_keeps_the_callers_deadline(dispatcher: ForkserverDispatcher) -> None:
     deadline = _deadline(10)
 
-    response = dispatcher.dispatch(build_request(args={"behaviour": "deadline"}), deadline)
+    response = dispatcher.dispatch(_request("deadline"), deadline)
 
-    assert response.result == deadline.expires_at
+    assert _row(response)["expires_at"] == deadline.expires_at
 
 
 def test_call_past_its_deadline_never_starts_a_child(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
     pid_file = tmp_path / "pid"
     before = _exits("timeout")
-    request = build_request(args={"behaviour": "wait", "pid_file": str(pid_file)})
+    request = _request("wait", pid_file=str(pid_file))
 
     response = dispatcher.dispatch(request, Deadline(expires_at=time.monotonic() - 1, is_cancelled=lambda: False))
 
-    assert response.error is not None
-    assert response.error.kind == GatewayErrorKind.TIMEOUT
+    assert _transport_error(response).kind == TransportErrorKind.TIMEOUT
     assert not pid_file.exists()
     assert _exits("timeout") == before
 
@@ -192,8 +225,7 @@ def test_child_past_its_deadline_is_killed(dispatcher: ForkserverDispatcher, tmp
     response = _run(dispatcher, behaviour, seconds=0.5, pid_file=str(pid_file))
 
     assert time.monotonic() - started < 3
-    assert response.error is not None
-    assert response.error.kind == GatewayErrorKind.TIMEOUT
+    assert _transport_error(response).kind == TransportErrorKind.TIMEOUT
     assert _exits("timeout") == before + 1
     assert _gone(int(pid_file.read_text()))
 
@@ -201,13 +233,12 @@ def test_child_past_its_deadline_is_killed(dispatcher: ForkserverDispatcher, tmp
 def test_cancelled_call_returns_after_its_child_is_gone(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
     pid_file = tmp_path / "pid"
     before = _exits("cancelled")
-    request = build_request(args={"behaviour": "wait", "pid_file": str(pid_file)})
+    request = _request("wait", pid_file=str(pid_file))
 
     # The caller goes away once the child runs.
     response = dispatcher.dispatch(request, _deadline(30, is_cancelled=pid_file.exists))
 
-    assert response.error is not None
-    assert response.error.kind == GatewayErrorKind.TIMEOUT
+    assert _transport_error(response).kind == TransportErrorKind.TIMEOUT
     assert _exits("cancelled") == before + 1
     # The call held its slot until the forkserver reaped the child.
     assert _gone(int(pid_file.read_text()))
@@ -220,14 +251,14 @@ def test_descendant_in_a_new_session_is_killed(dispatcher: ForkserverDispatcher,
 
     assert response.ok, response.error
     # The forkserver can kill the orphan before it writes its pid file, so the handler returns the pid.
-    orphan = response.result["orphan"]
+    orphan = _row(response)["orphan"]
     wait_until(lambda: _gone(orphan), message=f"orphan {orphan} is still alive")
 
 
 def test_child_log_lines_reach_the_log_with_the_request_id(
     dispatcher: ForkserverDispatcher, forkserver_log: Path
 ) -> None:
-    request = build_request(request_id="req-logs", args={"behaviour": "log"})
+    request = _request("log", request_id="req-logs")
 
     assert dispatcher.dispatch(request, _deadline(10)).ok
 
@@ -349,12 +380,13 @@ def test_full_bootstrap_has_one_thread_and_children_cannot_use_the_orm(
         process.wait_ready(timeout=300)
         dispatcher = ForkserverDispatcher([process.endpoint], [ACTION])
         response = _run(dispatcher, "orm")
-        logged = dispatcher.dispatch(build_request(request_id="req-logs", args={"behaviour": "log"}), _deadline(10))
+        logged = dispatcher.dispatch(_request("log", request_id="req-logs"), _deadline(10))
     finally:
         process.stop(timeout=10)
 
-    assert response.error is not None
-    assert (response.error.kind, response.error.exception_type) == (GatewayErrorKind.INTERNAL, "ImproperlyConfigured")
+    # An unclassified exception in a handler is a `SourceError` with code `unexpected` and the exception type.
+    assert isinstance(response.error, SourceError)
+    assert (response.error.code, response.error.exception_type) == (SourceErrorCode.UNEXPECTED, "ImproperlyConfigured")
     # The worker's logging config: both structlog and stdlib lines carry the request id.
     assert logged.ok, logged.error
     lines = [line for line in log.read_text().splitlines() if "req-logs" in line]
@@ -378,8 +410,8 @@ def _readiness(port: int) -> int:
         return 0
 
 
-def _call(client: flight.FlightClient, args: dict[str, Any]) -> ActionResponse:
-    request = build_request(args=args)
+def _call(client: flight.FlightClient, behaviour: str, **inputs: Any) -> ActionResponse:
+    request = _request(behaviour, **inputs)
     body = encode_request(request)
     headers = call_headers(request, body)
     options = flight.FlightCallOptions(headers=[(name.encode(), value.encode()) for name, value in headers.items()])
@@ -408,9 +440,7 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
     in_flight: list[ActionResponse] = []
     pid_file, release_file = tmp_path / "pid", tmp_path / "release"
     caller = threading.Thread(
-        target=lambda: in_flight.append(
-            _call(client, {"behaviour": "wait", "pid_file": str(pid_file), "release_file": str(release_file)})
-        )
+        target=lambda: in_flight.append(_call(client, "wait", pid_file=str(pid_file), release_file=str(release_file)))
     )
     try:
         wait_until(lambda: _readiness(http_port) == 200, timeout=60, message="the worker never became ready")
@@ -420,7 +450,7 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
         worker.send_signal(signal.SIGTERM)
         wait_until(lambda: _readiness(http_port) == 503, message="the worker never started to drain")
         with pytest.raises(flight.FlightUnavailableError, match="^draining: ") as refused:
-            _call(client, {"behaviour": "ok"})
+            _call(client, "ok")
         release_file.touch()
         caller.join(timeout=10)
         exit_code = worker.wait(timeout=30)
@@ -429,6 +459,6 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
         if worker.poll() is None:
             worker.kill()
 
-    assert [response.result for response in in_flight] == [{"released": True}]
+    assert [_row(response) for response in in_flight] == [{"released": True}]
     assert exit_code == 0
     assert refused.value.extra_info == b"connector-gateway-refused:draining"

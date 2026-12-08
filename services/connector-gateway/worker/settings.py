@@ -12,8 +12,8 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_FLIGHT_PORT = 8815
 DEFAULT_HTTP_PORT = 8001
 DEFAULT_CAPACITY = 4
-# A draining worker waits for the slowest action to finish.
-DEFAULT_DRAIN_SECONDS = max(spec.timeout_seconds for spec in ACTIONS.values())
+# A draining worker waits for the longest deadline that any action accepts.
+DEFAULT_DRAIN_SECONDS = max(spec.max_timeout_seconds for spec in ACTIONS.values())
 DEFAULT_WARMUPS = ("http", "postgres")
 DEFAULT_CHILD_MEMORY_HEADROOM_MB = 1024
 DEFAULT_CHILD_OPEN_FILES = 256

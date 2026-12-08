@@ -43,12 +43,18 @@ import structlog
 
 from products.warehouse_sources.backend.facade.connector_gateway import (
     MAX_REQUEST_BYTES,
-    GatewayErrorKind,
+    ActionResponse,
+    ContractError,
+    TransportError,
+    TransportErrorKind,
+    build_response,
     decode_request,
+    encode_response,
+    error_response,
 )
 
 from .actions import ActionRegistry, Deadline
-from .dispatch import DJANGO_SETTINGS_MODULE, ForkserverEndpoint, encode_or_internal, error_response, run_handler
+from .dispatch import DJANGO_SETTINGS_MODULE, ForkserverEndpoint, run_handler, transport_error
 from .framing import (
     EVENT_EXIT,
     EVENT_FORKED,
@@ -744,22 +750,37 @@ def _run_child(registry: ActionRegistry, body: bytes, expires_at: float) -> byte
     request = decode_request(body)
     handler = registry.get(request.action)
     if handler is None:
-        response = error_response(
-            GatewayErrorKind.BAD_REQUEST,
-            f"the worker has no handler for {request.action}",
-            retry_safe=True,
-            expected=False,
-            duration_ms=0,
+        error = transport_error(
+            TransportErrorKind.BAD_REQUEST, f"the worker has no handler for {request.action}", retry_safe=True
         )
+        response = build_response(request, error=error, duration_ms=0)
     else:
         # The forkserver kills the child when the caller goes away, so the child never sees a cancelled call.
         deadline = Deadline(expires_at=expires_at, is_cancelled=lambda: False)
         response = run_handler(handler, request, deadline)
-    data, response = encode_or_internal(response)
-    over_limit = response.error is not None and response.error.kind == GatewayErrorKind.RESOURCE_LIMIT
+    data, response = _encode(response)
+    over_limit = isinstance(response.error, TransportError) and response.error.kind == TransportErrorKind.RESOURCE_LIMIT
     return encode_message(
         {"event": EVENT_EXIT, "reason": ExitReason.RESOURCE_LIMIT if over_limit else ExitReason.OK}, data
     )
+
+
+def _encode(response: ActionResponse) -> tuple[bytes, ActionResponse]:
+    """Encode the response. A response the contract refuses, such as one over the size limit, becomes `internal`."""
+    try:
+        return encode_response(response), response
+    except ContractError as error:
+        internal = transport_error(
+            TransportErrorKind.INTERNAL, "the worker could not encode the response", retry_safe=False, detail=str(error)
+        )
+        fallback = error_response(
+            response.action,
+            internal,
+            request_id=response.request_id,
+            duration_ms=response.duration_ms,
+            contract_version=response.contract_version,
+        )
+        return encode_response(fallback), fallback
 
 
 class ForkserverProcess:
