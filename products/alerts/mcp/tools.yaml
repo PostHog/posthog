@@ -148,7 +148,7 @@ tools:
             never from this list.
         response:
             exclude:
-                - slack_channel_name
+                - '*.slack_channel_name'
     alert-destinations-pagerduty-create:
         operation: alerts_destinations_pagerduty_create
         enabled: true

@@ -193,7 +193,7 @@ const alertDestinationsList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/alerts/${encodeURIComponent(String(params.id))}/destinations/`,
         })
-        const filtered = omitResponseFields(result, ['slack_channel_name']) as typeof result
+        const filtered = omitResponseFields(result, ['*.slack_channel_name']) as typeof result
         return filtered
     },
 })

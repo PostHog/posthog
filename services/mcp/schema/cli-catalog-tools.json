@@ -4642,7 +4642,7 @@
             "list": false,
             "filter": {
                 "kind": "omit",
-                "fields": ["slack_channel_name"],
+                "fields": ["*.slack_channel_name"],
                 "expandable": []
             },
             "stripNulls": false,
