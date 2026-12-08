@@ -13,7 +13,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.pagination import facade_page_response
-from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import sse_streaming_response
 from posthog.api.utils import action
 from posthog.auth import OAuthAccessTokenAuthentication, SessionAuthentication
@@ -29,6 +28,7 @@ from products.wizard.backend.facade.errors import (
     WizardRunNotFoundError,
 )
 from products.wizard.backend.presentation.permissions import WizardRunAuthenticationRequired
+from products.wizard.backend.presentation.routing import WizardTeamViewSetMixin
 from products.wizard.backend.presentation.runs.errors import (
     WIZARD_RUN_CREATION_ERRORS,
     WizardRunCreationError,
@@ -50,7 +50,7 @@ from products.wizard.backend.presentation.sessions.views import EventStreamRende
 from products.wizard.backend.presentation.throttles import WizardRunCreateThrottle, WizardRunReadThrottle
 
 
-class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardRunViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     """
     API endpoints for local and cloud Wizard runs.
     """
@@ -282,7 +282,7 @@ class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return run
 
 
-class WizardRunTasksViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardRunTasksViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     """
     API endpoints for managing Wizard run tasks. Access is scoped to the Wizard only.
 

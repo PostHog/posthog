@@ -193,6 +193,31 @@ class TestWizardRunViewSet(APIBaseTest):
         invalid_user_response = self.client.get(f"{self._url()}?created_by_id=me")
         self.assertEqual(invalid_user_response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    @parameterized.expand([("own_team", "own", 1), ("child_environment", "child", 1), ("other_team", "other", 0)])
+    def test_list_runs_with_request_token_lists_runs_of_the_token_team(
+        self, _name: str, token_team: str, expected_count: int
+    ) -> None:
+        created = self.client.post(
+            self._url(),
+            {
+                "program_id": "posthog-integration",
+                "environment": "local",
+                "workspace": {"type": "local_folder", "project_name": "example-project"},
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        team = {
+            "own": self.team,
+            "child": Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team),
+            "other": Team.objects.create(organization=self.organization, project=self.project),
+        }[token_team]
+
+        response = self.client.get(f"{self._url()}?token={team.api_token}")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["count"], expected_count)
+
     def test_create_requires_program_id(self) -> None:
         response = self.client.post(
             self._url(),

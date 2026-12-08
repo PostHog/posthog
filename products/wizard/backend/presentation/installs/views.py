@@ -10,7 +10,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.mixins import ValidatedRequest, validated_request
-from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
 from posthog.utils import absolute_uri
 
@@ -28,12 +27,13 @@ from products.wizard.backend.presentation.installs.serializers import (
     WizardInstallStatusSerializer,
 )
 from products.wizard.backend.presentation.permissions import WizardInstallAuthenticationRequired
+from products.wizard.backend.presentation.routing import WizardTeamViewSetMixin
 from products.wizard.backend.presentation.runs.serializers import WizardRunErrorSerializer
 from products.wizard.backend.presentation.security import refuse_blocked_gateway_identity
 from products.wizard.backend.presentation.throttles import WizardRunCreateThrottle, WizardRunReadThrottle
 
 
-class WizardInstallViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardInstallViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     """
     Start a cloud setup run on a GitHub repository of the project and check on it.
 

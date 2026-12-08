@@ -7,12 +7,12 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.mixins import ValidatedRequest, validated_request
-from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.permissions import get_authenticator_scopes
 
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import RecordWizardScanInput, WizardScanSignal, WizardScanTool
 from products.wizard.backend.presentation.discovery import discovery_to_contract
+from products.wizard.backend.presentation.routing import WizardTeamViewSetMixin
 from products.wizard.backend.presentation.scans.serializers import (
     ListDetectedWarehouseSourcesQuerySerializer,
     RecordWizardScanRequestSerializer,
@@ -23,7 +23,7 @@ from products.wizard.backend.presentation.scans.serializers import (
 WAREHOUSE_SCAN_SCOPE = "external_data_source:write"
 
 
-class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardScanViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     scope_object = "wizard_session"
     scope_object_read_actions = ["detected_sources"]
     scope_object_write_actions = ["create"]

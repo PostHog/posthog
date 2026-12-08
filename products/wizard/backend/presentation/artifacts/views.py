@@ -11,8 +11,6 @@ from rest_framework.exceptions import APIException, NotFound
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.routing import TeamAndOrgViewSetMixin
-
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.config import WIZARD_GIT_DIFF_CONTENT_TYPE
 from products.wizard.backend.facade.errors import (
@@ -27,6 +25,7 @@ from products.wizard.backend.presentation.artifacts.serializers import (
     serialize_wizard_run_artifact,
 )
 from products.wizard.backend.presentation.permissions import WizardRunSessionAuthenticationRequired
+from products.wizard.backend.presentation.routing import WizardTeamViewSetMixin
 from products.wizard.backend.presentation.runs.serializers import WizardRunErrorSerializer
 
 
@@ -36,7 +35,7 @@ class WizardRunArtifactTooLarge(APIException):
     default_code = "wizard_run_artifact_too_large"
 
 
-class WizardRunArtifactViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardRunArtifactViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     permission_classes = [WizardRunSessionAuthenticationRequired]
     scope_object = "wizard_session"
     scope_object_read_actions = ["list", "content"]

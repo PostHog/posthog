@@ -25,7 +25,6 @@ from rest_framework.response import Response
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
-from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import sse_streaming_response
 from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async
@@ -38,6 +37,7 @@ from products.wizard.backend.facade.contracts import (
 )
 from products.wizard.backend.facade.enums import WizardSessionRunPhase
 from products.wizard.backend.facade.errors import WizardSessionOwnershipError
+from products.wizard.backend.presentation.routing import WizardTeamViewSetMixin
 from products.wizard.backend.presentation.sessions import config as session_config
 from products.wizard.backend.presentation.sessions.serializers import (
     DEFAULT_LIST_LIMIT,
@@ -133,7 +133,7 @@ class WizardSessionPagination(FacadeLimitOffsetPagination):
         return cast(ValidatedRequest, request).validated_query_data["offset"]
 
 
-class WizardSessionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardSessionViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     scope_object = "wizard_session"
     scope_object_read_actions = ["list", "retrieve", "stream", "latest"]
     scope_object_write_actions = ["create"]

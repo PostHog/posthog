@@ -5,16 +5,16 @@ from rest_framework import viewsets
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
 
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.presentation.permissions import WizardRunSessionAuthenticationRequired
 from products.wizard.backend.presentation.registry.pagination import WizardRegistryPagination
 from products.wizard.backend.presentation.registry.serializers import WizardProgramSerializer
+from products.wizard.backend.presentation.routing import WizardTeamViewSetMixin
 
 
-class WizardRegistryViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class WizardRegistryViewSet(WizardTeamViewSetMixin, viewsets.GenericViewSet):
     permission_classes = [WizardRunSessionAuthenticationRequired]
     scope_object = "wizard_session"
     scope_object_read_actions = ["list"]

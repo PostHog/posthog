@@ -734,10 +734,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
 
     @cached_property
     def team(self) -> Team:
-        team_from_token = self._get_team_from_request()
-        # Project views act on `team_id`, so permissions must check that team. A legacy team that shares
-        # another team's project without being its environment would otherwise be checked in its place.
-        if team_from_token and (team_from_token.parent_team_id or team_from_token.id) == self.team_id:
+        if team_from_token := self._get_team_from_request():
             team = team_from_token
         elif psak_team := self._get_team_from_project_secret_api_key():
             team = psak_team

@@ -619,22 +619,6 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
         # Should not have access to other org's team (self.user is not a member of other_org)
         self.assertEqual(response.status_code, 403)
 
-    @parameterized.expand([("token_team", "own", 200), ("legacy_team_sharing_the_project", "sibling", 403)])
-    def test_oauth_token_scoped_to_one_team_is_checked_against_the_team_a_project_route_acts_on(
-        self, _name: str, token_team: str, expected_status: int
-    ) -> None:
-        sibling = Team.objects.create(organization=self.organization, project=self.project)
-        self.access_token.scoped_teams = [self.team.id if token_team == "own" else sibling.id]
-        self.access_token.save()
-        api_token = self.team.api_token if token_team == "own" else sibling.api_token
-
-        response = self.client.get(
-            f"/api/scoped_projects/{self.team.id}/scoped_foos/?token={api_token}",
-            headers={"authorization": f"Bearer {self.access_token.token}"},
-        )
-
-        self.assertEqual(response.status_code, expected_status)
-
     def test_oauth_token_can_access_organization_resources(self):
         """Test that OAuth tokens can access organization-scoped resources"""
         UploadedMedia.objects.create(team=self.team)
