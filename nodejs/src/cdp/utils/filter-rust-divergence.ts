@@ -51,13 +51,11 @@ export function traceOnNode(
         chunk = changedChunk || chunk
         return { chunk, ip, op, callee: opNameOf(op) === 'CALL_GLOBAL' ? debug : undefined }
     })
-    // The VM reads its clock every 32 ops and on calls, so a slow last call can finish past the timeout unchecked.
+    const resultType = execResult?.finished === true ? describeValue(execResult.result) : undefined
+    // The VM reads its clock every 32 ops and on calls, so a slow last call or a long result can finish past the timeout unchecked.
     const finishedInTime = performance.now() - startedAt <= timeoutMs
-    if (execResult?.finished === true && finishedInTime) {
-        return { steps, stop: 'finished', resultType: describeValue(execResult.result) }
-    }
-    if (execResult?.finished === true) {
-        return { steps, stop: 'timeout' }
+    if (resultType !== undefined) {
+        return finishedInTime ? { steps, stop: 'finished', resultType } : { steps, stop: 'timeout' }
     }
     const failure = String(execResult?.error ?? error)
     return { steps, stop: failure.includes('Execution timed out') ? 'timeout' : 'error' }

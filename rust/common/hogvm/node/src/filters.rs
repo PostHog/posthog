@@ -304,6 +304,7 @@ fn drive(
                 fits.map_err(|e| Halt::Error(e.to_string()))?;
                 if trace.is_some() {
                     operands = args.iter().map(|arg| describe(vm, arg)).collect();
+                    within_deadline(ops)?;
                 }
                 let called = if name == "print" {
                     // The TypeScript filter path discards print output.
