@@ -190,8 +190,8 @@ def charthop_source(
             # Auth (Bearer) via the framework auth config so its value is redacted from logs.
             "auth": {"type": "bearer", "token": api_key},
             # Every ChartHop list endpoint pages cursor-by-id: ``next`` in the body is
-            # re-sent as the ``from`` query param; a missing/empty ``next`` ends the walk.
-            "paginator": JSONResponseCursorPaginator(cursor_path="next", cursor_param="from"),
+            # re-sent as the cursor query param; a missing/empty ``next`` ends the walk.
+            "paginator": JSONResponseCursorPaginator(cursor_path="next", cursor_param=config.cursor_param),
         },
         "resources": [
             {

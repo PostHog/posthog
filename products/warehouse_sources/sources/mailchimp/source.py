@@ -134,7 +134,15 @@ The API key format is: `key-dc` (e.g., `abc123def456-us6`), where `dc` is the da
         # A read timeout or dropped connection retries the same way, exhausting urllib3's adapter
         # retries before `_get_with_retry`'s tenacity layer ever sees it. The data-center subdomain
         # varies per account, so match urllib3's stable wrapper text instead of a fixed host.
-        return {"429 Client Error", "Server Error", "Max retries exceeded with url:"}
+        # A response body cut off mid-stream surfaces as urllib3's "Response ended prematurely"
+        # or "Connection broken: ..." (wrapped in `ChunkedEncodingError`) once retries run out.
+        return {
+            "429 Client Error",
+            "Server Error",
+            "Max retries exceeded with url:",
+            "Response ended prematurely",
+            "Connection broken:",
+        }
 
     def get_schemas(
         self,

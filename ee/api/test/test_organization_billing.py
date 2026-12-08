@@ -1,10 +1,16 @@
 import json
+import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
+from uuid import uuid4
 
 import time_machine
 from unittest.mock import MagicMock, patch
 
+from django.core.cache.backends.base import BaseCache
+from django.db import models
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 import jwt
@@ -13,13 +19,21 @@ from parameterized import parameterized
 from requests import JSONDecodeError
 from rest_framework import status
 
-from posthog.models import OrganizationMembership, PersonalAPIKey, Team
+from posthog.billing.self_build_cost import ENGINEER_LOCATIONS, FLAG_NEEDS, PRODUCT_KEYS
+from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, Team
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import BillingReadBurstRateThrottle
 
+from ee.api.organization_billing import (
+    SelfBuildCostEngineerLocation,
+    SelfBuildCostFlagNeed,
+    SelfBuildCostProduct,
+    SelfBuildCostRequestSerializer,
+    SelfBuildCostThrottle,
+)
 from ee.api.test.base import APILicensedTest
 from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, entitlements_for
 
@@ -1144,3 +1158,236 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
             self.assertNotIn("usage_limit", product)
             self.assertIn("approaching_limit", product)
             self.assertIn("quota_limited_until", product)
+
+
+SELF_BUILD_FORECAST: dict[str, Any] = {
+    "status": "ok",
+    "customer_id": 42,
+    "billing_period": {"current_period_start": PERIOD_START, "current_period_end": PERIOD_END, "interval": "month"},
+    "projected_total_amount_usd": "10000",
+    "projected_total_amount_usd_after_discount": "8000",
+    "computed_at": PERIOD_START,
+    "products": [
+        {
+            "kind": "product",
+            "key": "product_analytics",
+            "usage_key": "events",
+            "projected_usage": 100_000_000,
+            "projected_amount_usd": "10000",
+            "addons": [],
+        }
+    ],
+}
+SELF_BUILD_PRODUCTS: dict[str, Any] = {
+    "status": "ok",
+    "customer_id": 42,
+    "products": [
+        {
+            "kind": "product",
+            "key": "product_analytics",
+            "tiers": [
+                {"flat_amount_usd": "0", "unit_amount_usd": "0", "up_to": 1_000_000},
+                {"flat_amount_usd": "0", "unit_amount_usd": "0.0001", "up_to": None},
+            ],
+            "addons": [],
+        }
+    ],
+}
+
+
+def _billing_reads(url: str, **kwargs: Any) -> MagicMock:
+    if url.endswith("/forecast/"):
+        return _response(SELF_BUILD_FORECAST)
+    if url.endswith("/products/"):
+        return _response(SELF_BUILD_PRODUCTS)
+    if url.endswith("/limits/"):
+        return _response({"status": "ok", "customer_id": 42, "results": []})
+    raise AssertionError(f"Unexpected billing read: {url}")
+
+
+class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILicensedTest):
+    @patch("ee.api.organization_billing.report_user_action")
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_uses_the_bill_labels_defaults_and_reports_the_event(
+        self, mock_get: MagicMock, mock_report: MagicMock
+    ) -> None:
+        mock_get.side_effect = _billing_reads
+
+        response = self.client.post(
+            self._url("self_build_cost/"),
+            {"engineer_location": "united_states", "sampling_rate": 0.5},
+            format="json",
+            headers={
+                "x-posthog-intent": "Comparing a build for a@example.com",
+                "x-posthog-mcp-session-id": "session-1",
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        body = response.json()
+        sources = {i["name"]: i["source"] for i in body["inputs"]}
+        self.assertEqual(
+            (sources["events_per_month"], sources["engineer_location"], sources["maintenance_fte"]),
+            ("organization", "agent", "default"),
+        )
+        # $10,000 at list, $8,000 after the discount. Sampling half of 100M events saves 50M x $0.0001 at list.
+        self.assertEqual(body["posthog_current"]["monthly_usd"], 8000)
+        self.assertEqual(body["posthog_after_reductions"]["monthly_usd"], 4000)
+
+        args, kwargs = mock_report.call_args
+        self.assertEqual(args[1], "self build cost estimated")
+        properties = args[2]
+        self.assertEqual(properties["organization_id"], str(self.organization.id))
+        self.assertEqual(properties["mcp_session_id"], "session-1")
+        self.assertNotIn("a@example.com", str(properties))
+        self.assertEqual(properties["inputs_supplied"], {"engineer_location": "united_states", "sampling_rate": 0.5})
+        self.assertIn("maintenance_fte", properties["defaulted_inputs"])
+        self.assertEqual(
+            properties["org_sourced_inputs"], ["products_replaced", "events_per_month", "person_processing"]
+        )
+        self.assertEqual(properties["posthog_monthly_usd_after_reductions"], 4000)
+        self.assertEqual(
+            properties["headcount_to_beat_current_bill"], body["headcount"]["headcount_to_beat_current_bill"]
+        )
+        self.assertLessEqual(set(body["headcount"]), set(body["definitions"]))
+        self.assertNotIn("definitions", properties["outputs"])
+        self.assertEqual(kwargs["organization"], self.organization)
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_reads_only_the_callers_organization(self, mock_get: MagicMock) -> None:
+        mock_get.side_effect = _billing_reads
+        other_org = Organization.objects.create(name="Someone else")
+
+        response = self.client.post(f"/api/organizations/{other_org.id}/billing/self_build_cost/", {}, format="json")
+        self.assertIn(response.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND))
+        mock_get.assert_not_called()
+
+        response = self.client.post(self._url("self_build_cost/"), {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        for call in mock_get.call_args_list:
+            token = call.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+            self.assertEqual(
+                jwt.decode(token, options={"verify_signature": False})["org_id"], str(self.organization.id)
+            )
+
+    @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimates_past_the_limit_never_reach_billing(self, mock_get: MagicMock) -> None:
+        mock_get.side_effect = _billing_reads
+
+        first = self.client.post(self._url("self_build_cost/"), {}, format="json")
+        reads = mock_get.call_count
+        second = self.client.post(self._url("self_build_cost/"), {}, format="json")
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK, first.content)
+        self.assertEqual(second.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(mock_get.call_count, reads)
+
+    @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_refused_requests_do_not_spend_the_organization_limit(self, mock_get: MagicMock) -> None:
+        mock_get.side_effect = _billing_reads
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        for _ in range(3):
+            self.assertEqual(
+                self.client.post(self._url("self_build_cost/"), {}, format="json").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        response = self.client.post(self._url("self_build_cost/"), {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
+    @parameterized.expand(
+        [
+            ("products", SelfBuildCostProduct, PRODUCT_KEYS),
+            ("locations", SelfBuildCostEngineerLocation, ENGINEER_LOCATIONS),
+            ("flag_needs", SelfBuildCostFlagNeed, FLAG_NEEDS),
+        ]
+    )
+    def test_api_choices_match_what_the_model_prices(
+        self, _name: str, choices: type[models.TextChoices], model_values: tuple[str, ...]
+    ) -> None:
+        self.assertEqual(set(choices.values), set(model_values))
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_needs_full_billing_access(self, mock_get: MagicMock) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        response = self.client.post(self._url("self_build_cost/"), {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        mock_get.assert_not_called()
+
+
+class _Lockstep:
+    """Makes two callers take turns on every cache operation, the way two requests interleave on one Redis."""
+
+    def __init__(self, cache: Any, turn: threading.Barrier, expire_before_incr: bool) -> None:
+        self._cache = cache
+        self._turn = turn
+        self._expire_before_incr = expire_before_incr
+
+    def __getattr__(self, name: str) -> Any:
+        operation = getattr(self._cache, name)
+
+        def in_turn(*args: Any, **kwargs: Any) -> Any:
+            self._turn.wait()
+            if name == "incr" and self._expire_before_incr:
+                # The window runs out after both callers' add and before either incr.
+                self._expire_before_incr = False
+                self._cache.delete(args[0])
+                self._turn.wait()
+            return operation(*args, **kwargs)
+
+        return in_turn
+
+
+class TestSelfBuildCostThrottle(SimpleTestCase):
+    @parameterized.expand([("in_one_window", False), ("as_the_window_expires", True)])
+    @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
+    def test_simultaneous_estimates_get_one_slot(self, _name: str, expire_before_incr: bool) -> None:
+        view = SimpleNamespace(organization=SimpleNamespace(id=uuid4()))
+        turn = threading.Barrier(2, timeout=5)
+        allowed: list[bool] = []
+
+        def estimate() -> None:
+            throttle = SelfBuildCostThrottle()
+            throttle.cache = cast(BaseCache, _Lockstep(SelfBuildCostThrottle.cache, turn, expire_before_incr))
+            allowed.append(throttle.allow_request(cast(Any, None), view))
+
+        threads = [threading.Thread(target=estimate) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(sorted(allowed), [False, True])
+
+
+class TestSelfBuildCostRequestValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("events_per_month", 10**400),
+            ("recordings_per_month", 10**16),
+            ("engineer_cost_per_year_usd", float("inf")),
+            ("products_replaced", ["product_analytics"] * 4),
+            ("flag_needs", ["toggles"] * 4),
+        ]
+    )
+    def test_rejects_inputs_the_model_cannot_price(self, field: str, value: Any) -> None:
+        serializer = SelfBuildCostRequestSerializer(data={field: value})
+        assert not serializer.is_valid()
+        assert field in serializer.errors
+
+    def test_repeated_choices_count_once(self) -> None:
+        serializer = SelfBuildCostRequestSerializer(
+            data={"products_replaced": ["session_replay", "session_replay"], "flag_needs": ["toggles", "toggles"]}
+        )
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["products_replaced"] == ["session_replay"]
+        assert serializer.validated_data["flag_needs"] == ["toggles"]
