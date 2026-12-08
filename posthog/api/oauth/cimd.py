@@ -381,9 +381,14 @@ def jwks_domain_mismatch_message(client_id: str) -> str:
 
 def redirect_uri_shares_client_domain(client_id: str, redirect_uri: str) -> bool:
     """A web redirect must land on the domain that the client_id names, so editing the document
-    alone cannot send authorization codes to another site. Loopback and private-use scheme
-    redirects return to an app on the user's own device, so they carry no other site to send to."""
-    if redirect_uri.split(":", 1)[0].lower() not in ("http", "https") or is_loopback_host(_url_host(redirect_uri)):
+    alone cannot send authorization codes to another site. Loopback, private-use scheme and
+    Chrome extension (<extension id>.chromiumapp.org, which Chrome hands to that extension
+    without loading it) redirects return to an app on the user's own device, so they carry no
+    other site to send to."""
+    if redirect_uri.split(":", 1)[0].lower() not in ("http", "https"):
+        return True
+    host = _url_host(redirect_uri)
+    if is_loopback_host(host) or host.endswith(".chromiumapp.org"):
         return True
     domain = registrable_domain(client_id)
     return bool(domain) and domain == registrable_domain(redirect_uri)
@@ -588,7 +593,7 @@ def fetch_cimd_metadata(url: str) -> tuple[CIMDMetadataDocument, int]:
         if not redirect_uri_shares_client_domain(url, uri):
             raise CIMDValidationError(
                 f"Each redirect_uri must be on the same domain as your client_id ({registrable_domain(url)} "
-                "or one of its subdomains), or be a loopback or private-use scheme redirect."
+                "or one of its subdomains), or be a loopback, private-use scheme or Chrome extension redirect."
             )
 
     # private_key_jwt is the only way for a CIMD client to be confidential: the key is

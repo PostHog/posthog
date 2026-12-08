@@ -387,6 +387,7 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("sibling_subdomain", "https://auth.example.com/callback", True),
             ("loopback_http", "http://localhost:8080/callback", True),
             ("private_use_scheme", "com.example.app:/oauth", True),
+            ("chrome_extension", "https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/", True),
             ("other_domain", "https://other.example.net/callback", False),
             ("lookalike_suffix", "https://example.com.other.example.net/callback", False),
             ("http_other_domain", "http://other.example.net/callback", False),
@@ -398,7 +399,7 @@ class TestFetchCimdMetadata(SimpleTestCase):
         mock_get.return_value = _mock_response(metadata)
         if accepted:
             fetched, _ = fetch_cimd_metadata(VALID_CIMD_URL)
-            self.assertIn(redirect_uri, fetched["redirect_uris"])
+            self.assertIn(redirect_uri, fetched.get("redirect_uris", []))
         else:
             with self.assertRaises(CIMDValidationError) as ctx:
                 fetch_cimd_metadata(VALID_CIMD_URL)
