@@ -5,6 +5,11 @@ Re-exports the HogFunction model surface cross-product consumers dispatch on. Li
 """
 
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
-from products.cdp.backend.models.hog_functions.hog_function import HogFunction, HogFunctionState, HogFunctionType
+from products.cdp.backend.models.hog_functions.hog_function import (
+    GEOIP_TEMPLATE_IDS,
+    HogFunction,
+    HogFunctionState,
+    HogFunctionType,
+)
 
-__all__ = ["HogFunction", "HogFunctionState", "HogFunctionType", "HogFunctionTemplate"]
+__all__ = ["GEOIP_TEMPLATE_IDS", "HogFunction", "HogFunctionState", "HogFunctionType", "HogFunctionTemplate"]
