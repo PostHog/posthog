@@ -255,7 +255,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
             retry_policy=_CREATE_OBSERVATION_RETRY,
         )
-        if not create_result.was_created or create_result.observation_id is None:
+        if create_result.observation_id is None or create_result.attempt_created_at is None:
             return  # Either an existing observation owns this (scanner, session_id), or the org's monthly quota is exhausted.
 
         observation_id = create_result.observation_id
