@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { useEffect, useRef } from 'react'
 
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { App } from 'scenes/App'
 import { urls } from 'scenes/urls'
 
@@ -231,10 +232,51 @@ const withAccountSelection: Decorator = function AccountSelectionDecorator(Story
     return <Story />
 }
 
+const CURRENT_SIGNED_IN_ACCOUNT = {
+    id: 'current',
+    email: 'test@posthog.com',
+    first_name: 'Test',
+    last_name: '',
+    is_current: true,
+}
+
+const withSignedInAccounts = (others: { id: string; email: string }[]): Decorator =>
+    mswDecorator({
+        get: {
+            '/api/login/accounts/': {
+                accounts: [
+                    CURRENT_SIGNED_IN_ACCOUNT,
+                    ...others.map((other) => ({ ...other, first_name: '', last_name: '', is_current: false })),
+                ],
+                max_accounts: 3,
+            },
+        },
+    })
+
 export const AccountSelection: Story = {
-    decorators: [withContentSceneHeight, withAccountSelection, withOAuthApplication({ required_scopes: [] })],
+    decorators: [
+        withContentSceneHeight,
+        withAccountSelection,
+        withSignedInAccounts([]),
+        withOAuthApplication({ required_scopes: [] }),
+    ],
     render: () => <App />,
     parameters: { ...authorizeParameters('openid email'), testOptions: { snapshotBrowsers: [] } },
+}
+
+export const AccountSelectionWithSignedInAccounts: Story = {
+    decorators: [
+        withContentSceneHeight,
+        withAccountSelection,
+        withSignedInAccounts([{ id: 'work', email: 'jane@example.com' }]),
+        withOAuthApplication({ required_scopes: [] }),
+    ],
+    render: () => <App />,
+    parameters: {
+        ...authorizeParameters('openid email'),
+        featureFlags: [FEATURE_FLAGS.ACCOUNT_SWITCHING],
+        testOptions: { snapshotBrowsers: [] },
+    },
 }
 
 export const NoOrganization: Story = {
