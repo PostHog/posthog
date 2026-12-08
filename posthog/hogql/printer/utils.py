@@ -38,6 +38,7 @@ from posthog.hogql.transforms.events_predicate_pushdown import apply_events_pred
 from posthog.hogql.transforms.events_read_in_order import order_events_reads_by_sort_key
 from posthog.hogql.transforms.fast_property_filters_first import put_fast_property_filters_first
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import resolve_flag_calls_from_flag_evaluations
+from posthog.hogql.transforms.handwritten_sha1 import rewrite_handwritten_sha1
 from posthog.hogql.transforms.ignore_unread_column_skip_indexes import ignore_unread_column_skip_indexes
 from posthog.hogql.transforms.in_cohort import resolve_in_cohorts, resolve_in_cohorts_conjoined
 from posthog.hogql.transforms.json_property_pushdown import (
@@ -274,6 +275,11 @@ def prepare_ast_for_printing(
     if context.modifiers.inCohortVia == InCohortVia.LEFTJOIN_CONJOINED:
         with context.timings.measure("resolve_in_cohorts_conjoined"):
             resolve_in_cohorts_conjoined(node, dialect, context, stack, resolver_factory=resolver_factory)
+
+    # The rewrite works on unresolved names, and the resolver below then types the native SHA1() calls it inserts.
+    if dialect == "clickhouse":
+        with context.timings.measure("rewrite_handwritten_sha1"):
+            rewrite_handwritten_sha1(node)
 
     # Logical person_id fields expand into corrected-identity expressions during resolution.
     direct_equalities = DirectEqualities()
