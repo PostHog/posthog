@@ -266,6 +266,7 @@ def _record_query_stats(client: Any, query_info_before: Any, execute_start_time:
             return
         # elapsed_ns is 0 on old protocol revisions; fall back to the client-side round trip.
         duration_ms = summary.elapsed_ns / 1e6 if summary.elapsed_ns else (perf_counter() - execute_start_time) * 1000
+        trace.get_current_span().set_attribute("clickhouse.server_elapsed_ms", duration_ms)
         query_stats.record(
             rows_read=summary.rows,
             duration_ms=duration_ms,
@@ -589,6 +590,7 @@ def sync_execute(
             # Taken after the concurrency slot and the pool checkout, so the fallback does not count
             # the queue wait.
             execute_start_time = perf_counter()
+            trace.get_current_span().set_attribute("clickhouse.queue_wait_ms", (execute_start_time - start_time) * 1000)
             query_stats.notify_query_started()
             try:
                 result = client.execute(

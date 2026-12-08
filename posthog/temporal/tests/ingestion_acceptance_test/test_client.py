@@ -3,10 +3,14 @@ from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, patch
+
+from parameterized import parameterized
 
 from posthog.errors import InternalCHQueryError
 from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
+from posthog.models.person.util import create_person, create_person_distinct_id
 from posthog.temporal.ingestion_acceptance_test.client import CapturedEvent, Person, PostHogClient
 from posthog.temporal.ingestion_acceptance_test.config import Config
 
@@ -151,11 +155,7 @@ class TestFetchPersonByDistinctId:
         query = mock_sync_execute.call_args[0][0]
         params = mock_sync_execute.call_args[0][1]
 
-        assert "FROM person AS p FINAL" in query
-        assert "JOIN person_distinct_id2 AS pdi FINAL" in query
-        assert "pdi.distinct_id = %(distinct_id)s" in query
-        assert "pdi.is_deleted = 0" in query
-        assert "p.is_deleted = 0" in query
+        assert "distinct_id = %(distinct_id)s" in query
         assert params["team_id"] == 12345
         assert params["distinct_id"] == "user_123"
 
@@ -184,22 +184,57 @@ class TestFetchPersonByDistinctId:
 
         assert result is None
 
-    @patch("posthog.temporal.ingestion_acceptance_test.client.sync_execute")
-    def test_filters_out_deleted_persons_and_distinct_ids(
-        self, mock_sync_execute: MagicMock, client: PostHogClient
+
+class TestFetchPersonByDistinctIdInClickHouse(ClickhouseTestMixin, BaseTest):
+    PERSON_A = "00000000-0000-0000-0000-00000000000a"
+    PERSON_B = "00000000-0000-0000-0000-00000000000b"
+
+    @parameterized.expand(
+        [
+            (
+                "latest_person_version_wins",
+                [(PERSON_A, 0, {"v": 1}, False), (PERSON_A, 1, {"v": 2}, False)],
+                [(PERSON_A, 0, False)],
+                (PERSON_A, {"v": 2}),
+            ),
+            (
+                "distinct_id_moved_by_merge",
+                [(PERSON_A, 0, {"p": "a"}, False), (PERSON_B, 0, {"p": "b"}, False)],
+                [(PERSON_A, 0, False), (PERSON_B, 1, False)],
+                (PERSON_B, {"p": "b"}),
+            ),
+            (
+                "deleted_distinct_id",
+                [(PERSON_A, 0, {}, False)],
+                [(PERSON_A, 0, False), (PERSON_A, 1, True)],
+                None,
+            ),
+            (
+                "deleted_person",
+                [(PERSON_A, 0, {}, False), (PERSON_A, 1, {}, True)],
+                [(PERSON_A, 0, False)],
+                None,
+            ),
+        ]
+    )
+    def test_resolves_the_current_person(
+        self,
+        _name: str,
+        person_rows: list[tuple[str, int, dict, bool]],
+        distinct_id_rows: list[tuple[str, int, bool]],
+        expected: tuple[str, dict] | None,
     ) -> None:
-        """Verify the query includes is_deleted = 0 filters for both person and person_distinct_id2.
+        for person_id, version, properties, is_deleted in person_rows:
+            create_person(
+                team_id=self.team.pk, uuid=person_id, version=version, properties=properties, is_deleted=is_deleted
+            )
+        for person_id, version, is_deleted in distinct_id_rows:
+            create_person_distinct_id(self.team.pk, "user_123", person_id, version=version, is_deleted=is_deleted)
+        config = Config(api_host="https://test.posthog.com", project_api_key="phc_test_key", team_id=self.team.pk)
 
-        Both tables are ReplacingMergeTree — without these filters, soft-deleted rows
-        can be returned before ClickHouse merges parts.
-        """
-        mock_sync_execute.return_value = []
+        result = PostHogClient(config, MagicMock())._fetch_person_by_distinct_id("user_123")
 
-        client._fetch_person_by_distinct_id("user_123")
-
-        query = mock_sync_execute.call_args[0][0]
-        assert "p.is_deleted = 0" in query, "Missing is_deleted filter on person table"
-        assert "pdi.is_deleted = 0" in query, "Missing is_deleted filter on person_distinct_id2 table"
+        assert (None if result is None else (result.id, result.properties)) == expected
 
 
 class TestFetchEventsByPersonId:
