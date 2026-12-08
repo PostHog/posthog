@@ -1,0 +1,64 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "cursor": {
+            "description": "The nextCursor of the previous page, to read the page after it. Leave it out for the first page.",
+            "minLength": 1,
+            "type": "string"
+        },
+        "date_from": {
+            "description": "Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.",
+            "minLength": 1,
+            "type": "string"
+        },
+        "date_to": {
+            "description": "End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.",
+            "minLength": 1,
+            "type": "string"
+        },
+        "filter_test_accounts": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts."
+        },
+        "group_key": {
+            "description": "Lists only sessions with a trace whose events belong to the group with this key. Send it with group_type_index.",
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+        },
+        "group_type_index": {
+            "description": "The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.",
+            "maximum": 4,
+            "minimum": 0,
+            "type": "number"
+        },
+        "limit": {
+            "default": 50,
+            "description": "How many sessions a page holds, from 1 to 100. Defaults to 50.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+        },
+        "person_id": {
+            "description": "Lists only sessions with a trace where any event belongs to the person with this UUID. A listed trace keeps the events of other people.",
+            "type": "string"
+        },
+        "properties": {
+            "description": "Up to 50 property filters as a JSON-encoded list. A session is listed when one of its traces has an event that matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.",
+            "type": "string"
+        },
+        "search": {
+            "description": "Text to look for in the inputs and outputs of the generations and embeddings of the session's traces, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.",
+            "maxLength": 1000,
+            "type": "string"
+        }
+    },
+    "type": "object"
+}
