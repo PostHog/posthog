@@ -92,10 +92,39 @@ export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly Prop
 ]
 
 const HOSTED_CLOUD_DEPLOYMENTS = new Set(['EU', 'US', 'DEV'])
+const { create, defineProperty, getOwnPropertyDescriptor, seal } = Object
 
-function createReadOnlyDescriptor(): PropertyDescriptor {
-    const descriptor = Object.create(null) as PropertyDescriptor
-    descriptor.writable = false
+function isObjectOrFunction(value: unknown): value is object {
+    return (typeof value === 'object' && value !== null) || typeof value === 'function'
+}
+
+function createOwnDataDescriptor(value: unknown): PropertyDescriptor {
+    const descriptor = create(null) as PropertyDescriptor
+    descriptor.value = value
+    descriptor.writable = true
+    descriptor.enumerable = true
+    descriptor.configurable = true
+    return descriptor
+}
+
+function createOverrideSafeDescriptor(
+    prototype: object,
+    key: PropertyKey,
+    original: unknown,
+    enumerable: boolean
+): PropertyDescriptor {
+    const descriptor = create(null) as PropertyDescriptor
+    descriptor.get = function (): unknown {
+        return original
+    }
+    descriptor.set = function (this: unknown, value: unknown): void {
+        if (this === prototype || !isObjectOrFunction(this)) {
+            throw new TypeError(`Cannot assign to read only property '${String(key)}'`)
+        }
+        defineProperty(this, key, createOwnDataDescriptor(value))
+    }
+    descriptor.enumerable = enumerable
+    descriptor.configurable = false
     return descriptor
 }
 
@@ -112,12 +141,15 @@ export function shouldSealIntrinsics(env: NodeJS.ProcessEnv = process.env): bool
 }
 
 function lockPrototypeMethods(): void {
-    const readOnly = createReadOnlyDescriptor()
     for (const [prototype, keys] of LOCKED_PROTOTYPE_METHODS) {
         for (const key of keys) {
-            const descriptor = Object.getOwnPropertyDescriptor(prototype, key)
+            const descriptor = getOwnPropertyDescriptor(prototype, key)
             if (descriptor && 'value' in descriptor && descriptor.writable) {
-                Object.defineProperty(prototype, key, readOnly)
+                defineProperty(
+                    prototype,
+                    key,
+                    createOverrideSafeDescriptor(prototype, key, descriptor.value, Boolean(descriptor.enumerable))
+                )
             }
         }
     }
@@ -126,7 +158,7 @@ function lockPrototypeMethods(): void {
 function sealBuiltInPrototypes(): void {
     lockPrototypeMethods()
     for (const prototype of SEALED_PROTOTYPES) {
-        Object.seal(prototype)
+        seal(prototype)
     }
 }
 

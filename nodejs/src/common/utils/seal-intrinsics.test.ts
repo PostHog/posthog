@@ -1,7 +1,15 @@
 import { spawnSync } from 'child_process'
+import { DateTime } from 'luxon'
 import path from 'path'
 
+import { calculateUpdate } from '~/ingestion/common/groups/group-update'
+import { extractEventOps, projectEventOps } from '~/ingestion/common/persons/person-update'
+import { PluginEvent } from '~/plugin-scaffold'
+import { InternalPerson } from '~/types'
+
 import { parseJSON } from './json-parse'
+import './seal-intrinsics'
+import { cloneObject } from './utils'
 
 const modulePath = path.resolve(__dirname, 'seal-intrinsics.ts')
 
@@ -95,11 +103,58 @@ describe('seal-intrinsics', () => {
             function requestFn() {}
             requestFn.bind = () => 'custom-bind';
             const subMatch = new SubRegExp('(?<word>hi)').exec('hi')?.groups?.word;
+            const instanceOverrides = {};
+            const plainWithLocked = Object.assign({}, {
+                isPrototypeOf: 'v1',
+                propertyIsEnumerable: 'v2',
+                __defineGetter__: 'v3',
+                __defineSetter__: 'v4',
+                __lookupGetter__: 'v5',
+                __lookupSetter__: 'v6',
+            });
+            instanceOverrides.plain = plainWithLocked.isPrototypeOf === 'v1' && plainWithLocked.__lookupSetter__ === 'v6';
+            const arrayWithLocked = Object.assign([1, 2], { map: 1 });
+            instanceOverrides.array = arrayWithLocked.map === 1 && [1, 2].map((x) => x * 2).join(',') === '2,4';
+            const fnWithLocked = function sample() {};
+            fnWithLocked.call = 'custom-call';
+            instanceOverrides.fn = fnWithLocked.call === 'custom-call' && typeof Function.prototype.call === 'function';
+            const mapWithLocked = new Map([['a', 1]]);
+            mapWithLocked.get = () => 99;
+            instanceOverrides.map = mapWithLocked.get('a') === 99 && new Map([['a', 1]]).get('a') === 1;
+            const setWithLocked = new Set(['a']);
+            setWithLocked.has = () => false;
+            instanceOverrides.set = setWithLocked.has('a') === false && new Set(['a']).has('a') === true;
+            const regexWithLocked = /a/;
+            regexWithLocked.test = () => false;
+            instanceOverrides.regex = regexWithLocked.test('a') === false && /a/.test('a') === true;
+            const promiseWithLocked = Promise.resolve(1);
+            promiseWithLocked.catch = () => 'custom-catch';
+            instanceOverrides.promise = promiseWithLocked.catch() === 'custom-catch' && typeof Promise.prototype.catch === 'function';
+            const blockedIndirect = [];
+            for (const [label, fn] of [
+                ['dunder-proto', () => { ({}).__proto__.isPrototypeOf = () => true; }],
+                ['defineProperty', () => { Object.defineProperty(Object.prototype, 'isPrototypeOf', { value: 1 }); }],
+                ['delete', () => { delete Object.prototype.isPrototypeOf; }],
+                ['proxy', () => { new Proxy(Object.prototype, {}).isPrototypeOf = () => true; }],
+                ['frozen-instance', () => { Object.freeze({}).isPrototypeOf = 'x'; }],
+                ['primitive-receiver', () => { 'abc'.slice = () => 'x'; }],
+            ]) {
+                try {
+                    fn();
+                    blockedIndirect.push(label + ':allowed');
+                } catch (err) {
+                    if (!(err instanceof TypeError)) {
+                        blockedIndirect.push(label + ':non-typeerror');
+                    }
+                }
+            }
             process.stdout.write(JSON.stringify({
                 unsealed,
                 allowedAdditions,
                 unlocked,
                 compat: [String(plain), String(err), String(list), subMatch, requestFn.bind()],
+                instanceOverrides,
+                blockedIndirect,
             }));
         `
         const result = runInFreshProcess({ NODE_ENV: 'production' }, script)
@@ -110,7 +165,68 @@ describe('seal-intrinsics', () => {
             allowedAdditions: [],
             unlocked: [],
             compat: ['custom-object', 'custom-error', 'custom-array', 'hi', 'custom-bind'],
+            instanceOverrides: {
+                plain: true,
+                array: true,
+                fn: true,
+                map: true,
+                set: true,
+                regex: true,
+                promise: true,
+            },
+            blockedIndirect: [],
         })
+    })
+
+    it('allows person and group property updates whose keys match locked Object.prototype methods', () => {
+        expect(Object.isSealed(Object.prototype)).toBe(true)
+        const lockedObjectKeys = [
+            'isPrototypeOf',
+            'propertyIsEnumerable',
+            '__defineGetter__',
+            '__defineSetter__',
+            '__lookupGetter__',
+            '__lookupSetter__',
+        ]
+        const incoming = Object.fromEntries(lockedObjectKeys.map((key) => [key, `value-${key}`]))
+        const event: PluginEvent = {
+            distinct_id: 'user-1',
+            ip: null,
+            site_url: 'https://example.com',
+            team_id: 1,
+            now: '2026-12-08T12:00:00.000Z',
+            event: 'custom_event',
+            uuid: '00000000-0000-0000-0000-000000000001',
+            properties: {
+                $set: incoming,
+            },
+        }
+        const ops = extractEventOps(event)
+        const person: InternalPerson = {
+            id: '1',
+            team_id: 1,
+            uuid: '00000000-0000-0000-0000-000000000002',
+            properties: {},
+            is_user_id: 0,
+            is_identified: false,
+            created_at: DateTime.fromISO('2026-12-08T11:00:00.000Z', { zone: 'utc' }),
+            version: 0,
+            last_seen_at: null,
+        }
+
+        const projected = projectEventOps(ops, person)
+        const recloned = cloneObject(projected)
+        const groupUpdate = calculateUpdate({}, incoming)
+        const groupRepeat = calculateUpdate(groupUpdate.properties, { isPrototypeOf: 'updated' })
+
+        for (const key of lockedObjectKeys) {
+            expect(projected.properties[key]).toBe(`value-${key}`)
+            expect(recloned.properties[key]).toBe(`value-${key}`)
+            expect(groupUpdate.properties[key]).toBe(`value-${key}`)
+            expect(typeof (Object.prototype as Record<string, unknown>)[key]).toBe('function')
+        }
+        expect(groupUpdate.updated).toBe(true)
+        expect(groupRepeat.properties.isPrototypeOf).toBe('updated')
     })
 
     it.each([
@@ -148,12 +264,22 @@ describe('seal-intrinsics', () => {
     ])('sets prototype sealing under %s', (_, env, expectedSealed) => {
         const script = `
             await import(${JSON.stringify(modulePath)});
-            const callDescriptor = Object.getOwnPropertyDescriptor(Function.prototype, 'call');
+            const originalCall = Function.prototype.call;
+            let callBlocked = false;
+            try {
+                Function.prototype.call = () => 'replaced';
+            } catch (err) {
+                callBlocked = err instanceof TypeError;
+            } finally {
+                if (!callBlocked) {
+                    Function.prototype.call = originalCall;
+                }
+            }
             process.stdout.write(JSON.stringify({
                 objectSealed: Object.isSealed(Object.prototype),
                 stringSealed: Object.isSealed(String.prototype),
                 mapSealed: Object.isSealed(Map.prototype),
-                callWritable: callDescriptor?.writable,
+                callBlocked,
             }));
         `
         const result = runInFreshProcess(env, script)
@@ -163,7 +289,7 @@ describe('seal-intrinsics', () => {
             objectSealed: expectedSealed,
             stringSealed: expectedSealed,
             mapSealed: expectedSealed,
-            callWritable: !expectedSealed,
+            callBlocked: expectedSealed,
         })
     })
 })

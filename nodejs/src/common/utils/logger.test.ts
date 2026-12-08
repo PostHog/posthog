@@ -108,10 +108,7 @@ describe('Logger', () => {
                 origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
                     toJSON: () => 'https://example.com',
                 }),
-                list: Object.defineProperty(['https://example.com/d?token=abc'], 'map', {
-                    value: 1,
-                    enumerable: true,
-                }),
+                list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
                 bare: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
                 detail: { toJSON: null, url: 'https://example.com/f?token=abc' },
                 status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
