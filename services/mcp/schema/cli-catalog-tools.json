@@ -8422,6 +8422,10 @@
                 {
                     "param": "person_processing_compute_factor",
                     "key": "person_processing_compute_factor"
+                },
+                {
+                    "param": "prepaid_credit_discount",
+                    "key": "prepaid_credit_discount"
                 }
             ],
             "injectBody": {},

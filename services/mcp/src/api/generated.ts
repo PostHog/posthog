@@ -126431,19 +126431,19 @@ export namespace Schemas {
       /**
          * Events a month. Omit to use this billing period's projected events from the organization's bill.
          * @minimum 0
-         * @maximum 2147483647
+         * @maximum 1000000000000000
          */
       events_per_month?: number;
       /**
          * Web and mobile recordings a month. Omit to use the projected recordings from the bill.
          * @minimum 0
-         * @maximum 2147483647
+         * @maximum 1000000000000000
          */
       recordings_per_month?: number;
       /**
          * Feature flag requests a month. Omit to use the projected requests from the bill.
          * @minimum 0
-         * @maximum 2147483647
+         * @maximum 1000000000000000
          */
       feature_flag_requests_per_month?: number;
       /**
@@ -126549,6 +126549,12 @@ export namespace Schemas {
          * @maximum 10
          */
       person_processing_compute_factor?: number;
+      /**
+         * The discount an annual plan got on its prepaid credits, as a share: 0.2 for 20%. The bill shows usage before this discount, so without it the PostHog cost of an annual plan is too high. When the caveats say the organization is on an annual plan, ask the user for the discount and pass it.
+         * @minimum 0
+         * @maximum 0.99
+         */
+      prepaid_credit_discount?: number;
     }
 
     /**

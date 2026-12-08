@@ -405,6 +405,9 @@ const billingSelfBuildCostGet = (): ToolBase<
         if (params.person_processing_compute_factor !== undefined) {
             body['person_processing_compute_factor'] = params.person_processing_compute_factor
         }
+        if (params.prepaid_credit_discount !== undefined) {
+            body['prepaid_credit_discount'] = params.prepaid_credit_discount
+        }
         const result = await context.api.request<Schemas.SelfBuildCost>({
             method: 'POST',
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/billing/self_build_cost/`,

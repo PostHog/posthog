@@ -255,13 +255,13 @@ export const BillingSelfBuildCostCreateParams = () => zod.object({
 export const billingSelfBuildCostCreateBodyProductsReplacedMax = 3
 
 export const billingSelfBuildCostCreateBodyEventsPerMonthMin = 0
-export const billingSelfBuildCostCreateBodyEventsPerMonthMax = 2147483647
+export const billingSelfBuildCostCreateBodyEventsPerMonthMax = 1000000000000000
 
 export const billingSelfBuildCostCreateBodyRecordingsPerMonthMin = 0
-export const billingSelfBuildCostCreateBodyRecordingsPerMonthMax = 2147483647
+export const billingSelfBuildCostCreateBodyRecordingsPerMonthMax = 1000000000000000
 
 export const billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMin = 0
-export const billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMax = 2147483647
+export const billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMax = 1000000000000000
 
 export const billingSelfBuildCostCreateBodyRetentionMonthsMax = 120
 
@@ -301,6 +301,9 @@ export const billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMin =
 export const billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMax = 600
 
 export const billingSelfBuildCostCreateBodyPersonProcessingComputeFactorMax = 10
+
+export const billingSelfBuildCostCreateBodyPrepaidCreditDiscountMin = 0
+export const billingSelfBuildCostCreateBodyPrepaidCreditDiscountMax = 0.99
 
 export const BillingSelfBuildCostCreateBody = () => zod
     .object({
@@ -495,6 +498,14 @@ export const BillingSelfBuildCostCreateBody = () => zod
             .optional()
             .describe(
                 "How many times the compute of an anonymous event an event with person processing needs. Defaults to 2, a planning figure. Pass the team's own figure when they have one."
+            ),
+        prepaid_credit_discount: zod
+            .number()
+            .min(billingSelfBuildCostCreateBodyPrepaidCreditDiscountMin)
+            .max(billingSelfBuildCostCreateBodyPrepaidCreditDiscountMax)
+            .optional()
+            .describe(
+                'The discount an annual plan got on its prepaid credits, as a share: 0.2 for 20%. The bill shows usage before this discount, so without it the PostHog cost of an annual plan is too high. When the caveats say the organization is on an annual plan, ask the user for the discount and pass it.'
             ),
     })
     .describe(

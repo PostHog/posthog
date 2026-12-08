@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional
 
 from posthog.dataclasses import frozen
 
-MODEL_VERSION = "2026-12-05"
+MODEL_VERSION = "2026-12-08"
 
 # The doc compares month 1 with month 36 and spreads one-off work over 36 months.
 HORIZON_MONTHS = 36
@@ -88,6 +88,10 @@ PERSON_PROCESSING_PRICED_CAVEAT = (
 PERSON_PROCESSING_SELF_HOST_CAVEAT = (
     "Person processing is on, and its compute is priced at twice an anonymous event. Headcount does not change, "
     "because PostHog's own code already merges identities."
+)
+ANNUAL_PLAN_CAVEAT = (
+    "The organization is on an annual plan and buys its credits at a discount that the bill does not show, so the "
+    "PostHog cost here is too high. Ask the user for the prepaid credit discount and pass prepaid_credit_discount."
 )
 PERSON_PROCESSING_OFF_CAVEAT = (
     "Priced without person processing on both sides: the build handles anonymous events only, and the PostHog "
@@ -209,14 +213,19 @@ class PriceTier:
 
 @frozen
 class BilledLine:
-    """One product or add-on on the organization's bill this period, as billing projects it."""
+    """One product or add-on on the organization's bill this period, as billing projects it.
+
+    `projected_amount_usd` is the line's own amount. On a product it leaves out the product's add-ons, which have
+    lines of their own. `limit_usd` is set on products only, because a billing limit caps a product and its
+    add-ons together.
+    """
 
     key: str
     projected_usage: Optional[int]
     projected_amount_usd: float
-    projected_amount_usd_with_limit: Optional[float]
     limit_usd: Optional[int]
     tiers: Optional[tuple[PriceTier, ...]]
+    parent_key: Optional[str] = None
 
 
 @frozen
@@ -224,6 +233,8 @@ class OrgBilling:
     lines: Mapping[str, BilledLine]
     # Paid amount over list amount. The comparison uses what they pay, as the doc says.
     discount_factor: float
+    # Annual plans pay for usage with credits bought at a discount, which the forecast does not show.
+    is_annual_plan: bool = False
 
 
 @frozen
@@ -253,6 +264,7 @@ class EstimateRequest:
     person_processing_extra_fte: Optional[float] = None
     person_processing_extra_build_months: Optional[float] = None
     person_processing_compute_factor: Optional[float] = None
+    prepaid_credit_discount: Optional[float] = None
 
 
 InputValue = float | str | list[str] | dict[str, float] | None
@@ -343,6 +355,8 @@ DEFINITIONS: dict[str, str] = {
     "figure, or typical_headcount_for_volume, plus person_processing_extra_fte when given.",
     "posthog_current": "What the organization pays PostHog today for the part of the bill the build would replace.",
     "posthog_after_reductions": "The same, with every reduction marked estimated applied.",
+    "prepaid_credit_discount": "The discount an annual plan got on its prepaid credits, as a share (0.2 for 20%). "
+    "The bill shows usage at the price before it, so the PostHog cost leaves it out unless passed.",
     "kept_on_posthog_monthly_usd": "What stays on the PostHog bill when only part of the events move, from "
     "events_share_replaced. 0 when every event moves.",
     "events_share_replaced": "The share of events the build takes over. The build is sized for that share, and "
@@ -438,31 +452,50 @@ def _walk(entries: Iterable[Mapping[str, Any]]) -> Iterable[Mapping[str, Any]]:
 
 
 def org_billing_from_payloads(
-    forecast: Mapping[str, Any], products: Sequence[Mapping[str, Any]], limits: Sequence[Mapping[str, Any]]
+    forecast: Mapping[str, Any],
+    products: Sequence[Mapping[str, Any]],
+    limits: Sequence[Mapping[str, Any]],
+    subscription: Optional[Mapping[str, Any]] = None,
 ) -> OrgBilling:
-    """Shape billing's forecast, product catalog and limits reads into the lines the model prices.
+    """Shape billing's forecast, product catalog, limits and subscription reads into the lines the model prices.
 
     The tiers are the organization's current price schedule from billing, so no price is hardcoded here.
     """
     tiers_by_key = {entry["key"]: _tiers(entry.get("tiers")) for entry in _walk(products) if entry.get("key")}
     limit_by_key = {entry["key"]: entry.get("limit_usd") for entry in limits or [] if entry.get("key")}
     lines: dict[str, BilledLine] = {}
-    for entry in _walk(forecast.get("products") or []):
-        key = entry.get("key")
+    for product in forecast.get("products") or []:
+        key = product.get("key")
         if not key:
             continue
+        addons = [addon for addon in product.get("addons") or [] if addon.get("key")]
+        for addon in addons:
+            lines[addon["key"]] = BilledLine(
+                key=addon["key"],
+                projected_usage=addon.get("projected_usage"),
+                projected_amount_usd=_to_float(addon.get("projected_amount_usd")) or 0.0,
+                limit_usd=None,
+                tiers=tiers_by_key.get(addon["key"]),
+                parent_key=key,
+            )
+        # Billing's amount on a product already includes its add-ons. Without this subtraction, every add-on
+        # is counted twice: once in the product's line and once in its own.
+        addons_amount = sum(lines[addon["key"]].projected_amount_usd for addon in addons)
         lines[key] = BilledLine(
             key=key,
-            projected_usage=entry.get("projected_usage"),
-            projected_amount_usd=_to_float(entry.get("projected_amount_usd")) or 0.0,
-            projected_amount_usd_with_limit=_to_float(entry.get("projected_amount_usd_with_limit")),
+            projected_usage=product.get("projected_usage"),
+            projected_amount_usd=max((_to_float(product.get("projected_amount_usd")) or 0.0) - addons_amount, 0.0),
             limit_usd=limit_by_key.get(key),
             tiers=tiers_by_key.get(key),
         )
     total = _to_float(forecast.get("projected_total_amount_usd"))
     after_discount = _to_float(forecast.get("projected_total_amount_usd_after_discount"))
     discount_factor = after_discount / total if total and after_discount is not None else 1.0
-    return OrgBilling(lines=lines, discount_factor=min(max(discount_factor, 0.0), 1.0))
+    return OrgBilling(
+        lines=lines,
+        discount_factor=min(max(discount_factor, 0.0), 1.0),
+        is_annual_plan=bool((subscription or {}).get("is_annual_plan_customer")),
+    )
 
 
 def tiered_cost(units: float, tiers: Sequence[PriceTier]) -> float:
@@ -1039,15 +1072,28 @@ def _replaced_part(
     return replaced
 
 
-def _billing_limit(r: _Reductions, scope: Sequence[BilledLine]) -> None:
-    limits = {line.key: float(line.limit_usd) for line in scope if line.limit_usd is not None}
-    if limits:
+def _billing_limit(r: _Reductions, scope: Sequence[BilledLine], billing: OrgBilling) -> None:
+    capped: dict[str, float] = {}
+    for parent_key in dict.fromkeys(line.parent_key or line.key for line in scope):
+        parent = billing.lines.get(parent_key)
+        if parent is None or parent.limit_usd is None:
+            continue
+        group = [line for line in billing.lines.values() if parent_key in (line.key, line.parent_key)]
+        # A limit caps a product and all of its add-ons together, including add-ons outside the scope. The
+        # capped amount is shared across the group in proportion to each line's amount.
+        group_amount = sum(
+            r.reduced[line.key] if line.key in r.reduced else line.projected_amount_usd for line in group
+        )
+        share_kept = min(float(parent.limit_usd) / group_amount, 1.0) if group_amount > 0 else 1.0
+        capped.update({line.key: r.reduced[line.key] * share_kept for line in group if line.key in r.reduced})
+    if capped:
         r.apply(
             "billing_limit",
             _LIMIT_LABEL,
             "already_applied",
-            "Limits are already set. Past a limit, data stops being ingested, which a build would keep.",
-            {key: min(r.reduced[key], limit) for key, limit in limits.items()},
+            "Limits are already set. A limit caps a product and its add-ons together. Past a limit, data stops "
+            "being ingested, which a build would keep.",
+            capped,
         )
     elif scope:
         r.unpriced(
@@ -1064,10 +1110,11 @@ def _reductions(
     billing: OrgBilling,
     products: Sequence[ProductKey],
     person_processing: _PersonProcessing,
+    discount: float,
 ) -> _Reductions:
     left_out = set() if person_processing.identified_share else set(EVENT_LINES) - {"product_analytics"}
     scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines and k not in left_out]
-    r = _Reductions(scope, billing.discount_factor)
+    r = _Reductions(scope, discount)
     sampling = log.resolve(
         "sampling_rate", request.sampling_rate, None, "default", "Share of events or recordings kept. Not applied."
     )
@@ -1076,7 +1123,7 @@ def _reductions(
     )
     _sampling(r, sampling)
     _drop_unused(r, drop_share)
-    _billing_limit(r, scope)
+    _billing_limit(r, scope, billing)
     if "feature_flags" in products:
         r.unpriced(
             "flags_local_evaluation",
@@ -1085,6 +1132,17 @@ def _reductions(
             "Read the feature flags cutting-costs page: the saving depends on SDK version and poll interval.",
         )
     return r
+
+
+def _resolve_discount(log: _InputLog, request: EstimateRequest, billing: OrgBilling) -> float:
+    """Paid amount over list amount: the bill's own discount, then the annual plan's prepaid credit discount."""
+    note = (
+        "Annual plan: the bill shows usage before the prepaid credit discount. Ask for it and pass it."
+        if billing.is_annual_plan
+        else None
+    )
+    prepaid = log.resolve("prepaid_credit_discount", request.prepaid_credit_discount, 0.0, "default", note)
+    return billing.discount_factor * (1 - prepaid)
 
 
 def _posthog_cost(amounts: Mapping[str, float], discount: float, kept: float = 0.0) -> PostHogCost:
@@ -1131,10 +1189,13 @@ def _caveats(
     request: EstimateRequest,
     per_product: Mapping[ProductKey, _ProductDefaults],
     person_processing: _PersonProcessing,
+    billing: OrgBilling,
 ) -> tuple[str, ...]:
     caveats: list[str] = (
         [_person_processing_caveat(person_processing, option)] if "product_analytics" in products else []
     )
+    if billing.is_annual_plan and request.prepaid_credit_discount is None:
+        caveats.append(ANNUAL_PLAN_CAVEAT)
     for defaults in per_product.values():
         caveats.extend(defaults.notes)
     if option == "self_host" and len(products) > 1:
@@ -1181,15 +1242,12 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     storage = float(
         log.resolve("storage_monthly_usd", request.storage_monthly_usd, 0, "default", "Counted inside infrastructure.")
     )
-    reductions = _reductions(log, request, billing, products, person_processing)
+    discount = _resolve_discount(log, request, billing)
+    reductions = _reductions(log, request, billing, products, person_processing, discount)
     current_part = _replaced_part(reductions, reductions.current, reductions.current_units, events_share)
     after_part = _replaced_part(reductions, reductions.reduced, reductions.reduced_units, events_share)
-    current = _posthog_cost(
-        current_part, billing.discount_factor, sum(reductions.current.values()) - sum(current_part.values())
-    )
-    after = _posthog_cost(
-        after_part, billing.discount_factor, sum(reductions.reduced.values()) - sum(after_part.values())
-    )
+    current = _posthog_cost(current_part, discount, sum(reductions.current.values()) - sum(current_part.values()))
+    after = _posthog_cost(after_part, discount, sum(reductions.reduced.values()) - sum(after_part.values()))
 
     running = infra + storage
     months = staffing.one_off_engineer_months.mid
@@ -1224,7 +1282,7 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
                 location: _by_salary(cost, lambda value: value) for location, cost in ENGINEER_COST_BY_LOCATION.items()
             },
             inputs=tuple(log.inputs),
-            caveats=_caveats(products, option, request, per_product, person_processing),
+            caveats=_caveats(products, option, request, per_product, person_processing, billing),
             summary="",
         )
     )

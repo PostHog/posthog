@@ -15,6 +15,8 @@
 > With `person_processing: false`, both sides leave persons out.
 > The tool does not price the engineering to build person processing.
 > Ask the team for their figures and pass `person_processing_extra_fte` and `person_processing_extra_build_months`, or tell the user the build cost is too low.
+> On an annual plan the bill shows usage before the prepaid credit discount, and the caveats say so.
+> Ask the user for the discount and pass it as `prepaid_credit_discount`.
 > Use the rest of this page to explain the result, and for anything the tool does not cover.
 
 Read this when the user asks what an event, recording, or feature flag request costs them, what the price covers,

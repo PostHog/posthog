@@ -19,7 +19,7 @@ from parameterized import parameterized
 from requests import JSONDecodeError
 from rest_framework import status
 
-from posthog.billing.self_build_cost import ENGINEER_LOCATIONS, FLAG_NEEDS, PRODUCT_KEYS
+from posthog.billing.self_build_cost import ANNUAL_PLAN_CAVEAT, ENGINEER_LOCATIONS, FLAG_NEEDS, PRODUCT_KEYS
 from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, Team
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization_provisioning import OrganizationProvisioning
@@ -1202,7 +1202,15 @@ def _billing_reads(url: str, **kwargs: Any) -> MagicMock:
         return _response(SELF_BUILD_PRODUCTS)
     if url.endswith("/limits/"):
         return _response({"status": "ok", "customer_id": 42, "results": []})
+    if url.endswith("/subscription/"):
+        return _response({"is_annual_plan_customer": False})
     raise AssertionError(f"Unexpected billing read: {url}")
+
+
+def _annual_plan_billing_reads(url: str, **kwargs: Any) -> MagicMock:
+    if url.endswith("/subscription/"):
+        return _response({"is_annual_plan_customer": True})
+    return _billing_reads(url, **kwargs)
 
 
 class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILicensedTest):
@@ -1252,6 +1260,35 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
         self.assertLessEqual(set(body["headcount"]), set(body["definitions"]))
         self.assertNotIn("definitions", properties["outputs"])
         self.assertEqual(kwargs["organization"], self.organization)
+
+    @parameterized.expand(
+        [
+            ("without_the_discount", {}, 8000, True),
+            # $8,000 after the coupon, then 25% off for the prepaid credits.
+            ("with_the_discount", {"prepaid_credit_discount": 0.25}, 6000, False),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_takes_volumes_past_int32_and_the_annual_plan_discount(
+        self,
+        _name: str,
+        extra: dict[str, Any],
+        monthly: float,
+        caveat_shown: bool,
+        mock_get: MagicMock,
+    ) -> None:
+        mock_get.side_effect = _annual_plan_billing_reads
+
+        response = self.client.post(
+            self._url("self_build_cost/"), {"events_per_month": 5_000_000_000, **extra}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        body = response.json()
+        events = next(i for i in body["inputs"] if i["name"] == "events_per_month")
+        self.assertEqual((events["source"], events["value"]), ("agent", 5_000_000_000))
+        self.assertEqual(body["posthog_current"]["monthly_usd"], monthly)
+        self.assertEqual(ANNUAL_PLAN_CAVEAT in body["caveats"], caveat_shown)
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_estimate_reads_only_the_callers_organization(self, mock_get: MagicMock) -> None:

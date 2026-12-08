@@ -21,7 +21,7 @@ from django.utils.cache import patch_vary_headers
 
 import requests
 from asgiref.sync import sync_to_async
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled
@@ -523,7 +523,7 @@ class SelfBuildCostInputSource(models.TextChoices):
 
 
 class SelfBuildCostThrottle(SimpleRateThrottle):
-    """Each estimate makes three uncached reads from billing, so every caller in one organization shares one
+    """Each estimate makes four uncached reads from billing, so every caller in one organization shares one
     budget. The view charges it only after the full billing access check, so a member without access cannot spend
     it for the billing owners."""
 
@@ -565,6 +565,22 @@ class SelfBuildCostThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": str(view.organization.id)}
 
 
+MAX_MONTHLY_VOLUME = 10**15
+
+
+@extend_schema_field({"type": "number", "minimum": 0, "maximum": MAX_MONTHLY_VOLUME})
+class MonthlyVolumeField(serializers.IntegerField):
+    """A whole number of events, recordings or requests a month.
+
+    The schema says number, not integer, because the API codegen clamps every integer bound to the int32 maximum
+    (about 2.1 billion). The MCP tool would then refuse real monthly event volumes. The field still accepts only
+    whole numbers.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(min_value=0, max_value=MAX_MONTHLY_VOLUME, **kwargs)
+
+
 class SelfBuildCostRequestSerializer(serializers.Serializer):
     """Every field is optional. A missing field comes from the organization's billing, or else from the
     defaults in PostHog's build-vs-buy guide, and the response labels which."""
@@ -583,21 +599,15 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         help_text="build: replace PostHog with their own system. self_host: run PostHog on their own "
         "infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.",
     )
-    events_per_month = serializers.IntegerField(
-        min_value=0,
-        max_value=10**15,
+    events_per_month = MonthlyVolumeField(
         required=False,
         help_text="Events a month. Omit to use this billing period's projected events from the organization's bill.",
     )
-    recordings_per_month = serializers.IntegerField(
-        min_value=0,
-        max_value=10**15,
+    recordings_per_month = MonthlyVolumeField(
         required=False,
         help_text="Web and mobile recordings a month. Omit to use the projected recordings from the bill.",
     )
-    feature_flag_requests_per_month = serializers.IntegerField(
-        min_value=0,
-        max_value=10**15,
+    feature_flag_requests_per_month = MonthlyVolumeField(
         required=False,
         help_text="Feature flag requests a month. Omit to use the projected requests from the bill.",
     )
@@ -725,6 +735,14 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         required=False,
         help_text="How many times the compute of an anonymous event an event with person processing needs. "
         "Defaults to 2, a planning figure. Pass the team's own figure when they have one.",
+    )
+    prepaid_credit_discount = serializers.FloatField(
+        min_value=0,
+        max_value=0.99,
+        required=False,
+        help_text="The discount an annual plan got on its prepaid credits, as a share: 0.2 for 20%. The bill shows "
+        "usage before this discount, so without it the PostHog cost of an annual plan is too high. When the "
+        "caveats say the organization is on an annual plan, ask the user for the discount and pass it.",
     )
 
     def validate_products_replaced(self, value: list[str]) -> list[str]:
@@ -1591,6 +1609,7 @@ class OrganizationBillingViewSet(BillingReadViewSet):
             manager.get_organization_forecast(organization, grants),
             manager.get_organization_products(organization, grants).get("products", []),
             manager.get_organization_limits(organization, grants).get("results", []),
+            manager.get_organization_subscription(organization, grants),
         )
         data = request.validated_data
         products_replaced = data.get("products_replaced")
@@ -1620,6 +1639,7 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 person_processing_extra_fte=data.get("person_processing_extra_fte"),
                 person_processing_extra_build_months=data.get("person_processing_extra_build_months"),
                 person_processing_compute_factor=data.get("person_processing_compute_factor"),
+                prepaid_credit_discount=data.get("prepaid_credit_discount"),
             ),
             billing,
         )
