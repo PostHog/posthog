@@ -9,6 +9,7 @@ Security model:
 - `identity_distinct_id` + `identity_hash`: HMAC-signed identity for verified users (opt-in).
 
 Anonymous users are controlled by widget_session_id. Verified users are controlled by distinct_id.
+A widget ticket with a verified identity is closed to requests that carry only a widget_session_id.
 """
 
 import uuid
@@ -69,6 +70,7 @@ from products.conversations.backend.services.identity import (
     verify_identity_claim_hash,
     verify_identity_hash,
 )
+from products.conversations.backend.services.restore import SIGNED_WIDGET_TICKET
 from products.conversations.backend.services.team_attachments import widget_team_message_body
 from products.conversations.backend.services.widget_attachments import (
     StagedWidgetAttachment,
@@ -302,6 +304,17 @@ def _identity_tickets_cache_key(cache_namespace: str, verified_distinct_id: str,
     return f"{base_key}:email:{email_digest}"
 
 
+def _session_owns_ticket(ticket: Ticket, widget_session_id: str) -> bool:
+    """Whether an anonymous request that carries this session may act on the ticket.
+
+    A signed widget ticket belongs to its signed distinct ID. Its session can be a value that an
+    earlier anonymous request chose, so the session alone never opens it. Keep this in step with
+    SIGNED_WIDGET_TICKET, which the list and throttle queries use.
+    """
+    is_signed_widget_ticket = ticket.channel_source == Channel.WIDGET and ticket.identity_verified is True
+    return not is_signed_widget_ticket and ticket.widget_session_id == widget_session_id
+
+
 def _anonymous_widget_session_id(request: Request) -> str | None:
     """Canonical widget_session_id of an anonymous request, or None.
 
@@ -319,7 +332,9 @@ def _anonymous_widget_session_id(request: Request) -> str | None:
 
 
 def _session_has_tickets(team: Team, widget_session_id: str) -> bool:
-    has_tickets = Ticket.objects.filter(team=team, widget_session_id=widget_session_id).exists()
+    has_tickets = (
+        Ticket.objects.filter(team=team, widget_session_id=widget_session_id).exclude(SIGNED_WIDGET_TICKET).exists()
+    )
     if has_tickets:
         set_cached_session_has_tickets(team.id, widget_session_id)
     return has_tickets
@@ -559,7 +574,8 @@ class WidgetMessageView(APIView):
                 if ticket_id:
                     # Adding to existing ticket
                     try:
-                        ticket = Ticket.objects.get(id=ticket_id, team=team)
+                        # Locked so that a reply cannot write back an owner it read before a sign-in.
+                        ticket = Ticket.objects.select_for_update().get(id=ticket_id, team=team)
 
                         ownership_match: TicketOwnershipMatch | None = None
                         if verified_distinct_id is not None:
@@ -586,7 +602,7 @@ class WidgetMessageView(APIView):
                                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
                         else:
                             # CRITICAL: Verify ticket belongs to this widget_session_id (NOT distinct_id)
-                            if ticket.widget_session_id != widget_session_id:
+                            if not _session_owns_ticket(ticket, widget_session_id):
                                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
                         # Other channels set traits from the attested sender, and the email bridge lets a
@@ -755,7 +771,7 @@ class WidgetMessagesView(APIView):
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         elif "widget_session_id" in query_serializer.validated_data:
             widget_session_id = str(query_serializer.validated_data["widget_session_id"])
-            if ticket.widget_session_id != widget_session_id:
+            if not _session_owns_ticket(ticket, widget_session_id):
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         else:
             return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
@@ -957,7 +973,9 @@ class WidgetTicketsView(APIView):
                 )
             )
         else:
-            tickets_query = Ticket.objects.filter(team=team, widget_session_id=cache_key_id)
+            tickets_query = Ticket.objects.filter(team=team, widget_session_id=cache_key_id).exclude(
+                SIGNED_WIDGET_TICKET
+            )
 
         if status_filter:
             tickets_query = tickets_query.filter(status=status_filter)
@@ -1063,7 +1081,7 @@ class WidgetMarkReadView(APIView):
                 rotate_identity_cache = True
         elif "widget_session_id" in body_serializer.validated_data:
             widget_session_id = str(body_serializer.validated_data["widget_session_id"])
-            if ticket.widget_session_id != widget_session_id:
+            if not _session_owns_ticket(ticket, widget_session_id):
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
             cache_invalidation_keys = [widget_session_id]
             rotate_identity_cache = False
