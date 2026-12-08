@@ -541,6 +541,23 @@ export const Empty: Story = {
     ],
 }
 
+export const SearchEmptyNarrow: Story = {
+    ...Empty,
+    parameters: {
+        pageUrl: `${urls.customerAnalyticsAccounts()}#view=${encodeURIComponent(
+            JSON.stringify({
+                search: 'example.com',
+                assignmentStatus: 'all',
+                columns: [...ACCOUNTS_DEFAULT_COLUMNS, 'external_id', 'created_at', 'updated_at'],
+            })
+        )}`,
+        testOptions: {
+            viewport: { width: 560, height: 900 },
+            waitForSelector: '[data-attr="insight-empty-state"]:has-text("No accounts match your search")',
+        },
+    },
+}
+
 // CUSTOMER_ANALYTICS must stay enabled (the outer scene gate) so we get past it;
 // without CUSTOMER_ANALYTICS_CSP the accounts URL redirects to the Overview tab.
 export const FeatureGateOff: Story = {

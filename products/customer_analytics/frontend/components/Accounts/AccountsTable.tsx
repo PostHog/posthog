@@ -45,7 +45,6 @@ import { AccountPinnedPropertiesExpansion } from './AccountPinnedPropertiesExpan
 import { AccountColumnDisplayConfig, accountsColumnConfigLogic } from './accountsColumnConfigLogic'
 import { accountsExpansionLogic } from './accountsExpansionLogic'
 import { accountsLogic, customPropertySavingKey, savingRoleKey } from './accountsLogic'
-import { getAccountsTableSearchEmptyState } from './accountsTableEmptyState'
 import { AccountsTableNameCell } from './AccountsTableNameCell'
 import { accountsTableCell, isAccountsTableRow } from './accountsTableQuery'
 import { accountsViewsLogic } from './accountsViewsLogic'
@@ -896,7 +895,8 @@ function AccountsTableSkeleton(): JSX.Element {
 }
 
 export function AccountsTable(): JSX.Element {
-    const { accountsDataTableQuery, accountsQuerySource, sortedRowsTransformer } = useValues(accountsLogic)
+    const { accountsDataTableQuery, accountsQuerySource, searchEmptyState, sortedRowsTransformer } =
+        useValues(accountsLogic)
     const { columnWidths } = useValues(accountsViewsLogic)
     const { responseLoading, response } = useValues(
         dataNodeLogic({
@@ -910,7 +910,6 @@ export function AccountsTable(): JSX.Element {
         hasAutoSizedColumns,
     } = useAccountColumnAutoSizing(useContextColumns(), response, responseLoading)
     const expandable = useExpandable()
-    const searchEmptyState = useMemo(() => getAccountsTableSearchEmptyState(accountsQuerySource), [accountsQuerySource])
     const dataTableContext = useMemo<QueryContext<DataTableNode>>(
         () => ({
             columns: contextColumns,
