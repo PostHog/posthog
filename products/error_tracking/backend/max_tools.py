@@ -431,7 +431,7 @@ class SearchErrorTrackingIssuesTool(MaxTool):
         if description:
             # Truncate long descriptions
             desc_display = description[:100] + "..." if len(description) > 100 else description
-            lines.append(f"   {desc_display}")
+            lines.append(f"   Message: {desc_display}")
         lines.append(f"   ID: {issue_id}")
         lines.append(f"   Status: {status} | Occurrences: {occurrences:,} | Users: {users:,} | Sessions: {sessions:,}")
 
