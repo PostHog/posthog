@@ -59,19 +59,11 @@ const shouldLogUnlistedActionWarning = (key: string, now: number = Date.now()): 
             }
         }
         if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS) {
-            const oldestKey = unlistedActionWarnedAt.keys().next().value
-            if (oldestKey !== undefined) {
-                unlistedActionWarnedAt.delete(oldestKey)
-            }
+            return false
         }
     }
     unlistedActionWarnedAt.set(key, now)
     return true
-}
-
-export const resetSegmentPresetWarningStateForTests = (): void => {
-    warnedInvalidPresetModes.clear()
-    unlistedActionWarnedAt.clear()
 }
 
 const resolveSegmentPresetActionMode = (): SegmentPresetActionMode => {
@@ -227,7 +219,9 @@ const convertFetchResponse = <Data = unknown>(response: FetchResponse, text: str
  */
 
 export class SegmentDestinationExecutorService {
-    constructor(private serverConfig: CdpFetchConfig) {}
+    constructor(private serverConfig: CdpFetchConfig) {
+        segmentUnlistedPartnerActionTotal.labels({ mode: resolveSegmentPresetActionMode() }).inc(0)
+    }
 
     public async execute(
         invocation: CyclotronJobInvocationHogFunction
