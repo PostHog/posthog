@@ -1,7 +1,7 @@
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
-from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, build_team_pending_review
+from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, pending_review_counts
 from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
 from products.highlights.backend.facade.enums import HighlightLabel
 
@@ -138,8 +138,7 @@ def _row(
 
 
 def _pending_groups(context: HighlightContext, counts: OpenCounts, access: UserAccessControl) -> list[PendingGroup]:
-    review = build_team_pending_review(context.team, sample_size=0, user_access_control=access)
-    groups = list(review.groups) if review else []
+    groups = pending_review_counts(context.team, context.user, access).groups()
     if counts.unassigned:
         groups.append(
             PendingGroup(

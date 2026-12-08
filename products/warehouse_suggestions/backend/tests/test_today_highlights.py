@@ -17,7 +17,7 @@ from posthog.models import User
 from posthog.test.warehouse_access import deny_warehouse_object_to_member
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, TeamPendingReview
+from products.data_catalog.backend.facade.api import PendingReviewCounts
 from products.data_catalog.backend.facade.models import RelationshipProposal, TableCertification
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.highlights.backend.facade.contracts import HighlightContext
@@ -35,9 +35,7 @@ from products.warehouse_suggestions.backend.models import WarehouseSuggestion
 from .test_api import ingest_surfaced
 from .test_suggestions import ingest_one, make_draft
 
-METRICS = PendingGroup(kind=PendingKind.METRICS, noun="metric", count=3, sample_names=[])
-RELATIONSHIPS = PendingGroup(kind=PendingKind.RELATIONSHIPS, noun="relationship", count=2, sample_names=[])
-ONE_CERTIFICATION = PendingGroup(kind=PendingKind.CERTIFICATIONS, noun="certification", count=1, sample_names=[])
+NOTHING_PENDING = PendingReviewCounts(metrics=0, relationships=0, certifications=0)
 FLAG = "products.warehouse_suggestions.backend.logic.access.is_warehouse_suggestions_enabled"
 
 
@@ -46,7 +44,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
         [
             (
                 "one item uses the singular",
-                [ONE_CERTIFICATION],
+                PendingReviewCounts(metrics=0, relationships=0, certifications=1),
                 0,
                 "1 certification waits for approval",
                 "Review it in the data catalog.",
@@ -54,7 +52,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
             ),
             (
                 "several queues join their counts and link the first queue",
-                [METRICS, RELATIONSHIPS, ONE_CERTIFICATION],
+                PendingReviewCounts(metrics=3, relationships=2, certifications=1),
                 0,
                 "3 metrics, 2 relationships and 1 certification wait for approval",
                 "Review them in the data catalog.",
@@ -62,7 +60,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
             ),
             (
                 "certification suggestions join the proposals in one item",
-                [RELATIONSHIPS],
+                PendingReviewCounts(metrics=0, relationships=2, certifications=0),
                 3,
                 "2 relationships and 3 certification suggestions wait for approval",
                 "Review them in the data catalog.",
@@ -70,7 +68,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
             ),
             (
                 "certification suggestions alone still make an item",
-                [],
+                NOTHING_PENDING,
                 1,
                 "1 certification suggestion waits for approval",
                 "Review it in the data catalog.",
@@ -79,16 +77,11 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
         ]
     )
     def test_proposals_and_suggestions_are_one_opportunity_item(
-        self, _name: str, groups: list[PendingGroup], suggested: int, title: str, detail: str, url: str
+        self, _name: str, pending: PendingReviewCounts, suggested: int, title: str, detail: str, url: str
     ) -> None:
-        review = (
-            TeamPendingReview(team_id=1, team_name="Team", groups=groups, total=sum(group.count for group in groups))
-            if groups
-            else None
-        )
         registered = next(source for source in HIGHLIGHT_SOURCES if source.name == "data_catalog_approvals")
 
-        with self._catalog(review=review, suggested=suggested, can_approve=True):
+        with self._catalog(pending=pending, suggested=suggested, can_approve=True):
             found = registered.find(self._context())
 
         assert len(found.items) == 1
@@ -100,7 +93,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
 
     @parameterized.expand([("cannot approve", False, 2), ("nothing to review", True, 0)])
     def test_no_item(self, _name: str, can_approve: bool, suggested: int) -> None:
-        with self._catalog(review=None, suggested=suggested, can_approve=can_approve):
+        with self._catalog(pending=NOTHING_PENDING, suggested=suggested, can_approve=can_approve):
             found = today_highlights.find_catalog_approvals(self._context())
 
         assert found.items == ()
@@ -122,14 +115,14 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
     def test_suggestions_assigned_to_the_viewer_get_their_own_item(
         self, _name: str, assigned: int, unassigned: int, titles: list[str]
     ) -> None:
-        with self._catalog(review=None, suggested=unassigned, can_approve=True, assigned=assigned):
+        with self._catalog(pending=NOTHING_PENDING, suggested=unassigned, can_approve=True, assigned=assigned):
             found = today_highlights.find_catalog_approvals(self._context())
 
         assert [item.title for item in found.items] == titles
         assert found.items[0].importance > today_highlights.IMPORTANCE
 
     def _catalog(
-        self, *, review: TeamPendingReview | None, suggested: int, can_approve: bool, assigned: int = 0
+        self, *, pending: PendingReviewCounts, suggested: int, can_approve: bool, assigned: int = 0
     ) -> AbstractContextManager[object]:
         access = MagicMock()
         access.check_access_level_for_resource.side_effect = lambda resource, level: (
@@ -137,7 +130,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
         )
         return patch.multiple(
             today_highlights,
-            build_team_pending_review=MagicMock(return_value=review),
+            pending_review_counts=MagicMock(return_value=pending),
             actionable_open_counts=MagicMock(
                 return_value=OpenCounts(assigned_to_viewer=assigned, unassigned=suggested)
             ),
@@ -228,10 +221,13 @@ class TestModelSuggestionsHighlight(BaseTest):
         assert today_highlights.find_model_suggestions(self._context()).items == ()
 
     def test_a_failed_suggestion_count_keeps_the_catalog_proposals(self) -> None:
-        review = TeamPendingReview(team_id=self.team.id, team_name="Team", groups=[ONE_CERTIFICATION], total=1)
         self.flag.side_effect = RuntimeError("flag service down")
 
-        with patch.object(today_highlights, "build_team_pending_review", return_value=review):
+        with patch.object(
+            today_highlights,
+            "pending_review_counts",
+            return_value=PendingReviewCounts(metrics=0, relationships=0, certifications=1),
+        ):
             found = today_highlights.find_catalog_approvals(self._context())
 
         assert [item.title for item in found.items] == ["1 certification waits for approval"]

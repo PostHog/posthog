@@ -24,6 +24,9 @@ from .relationships import relationships_for_team
 logger = structlog.get_logger(__name__)
 
 DEFAULT_SAMPLE_SIZE = 5
+METRIC_NOUN = "metric"
+RELATIONSHIP_NOUN = "relationship"
+CERTIFICATION_NOUN = "certification"
 CREATED_AT = F("created_at")
 
 
@@ -49,6 +52,17 @@ class PendingReviewCounts:
     metrics: int
     relationships: int
     certifications: int
+
+    def groups(self) -> list[PendingGroup]:
+        """The queues that hold an item, with counts and no sample names."""
+        counted = (
+            (PendingKind.METRICS, METRIC_NOUN, self.metrics),
+            (PendingKind.RELATIONSHIPS, RELATIONSHIP_NOUN, self.relationships),
+            (PendingKind.CERTIFICATIONS, CERTIFICATION_NOUN, self.certifications),
+        )
+        return [
+            PendingGroup(kind=kind, noun=noun, count=count, sample_names=[]) for kind, noun, count in counted if count
+        ]
 
 
 @frozen
@@ -83,7 +97,7 @@ def _group[ModelT: Model](
 def _metrics_group(proposed: QuerySet[Metric], sample_size: int, new_since: datetime | None) -> PendingGroup:
     return _group(
         PendingKind.METRICS,
-        "metric",
+        METRIC_NOUN,
         proposed,
         lambda metric: metric.display_name or metric.name,
         sample_size,
@@ -126,7 +140,7 @@ def _relationships_group(
 ) -> PendingGroup:
     return _group(
         PendingKind.RELATIONSHIPS,
-        "relationship",
+        RELATIONSHIP_NOUN,
         proposed,
         lambda proposal: f"{proposal.source_table_name} to {proposal.joining_table_name}",
         sample_size,
@@ -139,7 +153,7 @@ def _certifications_group(
 ) -> PendingGroup:
     return _group(
         PendingKind.CERTIFICATIONS,
-        "certification",
+        CERTIFICATION_NOUN,
         proposed,
         certification_target_name,
         sample_size,
@@ -148,10 +162,7 @@ def _certifications_group(
 
 
 def build_team_pending_review(
-    team: Team,
-    sample_size: int = DEFAULT_SAMPLE_SIZE,
-    new_since: datetime | None = None,
-    user_access_control: UserAccessControl | None = None,
+    team: Team, sample_size: int = DEFAULT_SAMPLE_SIZE, new_since: datetime | None = None
 ) -> TeamPendingReview | None:
     """What a team still has to review, or None when every queue is empty.
 
@@ -161,8 +172,8 @@ def build_team_pending_review(
         group
         for group in (
             _metrics_group(_proposed_metrics(team), sample_size, new_since),
-            _relationships_group(_proposed_relationships(team, user_access_control), sample_size, new_since),
-            _certifications_group(_proposed_certifications(team, user_access_control), sample_size, new_since),
+            _relationships_group(_proposed_relationships(team), sample_size, new_since),
+            _certifications_group(_proposed_certifications(team), sample_size, new_since),
         )
         if group.count
     ]
