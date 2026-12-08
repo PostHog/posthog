@@ -1,24 +1,49 @@
 """Tests for cohort membership operations (insert, delete, count, list, check)."""
 
-from posthog.test.base import BaseTest
+from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from rest_framework import status
 
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
+from posthog.errors import wrap_clickhouse_query_error
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import Team
 from posthog.personhog_client.fake_client import get_active_fake
+from posthog.personhog_client.proto import CohortMembershipResponse
+from posthog.redis import get_client
 from posthog.test.persons import add_cohort_members, create_person
 
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend import static_reconciliation
+from products.cohorts.backend.models.cohort import Cohort, StaticCohortRemovalBusy
 from products.cohorts.backend.tasks import (
     STATIC_COHORT_REMOVAL_MAX_RETRIES,
     remove_person_from_static_cohort_in_clickhouse,
 )
+
+
+class TestRemovePersonFromStaticCohortAPI(APIBaseTest):
+    @patch(
+        "products.cohorts.backend.models.util.remove_person_from_static_cohort",
+        side_effect=ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS),
+    )
+    def test_returns_503_with_retry_after_when_clickhouse_refuses_the_delete(self, _mock_remove_ch):
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = Cohort.objects.create(team=self.team, groups=[], is_static=True, name="test cohort")
+        add_cohort_members(cohort, [person])
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort.id}/remove_person_from_static_cohort",
+            {"person_id": str(person.uuid)},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert response["Retry-After"] == "5"
 
 
 class TestRemoveUserByUuid(BaseTest):
@@ -43,7 +68,6 @@ class TestRemoveUserByUuid(BaseTest):
         assert call_args[0][0] == person.uuid
         assert call_args[0][1] == cohort.pk
         assert call_args[1]["team_id"] == self.team.id
-        get_active_fake().assert_called("check_cohort_membership")
 
     @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
     @patch("products.cohorts.backend.models.util.get_static_cohort_size", return_value=0)
@@ -133,19 +157,69 @@ class TestRemoveUserByUuid(BaseTest):
         assert (cohort.id, person.id) not in get_active_fake()._cohort_members
         mock_record.assert_called_once()
 
+    @parameterized.expand(
+        [
+            ("mutation_refusal_asks_the_caller_to_retry", TOO_MANY_MUTATIONS, StaticCohortRemovalBusy, False),
+            ("other_error_propagates_and_is_captured", 242, ServerException, True),
+        ]
+    )
+    @patch("products.cohorts.backend.models.cohort.capture_exception")
+    @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
+    @patch("products.cohorts.backend.tasks.remove_person_from_static_cohort_in_clickhouse.delay")
+    def test_clickhouse_delete_failure_changes_nothing(
+        self,
+        _name,
+        error_code,
+        expected_exception,
+        expect_captured,
+        mock_queue_delete,
+        mock_remove_ch,
+        mock_capture,
+    ):
+        # sync_execute wraps the driver error, so the cohort code sees the wrapped class.
+        mock_remove_ch.side_effect = wrap_clickhouse_query_error(ServerException("ClickHouse error", code=error_code))
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = self._create_static_cohort()
+        add_cohort_members(cohort, [person])
+        removed_members_key = static_reconciliation._removed_members_key(cohort.pk)
+        self.addCleanup(get_client().delete, removed_members_key)
+
+        with self.assertRaises(expected_exception):
+            cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
+
+        assert (cohort.id, person.id) in get_active_fake()._cohort_members
+        assert not get_client().hexists(removed_members_key, str(person.uuid))
+        mock_queue_delete.assert_not_called()
+        assert mock_capture.called == expect_captured
+
+    @patch("products.cohorts.backend.models.cohort.capture_exception")
+    @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
+    def test_postgres_delete_failure_after_clickhouse_accepts_propagates(self, mock_remove_ch, mock_capture):
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = self._create_static_cohort()
+        add_cohort_members(cohort, [person])
+        self.addCleanup(get_client().delete, static_reconciliation._removed_members_key(cohort.pk))
+
+        with (
+            patch.object(get_active_fake(), "delete_cohort_member", side_effect=RuntimeError("personhog unavailable")),
+            self.assertRaises(RuntimeError),
+        ):
+            cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
+
+        mock_remove_ch.assert_called_once()
+        mock_capture.assert_called_once()
+
     @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
     @patch("products.cohorts.backend.models.util.get_static_cohort_size", return_value=0)
-    def test_clickhouse_mutation_refusal_retries_delete_in_background(self, mock_get_size, mock_remove_ch):
-        mock_remove_ch.side_effect = [ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS), None]
+    def test_removes_member_that_a_lagging_membership_read_misses(self, mock_get_size, mock_remove_ch):
         person = create_person(team=self.team, distinct_ids=["d1"])
         cohort = self._create_static_cohort()
         add_cohort_members(cohort, [person])
 
-        result = cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
+        with patch.object(get_active_fake(), "check_cohort_membership", return_value=CohortMembershipResponse()):
+            cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
 
-        assert result is True
         assert (cohort.id, person.id) not in get_active_fake()._cohort_members
-        assert mock_remove_ch.call_count == 2
 
     @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
     def test_background_delete_skips_member_added_back(self, mock_remove_ch):

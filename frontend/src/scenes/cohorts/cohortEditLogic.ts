@@ -1402,7 +1402,10 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                 await api.cohorts.removePersonFromCohort(values.cohort.id, personId)
             } catch (error: any) {
                 lemonToast.error(error.detail || 'Failed to remove person from cohort')
-                posthog.captureException(error, { feature: 'cohort-remove-person' })
+                // The backend sends this code when the cohort was busy and nothing changed.
+                if (!(error instanceof ApiError && error.code === 'static_cohort_removal_busy')) {
+                    posthog.captureException(error, { feature: 'cohort-remove-person' })
+                }
                 return
             }
 

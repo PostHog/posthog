@@ -18,6 +18,8 @@ from django.utils import timezone
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
 from clickhouse_driver.errors import ServerException
+from rest_framework import status
+from rest_framework.exceptions import APIException
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
@@ -197,6 +199,14 @@ def is_cohort_recalculation_only_save(kwargs: dict) -> bool:
     """Return True when a post_save signal was triggered only by recalculation bookkeeping fields."""
     update_fields = kwargs.get("update_fields")
     return update_fields is not None and COHORT_RECALCULATION_FIELDS.issuperset(update_fields)
+
+
+class StaticCohortRemovalBusy(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "static_cohort_removal_busy"
+    default_detail = "This cohort is busy. Try again in a few seconds."
+    # DRF's exception handler sends this as the Retry-After header.
+    wait = 5
 
 
 class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
@@ -1282,16 +1292,15 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         Returns:
             True if the person exists (removal attempted), False if the person doesn't exist.
         Raises:
+            StaticCohortRemovalBusy: If ClickHouse refuses the delete. Nothing has changed, so the client can retry.
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (
             delete_cohort_member,
             get_static_cohort_size,
-            is_person_in_cohort,
             remove_person_from_static_cohort,
         )
         from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
-        from products.cohorts.backend.tasks import remove_person_from_static_cohort_in_clickhouse
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1300,37 +1309,22 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             if person is None:
                 raise Person.DoesNotExist
 
-            # Check if person is in the cohort via personhog.
-            is_member = is_person_in_cohort(team_id=team_id, person_id=person.id, cohort_id=self.id)
+            # ClickHouse goes first because it can refuse the delete. A refusal then leaves both stores unchanged,
+            # and the client retries the whole removal. The delete is idempotent, so it also removes rows that
+            # Postgres no longer has.
+            try:
+                remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            except ServerException as err:
+                # The table refuses a mutation while another is unfinished, so removals in quick succession land here.
+                if err.code != TOO_MANY_MUTATIONS:
+                    raise
+                raise StaticCohortRemovalBusy() from err
 
             # The ClickHouse delete is asynchronous, so the reconciliation must not copy the member back meanwhile.
             record_static_cohort_member_removal(cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid))
 
-            # Delete from PostgreSQL first (source of truth), then ClickHouse.
-            # This order ensures if PG delete fails, we don't create inverse inconsistency.
-            if is_member:
-                delete_cohort_member(team_id=team_id, cohort_id=self.id, person_id=person.id)
-            else:
-                # Person not in PG - this is expected when handling CH/PG sync issues
-                logger.info(
-                    "Removing person from cohort: not in PostgreSQL CohortPeople table",
-                    cohort_id=self.id,
-                    team_id=team_id,
-                    user_uuid=user_uuid,
-                )
-
-            # Always attempt CH delete - it's idempotent and handles cases where
-            # data exists in CH but not PG due to past sync issues
-            try:
-                remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
-            except ServerException as err:
-                # The table refuses a mutation while another is unfinished, so removals in quick succession
-                # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
-                if err.code != TOO_MANY_MUTATIONS:
-                    raise
-                remove_person_from_static_cohort_in_clickhouse.delay(
-                    team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
-                )
+            # The delete is idempotent, so it runs whether or not Postgres has the member.
+            delete_cohort_member(team_id=team_id, cohort_id=self.id, person_id=person.id)
 
             try:
                 count = get_static_cohort_size(
@@ -1355,6 +1349,8 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
         except Person.DoesNotExist:
             return False
+        except StaticCohortRemovalBusy:
+            raise
         except Exception as err:
             logger.exception(
                 "Failed to remove user from cohort",

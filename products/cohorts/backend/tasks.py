@@ -47,8 +47,9 @@ def remove_person_from_static_cohort_in_clickhouse(
 ) -> None:
     """Delete a removed member's ClickHouse row once the table accepts the mutation.
 
-    `person_static_cohort` refuses a mutation while another one is unfinished, so a removal that ClickHouse
-    refused comes here after its Postgres delete.
+    Nothing queues this task. Web pods that ran before `remove_user_by_uuid` started returning 503 on a refused
+    delete queued it after their Postgres delete. It stays registered so that those queued messages still run,
+    and it can be removed once the queue holds none of them.
     """
     from products.cohorts.backend.models.util import (  # noqa: PLC0415 because the cohort model imports this module
         is_person_in_cohort,
