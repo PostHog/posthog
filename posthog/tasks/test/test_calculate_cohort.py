@@ -1099,20 +1099,41 @@ class TestCohortCalculationTasks(APIBaseTest):
 
         self.assertEqual([call.args[0].pk for call in mock_increment.call_args_list], [first.pk])
 
-    @patch(
-        "posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort",
-        side_effect=Exception("broker unavailable"),
+    @parameterized.expand(
+        [
+            ("reload_fails", "products.cohorts.backend.models.cohort.Cohort.refresh_from_db", False, False),
+            (
+                "enqueue_fails",
+                "posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort",
+                False,
+                False,
+            ),
+            (
+                "enqueue_fails_after_another_run_claimed",
+                "posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort",
+                True,
+                True,
+            ),
+        ]
     )
-    def test_failed_enqueue_releases_the_claim(self, mock_increment: MagicMock) -> None:
+    def test_failed_enqueue_releases_only_its_own_claim(
+        self, _name: str, failing_target: str, another_run_claims: bool, expected_is_calculating: bool
+    ) -> None:
         cohort = Cohort.objects.create(
             team_id=self.team.pk,
             last_calculation=timezone.now() - relativedelta(minutes=MAX_AGE_MINUTES + 1),
         )
 
-        enqueue_cohorts_to_calculate(1)
+        def fail(*args: object, **kwargs: object) -> None:
+            if another_run_claims:
+                Cohort.objects.filter(pk=cohort.pk).update(is_calculating=True, pending_version=2)
+            raise OperationalError("connection lost")
+
+        with patch(failing_target, side_effect=fail):
+            enqueue_cohorts_to_calculate(1)
 
         cohort.refresh_from_db()
-        self.assertEqual((cohort.is_calculating, cohort.errors_calculating), (False, 1))
+        self.assertEqual((cohort.is_calculating, cohort.errors_calculating), (expected_is_calculating, 1))
 
     def _backfillable_cohort(self) -> Cohort:
         return Cohort.objects.create(

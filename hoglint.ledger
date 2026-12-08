@@ -4739,7 +4739,7 @@ model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.models.res
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.models.resource_transfer.visitors.survey	passed-as-class(build_edges_for_ids)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-many(exclude)	3
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-many(filter)	1
-model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-single	5
+model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-single	4
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	write(update)	4
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.cdp.backend.filters	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.cdp.backend.tasks.hog_functions	instance-single	1

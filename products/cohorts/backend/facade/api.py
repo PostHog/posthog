@@ -104,9 +104,14 @@ def create_empty_static_cohort(*, team_id: int, name: str, description: str, cre
     return CohortRef(id=cohort.id, team_id=cohort.team_id, created_by_id=created_by_id, is_static=True, deleted=False)
 
 
-def claim_cohort_for_calculation(*, cohort_id: int) -> bool:
-    """Mark a cohort as calculating. Returns False when a calculation already claimed it."""
-    return cohort_util.claim_cohort_for_calculation(cohort_id)
+def claim_cohort_for_calculation(*, cohort_id: int, pending_version: int | None) -> bool:
+    """Mark a cohort as calculating. Returns False when a calculation claimed it or moved its pending_version."""
+    return cohort_util.claim_cohort_for_calculation(cohort_id, pending_version)
+
+
+def release_failed_cohort_claim(*, cohort_id: int, claimed_version: int | None) -> None:
+    """Record a failed enqueue for a claimed cohort, keeping any newer claim in place."""
+    cohort_util.release_failed_cohort_claim(cohort_id, claimed_version)
 
 
 def add_person_to_static_cohort(*, team_id: int, cohort_id: int, person_uuid: str) -> bool:

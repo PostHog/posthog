@@ -462,7 +462,10 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
     )
 
     # The cohorts facade imports this module at its top level, so a top-level import here is circular.
-    from products.cohorts.backend.facade.api import claim_cohort_for_calculation  # noqa: PLC0415
+    from products.cohorts.backend.facade.api import (  # noqa: PLC0415
+        claim_cohort_for_calculation,
+        release_failed_cohort_claim,
+    )
 
     cohort_ids = []
     for cohort in (
@@ -476,10 +479,11 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
         # The coordinator has no lock, so a run that outlasts its cron tick overlaps the next run.
         # Both runs select the cohorts that the slower run has not enqueued yet. The conditional
         # update lets only one run claim each cohort, so no cohort is enqueued twice.
-        if not claim_cohort_for_calculation(cohort_id=cohort.pk):
+        claimed_version = cohort.pending_version
+        if not claim_cohort_for_calculation(cohort_id=cohort.pk, pending_version=claimed_version):
             continue
-        cohort = Cohort.objects.filter(pk=cohort.pk).get()
         try:
+            cohort.refresh_from_db()
             increment_version_and_enqueue_calculate_cohort(cohort, initiating_user=None)
             cohort_ids.append(cohort.pk)
         except Exception as e:
@@ -489,10 +493,7 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
                 team_id=cohort.team_id,
                 error=str(e),
             )
-            cohort.is_calculating = False
-            cohort.errors_calculating = F("errors_calculating") + 1
-            cohort.last_error_at = timezone.now()
-            cohort.save(update_fields=["is_calculating", "errors_calculating", "last_error_at"])
+            release_failed_cohort_claim(cohort_id=cohort.pk, claimed_version=claimed_version)
             capture_exception(
                 error=e,
                 additional_properties={
