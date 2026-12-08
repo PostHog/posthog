@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import uuid
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import psycopg
 import structlog
 from sshtunnel import BaseSSHTunnelForwarderError
 
-from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
-from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import cdc_error_info
-from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import cdc_qualified_table_name
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import (
+    CDCTarget,
+    read_cdc_settings,
+    read_default_schema,
+)
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.tls import tls_options
+from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.postgres import (
+    PostgresSourceConfig,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.config import (
     PostgresCDCConfig,
     PostgresSetupNames,
@@ -27,7 +33,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.slot_manager import (
     add_table_to_publication,
-    cdc_pg_connection,
+    cdc_target_connection,
     create_publication,
     create_slot,
     create_slot_and_publication,
@@ -41,6 +47,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
     is_slot_invalidation_error,
     publication_exists,
     remove_table_from_publication,
+    resolve_connection_config,
     slot_exists,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.client_deadline import (
@@ -50,7 +57,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.p
     SSLRequiredError,
     _is_dropped_or_connect_timeout,
     _retry_on_connection_dropped,
-    source_requires_ssl,
 )
 from products.warehouse_sources.backend.types import CDCEngine
 
@@ -143,9 +149,15 @@ def _customer_fixable_setup_message(exc: BaseException) -> str | None:
     return None
 
 
-def _slot_setup_error_message(exc: Exception) -> str:
+def _slot_setup_error_message(exc: BaseException) -> str:
     """User-facing message for a failed slot/publication setup."""
     return _customer_fixable_setup_message(exc) or f"Failed to create replication slot: {exc}"
+
+
+def _source_uuid(target: CDCTarget) -> uuid.UUID:
+    if target.source_id is None:
+        raise ValueError("This CDC operation needs an existing source")
+    return uuid.UUID(target.source_id)
 
 
 def _split_qualified_table(qualified: str, default_schema: str) -> tuple[str, str]:
@@ -160,51 +172,61 @@ def _split_qualified_table(qualified: str, default_schema: str) -> tuple[str, st
 class PostgresCDCAdapter:
     engine = CDCEngine.POSTGRES
 
-    def parse_cdc_config(self, source: ExternalDataSource) -> PostgresCDCConfig:
-        return PostgresCDCConfig.from_source(source)
+    def resolve_target(self, source: ExternalDataSource) -> CDCTarget:
+        # The connection config is read first, so an unreadable source fails as the connection used to.
+        config, require_ssl = resolve_connection_config(source)
+        return CDCTarget(
+            source_id=str(source.id),
+            source_type=source.source_type,
+            team_id=source.team_id,
+            config=config,
+            require_ssl=require_ssl,
+            cdc_settings=read_cdc_settings(source),
+            default_schema=read_default_schema(source),
+        )
+
+    def parse_cdc_settings(self, cdc_settings: Mapping[str, Any]) -> PostgresCDCConfig:
+        return PostgresCDCConfig.from_dict(cdc_settings)
+
+    def parse_cdc_config(self, target: CDCTarget) -> PostgresCDCConfig:
+        return self.parse_cdc_settings(target.cdc_settings)
 
     def position_to_seq(self, position_serialized: str) -> int:
         from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.position import PgLSN
 
         return PgLSN.deserialize(position_serialized).value
 
-    def create_reader(self, source: ExternalDataSource) -> CDCStreamReader:
+    def create_reader(self, target: CDCTarget) -> CDCStreamReader:
         from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.stream_reader import (
             PgCDCConnectionParams,
             PgCDCStreamReader,
         )
-        from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
-
-        inputs = SourceInputsStore.load(source)
-        cdc_config = self.parse_cdc_config(source)
-        # Two-arg form honors the SSH-tunnel `require_tls` opt-out, matching the management
-        # path (slot_manager.cdc_pg_connection) so a tunnelled source that opted out of TLS
-        # is not force-upgraded on the data path.
-        config = PostgresSource().parse_config(inputs)
+        cdc_config = self.parse_cdc_config(target)
+        config = cast(PostgresSourceConfig, target.config)
         params = PgCDCConnectionParams(
-            host=inputs.get("host", ""),
-            port=int(inputs.get("port", 5432)),
-            database=inputs.get("database", ""),
-            user=inputs.get("user", ""),
-            password=inputs.get("password", ""),
-            require_ssl=source_requires_ssl(source, config),
+            host=config.host or "",
+            port=int(config.port or 5432),
+            database=config.database or "",
+            user=config.user or "",
+            password=config.password or "",
+            require_ssl=target.require_ssl,
             tls=tls_options(config),
             slot_name=cdc_config.slot_name,
             publication_name=cdc_config.publication_name,
         )
-        return PgCDCStreamReader(params, source=source)
+        return PgCDCStreamReader(params, target=target)
 
     def current_position(self, conn: Any) -> str:
         return get_visible_wal_lsn(conn)
 
     @contextmanager
-    def management_connection(self, source: ExternalDataSource, connect_timeout: int = 15) -> Iterator[Any]:
-        with cdc_pg_connection(source, connect_timeout=connect_timeout) as conn:
+    def management_connection(self, target: CDCTarget, connect_timeout: int = 15) -> Iterator[Any]:
+        with cdc_target_connection(target, connect_timeout=connect_timeout) as conn:
             yield conn
 
     def validate_prerequisites(
         self,
-        source: ExternalDataSource,
+        target: CDCTarget,
         management_mode: Literal["posthog", "self_managed"],
         tables: list[str],
         schema: str,
@@ -218,8 +240,8 @@ class PostgresCDCAdapter:
         publication_name = names.publication_name
         if management_mode == "posthog" and publication_name is None:
             # Mirrors the default setup_resources adopts or creates, so the privilege check looks for it.
-            publication_name = f"posthog_pub_{source.id.hex[:12]}"
-        with self.management_connection(source) as conn:
+            publication_name = f"posthog_pub_{_source_uuid(target).hex[:12]}"
+        with self.management_connection(target) as conn:
             return validate_cdc_prerequisites(
                 conn=conn,
                 management_mode=management_mode,
@@ -229,19 +251,19 @@ class PostgresCDCAdapter:
                 publication_name=publication_name,
             )
 
-    def drop_stream(self, conn: Any, source: ExternalDataSource) -> None:
-        cdc_config = self.parse_cdc_config(source)
+    def drop_stream(self, conn: Any, target: CDCTarget) -> None:
+        cdc_config = self.parse_cdc_config(target)
         drop_slot_and_publication(conn, cdc_config.slot_name, cdc_config.publication_name)
 
-    def stream_exists(self, conn: Any, source: ExternalDataSource) -> bool:
+    def stream_exists(self, conn: Any, target: CDCTarget) -> bool:
         with client_side_deadline(conn, LAG_CHECK_CLIENT_DEADLINE_SECONDS):
-            return slot_exists(conn, self.parse_cdc_config(source).slot_name)
+            return slot_exists(conn, self.parse_cdc_config(target).slot_name)
 
-    def get_lag(self, conn: Any, source: ExternalDataSource) -> CDCLag | None:
+    def get_lag(self, conn: Any, target: CDCTarget) -> CDCLag | None:
         # The connect timeout ends at the handshake, and a server that then stops answering would hold
         # the caller past its activity heartbeat.
         with client_side_deadline(conn, LAG_CHECK_CLIENT_DEADLINE_SECONDS):
-            lag_bytes = get_slot_lag_bytes(conn, self.parse_cdc_config(source).slot_name)
+            lag_bytes = get_slot_lag_bytes(conn, self.parse_cdc_config(target).slot_name)
             retention_cap_mb = get_max_slot_wal_keep_size_mb(conn)
         if lag_bytes is None:
             return None
@@ -264,11 +286,14 @@ class PostgresCDCAdapter:
     def customer_fixable_error_message(self, exc: BaseException) -> str | None:
         return _customer_fixable_setup_message(exc)
 
+    def setup_error_message(self, exc: BaseException) -> str:
+        return _slot_setup_error_message(exc)
+
     def classify_error(self, exc: BaseException) -> CDCErrorInfo | None:
         category = classify_postgres_cdc_error(exc)
         return cdc_error_info(category) if category is not None else None
 
-    def recreate_stream(self, source: ExternalDataSource, tables: list[str]) -> dict[str, Any]:
+    def recreate_stream(self, target: CDCTarget, tables: list[str]) -> dict[str, Any]:
         """Drop the dead replication slot and create a fresh one against the existing
         publication, recreating the publication first when PostHog owns it and it's gone.
 
@@ -277,14 +302,14 @@ class PostgresCDCAdapter:
         default. Returns the job_inputs updates (new consistent point). Raises when
         recreation isn't possible (no slot configured, customer-owned publication missing).
         """
-        cdc_config = self.parse_cdc_config(source)
+        cdc_config = self.parse_cdc_config(target)
         if not cdc_config.slot_name:
             raise RuntimeError("Cannot recreate CDC replication slot: no slot name configured for this source")
 
-        default_schema = self._resolve_schema(source)
+        default_schema = self._resolve_schema(target)
 
         def _recreate() -> str:
-            with cdc_pg_connection(source) as conn:
+            with cdc_target_connection(target) as conn:
                 drop_slot(conn, cdc_config.slot_name)
                 if cdc_config.publication_name and not publication_exists(conn, cdc_config.publication_name):
                     if cdc_config.management_mode != "posthog":
@@ -319,7 +344,7 @@ class PostgresCDCAdapter:
 
     def setup_resources(
         self,
-        source: ExternalDataSource,
+        target: CDCTarget,
         payload: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None]:
         """Create the logical replication slot (and the publication, for PostHog-managed
@@ -329,9 +354,10 @@ class PostgresCDCAdapter:
         management_mode: Literal["posthog", "self_managed"] = (
             "self_managed" if payload.get("cdc_management_mode") == "self_managed" else "posthog"
         )
-        default_slot_name = f"posthog_{source.id.hex[:12]}"
+        source_id = _source_uuid(target)
+        default_slot_name = f"posthog_{source_id.hex[:12]}"
         slot_name = payload.get("cdc_slot_name") or default_slot_name
-        default_pub_name = "posthog_pub" if management_mode == "self_managed" else f"posthog_pub_{source.id.hex[:12]}"
+        default_pub_name = "posthog_pub" if management_mode == "self_managed" else f"posthog_pub_{source_id.hex[:12]}"
         pub_name = payload.get("cdc_publication_name") or default_pub_name
         uses_default_posthog_resources = (
             management_mode == "posthog" and slot_name == default_slot_name and pub_name == default_pub_name
@@ -347,7 +373,7 @@ class PostgresCDCAdapter:
             created_publication = False
             created_slot = False
             try:
-                with cdc_pg_connection(source) as conn:
+                with cdc_target_connection(target) as conn:
                     slot_present = slot_exists(conn, slot_name)
                     publication_present = publication_exists(conn, pub_name)
                     # Default names are source-id derived, so pre-existing resources are recoverable
@@ -355,13 +381,13 @@ class PostgresCDCAdapter:
                     if uses_default_posthog_resources and slot_present:
                         if not publication_present:
                             create_publication(conn, pub_name, tables=[])
-                        logger.info("Adopted existing CDC slot/publication for source_id=%s", source.id)
+                        logger.info("Adopted existing CDC slot/publication for source_id=%s", source_id)
                         return resource_fields, None
                     if slot_present:
                         return {}, f"A replication slot named '{slot_name}' already exists on your database."
                     if uses_default_posthog_resources and publication_present:
                         resource_fields["cdc_consistent_point"] = create_slot(conn, slot_name)
-                        logger.info("Adopted existing CDC publication for source_id=%s", source.id)
+                        logger.info("Adopted existing CDC publication for source_id=%s", source_id)
                         return resource_fields, None
                     if publication_present:
                         return {}, f"A publication named '{pub_name}' already exists on your database."
@@ -372,7 +398,7 @@ class PostgresCDCAdapter:
             except Exception as e:
                 logger.exception("Failed to create CDC slot and publication: %s", e)
                 try:
-                    with cdc_pg_connection(source, connect_timeout=10) as conn:
+                    with cdc_target_connection(target, connect_timeout=10) as conn:
                         if created_slot and created_publication:
                             drop_slot_and_publication(conn, slot_name, pub_name)
                         elif created_slot:
@@ -386,7 +412,7 @@ class PostgresCDCAdapter:
 
         # self_managed: the publication is customer-owned; PostHog only creates the slot.
         try:
-            with cdc_pg_connection(source) as conn:
+            with cdc_target_connection(target) as conn:
                 if slot_exists(conn, slot_name):
                     return {}, f"A replication slot named '{slot_name}' already exists on your database."
                 if not publication_exists(conn, pub_name):
@@ -402,23 +428,23 @@ class PostgresCDCAdapter:
             logger.exception("Failed to set up self-managed CDC slot: %s", e)
             # Slot only — the publication is customer-owned.
             try:
-                with cdc_pg_connection(source, connect_timeout=10) as conn:
+                with cdc_target_connection(target, connect_timeout=10) as conn:
                     drop_slot(conn, slot_name)
             except Exception as rollback_error:
                 logger.exception("Failed to roll back partial self-managed CDC slot: %s", rollback_error)
             return {}, _slot_setup_error_message(e)
         return resource_fields, None
 
-    def cleanup_resources(self, source: ExternalDataSource) -> None:
+    def cleanup_resources(self, target: CDCTarget) -> None:
         """Drop the PostHog-managed replication slot (and publication, for PostHog-managed
         mode) on the source database. Self-managed mode drops only the slot — the
         publication is customer-owned. Best-effort: logs and continues on errors.
         """
-        cdc_config = self.parse_cdc_config(source)
+        cdc_config = self.parse_cdc_config(target)
         if not cdc_config.enabled or not cdc_config.slot_name:
             return
         try:
-            with cdc_pg_connection(source, connect_timeout=10) as conn:
+            with cdc_target_connection(target, connect_timeout=10) as conn:
                 if cdc_config.management_mode == "self_managed":
                     drop_slot(conn, cdc_config.slot_name)
                 elif cdc_config.publication_name:
@@ -426,14 +452,14 @@ class PostgresCDCAdapter:
         except Exception:
             logger.exception(
                 "Failed to drop CDC slot/publication on source DB (best-effort), source_id=%s slot=%s",
-                source.id,
+                target.source_id,
                 cdc_config.slot_name,
             )
 
-    def get_status(self, source: ExternalDataSource) -> dict[str, Any]:
+    def get_status(self, target: CDCTarget) -> dict[str, Any]:
         """Read live slot/publication existence and WAL lag from the source DB."""
-        cdc_config = self.parse_cdc_config(source)
-        with cdc_pg_connection(source, connect_timeout=10) as conn:
+        cdc_config = self.parse_cdc_config(target)
+        with cdc_target_connection(target, connect_timeout=10) as conn:
             slot_present = slot_exists(conn, cdc_config.slot_name) if cdc_config.slot_name else False
             pub_present = (
                 publication_exists(conn, cdc_config.publication_name) if cdc_config.publication_name else False
@@ -456,31 +482,33 @@ class PostgresCDCAdapter:
     def capture_resources_present(self, status: Mapping[str, Any]) -> bool:
         return status.get("slot_exists") is not False and status.get("publication_exists") is not False
 
-    def add_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
+    def add_table(self, target: CDCTarget, schema: str, table: str, active_cdc_tables: Sequence[str]) -> None:
         """ALTER PUBLICATION ADD TABLE. No-op for self-managed / no publication. Recreates a missing
         managed publication when no other active CDC table depends on it. Raises on failure."""
-        self._alter_publication_membership(source, schema, table, add=True)
+        self._alter_publication_membership(target, schema, table, add=True, active_cdc_tables=active_cdc_tables)
 
-    def remove_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
+    def remove_table(self, target: CDCTarget, schema: str, table: str) -> None:
         """Best-effort ALTER PUBLICATION DROP TABLE. No-op for self-managed / no publication."""
         try:
-            self._alter_publication_membership(source, schema, table, add=False)
+            self._alter_publication_membership(target, schema, table, add=False)
         except Exception:
             logger.exception(
                 "Failed to remove table %s.%s from CDC publication (best-effort), source_id=%s",
                 schema,
                 table,
-                source.id,
+                target.source_id,
             )
 
-    def manages_capture_set(self, source: ExternalDataSource) -> bool:
-        return self._managed_publication_name(source) is not None
+    def manages_capture_set(self, cdc_settings: Mapping[str, Any]) -> bool:
+        return self._managed_publication_name(self.parse_cdc_settings(cdc_settings)) is not None
 
-    def _alter_publication_membership(self, source: ExternalDataSource, schema: str, table: str, add: bool) -> None:
-        publication_name = self._managed_publication_name(source)
+    def _alter_publication_membership(
+        self, target: CDCTarget, schema: str, table: str, add: bool, active_cdc_tables: Sequence[str] = ()
+    ) -> None:
+        publication_name = self._managed_publication_name(self.parse_cdc_config(target))
         if publication_name is None:
             return
-        with cdc_pg_connection(source) as conn:
+        with cdc_target_connection(target) as conn:
             if not add:
                 remove_table_from_publication(conn, publication_name, schema, table)
                 return
@@ -490,35 +518,32 @@ class PostgresCDCAdapter:
                 conn.rollback()
                 if publication_exists(conn, publication_name):
                     raise
-                self._recreate_missing_publication(conn, source, publication_name, schema, table)
+                self._recreate_missing_publication(conn, target, publication_name, schema, table, active_cdc_tables)
 
     def _recreate_missing_publication(
-        self, conn: psycopg.Connection, source: ExternalDataSource, publication_name: str, schema: str, table: str
+        self,
+        conn: psycopg.Connection,
+        target: CDCTarget,
+        publication_name: str,
+        schema: str,
+        table: str,
+        active_cdc_tables: Sequence[str],
     ) -> None:
         # Another active CDC table lost its changes from the moment the publication was dropped.
         # A silent recreate would hide that gap, and Repair CDC refuses to run once the publication
         # exists again. So recreate only when no other table streams through the slot.
-        default_schema = self._resolve_schema(source)
         new_table = f"{schema}.{table}"
-        active_cdc_schemas = ExternalDataSchema.objects.filter(
-            team_id=source.team_id,
-            source=source,
-            sync_type=ExternalDataSchema.SyncType.CDC,
-            should_sync=True,
-        ).exclude(deleted=True)
-        if any(cdc_qualified_table_name(s, default_schema) != new_table for s in active_cdc_schemas):
+        if any(active_table != new_table for active_table in active_cdc_tables):
             raise ManagedPublicationMissingError(publication_name)
         create_publication(conn, publication_name, tables=[])
         add_table_to_publication(conn, publication_name, schema, table)
-        logger.warning("Recreated missing CDC publication '%s' for source_id=%s", publication_name, source.id)
+        logger.warning("Recreated missing CDC publication '%s' for source_id=%s", publication_name, target.source_id)
 
-    def _managed_publication_name(self, source: ExternalDataSource) -> str | None:
-        cdc_config = self.parse_cdc_config(source)
+    def _managed_publication_name(self, cdc_config: PostgresCDCConfig) -> str | None:
         # PostHog only manages the publication in posthog-managed mode.
         if cdc_config.management_mode != "posthog" or not cdc_config.publication_name:
             return None
         return cdc_config.publication_name
 
-    def _resolve_schema(self, source: ExternalDataSource) -> str:
-        raw = SourceInputsStore.load_settings(source).get("schema")
-        return raw.strip() if isinstance(raw, str) and raw.strip() else "public"
+    def _resolve_schema(self, target: CDCTarget) -> str:
+        return target.default_schema
