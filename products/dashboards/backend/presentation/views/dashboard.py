@@ -83,6 +83,7 @@ from posthog.clickhouse.client.async_task_chain import task_chain_context
 from posthog.constants import GENERATED_DASHBOARD_PREFIX, AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource, get_event_source, report_user_action
+from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.trigram_search import (
@@ -2486,7 +2487,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if validated_data.get("deleted", False):
             delete_insights = self.validated_data.get("delete_insights", False)
             if delete_insights and scopes_caller_lacks(self.context["request"], ["insight:write"]):
-                raise exceptions.PermissionDenied("Deleting a dashboard's insights requires the insight:write scope.")
+                raise InsufficientScope(
+                    ["insight:write"], "Deleting a dashboard's insights requires the insight:write scope."
+                )
             self._delete_related_tiles(instance, delete_insights)
             from posthog.models.team import Team
 
