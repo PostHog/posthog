@@ -628,10 +628,11 @@ class TestAccountAndBillingRows:
         [
             (403, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
             (404, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
-            (400, 200, 200, [], "400 Client Error"),
+            (400, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
             # Every account refuses, so the credentials lack the access and the run fails.
             (403, 403, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
             (404, 404, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
+            (400, 400, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
             # A refusal after the first page would cut the account's users short, also when
             # another account answers.
             (200, 200, 403, [("acc-open", "u1")], "403 Client Error"),
@@ -670,7 +671,7 @@ class TestAccountAndBillingRows:
             assert result.raised is not None
             assert expected_error in str(result.raised)
 
-    @pytest.mark.parametrize("status", [403, 404])
+    @pytest.mark.parametrize("status", [400, 403, 404])
     def test_account_users_refused_everywhere_names_the_missing_role(self, status: int) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.url == LWA_TOKEN_URL:

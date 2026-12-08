@@ -504,6 +504,8 @@ AMAZON_ADS_ENDPOINTS: dict[str, AmazonAdsEndpointConfig] = {
     # Users are read per global account, which the users API takes in the Amazon-Ads-AccountId
     # header. A pending account is still registering and a disabled one is no longer accessible.
     # The login can list an account without the role that reads its users, so a denial skips it.
+    # Amazon also answers 400 for an account whose type the Users API does not support, the same
+    # way the unified Ads API answers 400 instead of an empty page for an inapplicable query.
     "account_users": AmazonAdsEndpointConfig(
         name="account_users",
         path="/users/list",
@@ -515,7 +517,7 @@ AMAZON_ADS_ENDPOINTS: dict[str, AmazonAdsEndpointConfig] = {
         fan_out_parent_key="adsAccountId",
         fan_out_parent_header="Amazon-Ads-AccountId",
         fan_out_skip_statuses=("PENDING", "DISABLED"),
-        fan_out_skip_http_statuses=(403, 404),
+        fan_out_skip_http_statuses=(400, 403, 404),
     ),
     # Invoices are billed per profile. Their status and remaining amounts change after they are
     # issued, and the only filter is on the invoice date, so the table is a full refresh.
