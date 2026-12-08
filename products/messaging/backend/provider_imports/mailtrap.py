@@ -15,7 +15,8 @@ from functools import partial
 from typing import Any, Literal
 
 from django.db import transaction
-from django.db.models.functions import Lower
+from django.db.models import F, QuerySet
+from django.db.models.functions import Lower, Trim
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
@@ -429,9 +430,10 @@ def _fetch_suppressions(
     client: MailtrapClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
     suppressions = _read_suppressions(client)
+    padded = _padded_opt_ins(context.team_id)
     after = str(checkpoint.get("after_address") or "") if checkpoint else ""
     if after:
-        yield from _replayed_suppressions(context, suppressions, after)
+        yield from _replayed_suppressions(context, padded, suppressions, after)
     addresses = sorted(address for address in suppressions.by_address if address > after)
     skipped = (suppressions.invalid, suppressions.unknown) if checkpoint is None else (0, 0)
     starts = range(0, len(addresses), SUPPRESSION_BATCH_SIZE) or range(1)
@@ -441,13 +443,19 @@ def _fetch_suppressions(
         yield ImportPage(
             processed=len(batch) + sum(batch_skipped),
             save=partial(
-                _save_suppressions, context, [suppressions.by_address[address] for address in batch], *batch_skipped
+                _save_suppressions,
+                context,
+                padded,
+                [suppressions.by_address[address] for address in batch],
+                *batch_skipped,
             ),
             checkpoint=None if start + SUPPRESSION_BATCH_SIZE >= len(addresses) else {"after_address": batch[-1]},
         )
 
 
-def _replayed_suppressions(context: ImportContext, suppressions: _SuppressionList, after: str) -> Iterator[ImportPage]:
+def _replayed_suppressions(
+    context: ImportContext, padded: frozenset[str], suppressions: _SuppressionList, after: str
+) -> Iterator[ImportPage]:
     # Mailtrap's list can change between attempts, such as a new complaint for an address before the checkpoint, so a
     # retry saves those addresses again. Saving adds only what's missing, and these pages count only what they add.
     saved = sorted(address for address in suppressions.by_address if address <= after)
@@ -455,13 +463,19 @@ def _replayed_suppressions(context: ImportContext, suppressions: _SuppressionLis
         entries = [suppressions.by_address[address] for address in saved[start : start + SUPPRESSION_BATCH_SIZE]]
         yield ImportPage(
             processed=0,
-            save=partial(_save_suppressions, context, entries, 0, 0, replayed=True),
+            save=partial(_save_suppressions, context, padded, entries, 0, 0, replayed=True),
             checkpoint={"after_address": after},
         )
 
 
 def _save_suppressions(
-    context: ImportContext, entries: list[_SuppressedAddress], invalid: int, unknown: int, *, replayed: bool = False
+    context: ImportContext,
+    padded: frozenset[str],
+    entries: list[_SuppressedAddress],
+    invalid: int,
+    unknown: int,
+    *,
+    replayed: bool = False,
 ) -> SavedPage:
     unsubscribed = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for entry in entries for email in entry.unsubscribed}
     suppressions = [
@@ -471,7 +485,7 @@ def _save_suppressions(
     ]
     result = import_suppressions(context.team_id, suppressions, context.created_by_id)
     changed = import_opt_outs_changed(context.team_id, unsubscribed, context.created_by_id)
-    opted_in = _opted_in(context.team_id, unsubscribed)
+    opted_in = _opted_in(context.team_id, unsubscribed, padded)
     opted_out = len(changed)
     return SavedPage(
         imported=result.total_added + opted_out,
@@ -509,18 +523,19 @@ def _fetch_opt_outs(
     client: MailtrapClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
     read = 0
+    padded = _padded_opt_ins(context.team_id)
     for page in client.contact_pages(_after(checkpoint), status="unsubscribed"):
         read += len(page.data)
         if read > MAX_OPT_OUT_CONTACTS:
             raise ImportTooLarge(TOO_MANY_OPT_OUTS_MESSAGE)
         yield ImportPage(
             processed=len(page.data),
-            save=partial(_save_opt_outs, context, page.data),
+            save=partial(_save_opt_outs, context, padded, page.data),
             checkpoint=_next_checkpoint(page.next_after),
         )
 
 
-def _save_opt_outs(context: ImportContext, contacts: list[dict[str, Any]]) -> SavedPage:
+def _save_opt_outs(context: ImportContext, padded: frozenset[str], contacts: list[dict[str, Any]]) -> SavedPage:
     # The filter asked for unsubscribed contacts, and this checks again in case Mailtrap ignored it.
     unsubscribed = {
         email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
@@ -528,7 +543,7 @@ def _save_opt_outs(context: ImportContext, contacts: list[dict[str, Any]]) -> Sa
         if contact.get("status") == "unsubscribed" and (email := exact_email(contact.get("email")))
     }
     changed = import_opt_outs_changed(context.team_id, unsubscribed, context.created_by_id)
-    opted_in = _opted_in(context.team_id, unsubscribed)
+    opted_in = _opted_in(context.team_id, unsubscribed, padded)
     return SavedPage(
         imported=len(changed),
         counts={
@@ -541,18 +556,36 @@ def _save_opt_outs(context: ImportContext, contacts: list[dict[str, Any]]) -> Sa
     )
 
 
-def _opted_in(team_id: int, emails: Iterable[str]) -> set[str]:
+def _opted_in(team_id: int, emails: Iterable[str], padded: frozenset[str]) -> set[str]:
     """Which of these addresses opted in to all email in PostHog, which an imported opt-out leaves as it is. A person
-    can have opted in under other capitals, so the match ignores them."""
+    can have opted in under other capitals, so the match ignores them. ``padded`` holds the opt-ins stored with spaces
+    around them, from `_padded_opt_ins`, which this lookup's index can't find."""
     by_normalized = {normalized: email for email in emails if (normalized := normalized_email(email))}
     matched = (
-        MessageRecipientPreference.objects.filter(team_id=team_id)
+        _opted_in_preferences(team_id)
         .annotate(normalized=Lower("identifier"))
         .filter(normalized__in=list(by_normalized))
-        .filter(**{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_IN})
         .values_list("normalized", flat=True)
     )
-    return {by_normalized[normalized] for normalized in matched}
+    return {by_normalized[normalized] for normalized in {*matched, *(padded & by_normalized.keys())}}
+
+
+def _padded_opt_ins(team_id: int) -> frozenset[str]:
+    """The team's opt-ins to all email stored with spaces around the address, normalized. Usually none, and a step
+    reads them once rather than on every page."""
+    identifiers = (
+        _opted_in_preferences(team_id)
+        .annotate(trimmed=Trim("identifier"))
+        .exclude(identifier=F("trimmed"))
+        .values_list("identifier", flat=True)
+    )
+    return frozenset(normalized for identifier in identifiers if (normalized := normalized_email(identifier)))
+
+
+def _opted_in_preferences(team_id: int) -> QuerySet[MessageRecipientPreference]:
+    return MessageRecipientPreference.objects.filter(
+        team_id=team_id, **{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_IN}
+    )
 
 
 def _opted_in_warnings(opted_in: int) -> tuple[str, ...]:

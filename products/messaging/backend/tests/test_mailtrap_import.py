@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from products.messaging.backend.provider_imports.base import (
     ImportProviderUnavailable,
     ImportTooLarge,
 )
+from products.messaging.backend.services import imported_data
 from products.messaging.backend.tests.fake_mailtrap import (
     DOMAIN_ONLY_TOKEN,
     FULL_TOKEN,
@@ -161,6 +163,30 @@ class TestMailtrapImport(_MailtrapTestCase):
         rows = MessageSuppression.objects.for_team(self.team.id).filter(deleted=False)
         assert set(rows.values_list("identifier", flat=True)) >= {"bounced@example.com", "complainer@example.com"}
 
+    def test_a_row_written_while_the_import_saves_is_still_suppressed(self) -> None:
+        real_now = timezone.now
+
+        def bounce_arrives() -> Any:
+            # The send path records a soft bounce after the import read the rows and before it inserts its own.
+            if (
+                not MessageSuppression.objects.for_team(self.team.id)
+                .filter(identifier="complainer@example.com")
+                .exists()
+            ):
+                MessageSuppression.objects.for_team(self.team.id).create(
+                    team=self.team,
+                    identifier="complainer@example.com",
+                    source=SuppressionSource.BOUNCE,
+                    suppressed=False,
+                )
+            return real_now()
+
+        with patch.object(imported_data, "timezone", SimpleNamespace(now=bounce_arrives)):
+            self._run(["suppressions"])
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="complainer@example.com")
+        assert (row.suppressed, row.source) == (True, SuppressionSource.COMPLAINT)
+
     def test_the_suppressions_memory_cap_counts_what_each_address_keeps(self) -> None:
         run = runs.start_run(self.team.id, "mailtrap", ["suppressions"], FULL_TOKEN, self.user.id)
 
@@ -168,7 +194,13 @@ class TestMailtrapImport(_MailtrapTestCase):
         with patch.object(mailtrap, "MAX_SUPPRESSION_BYTES", 2000), self.assertRaises(ImportTooLarge):
             runs.run_step(self.team.id, run.id, "suppressions", attempt=1)
 
-    @parameterized.expand([("same_spelling", "dan@example.com"), ("other_capitals", "Dan@Example.com")])
+    @parameterized.expand(
+        [
+            ("same_spelling", "dan@example.com"),
+            ("other_capitals", "Dan@Example.com"),
+            ("surrounding_spaces", " dan@example.com "),
+        ]
+    )
     def test_someone_opted_back_in_in_posthog_is_reported_not_counted_as_already_opted_out(
         self, _name: str, identifier: str
     ) -> None:
@@ -182,8 +214,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         # PostHog keeps the newer opt-in, so marketing email still reaches them, which the person has to check.
         progress = run.progress["opt_outs"]
         # The preferences index is on lower(identifier), and wrapping it in anything else skips the index.
-        lookup = [query["sql"] for query in queries.captured_queries if "\"preferences\" -> '$all'" in query["sql"]]
-        assert lookup and all("TRIM(" not in sql for sql in lookup)
+        lookup = [query["sql"] for query in queries.captured_queries if '"identifier") IN' in query["sql"]]
+        assert lookup and all("TRIM(" not in sql for sql in lookup if "'$all'" in sql)
         assert progress["counts"].get("kept_opted_in") == 1 and progress["counts"].get("already_present", 0) == 0
         assert any("opted in" in warning for warning in progress["warnings"])
 

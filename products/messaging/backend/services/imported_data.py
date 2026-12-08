@@ -123,6 +123,13 @@ def import_suppressions(
         # ignore_conflicts covers an address the bounce feedback inserts between the read above and this write.
         suppressions.bulk_create(new_rows, batch_size=500, ignore_conflicts=True)
         inserted = set(suppressions.filter(pk__in=[row.pk for row in new_rows]).values_list("identifier", flat=True))
+        # Those rows go through the same merge as the ones read above, so a soft bounce written meanwhile still ends up
+        # suppressed.
+        lost = sorted({row.identifier for row in new_rows} - inserted)
+        existing.update(
+            (row.identifier, row)
+            for row in suppressions.filter(identifier__in=lost).order_by("identifier").select_for_update()
+        )
 
         changed = []
         newly_suppressed: list[str] = []
