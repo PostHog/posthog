@@ -4,6 +4,8 @@ import { urls } from 'scenes/urls'
 import { ExperimentMetric, ProductItemCategory, ProductKey } from '~/queries/schema/schema-general'
 import { ActivityScope, ExperimentsTabs, FileSystemIconColor, ProductManifest } from '~/types'
 
+import type { ExperimentTab } from './frontend/constants'
+
 export const manifest: ProductManifest = {
     name: 'Experiments',
     activityDescribers: {
@@ -46,7 +48,7 @@ export const manifest: ProductManifest = {
             options?: {
                 metric?: ExperimentMetric
                 name?: string
-                tab?: string
+                tab?: ExperimentTab
             }
         ): string => {
             const baseUrl = formMode ? `/experiments/${id}/${formMode}` : `/experiments/${id}`

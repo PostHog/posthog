@@ -3,6 +3,18 @@ import type { Experiment } from '~/types'
 
 export const EXPERIMENT_VARIANT_MULTIPLE = '$multiple'
 
+export const EXPERIMENT_TABS = [
+    'metrics',
+    'health',
+    'settings',
+    'code',
+    'variants',
+    'recordings',
+    'feedback',
+    'history',
+] as const
+export type ExperimentTab = (typeof EXPERIMENT_TABS)[number]
+
 export const CONFIDENCE_LEVEL_OPTIONS = [
     { value: 0.9, label: '90%' },
     { value: 0.95, label: '95%' },

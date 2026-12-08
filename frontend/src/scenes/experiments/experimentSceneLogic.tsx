@@ -29,7 +29,7 @@ import { ActivityScope, Breadcrumb, Experiment, ProjectTreeRef, type UserType } 
 import type { ExperimentIdType } from '~/types'
 
 import { EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
-import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { EXPERIMENT_TABS, type ExperimentTab, NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
@@ -50,17 +50,6 @@ function reportExperimentTabViewed(experimentId: ExperimentIdType, tab: string):
     })
 }
 
-export const EXPERIMENT_TABS = [
-    'metrics',
-    'health',
-    'settings',
-    'code',
-    'variants',
-    'recordings',
-    'feedback',
-    'history',
-] as const
-export type ExperimentTab = (typeof EXPERIMENT_TABS)[number]
 export const DEFAULT_EXPERIMENT_TAB: ExperimentTab = 'metrics'
 
 // The single source of truth for which tabs an experiment renders, shared by the views and by the

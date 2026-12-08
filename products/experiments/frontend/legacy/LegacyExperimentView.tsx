@@ -5,11 +5,7 @@ import { LemonBanner, LemonTab, LemonTabs } from '@posthog/lemon-ui'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { PendingChangeRequestBanner } from 'scenes/approvals/PendingChangeRequestBanner'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import {
-    DEFAULT_EXPERIMENT_TAB,
-    type ExperimentTab,
-    experimentSceneLogic,
-} from 'scenes/experiments/experimentSceneLogic'
+import { DEFAULT_EXPERIMENT_TAB, experimentSceneLogic } from 'scenes/experiments/experimentSceneLogic'
 import { DistributionModal, DistributionTable } from 'scenes/experiments/ExperimentView/DistributionTable'
 import { ExperimentWarningBanner } from 'scenes/experiments/ExperimentView/ExperimentWarningBanners'
 import { LoadingState } from 'scenes/experiments/ExperimentView/LoadingState'
@@ -21,6 +17,8 @@ import {
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
+import type { ExperimentTab } from 'products/experiments/frontend/constants'
 
 import { LegacyExperimentInfo } from './LegacyExperimentInfo'
 import { LegacyMetricsList } from './LegacyMetricsList'

@@ -49,6 +49,7 @@ import type {
 } from '../../products/data_warehouse/frontend/scenes/SchemaScene/SchemaScene'
 import type { SourceSceneTab } from '../../products/data_warehouse/frontend/scenes/SourceScene/SourceScene'
 import { configurationRedirect, resolveSettingSlug } from '../../products/error_tracking/frontend/settingsRedirects'
+import type { ExperimentTab } from '../../products/experiments/frontend/constants'
 import type { LogsSceneActiveTab } from '../../products/logs/frontend/logsSceneLogic'
 import type { MetricsSceneActiveTab } from '../../products/metrics/frontend/metricsSceneLogic'
 import type { InboxTabKey } from '../../products/signals/frontend/inbox/types'
@@ -1924,7 +1925,7 @@ export const productUrls = {
         options?: {
             metric?: ExperimentMetric
             name?: string
-            tab?: string
+            tab?: ExperimentTab
         }
     ): string => {
         const baseUrl = formMode ? `/experiments/${id}/${formMode}` : `/experiments/${id}`
