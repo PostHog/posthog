@@ -413,6 +413,9 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-discard-draft',
     'workflows-enable',
     'workflows-convert-to-broadcast',
+    'workflows-list',
+    'workflows-suggest',
+    'workflows-list-proposals',
     // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
     'file-system-most-viewed-list',
 ])

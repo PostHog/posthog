@@ -108,6 +108,8 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ],
     ['broadcasts-create', LAUNCH_WORKFLOW],
     ['workflows-create', LAUNCH_WORKFLOW],
+    ['workflows-suggest', LAUNCH_WORKFLOW],
+    ['workflows-list', { search: 'launch' }],
     ['workflows-get', { id: 'workflow-id', expand: ['actions.*.config.inputs.email.value.design'] }],
     ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
 ]
