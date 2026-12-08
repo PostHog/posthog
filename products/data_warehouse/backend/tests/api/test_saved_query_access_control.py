@@ -927,6 +927,26 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
 
+    @parameterized.expand([("hidden_from_the_member", True), ("visible_to_the_member", False)])
+    def test_materialize_checks_the_columns_a_pattern_expands_to_for_the_worker(self, _name, expression_hidden):
+        expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team,
+            table_name="events",
+            field_name="private_metric",
+            expression="length(event)",
+            created_by=self.user,
+        )
+        if expression_hidden:
+            self._create_access_control(
+                self.editor_user, resource="warehouse_view", resource_id=str(expression.id), access_level="none"
+            )
+        self.view.query = {"kind": "HogQLQuery", "query": "select COLUMNS('^(event|private_metric)$') from events"}
+        self.view.save()
+
+        response = self.client.post(f"{self._base()}/materialize/")
+
+        self.assertEqual(response.status_code == status.HTTP_403_FORBIDDEN, expression_hidden, response.content)
+
     def test_materialize_allowed_without_a_table_denial(self):
         AccessControl.objects.filter(resource="warehouse_table", resource_id=str(self.table.id)).delete()
 

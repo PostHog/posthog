@@ -43,6 +43,7 @@ PROPERTY_DENIED = "You don't have access to a property this query reads."
 ROWS_DENIED = "You don't have access to some rows this query reads."
 CATALOG_DENIED = "Only organization admins can save or schedule a view that reads system.information_schema."
 JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data you don't have access to."
+FIELD_DENIED = "You don't have access to a field this query reads."
 
 
 def assert_user_can_read_saved_query(
@@ -51,6 +52,7 @@ def assert_user_can_read_saved_query(
     *,
     sql: str | None = None,
     database: Database | None = None,
+    worker_database: Database | None = None,
 ) -> None:
     """Raise PermissionDenied unless `user` can read everything the saved query selects from.
 
@@ -62,7 +64,11 @@ def assert_user_can_read_saved_query(
     if database is None:
         database = Database.create_for(team_id=team_id, user=user)
     assert_user_can_read_sql(sql, team_id, user, database=database)
-    _assert_reads_nothing_hidden_from(user, sql, saved_query.team, database, _properties_denied_only_to(user, team_id))
+    team = saved_query.team
+    user_query = _assert_reads_nothing_hidden_from(user, sql, team, database, _properties_denied_only_to(user, team_id))
+    worker_query = _worker_compiled_query(sql, team, worker_database or _worker_database(team))
+    if worker_query is not None and worker_query != user_query:
+        raise exceptions.PermissionDenied(FIELD_DENIED)
 
 
 def assert_user_can_read_locked_saved_query(team_id: int, saved_query_id: UUID, user: User) -> None:
@@ -137,7 +143,7 @@ def _assert_changed_views_read_nothing_hidden(
         if compiled_now is None or compiled_now == _worker_compiled_query(sql, team, previous_worker_database):
             continue
         try:
-            assert_user_can_read_saved_query(saved_query, user, database=user_database)
+            assert_user_can_read_saved_query(saved_query, user, database=user_database, worker_database=worker_database)
         except (exceptions.PermissionDenied, exceptions.ValidationError):
             raise exceptions.PermissionDenied(JOIN_DEPENDENT_DENIED)
 
@@ -148,6 +154,7 @@ def _worker_database(team: Team) -> Database:
         modifiers=create_default_modifiers_for_team(team),
         bypass_warehouse_access_control=True,
         allowed_system_tables=DATA_MODELING_ALLOWED_SYSTEM_TABLES,
+        trigger="materialization_read_check",
     )
 
 
@@ -173,7 +180,7 @@ def _materialized_views(team_id: int) -> list[DataWarehouseSavedQuery]:
 
 def _assert_reads_nothing_hidden_from(
     user: User, sql: str, team: Team, database: Database, denied_properties: set[RestrictedProperty]
-) -> None:
+) -> tuple[str, dict[str, Any]]:
     modifiers = create_default_modifiers_for_team(team)
     user_context = _print_context(team.pk, user, database, modifiers, denied_properties)
     user_query = _compiled_query(sql, user_context)
@@ -185,6 +192,7 @@ def _assert_reads_nothing_hidden_from(
         sql, _print_context(team.pk, user, database, modifiers, set())
     ):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
+    return user_query
 
 
 def _is_organization_admin(user: User, team: Team) -> bool:

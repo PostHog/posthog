@@ -1914,7 +1914,7 @@ class TestSavedQuery(APIBaseTest):
             f"/api/environments/{self.team.id}/warehouse_saved_queries/",
             {"name": "event_view", "query": {"kind": "HogQLQuery", "query": "select event as event from events"}},
         ).json()
-        triggers = ("saved_query_save", "saved_query_dag_sync", "printer", "direct")
+        triggers = ("saved_query_save", "saved_query_dag_sync", "materialization_read_check", "printer", "direct")
         builds_before = {trigger: _hogql_database_builds(trigger) for trigger in triggers}
 
         response = self.client.patch(
@@ -1927,7 +1927,16 @@ class TestSavedQuery(APIBaseTest):
 
         self.assertEqual(response.status_code, 200, response.content)
         builds = {trigger: _hogql_database_builds(trigger) - builds_before[trigger] for trigger in triggers}
-        self.assertEqual(builds, {"saved_query_save": 1, "saved_query_dag_sync": 1, "printer": 0, "direct": 0})
+        self.assertEqual(
+            builds,
+            {
+                "saved_query_save": 1,
+                "saved_query_dag_sync": 1,
+                "materialization_read_check": 1,
+                "printer": 0,
+                "direct": 0,
+            },
+        )
 
     def test_nested_view(self):
         saved_query_1_response = self.client.post(
@@ -2900,8 +2909,8 @@ class TestSavedQuery(APIBaseTest):
                 {"name": "staging.signups", "plan_token": plan.json()["plan_token"]},
                 headers={"x-posthog-intent": "Renaming the signups staging view"},
             )
-        # Once before the locks, once under them, once for the response.
-        assert create_for.call_count == 3
+        # Once before the locks, once under them, once for the response, once for the worker's catalog.
+        assert create_for.call_count == 4
 
         assert response.status_code == 200, response.content
         assert response.json()["name"] == "staging.signups"
