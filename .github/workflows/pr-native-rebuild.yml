@@ -34,7 +34,13 @@ jobs:
                   sparse-checkout-cone-mode: false
             - name: Load the rebuild policy
               id: policy
+              env:
+                  FETCH_TOKEN: ${{ github.token }}
               run: |
+                  auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+                  unset FETCH_TOKEN
+                  echo "::add-mask::${auth}"
+                  git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" command git "$@"; }
                   git checkout --quiet --detach HEAD^1
                   policy=.github/scripts/mobile-rebuild.mjs
                   ref=$(git rev-parse HEAD)
@@ -52,7 +58,13 @@ jobs:
             - name: Detect native build inputs
               id: scope
               continue-on-error: true
+              env:
+                  FETCH_TOKEN: ${{ github.token }}
               run: |
+                  auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+                  unset FETCH_TOKEN
+                  echo "::add-mask::${auth}"
+                  git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" command git "$@"; }
                   git diff --no-renames --name-only -z HEAD "$GITHUB_SHA" -- products/mobile/ > "$RUNNER_TEMP/mobile-paths"
                   if [[ ! -s "$RUNNER_TEMP/mobile-paths" ]]; then exit 0; fi
                   git show HEAD:products/mobile/eas.json > "$RUNNER_TEMP/base-eas.json"
@@ -61,7 +73,18 @@ jobs:
                       "$RUNNER_TEMP/base-eas.json" "$RUNNER_TEMP/merge-eas.json" >> "$GITHUB_OUTPUT"
             - name: Check out base fingerprint tooling
               if: steps.scope.outputs.assets == 'true'
-              run: printf '/products/mobile/\n' | git sparse-checkout add --stdin
+              env:
+                  FETCH_TOKEN: ${{ github.token }}
+              run: |
+                  auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+                  unset FETCH_TOKEN
+                  echo "::add-mask::${auth}"
+                  git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" command git "$@"; }
+                  printf '/products/mobile/\n' | git sparse-checkout add --stdin
+                  git ls-tree -r --format='%(objectname)' "$GITHUB_SHA" -- products/mobile/assets > "$RUNNER_TEMP/merge-asset-blobs"
+                  if [[ -s "$RUNNER_TEMP/merge-asset-blobs" ]]; then
+                      git fetch --no-tags --no-write-fetch-head --stdin origin < "$RUNNER_TEMP/merge-asset-blobs"
+                  fi
             - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
               if: steps.scope.outputs.assets == 'true'
               with:
