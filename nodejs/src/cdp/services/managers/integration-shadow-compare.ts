@@ -235,6 +235,9 @@ function metadataDifferences(
     if (service.kind !== row.kind) {
         fields.push('kind')
     }
+    if (service.is_source_row !== hasOwn(row.config, 'warehouse_source_type')) {
+        fields.push('is_source_row')
+    }
     if (row.createdById !== undefined && service.created_by_id !== row.createdById) {
         fields.push('created_by_id')
     }
