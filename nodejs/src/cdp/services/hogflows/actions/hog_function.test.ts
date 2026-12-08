@@ -1159,6 +1159,38 @@ describe('HogFunctionHandler', () => {
         }
     )
 
+    // The fixture's step id is not the generated `transactional_email` one, as in an edited transactional workflow.
+    it.each<
+        [string, string, (state: CyclotronJobInvocationHogFlow['state']) => CyclotronJobInvocationHogFlow['state']]
+    >([
+        [
+            'a run the transactional email API started',
+            'transactional_email',
+            (state) => ({ ...state, transactionalApi: true }),
+        ],
+        ['a workflow run', 'email', (state) => state],
+        [
+            'a workflow run triggered by a captured event named like the API one',
+            'email',
+            (state) => ({ ...state, event: { ...state.event, event: '$transactional_email' } }),
+        ],
+    ])('bills the email of %s as %s', async (_label, metricKind, stateOf) => {
+        const handler = new HogFunctionHandler(
+            mockHogFlowFunctionsService,
+            mockRecipientPreferencesService,
+            mockEmailValidationService,
+            'email',
+            null
+        )
+        await useEmailStep()
+
+        const invocationResult = await executeStep(handler, { ...invocation, state: stateOf(invocation.state) })
+
+        expect(invocationResult.metrics.filter((metric) => metric.metric_name === 'billable_invocation')).toEqual([
+            expect.objectContaining({ instance_id: action.id, metric_kind: metricKind }),
+        ])
+    })
+
     // A push with no device token finishes unskipped, so only the send knows nobody was reached.
     it.each([
         ['reached a device', true, true],

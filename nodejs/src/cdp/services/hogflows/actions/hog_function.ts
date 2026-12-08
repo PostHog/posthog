@@ -383,6 +383,7 @@ export class HogFunctionHandler implements ActionHandler {
                 trackHogFlowBillableInvocation(result, {
                     invocation: functionResult.invocation,
                     billingMetricType: this.hogFlowActionBillingType,
+                    startedByTransactionalApi: invocation.state.transactionalApi === true,
                 })
 
                 if (!hogExecutorOptions?.isTest || !hogExecutorOptions.functions) {

@@ -233,7 +233,16 @@ export type MinimalAppMetric = {
     team_id: number
     app_source_id: string // The main item (like the hog function or hog flow ID)
     instance_id?: string // The specific instance of the item (can be the invocation ID or a sub item like an action ID)
-    metric_kind: 'failure' | 'success' | 'other' | 'email' | 'sms' | 'push' | 'billing' | 'fetch'
+    metric_kind:
+        | 'failure'
+        | 'success'
+        | 'other'
+        | 'email'
+        | 'transactional_email'
+        | 'sms'
+        | 'push'
+        | 'billing'
+        | 'fetch'
     metric_name:
         | 'early_exit'
         | 'canceled'
@@ -594,6 +603,10 @@ export type HogFlowInvocationContext = {
     // ISO time the API accepted a transactional email send. It lives in the state so that it travels with the job
     // through Kafka, the queue and every reschedule, and the send's wait counts from it.
     acceptedAt?: string
+    // Set only by the transactional email API intake, and its emails bill as transactional email. Billing reads this
+    // rather than the trigger event or the step id: a captured event can carry the same name, and an edited workflow
+    // can rename the step.
+    transactionalApi?: true
     actionStepCount: number
     // Missing on legacy runs, which must keep run:action keys even when no function state was persisted.
     customerTaskIdempotencyVersion?: 1

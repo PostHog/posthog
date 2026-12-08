@@ -80,6 +80,13 @@ describe('HogFlow Quota Limiting', () => {
                 expected: false,
             },
             {
+                name: 'the transactional email quota does not limit a workflow run',
+                trigger: { type: 'api' },
+                actions: [transactionalEmail, marketingEmail],
+                limitedResources: ['workflow_transactional_emails'],
+                expected: false,
+            },
+            {
                 name: 'an api trigger alone does not exempt an uncategorized email',
                 trigger: { type: 'api' },
                 actions: [{ type: 'function_email', config: {} }],

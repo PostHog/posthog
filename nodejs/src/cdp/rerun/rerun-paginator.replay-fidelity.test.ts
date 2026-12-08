@@ -75,7 +75,19 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         progress: { queued: 0, skipped: 0, done: false },
     }
 
-    it.each([undefined, 1] as const)('restores progress and customer task key version %j', async (version) => {
+    const welcomeSend = {
+        content: { subject: 'Welcome', html: '<p>Hi</p>', text: 'Hi' },
+        from: { integrationId: 12, email: 'security@example.com', name: 'Example' },
+        replyTo: ['help@example.com'],
+        tracking: { captureEngagement: false },
+    }
+
+    // Marked and unmarked runs with and without `send`, so the restored mark can only come from the stored mark.
+    it.each([
+        ['a marked code send', undefined, true, welcomeSend],
+        ['a marked template send', 1, true, undefined],
+        ['an unmarked code send', 1, undefined, welcomeSend],
+    ] as const)('restores progress for %s', async (_name, version, transactionalApi, send) => {
         const persistedState = {
             event: { uuid: 'evt-1', distinct_id: 'd-1', properties: {}, timestamp: '2026-06-01T09:00:00Z' },
             actionStepCount: 3,
@@ -98,12 +110,8 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
             },
             personId: 'person-1',
             messageOptOuts: [{ identifier: 'opted-out@example.com', categoryId: '$all' }],
-            send: {
-                content: { subject: 'Welcome', html: '<p>Hi</p>', text: 'Hi' },
-                from: { integrationId: 12, email: 'security@example.com', name: 'Example' },
-                replyTo: ['help@example.com'],
-                tracking: { captureEngagement: false },
-            },
+            transactionalApi,
+            send,
         }
         const rows = [
             {
@@ -142,7 +150,8 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(invocation.state?.actionStepCount).toBe(3)
         expect(invocation.state?.customerTaskIdempotencyVersion).toBe(version)
         expect(invocation.state?.variables).toEqual({ ticket_id: '123' })
-        expect(invocation.state?.send).toEqual(persistedState.send)
+        expect(invocation.state?.send).toEqual(send)
+        expect(invocation.state?.transactionalApi).toBe(transactionalApi)
         // Sticky rerun counter still increments so max_attempts guards apply.
         expect(invocation.state?.rerunAttempts).toBe(1)
     })

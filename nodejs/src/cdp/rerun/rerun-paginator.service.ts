@@ -936,6 +936,8 @@ export class RerunPaginatorService {
                 messageOptOuts: persistedState.messageOptOuts,
                 send: persistedState.send,
                 senderKind: persistedState.senderKind,
+                // Without it a rerun of a transactional API send bills as marketing email.
+                transactionalApi: persistedState.transactionalApi,
                 // Sticky rerun counter — mirror the hog function path so the
                 // lifecycle row producer can derive `attempts` / `is_retry`
                 // for flows too, and the `max_attempts` guard actually trips.

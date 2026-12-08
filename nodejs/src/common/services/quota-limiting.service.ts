@@ -14,6 +14,7 @@ export type QuotaResource =
     | 'events'
     | 'cdp_trigger_events'
     | 'workflow_emails'
+    | 'workflow_transactional_emails'
     | 'workflow_push'
     | 'workflow_destinations_dispatched'
     | 'logs_mb_ingested'

@@ -5,7 +5,10 @@ import { resolveEmailSendingAppSourceVersion } from '../messaging/email-tracking
 type HogFlowBillingMetricData = {
     invocation: CyclotronJobInvocationHogFunction
     billingMetricType: 'fetch' | 'email' | 'sms' | 'push'
+    startedByTransactionalApi: boolean
 }
+
+const TRANSACTIONAL_EMAIL_METRIC_KIND = 'transactional_email'
 
 /**
  * In workflows, we bill per-function-invocation so that pricing is equivalent to Hog Functions.
@@ -23,7 +26,10 @@ export const trackHogFlowBillableInvocation = (
         team_id: data.invocation.teamId,
         app_source_id: data.invocation.functionId,
         instance_id: data.invocation.state.actionId || data.invocation.id,
-        metric_kind: data.billingMetricType,
+        metric_kind:
+            data.billingMetricType === 'email' && data.startedByTransactionalApi
+                ? TRANSACTIONAL_EMAIL_METRIC_KIND
+                : data.billingMetricType,
         metric_name: 'billable_invocation',
         count: 1,
         ...(appSourceVersion ? { app_source_version: appSourceVersion } : {}),
