@@ -99,7 +99,12 @@ from posthog.utils import (
 )
 from posthog.uuidt import UUIDT
 
-from products.access_control.backend.facade.api import property_key_overlaps_restriction, redact_restricted_properties
+from products.access_control.backend.facade.api import (
+    get_restricted_properties_with_group_type_index_for_team,
+    property_key_overlaps_restriction,
+    redact_restricted_properties,
+    split_restricted_property_names,
+)
 from products.ai_training.backend.facade.api import queue_person_training_deletion
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -474,12 +479,27 @@ class PersonSerializer(serializers.HyperlinkedModelSerializer):
         team = self.context["get_team"]()
         return get_person_name(team, person)
 
+    def _restricted_person_properties(self) -> Collection[str]:
+        # A view that does not supply the restrictions gets the request user's rules, not raw properties.
+        # The lookup is stored in the shared context, so a list page runs it once.
+        restricted = self.context.get("restricted_person_properties")
+        if restricted is None:
+            request = self.context.get("request")
+            user = request.user if request is not None and request.user.is_authenticated else None
+            restricted = split_restricted_property_names(
+                get_restricted_properties_with_group_type_index_for_team(
+                    user=user, team_id=self.context["get_team"]().pk
+                )
+            ).person
+            self.context["restricted_person_properties"] = restricted
+        return restricted
+
     def to_representation(self, instance: Union[Person, MissingPerson]) -> dict[str, Any]:
         if isinstance(instance, Person):
             representation = super().to_representation(instance)
             representation["distinct_ids"] = sorted(representation["distinct_ids"], key=is_anonymous_id)
-            restricted = self.context.get("restricted_person_properties")
-            if restricted and representation.get("properties"):
+            restricted = self._restricted_person_properties() if representation.get("properties") else None
+            if restricted:
                 representation["properties"] = redact_restricted_properties(representation["properties"], restricted)
                 representation["name"] = get_person_name_helper(
                     instance.pk,

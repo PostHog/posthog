@@ -26,8 +26,9 @@ from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.test import APIRequestFactory
 
-from posthog.api.person import PersonLimitOffsetPagination, tag_client_query_id
+from posthog.api.person import MinimalPersonSerializer, PersonLimitOffsetPagination, tag_client_query_id
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import get_query_tag_value, reset_query_tags
 from posthog.constants import AvailableFeature
@@ -2636,6 +2637,30 @@ class TestPersonBatchRestrictedProperties(ClickhouseTestMixin, APIBaseTest):
         properties = response.json()["results"][result_key]["properties"]
         self.assertEqual(properties.get("email"), "visible@example.com")
         self.assertNotIn("ssn", properties)
+
+    def test_serializer_applies_the_request_users_rules_when_the_context_has_none(self) -> None:
+        email = PropertyDefinition.objects.create(
+            team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=email,
+            organization_member=self.organization_membership,
+            access_level=PropertyAccessLevel.NONE.value,
+        )
+        person = _create_person(
+            team=self.team,
+            distinct_ids=["context_without_rules"],
+            properties={"email": "hidden@example.com", "ssn": "123-45-6789", "plan": "free"},
+            immediate=True,
+        )
+        request = APIRequestFactory().get("/")
+        request.user = self.user
+
+        data = MinimalPersonSerializer(person, context={"get_team": lambda: self.team, "request": request}).data
+
+        self.assertEqual(data["properties"], {"plan": "free"})
+        self.assertNotIn("hidden@example.com", json.dumps(data))
 
     @parameterized.expand(
         [
