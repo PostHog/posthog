@@ -19,6 +19,8 @@ export const NotableGenerationProperties = (): JSX.Element => {
                     | \`$ai_output_tokens\` | The number of tokens in the output (often found in \`response.usage\`) |
                     | \`$ai_total_cost_usd\` | The total cost in USD (input + output) |
                     | [[...]](https://posthog.com/docs/ai-observability/generations#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations#event-properties) of properties|
+
+                    On AI events, PostHog replaces recognized API keys and bearer tokens in the text of incoming \`$ai_*\` properties and known OpenTelemetry AI attributes with \`[REDACTED]\`.
                 `}
             </Markdown>
         </>

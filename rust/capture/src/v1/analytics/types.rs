@@ -503,8 +503,9 @@ impl Publishable for WrappedEvent {
             properties: &self.event.properties,
             timestamp: Some(&self.event.timestamp),
         };
-        let data = serde_json::to_string(&ingestion_data)
+        let mut data = serde_json::to_string(&ingestion_data)
             .map_err(|e| anyhow::anyhow!("serializing IngestionData: {e:#}"))?;
+        crate::ai_redaction::redact_event_data(&self.event.event, &mut data);
 
         let ip;
         let ip_ref: &str = if ctx.capture_internal {
@@ -1854,6 +1855,20 @@ mod tests {
         assert_eq!(options["session_id"], "sess-01jq9abc");
         assert_eq!(options["process_person_profile"], true);
         assert_eq!(options["req_lib"], "posthog-rs");
+    }
+
+    #[test]
+    fn serialize_redacts_ai_content_before_preparing_the_payload() {
+        let mut wrapped = pageview_event();
+        wrapped.event.event = "$ai_span".into();
+        let fake = format!("phx_{}", "EXAMPLE".repeat(5));
+        let properties = r#"{ "$ai_output": ["TOKEN"], "customer_note": "TOKEN" }"#;
+        wrapped.event.properties = raw_obj(&properties.replace("TOKEN", &fake));
+        let (captured, _) = serialize_and_parse(&wrapped, &serialize_ctx());
+        let expected = properties
+            .replacen("TOKEN", "[REDACTED]", 1)
+            .replace("TOKEN", &fake);
+        assert_eq!(published_properties(&captured), expected);
     }
 
     #[test]

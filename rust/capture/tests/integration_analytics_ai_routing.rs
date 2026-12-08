@@ -146,18 +146,19 @@ fn setup_router_for_mode(
 }
 
 fn mixed_batch_payload() -> String {
+    let content = format!("sk-proj-{}", "EXAMPLE".repeat(5));
     json!({
         "api_key": TOKEN,
         "batch": [
             {
                 "event": "$ai_generation",
                 "distinct_id": DISTINCT_ID,
-                "properties": {"$ai_model": "gpt-4"}
+                "properties": {"$ai_model": "gpt-4", "$ai_input": content}
             },
             {
                 "event": "$pageview",
                 "distinct_id": DISTINCT_ID,
-                "properties": {}
+                "properties": {"$ai_input": content}
             }
         ]
     })
@@ -291,6 +292,14 @@ async fn mixed_batch_diverts_only_ai_events() {
         .find(|e| e.metadata.event_name == "$pageview")
         .expect("$pageview must reach the sink");
     assert_eq!(pageview.metadata.data_type, DataType::AnalyticsMain);
+    let props = |event: &ProcessedEvent| {
+        serde_json::from_str::<serde_json::Value>(&event.event.data).unwrap()
+    };
+    assert_eq!(props(ai_event)["properties"]["$ai_input"], "[REDACTED]");
+    assert_eq!(
+        props(pageview)["properties"]["$ai_input"],
+        format!("sk-proj-{}", "EXAMPLE".repeat(5))
+    );
 }
 
 /// Capture mode does not change lane assignment: an Ai-mode deployment stamps
