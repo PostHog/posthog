@@ -377,6 +377,17 @@ describe('MessageDelivery', () => {
         })
     })
 
+    it('does not settle a row that another team holds by the time the provider answers', async () => {
+        const messageId = uuidv4()
+
+        await delivery().deliverOnce(attemptOf(messageId, null), async () => {
+            await ageRow(messageId, 'team_id = team_id + 1')
+            return ACCEPTED
+        })
+
+        expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started', provider_message_id: null })
+    })
+
     describe('when another attempt holds the message', () => {
         const startedElsewhere = async (): Promise<{
             messageId: string
