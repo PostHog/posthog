@@ -1,5 +1,6 @@
 import uuid
 import datetime as dt
+import functools
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Optional, cast
 
@@ -382,15 +383,24 @@ def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, 
     return source.row_filter_columns_for_schema(schema_name)
 
 
-def source_resync_history_limit_days(source_type: str, schema_name: str) -> int | None:
-    """How many days of history a resync of this schema re-imports, or None when it restores everything."""
+@functools.cache
+def _resync_history_limits(source_type: str) -> dict[str, int]:
+    # The credential-free catalog is defined in code, so one read per source type holds for the process.
     try:
         source = SourceRegistry.get_source(source_type)
     except Exception as e:
         capture_exception(e)
-        return None
-    limit = source.resync_history_limit_for_schema(schema_name)
-    return limit.days if limit is not None else None
+        return {}
+    return {
+        table["name"]: table["resync_history_limit_days"]
+        for table in source.get_documented_tables()
+        if table.get("resync_history_limit_days") is not None
+    }
+
+
+def source_resync_history_limit_days(source_type: str, schema_name: str) -> int | None:
+    """How many days of history a resync of this schema re-imports, or None when it restores everything."""
+    return _resync_history_limits(source_type).get(schema_name)
 
 
 def source_requires_exact_column_metadata(source_type: str) -> bool:

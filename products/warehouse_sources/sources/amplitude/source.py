@@ -1,4 +1,3 @@
-import datetime
 from typing import Optional, cast
 
 from products.warehouse_sources.sources.amplitude._config import AmplitudeSourceConfig
@@ -232,12 +231,6 @@ class AmplitudeSource(ResumableSource[AmplitudeSourceConfig, AmplitudeResumeConf
 
         return CANONICAL_DESCRIPTIONS
 
-    def resync_history_limit_for_schema(self, schema_name: str) -> datetime.timedelta | None:
-        # The events export starts EVENTS_DEFAULT_LOOKBACK_DAYS back from today when it has no cursor.
-        if schema_name == EVENTS_ENDPOINT:
-            return datetime.timedelta(days=EVENTS_DEFAULT_LOOKBACK_DAYS)
-        return None
-
     def get_schemas(
         self,
         config: AmplitudeSourceConfig,
@@ -254,6 +247,8 @@ class AmplitudeSource(ResumableSource[AmplitudeSourceConfig, AmplitudeResumeConf
                 supports_append=endpoint.supports_append,
                 incremental_fields=endpoint.incremental_fields,
                 description=SCHEMA_DESCRIPTIONS.get(endpoint.name),
+                # The events export starts this far back whenever it has no cursor, a resync included.
+                resync_history_limit_days=EVENTS_DEFAULT_LOOKBACK_DAYS if endpoint.name == EVENTS_ENDPOINT else None,
             )
             for endpoint in AMPLITUDE_ENDPOINTS.values()
         ]

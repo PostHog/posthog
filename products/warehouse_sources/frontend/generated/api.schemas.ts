@@ -2583,6 +2583,8 @@ export interface SourceDocumentedTableApi {
     sync_methods: string[]
     incremental_fields: string[]
     primary_keys: string[]
+    /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+    resync_history_limit_days?: number | null
 }
 
 /**
