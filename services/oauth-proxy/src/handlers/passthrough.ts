@@ -13,9 +13,6 @@ const JWKS_CACHE_TTL_MS = 600 * 1000
 
 let cachedJwks: { body: string; cachedUntil: number } | null = null
 
-/**
- * Revoke token in both regions, each with its own client_id for a client registered through the proxy.
- */
 export async function handleRevoke(request: Request, kv: KVNamespace): Promise<Response> {
     return revokeInBothRegions(request, kv, '/oauth/revoke/')
 }
