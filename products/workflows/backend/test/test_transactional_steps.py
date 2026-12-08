@@ -36,7 +36,7 @@ class TestEmailSendClass(SimpleTestCase):
         [
             ("api_send", "transactional_emails", _trigger("api"), _email("transactional_email"), EmailSendClass.API),
             ("code_send", "transactional_email_keys", _trigger("api"), _email("transactional_email"), "api"),
-            ("another_step_of_an_api_send", "transactional_emails", _trigger("api"), _email("receipt_2"), "api"),
+            ("another_step_of_an_api_send", "transactional_emails", _trigger("api"), _email("receipt_2"), "marketing"),
             (
                 "reserved_step_sent_as_marketing",
                 "transactional_emails",
@@ -102,6 +102,27 @@ class TestRequireTransactionalStepsAllowed(SimpleTestCase):
             ("new_support_workflow", None, [SUPPORT, _email()], [], True),
             ("new_marketing_workflow", None, [ON_EVENT, _email(category_type="marketing")], [], True),
             ("api_send_workflow", "transactional_emails", [_trigger("api"), _email("transactional_email")], [], True),
+            (
+                "stored_extra_step_in_an_api_send_workflow",
+                "transactional_emails",
+                [_trigger("api"), _email("transactional_email"), _email("receipt_2")],
+                [[_trigger("api"), _email("transactional_email"), _email("receipt_2")]],
+                False,
+            ),
+            (
+                "stored_steps_of_an_event_workflow_with_a_send_api_origin",
+                "transactional_emails",
+                [ON_EVENT, _email("receipt_1"), _email("receipt_2")],
+                [[ON_EVENT, _email("receipt_1"), _email("receipt_2")]],
+                True,
+            ),
+            (
+                "new_step_in_an_event_workflow_with_a_send_api_origin",
+                "transactional_emails",
+                [ON_EVENT, _email("receipt_1"), _email("receipt_2")],
+                [[ON_EVENT, _email("receipt_1")]],
+                False,
+            ),
             ("reserved_id_as_marketing", None, [ON_EVENT, _email("transactional_email", "marketing")], [], False),
             ("reserved_push_id", None, [ON_EVENT, {"id": "transactional_push", "type": "function_push"}], [], False),
             ("stored_live_step", None, [ON_EVENT, _email()], [[ON_EVENT, _email()], None], True),

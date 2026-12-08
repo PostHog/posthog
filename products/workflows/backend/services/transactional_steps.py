@@ -62,9 +62,14 @@ def email_send_class(*, origin_product: str | None, actions: object, step: dict[
     if not _claims_transactional(step):
         return EmailSendClass.MARKETING
     trigger = _trigger_config(_dicts(actions))
-    if _is_reserved_step_of(origin_product, trigger, step) or _is_api_send_workflow(origin_product, trigger):
+    if _is_reserved_step_of(origin_product, trigger, step):
         return EmailSendClass.API
-    if origin_product == HogFlowOriginProduct.BROADCASTS or trigger.get("type") in SCHEDULED_TRIGGER_TYPES:
+    # The CDP sends only the reserved step of a send-API workflow as API email, so its other steps go out as marketing.
+    if (
+        origin_product == HogFlowOriginProduct.BROADCASTS
+        or trigger.get("type") in SCHEDULED_TRIGGER_TYPES
+        or _is_api_send_workflow(origin_product, trigger)
+    ):
         return EmailSendClass.MARKETING
     if _is_support_trigger(trigger):
         return EmailSendClass.SUPPORT
