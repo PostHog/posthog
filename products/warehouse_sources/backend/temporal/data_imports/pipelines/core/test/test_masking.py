@@ -160,6 +160,19 @@ class TestMaskTableIfConfigured:
 
         assert masked.column("updated_at").to_pylist() == [mask_value(3, "2026-01-01")]
 
+    async def test_masks_aliased_storage_column_via_column_source_names(self) -> None:
+        schema = _schema(["email"])
+
+        masked = await mask_table_if_configured(
+            pa.table({"id": [1], "_email": ["alice@example.com"]}),
+            schema,
+            _RESOURCE,
+            ["id", "Email"],
+            column_source_names={"id": "id", "_email": "Email"},
+        )
+
+        assert masked.column("_email").to_pylist() == [mask_value(3, "alice@example.com")]
+
     async def test_fails_the_sync_when_extra_protected_column_is_masked(self) -> None:
         with pytest.raises(NonRetryableException):
             await mask_table_if_configured(

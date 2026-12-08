@@ -608,6 +608,9 @@ def apply_enabled_columns_projection(
     incremental_field: str | None,
     partition_keys: list[str] | None,
     protected_columns: Collection[str] | None = None,
+    *,
+    column_source_names: Mapping[str, str] | None = None,
+    known_source_columns: Collection[str] | None = None,
 ) -> tuple[pa.Table, list[str]]:
     """Drop table columns not selected in `enabled_columns`. Returns `(table, dropped_names)`.
 
@@ -616,35 +619,56 @@ def apply_enabled_columns_projection(
     incremental field, partition-key source columns, protected columns (such as Revenue Analytics
     dependencies), and the pipeline's own internal columns (`INTERNAL_COLUMN_NAMES`) are always
     retained, matched by exact name rather than prefix so an upstream source can't smuggle a
-    deselected column past the projection by naming it e.g. `_ph_secret` or `_dlt_secret`. Both
-    sides are folded through the dlt naming convention: the table has already been through
-    `normalize_table_column_names` while `enabled_columns`/primary keys arrive in the source
-    namespace, so a raw comparison would drop every non-lowercase column. If the projection would
-    drop every user-facing column, the table is returned unchanged (mirrors the empty-projection
-    fallback in `filter_dwh_columns_by_enabled_columns`), because an empty table is never the
-    intended result of a column selection.
+    deselected column past the projection by naming it e.g. `_ph_secret` or `_dlt_secret`. When
+    `column_source_names` is provided, matching runs against each column's original source name so
+    colliding source fields (e.g. `email` vs `Email`) cannot leak deselected values across batches.
     """
     if enabled_columns is None:
         return table, []
 
-    retained = {fold_column_name(name) for name in enabled_columns}
+    retained_raw: set[str] = set(enabled_columns)
     for primary_key in primary_keys or []:
-        retained.add(fold_column_name(primary_key))
+        retained_raw.add(primary_key)
     if incremental_field:
-        retained.add(fold_column_name(incremental_field))
+        retained_raw.add(incremental_field)
     for partition_key in partition_keys or []:
-        retained.add(fold_column_name(partition_key))
+        retained_raw.add(partition_key)
     for protected in protected_columns or ():
-        retained.add(fold_column_name(protected))
+        retained_raw.add(protected)
+    retained_folded = {fold_column_name(name) for name in retained_raw}
 
-    kept_names = [
-        name for name in table.column_names if name in INTERNAL_COLUMN_NAMES or fold_column_name(name) in retained
-    ]
+    known_groups: dict[str, set[str]] = {}
+    for source_name in known_source_columns or ():
+        known_groups.setdefault(fold_column_name(source_name), set()).add(source_name)
+    for source_name in (column_source_names or {}).values():
+        known_groups.setdefault(fold_column_name(source_name), set()).add(source_name)
+    colliding_folded = {folded for folded, group in known_groups.items() if len(group) > 1}
+
+    kept_names: list[str] = []
+    for name in table.column_names:
+        if name in INTERNAL_COLUMN_NAMES:
+            kept_names.append(name)
+            continue
+        if column_source_names is not None and name in column_source_names:
+            origin = column_source_names[name]
+            origin_folded = fold_column_name(origin)
+            if origin in retained_raw or (origin_folded not in colliding_folded and origin_folded in retained_folded):
+                kept_names.append(name)
+            continue
+        if fold_column_name(name) in retained_folded:
+            kept_names.append(name)
+
     dropped_names = [name for name in table.column_names if name not in set(kept_names)]
     if not dropped_names:
         return table, []
     if all(name in INTERNAL_COLUMN_NAMES for name in kept_names):
-        return table, []
+        selection_matches_known = bool(known_source_columns) and any(
+            col in retained_raw
+            or (fold_column_name(col) not in colliding_folded and fold_column_name(col) in retained_folded)
+            for col in known_source_columns or ()
+        )
+        if not selection_matches_known:
+            return table, []
     return table.select(kept_names), dropped_names
 
 
@@ -659,6 +683,8 @@ async def observe_and_project_table(
     log_message: str,
     *,
     protected_columns: Collection[str] | None = None,
+    column_source_names: Mapping[str, str] | None = None,
+    known_source_columns: Collection[str] | None = None,
 ) -> pa.Table:
     """Shared observe-then-project step for `_uses_delta_write_column_selection` pipelines.
 
@@ -676,6 +702,8 @@ async def observe_and_project_table(
         incremental_field,
         partition_keys,
         protected_columns=protected_columns,
+        column_source_names=column_source_names,
+        known_source_columns=known_source_columns,
     )
     if dropped_names:
         await logger.adebug(f"{log_message}: {dropped_names}")

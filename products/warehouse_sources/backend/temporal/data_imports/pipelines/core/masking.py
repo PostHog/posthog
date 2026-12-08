@@ -27,7 +27,7 @@ from __future__ import annotations
 import hmac
 import asyncio
 import hashlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from django.conf import settings
@@ -134,14 +134,21 @@ def protected_masked_columns(masked_columns: list[str] | None, protected_columns
     return sorted({fold_column_name(column) for column in masked_columns or []} & protected)
 
 
-def mask_table_columns(table: pa.Table, masked_columns: list[str] | None, *, team_id: int) -> pa.Table:
+def mask_table_columns(
+    table: pa.Table,
+    masked_columns: list[str] | None,
+    *,
+    team_id: int,
+    column_source_names: Mapping[str, str] | None = None,
+) -> pa.Table:
     """Replace each masked column with string digests. Names match by their folded form, normalized or not."""
     masked = {fold_column_name(column) for column in masked_columns or []}
     if not masked:
         return table
     mask = value_masker(team_id)
     for index, name in enumerate(table.column_names):
-        if fold_column_name(name) not in masked:
+        origin = column_source_names.get(name) if column_source_names else None
+        if fold_column_name(name) not in masked and (origin is None or fold_column_name(origin) not in masked):
             continue
         # One chunk at a time, so the Python objects in memory stay bounded by the chunk size.
         masked_chunks: list[pa.Array] = []
@@ -190,6 +197,7 @@ async def mask_table_if_configured(
     source_column_names: Iterable[str],
     *,
     extra_protected_columns: Iterable[str] = (),
+    column_source_names: Mapping[str, str] | None = None,
 ) -> pa.Table:
     """Mask a batch. `source_column_names` are the batch's names before any normalization."""
     if not schema.masked_columns:
@@ -203,4 +211,10 @@ async def mask_table_if_configured(
             "Rename one of the source columns to sync this table."
         )
     raise_if_masked_key_columns(schema, resource, extra_protected_columns=extra_protected_columns)
-    return await asyncio.to_thread(mask_table_columns, table, schema.masked_columns, team_id=schema.team_id)
+    return await asyncio.to_thread(
+        mask_table_columns,
+        table,
+        schema.masked_columns,
+        team_id=schema.team_id,
+        column_source_names=column_source_names,
+    )

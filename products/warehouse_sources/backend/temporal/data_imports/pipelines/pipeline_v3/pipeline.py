@@ -331,26 +331,37 @@ class PipelineV3(Generic[ResumableData]):
         )
         self._observed_columns: dict[str, dict[str, Any]] = {}
         self._column_source_names: dict[str, str] = {}
+        self._run_ambiguous_storage_columns: set[str] = set()
+        self._known_source_columns: set[str] = set()
         self._preferred_storage_names: dict[str, str] = {}
         self._reserved_storage_names: set[str] = set()
+        config = models.schema.sync_type_config if isinstance(models.schema.sync_type_config, dict) else {}
+        raw_meta_cols = (models.schema.schema_metadata or {}).get("columns")
+        if isinstance(raw_meta_cols, list):
+            for col in raw_meta_cols:
+                col_name = col.get("name") if isinstance(col, dict) else None
+                if isinstance(col_name, str) and col_name.strip():
+                    self._known_source_columns.add(col_name)
+        raw_prior_source_map = config.get("column_source_names")
+        if isinstance(raw_prior_source_map, dict):
+            for source_name in raw_prior_source_map.values():
+                if isinstance(source_name, str) and source_name.strip():
+                    self._known_source_columns.add(source_name)
         preserves_prior_rows = (
             self._is_incremental or models.schema.is_append or source_response.replace_scope is not None
         ) and not self._reset_pipeline
         if preserves_prior_rows:
-            config = models.schema.sync_type_config if isinstance(models.schema.sync_type_config, dict) else {}
             raw_ambiguous = config.get("ambiguous_storage_columns")
             ambiguous = (
                 {name for name in raw_ambiguous if isinstance(name, str)} if isinstance(raw_ambiguous, list) else set()
             )
-            raw_source_map = config.get("column_source_names")
-            if isinstance(raw_source_map, dict):
-                for storage_name, source_name in raw_source_map.items():
+            if isinstance(raw_prior_source_map, dict):
+                for storage_name, source_name in raw_prior_source_map.items():
                     if isinstance(storage_name, str) and isinstance(source_name, str):
                         self._reserved_storage_names.add(storage_name)
                         if storage_name not in ambiguous:
                             self._preferred_storage_names.setdefault(source_name, storage_name)
             self._reserved_storage_names.update(ambiguous)
-            raw_meta_cols = (models.schema.schema_metadata or {}).get("columns")
             if isinstance(raw_meta_cols, list):
                 for col in raw_meta_cols:
                     col_name = col.get("name") if isinstance(col, dict) else None
@@ -1308,9 +1319,12 @@ class PipelineV3(Generic[ResumableData]):
                 preferred_storage_names=self._preferred_storage_names or None,
                 reserved_storage_names=self._reserved_storage_names or None,
             )
-        for source_name, storage_name in zip(source_column_names, pa_table.column_names):
-            if storage_name not in INTERNAL_COLUMN_NAMES:
-                self._column_source_names[storage_name] = source_name
+        batch_column_source_names = {
+            storage_name: source_name
+            for source_name, storage_name in zip(source_column_names, pa_table.column_names)
+            if storage_name not in INTERNAL_COLUMN_NAMES
+        }
+        self._known_source_columns.update(batch_column_source_names.values())
 
         # Backfill hinted columns before observing and projecting so hints appear in the column
         # picker and deselected hinted columns are dropped rather than re-added as nulls.
@@ -1335,7 +1349,26 @@ class PipelineV3(Generic[ResumableData]):
                 self._logger,
                 "V3 Pipeline: Dropped non-enabled columns before write",
                 protected_columns=self._revenue_analytics_protected_columns,
+                column_source_names=batch_column_source_names,
+                known_source_columns=self._known_source_columns,
             )
+
+        # Reserve storage names across all batches of this run (including full refreshes) so distinct
+        # source fields arriving in different batches never merge into the same storage column.
+        for storage_name in pa_table.column_names:
+            if storage_name not in batch_column_source_names:
+                continue
+            source_name = batch_column_source_names[storage_name]
+            self._reserved_storage_names.add(storage_name)
+            self._preferred_storage_names.setdefault(source_name, storage_name)
+            previous_source = self._column_source_names.get(storage_name)
+            if storage_name in self._run_ambiguous_storage_columns or (
+                previous_source is not None and previous_source != source_name
+            ):
+                self._run_ambiguous_storage_columns.add(storage_name)
+                self._column_source_names.pop(storage_name, None)
+            else:
+                self._column_source_names[storage_name] = source_name
 
         pa_table = evolve_pyarrow_schema(pa_table, None)
         # Capture masks a change before it writes the change buffer, so a buffered batch is masked already.
@@ -1346,6 +1379,7 @@ class PipelineV3(Generic[ResumableData]):
                 self._resource,
                 source_column_names,
                 extra_protected_columns=self._revenue_analytics_protected_columns,
+                column_source_names=batch_column_source_names,
             )
 
         # Converge this batch onto the column types earlier batches in this run already used,
@@ -1418,8 +1452,9 @@ class PipelineV3(Generic[ResumableData]):
             except Exception:
                 await self._logger.aexception("V3 Pipeline: Failed to persist observed columns into schema_metadata")
 
-        if self._column_source_names:
+        if self._column_source_names or self._run_ambiguous_storage_columns:
             batch_mapping = dict(self._column_source_names)
+            run_ambiguous = sorted(self._run_ambiguous_storage_columns)
             is_full_replace = self._reset_pipeline or (
                 not self._is_incremental and not self._schema.is_append and self._resource.replace_scope is None
             )
@@ -1428,13 +1463,17 @@ class PipelineV3(Generic[ResumableData]):
                 has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
                 if (
                     not has_renamed
+                    and not run_ambiguous
                     and "column_source_names" not in config
                     and "ambiguous_storage_columns" not in config
                 ):
                     return
                 if is_full_replace:
                     config["column_source_names"] = batch_mapping
-                    config.pop("ambiguous_storage_columns", None)
+                    if run_ambiguous:
+                        config["ambiguous_storage_columns"] = run_ambiguous
+                    else:
+                        config.pop("ambiguous_storage_columns", None)
                 else:
                     existing = config.get("column_source_names")
                     merged = dict(existing) if isinstance(existing, dict) else {}
@@ -1445,6 +1484,11 @@ class PipelineV3(Generic[ResumableData]):
                         else []
                     )
                     ambiguous_set = set(ambiguous)
+                    for storage_name in run_ambiguous:
+                        merged.pop(storage_name, None)
+                        if storage_name not in ambiguous_set:
+                            ambiguous.append(storage_name)
+                            ambiguous_set.add(storage_name)
                     for storage_name, source_name in batch_mapping.items():
                         previous_source = merged.get(storage_name)
                         if storage_name in ambiguous_set or (
