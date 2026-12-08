@@ -4904,53 +4904,73 @@ describe('EmailService', () => {
             expect(headerNames).toContain('X-PostHog-Tracking-Code')
         })
 
+        const callerUnsubscribeHeaders = {
+            'list-unsubscribe': '<https://example.com/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+            'X-Campaign': 'spring',
+        }
+        const postHogUnsubscribeHeaders = {
+            'List-Unsubscribe': expect.any(String),
+            'List-Unsubscribe-Post': expect.any(String),
+        }
+
         it.each([
-            { name: 'has cc', cc: 'copy@example.com', bcc: undefined, unsubscribeHeaders: false },
-            { name: 'has bcc', cc: undefined, bcc: 'hidden@example.com', unsubscribeHeaders: false },
-            { name: 'has cc and bcc', cc: 'copy@example.com', bcc: 'hidden@example.com', unsubscribeHeaders: false },
+            { name: 'a marketing email with cc', category: 'marketing', cc: 'copy@example.com', expected: {} },
+            { name: 'a marketing email with bcc', category: 'marketing', bcc: 'hidden@example.com', expected: {} },
             {
-                name: 'has cc and sets its own unsubscribe headers',
+                name: 'a marketing email with cc and bcc',
+                category: 'marketing',
                 cc: 'copy@example.com',
-                bcc: undefined,
-                headers: {
-                    'list-unsubscribe': '<https://example.com/unsubscribe>',
-                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    'X-Campaign': 'spring',
-                },
-                unsubscribeHeaders: false,
+                bcc: 'hidden@example.com',
+                expected: {},
             },
             {
-                name: 'lost its only cc to suppression',
+                name: 'a marketing email with cc and its own unsubscribe headers',
+                category: 'marketing',
+                cc: 'copy@example.com',
+                headers: callerUnsubscribeHeaders,
+                expected: { 'X-Campaign': 'spring' },
+            },
+            {
+                name: 'a transactional email with cc and its own unsubscribe headers',
+                category: 'transactional',
+                cc: 'copy@example.com',
+                headers: callerUnsubscribeHeaders,
+                expected: callerUnsubscribeHeaders,
+            },
+            {
+                name: 'a marketing email that lost its only cc to suppression',
+                category: 'marketing',
                 cc: 'bounced@example.com',
-                bcc: undefined,
-                unsubscribeHeaders: true,
+                expected: postHogUnsubscribeHeaders,
             },
         ])(
-            'sends one-click unsubscribe headers only when no copy goes out, as a marketing email that $name',
-            async ({ cc, bcc, headers, unsubscribeHeaders }) => {
+            'sends one-click unsubscribe headers only to an email without copies, for $name',
+            async ({ category, cc, bcc, headers, expected }) => {
                 await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
                     team.id,
                     ['bounced@example.com']
                 )
-                invocation.hogFunction.metadata = { message_category_type: 'marketing' }
+                invocation.hogFunction.metadata = { message_category_type: category }
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc, headers })
 
                 const result = await service.executeSendEmail(invocation)
 
                 expect(result.error).toBeUndefined()
                 const [sent] = ses.sent
+                const checkedHeaders = Object.fromEntries(
+                    Object.entries(sent.headers).filter(
+                        ([name]) => name.toLowerCase().startsWith('list-unsubscribe') || name === 'X-Campaign'
+                    )
+                )
                 expect({
-                    unsubscribeHeaders: Object.keys(sent.headers).filter((name) =>
-                        name.toLowerCase().startsWith('list-unsubscribe')
-                    ),
+                    headers: checkedHeaders,
                     leftOutLogged: result.logs.some((log) =>
                         log.message.includes('Leaving out the one-click unsubscribe headers')
                     ),
-                    otherCallerHeader: sent.headers['X-Campaign'],
                 }).toEqual({
-                    unsubscribeHeaders: unsubscribeHeaders ? ['List-Unsubscribe', 'List-Unsubscribe-Post'] : [],
-                    leftOutLogged: !unsubscribeHeaders,
-                    otherCallerHeader: headers?.['X-Campaign'],
+                    headers: expected,
+                    leftOutLogged: category === 'marketing' && !('List-Unsubscribe' in expected),
                 })
             }
         )
