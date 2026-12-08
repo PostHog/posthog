@@ -23,8 +23,8 @@ const textOf = (body: unknown): string => {
     }
 }
 
-// A workflow and its saved versions carry a push step's literal content in the step's inputs.
-const HOG_FLOWS_PATH = /\/hog_flows(\/|\.|\?|#|$)/
+// A workflow, its saved versions and a workflow template carry a push step's literal content in the step's inputs.
+const HOG_FLOWS_PATH = /\/hog_flow(s|_templates)(\/|\.|\?|#|$)/
 const NATIVE_PUSH_STEP = /"template-native-push"/
 
 const holdsPushStep = (name: string, requestBody: unknown, responseBody: unknown): boolean =>

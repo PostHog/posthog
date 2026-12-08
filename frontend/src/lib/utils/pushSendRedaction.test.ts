@@ -75,6 +75,12 @@ describe('push send redaction', () => {
             'template-native-push',
             true,
         ],
+        [
+            'a workflow template with a push step',
+            '/api/projects/1/hog_flow_templates/0190-abc/',
+            'template-native-push',
+            true,
+        ],
         ['a workflow without a push step', '/api/environments/1/hog_flows/0190-abc/', 'template-email', false],
     ])('redacts %s only when it holds a push step', (_name, name, templateId, redacted) => {
         const body = JSON.stringify({
