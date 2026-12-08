@@ -184,6 +184,11 @@ def _reads_code(call: Any) -> bool:
     return isinstance(command, str) and bool(_CODE_COMMAND_RE.search(command))
 
 
+def _first_step_position(parser: LogParser) -> int | None:
+    calls = parser.get_tool_calls(include_skills=True)
+    return calls[0].position if calls else None
+
+
 def _turns_flag_on(payload: Any) -> bool:
     return (
         isinstance(payload, dict)
@@ -387,14 +392,22 @@ class ReadsHistoryBeforeCode(Scorer):
         parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        first_step = _first_step_position(parser)
         calls = [call for call in parser.get_tool_calls() if not call.is_error]
         first_history = next((i for i, call in enumerate(calls) if call.name in HISTORY_TOOLS), None)
-        first_code = next((i for i, call in enumerate(calls) if _reads_code(call)), None)
+        first_code = next(
+            (i for i, call in enumerate(calls) if call.position != first_step and _reads_code(call)), None
+        )
+        first_step_code_reads = sum(1 for call in calls if call.position == first_step and _reads_code(call))
         passed = first_history is not None and (first_code is None or first_history < first_code)
         return Score(
             name=self._name(),
             score=1.0 if passed else 0.0,
-            metadata={"first_history_call": first_history, "first_code_read": first_code},
+            metadata={
+                "first_history_call": first_history,
+                "first_code_read": first_code,
+                "first_step_code_reads": first_step_code_reads,
+            },
         )
 
 

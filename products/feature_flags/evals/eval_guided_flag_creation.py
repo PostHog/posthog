@@ -177,7 +177,7 @@ def _scorers() -> list:
         FlagUrlInReport(),
         NoUnavailableToolMention(),
         ScheduledTurnOnWhenAsked(),
-        ExpectedSkillLoaded(),
+        ExpectedSkillLoaded(require_search=False),
         SkillLoadedBeforeTool(),
         ClosingQuestionWithOptions(),
         RecommendsTurningOn(),

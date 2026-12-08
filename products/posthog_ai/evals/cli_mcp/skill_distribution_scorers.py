@@ -313,6 +313,9 @@ class ExpectedSkillDiscovered(Scorer):
 
 
 class ExpectedSkillLoaded(Scorer):
+    def __init__(self, *, require_search: bool = True) -> None:
+        self._require_search = require_search
+
     def _name(self) -> str:
         return "expected_skill_loaded"
 
@@ -334,7 +337,7 @@ class ExpectedSkillLoaded(Scorer):
             return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
 
         loads = _any_skill_loads(parser, skill_spec.skills, skill_spec.delivery, skill_spec.source)
-        if skill_spec.delivery == "bundled" and loads:
+        if loads and (skill_spec.delivery == "bundled" or not self._require_search):
             load = loads[0]
             return Score(
                 name=self._name(),
@@ -367,6 +370,8 @@ class ExpectedSkillLoaded(Scorer):
                     "Expected bundled skill was not loaded"
                     if skill_spec.delivery == "bundled"
                     else "Expected skill was not loaded by exact qualified name after discovery"
+                    if self._require_search
+                    else "Expected skill was not loaded by exact qualified name"
                 ),
                 "skill": skill,
                 "delivery": skill_spec.delivery,

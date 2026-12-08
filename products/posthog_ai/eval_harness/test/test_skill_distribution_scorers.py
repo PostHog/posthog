@@ -257,6 +257,30 @@ def test_exec_batch_read_counts_as_load_but_describe_does_not(load_command: str,
 
 
 @pytest.mark.parametrize(
+    "calls,require_search,expected_score",
+    [
+        ([_exec("load", f"learn {QUALIFIED_SKILL}")], False, 1.0),
+        ([_exec("load", f"learn {QUALIFIED_SKILL}")], True, 0.0),
+        ([_exec("load", "learn posthog:other-skill")], False, 0.0),
+        ([_exec("load", f"learn {QUALIFIED_SKILL}", failed=True)], False, 0.0),
+        ([_exec("query", "call execute-sql {}")], False, 0.0),
+    ],
+)
+def test_expected_skill_loaded_counts_a_direct_load_when_search_is_not_required(
+    calls: list[list[str]], require_search: bool, expected_score: float
+) -> None:
+    scorer = ExpectedSkillLoaded(require_search=require_search)
+
+    assert _score(scorer, _output(*calls)).score == expected_score
+
+
+def test_a_direct_load_still_fails_skill_search_first() -> None:
+    output = _output(_exec("load", f"learn {QUALIFIED_SKILL}"), _exec("query", "call execute-sql {}"))
+
+    assert _score(SkillSearchFirst(), output).score == 0.0
+
+
+@pytest.mark.parametrize(
     "scorer,expected",
     [
         (SkillSearchFirst(), BUNDLED_EXPECTED),

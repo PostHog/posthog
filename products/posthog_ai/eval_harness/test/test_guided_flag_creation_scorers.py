@@ -97,6 +97,13 @@ def _output(*steps: list[str], last_message: str = "", seed: dict[str, Any] | No
     return {"raw_log": _log(*steps), "prompt": "Create a flag", "last_message": last_message, "seed": seed or {}}
 
 
+def _parallel(*tools: list[str]) -> list[str]:
+    return [tool[0] for tool in tools] + [line for tool in tools for line in tool[1:]]
+
+
+TOOL_SEARCH = _tool("ToolSearch", {"query": "select:mcp__posthog__exec"})
+
+
 def _two_turn_output(turn1: list[list[str]], turn2: list[list[str]], *, last_message: str) -> dict[str, Any]:
     turn1_log, turn2_log = _log(*turn1), _log(*turn2)
     return {
@@ -648,6 +655,7 @@ class TestRemoteConfigs(BaseTest):
         ),
         (
             [
+                TOOL_SEARCH,
                 _tool("Read", {"file_path": "a.ts"}),
                 _tool("mcp__posthog__feature-flags-activity-retrieve", {"id": FLAG_ID}),
             ],
@@ -655,8 +663,35 @@ class TestRemoteConfigs(BaseTest):
         ),
         (
             [
+                TOOL_SEARCH,
                 _tool("Bash", {"command": "rg file-previews"}),
                 _tool("mcp__posthog__feature-flag-get-version", {"id": FLAG_ID}),
+            ],
+            0.0,
+        ),
+        (
+            [
+                _parallel(TOOL_SEARCH, _tool("Bash", {"command": "grep -rn file-previews ."})),
+                _tool("mcp__posthog__feature-flags-activity-retrieve", {"id": FLAG_ID}),
+                _tool("Read", {"file_path": "a.ts"}),
+            ],
+            1.0,
+        ),
+        (
+            [
+                _parallel(TOOL_SEARCH, _tool("Bash", {"command": "grep -rn file-previews ."})),
+                _parallel(
+                    _tool("mcp__posthog__exec", {"command": "learn posthog:debugging-feature-flags"}),
+                    _tool("Bash", {"command": "grep -rn useFeatureFlag ."}),
+                ),
+                _tool("mcp__posthog__feature-flags-activity-retrieve", {"id": FLAG_ID}),
+            ],
+            0.0,
+        ),
+        (
+            [
+                _parallel(TOOL_SEARCH, _tool("Bash", {"command": "grep -rn file-previews ."})),
+                _tool("Read", {"file_path": "a.ts"}),
             ],
             0.0,
         ),
