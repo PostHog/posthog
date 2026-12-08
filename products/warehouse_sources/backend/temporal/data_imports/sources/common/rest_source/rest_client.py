@@ -382,7 +382,7 @@ class RESTClient:
         if host is None or host.lower() not in self._allowed_hosts:
             raise ValueError(
                 self._redact(
-                    f"Refusing to send request to disallowed host {host!r} (url {url!r}); "
+                    f"Refusing to send request to disallowed host {host!r} (url {_safe_url(url)!r}); "
                     f"allowed hosts: {sorted(self._allowed_hosts)}. A pagination or resume URL "
                     "pointing off the expected API host is rejected to prevent credential exfiltration."
                 )
@@ -395,7 +395,7 @@ class RESTClient:
             if scheme != self._base_scheme:
                 raise ValueError(
                     self._redact(
-                        f"Refusing to send request with scheme {scheme!r} (url {url!r}); the API base "
+                        f"Refusing to send request with scheme {scheme!r} (url {_safe_url(url)!r}); the API base "
                         f"origin uses {self._base_scheme!r}. A scheme downgrade (e.g. https->http) is "
                         "rejected to prevent sending credentials over an unexpected transport."
                     )
@@ -403,7 +403,7 @@ class RESTClient:
             if _effective_port(scheme, split.port) != self._base_port:
                 raise ValueError(
                     self._redact(
-                        f"Refusing to send request to port {split.port!r} (url {url!r}); the API base "
+                        f"Refusing to send request to port {split.port!r} (url {_safe_url(url)!r}); the API base "
                         f"origin uses port {self._base_port!r}. A pagination or resume URL on a different "
                         "port is rejected to prevent credential exfiltration."
                     )
@@ -670,7 +670,7 @@ class RESTClient:
             raise ValueError(
                 self._redact(
                     f"Unexpected redirect ({response.status_code}) to "
-                    f"{_safe_url(response.headers.get('Location') or '')!r} from {prepared.url}; refusing to follow."
+                    f"{_safe_url(response.headers.get('Location') or '')!r} from {_safe_url(prepared.url or '')}; refusing to follow."
                 )
             )
 

@@ -202,11 +202,20 @@ class _ManifestAuth(BaseModel):
         return self
 
 
-def _without_retry_limit_overrides(client: dict[str, Any]) -> dict[str, Any]:
-    """A user-authored manifest cannot raise the retry limits; only a trusted source definition can."""
-    return {
-        key: value for key, value in client.items() if key not in ("retry_budget_seconds", "retry_after_max_seconds")
-    }
+# Engine client keys that only a trusted source definition may set: the retry limits, and the
+# request policy the sync pins itself.
+_ENGINE_ONLY_CLIENT_KEYS = (
+    "retry_budget_seconds",
+    "retry_after_max_seconds",
+    "allowed_hosts",
+    "allow_redirects",
+    "presigned_redirect_host_pattern",
+)
+
+
+def _without_engine_overrides(client: dict[str, Any]) -> dict[str, Any]:
+    """A user-authored manifest cannot set the engine-only client keys."""
+    return {key: value for key, value in client.items() if key not in _ENGINE_ONLY_CLIENT_KEYS}
 
 
 class _ManifestClient(BaseModel):
@@ -1191,6 +1200,10 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             # customer's hostname that follows it.
             "Couldn't resolve the host": "A host in the manifest (base_url, token_url, or a resource's URL) could not be resolved via DNS. Check that it's spelled correctly and reachable from the public internet, then try again.",
             OOB_DOMAIN_REFUSAL: "A host in the manifest uses a domain PostHog does not connect to. Update the manifest to use a host on a domain you control.",
+            # The sync pins requests to the manifest's hosts and refuses redirects (see
+            # `source_for_pipeline`). Both refusals recur on every retry until the manifest changes.
+            "Refusing to send request": "A request in this sync pointed somewhere the manifest doesn't allow: a host the manifest doesn't name, or a scheme or port other than the base URL's. A pagination link to another host is one example. Check the paginator and resource URLs in the manifest, then try again.",
+            "Unexpected redirect": "The upstream API redirected a request, and custom sources don't follow redirects. Change the resource's path in the manifest to the final URL, then try again.",
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -1509,12 +1522,11 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 {
                     **manifest_without_default_incremental,
                     "client": {
-                        **_without_retry_limit_overrides(manifest["client"]),
+                        **_without_engine_overrides(manifest["client"]),
                         # Every request, paginator next links included, stays on the hosts the
                         # credential re-entry check compares on edit, and no redirect is followed.
                         "allowed_hosts": sorted(manifest_request_hosts(manifest)),
                         "allow_redirects": False,
-                        "presigned_redirect_host_pattern": None,
                     },
                     "resources": engine_resources,
                 },
@@ -1710,7 +1722,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 **_split_default_incremental(manifest)[0],
                 "resources": engine_resources,
                 "client": {
-                    **_without_retry_limit_overrides(client),
+                    **_without_engine_overrides(client),
                     "session": _build_preview_session(secret_values),
                     # One attempt only — a rate-limited endpoint must surface an error
                     # inline, not sleep on `Retry-After` and tie up the request thread.

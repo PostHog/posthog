@@ -2,7 +2,6 @@ import io
 import gzip
 import json
 import hashlib
-import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import quote
@@ -1588,15 +1587,14 @@ class TestManifestRequestHosts(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("resource_param", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
-            ("default_param", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
-            ("numeric_param", {"target": 3232235777}, None, "3232235777"),
+            ("resource_param", "{target}", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
+            ("default_param", "{target}", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
+            ("numeric_param", "https://{target}/data", {"target": 3232235777}, None, "3232235777"),
         ]
     )
-    def test_path_param_bound_into_host_is_collected(self, _name, params, default_params, expected_host):
+    def test_path_param_bound_into_host_is_collected(self, _name, path, params, default_params, expected_host):
         # The engine binds every non-dict param into the path, resource_defaults included, so the
         # bound host must be tracked even though the literal path names none.
-        path = "https://{target}/data" if expected_host.isdigit() else "{target}"
         manifest: dict[str, Any] = {
             "client": {"base_url": "https://api.example.com"},
             "resources": [{"name": "r", "endpoint": {"path": path, **({"params": params} if params else {})}}],
@@ -1770,13 +1768,16 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
             source.source_for_pipeline(config, inputs)
 
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.rest_api_resources")
-    def test_manifest_cannot_raise_retry_limits(self, mock_resources):
+    def test_manifest_cannot_set_engine_only_client_keys(self, mock_resources):
         # Fails if a user-authored manifest can set the retry limits, which would let its own endpoint
-        # hold a shared source thread for as long as it likes.
+        # hold a shared source thread for as long as it likes, or the request policy the sync pins.
         mock_resources.return_value = [_fake_resource("users")]
         manifest = _minimal_manifest()
         manifest["client"]["retry_budget_seconds"] = 172800
         manifest["client"]["retry_after_max_seconds"] = 86400
+        manifest["client"]["allowed_hosts"] = ["other.example.net"]
+        manifest["client"]["allow_redirects"] = True
+        manifest["client"]["presigned_redirect_host_pattern"] = ".*"
 
         inputs = MagicMock(
             team_id=999,
@@ -1790,6 +1791,9 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         client_config = mock_resources.call_args.args[0]["client"]
         assert "retry_budget_seconds" not in client_config
         assert "retry_after_max_seconds" not in client_config
+        assert "presigned_redirect_host_pattern" not in client_config
+        assert client_config["allowed_hosts"] == ["api.example.com"]
+        assert client_config["allow_redirects"] is False
         assert client_config["base_url"] == manifest["client"]["base_url"]
 
     @parameterized.expand(
@@ -1945,10 +1949,11 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
             response = CustomSource().source_for_pipeline(
                 CustomSourceConfig(manifest_json=json.dumps(manifest), auth_api_key="stored-key"), inputs
             )
-            with contextlib.suppress(ValueError):
+            with self.assertRaises(ValueError) as raised:
                 list(cast(Any, response.items()))
 
         assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
+        assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
 
     def test_sync_reaches_declared_resource_host(self):
         manifest = _minimal_manifest()
