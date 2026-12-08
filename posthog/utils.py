@@ -456,27 +456,38 @@ def get_js_url(request: HttpRequest) -> str:
     return settings.JS_URL
 
 
+@frozen
+class EntryAssets:
+    """Asset URLs for the <head> preload tags, relative to JS_URL."""
+
+    css_url: str
+    js_preload_urls: tuple[str, ...]
+    font_url: str
+
+
+NO_ENTRY_ASSETS = EntryAssets(css_url="", js_preload_urls=(), font_url="")
+
+
 @lru_cache(maxsize=2)
-def _resolve_entry_assets(include_authenticated_shell: bool) -> tuple[str, tuple[str, ...], str]:
+def _resolve_entry_assets(is_authenticated: bool) -> EntryAssets:
     """
-    Return (css_url, js_preload_urls, font_url) for <head> preload tags, relative to JS_URL.
-    Preloading lets the browser fetch the boot chain (entry -> App -> AuthenticatedShell chunks,
-    the CSS bundle, and the Inter font, which is otherwise discovered only once the CSS is parsed)
-    in parallel instead of as a waterfall.
+    Preloading lets the browser fetch the boot chain (entry -> App -> AuthenticatedShell chunks, or the
+    login scene chunks for a logged-out page, the CSS bundle, and the Inter font, which is otherwise
+    discovered only once the CSS is parsed) in parallel instead of as a waterfall.
 
     Reads the esbuild preload manifest (see writePreloadManifest in frontend/build.mjs). Returns
     empty values in debug/test mode and when no manifest exists (e.g. a Vite build, which isn't
     wired for production serving). Cached per process: manifests are immutable within a deploy.
     """
     if settings.DEBUG or settings.TEST:
-        return ("", (), "")
+        return NO_ENTRY_ASSETS
     return _read_preload_manifest(
         os.path.join(settings.BASE_DIR, "frontend", "dist", "preload-manifest.json"),
-        include_authenticated_shell,
+        is_authenticated,
     )
 
 
-def _read_preload_manifest(manifest_path: str, include_authenticated_shell: bool) -> tuple[str, tuple[str, ...], str]:
+def _read_preload_manifest(manifest_path: str, is_authenticated: bool) -> EntryAssets:
     """
     Parse preload-manifest.json defensively: hints are an optimization, so any failure must
     degrade to "no hints" rather than break page rendering — but loudly, because the caller
@@ -485,31 +496,28 @@ def _read_preload_manifest(manifest_path: str, include_authenticated_shell: bool
     """
     try:
         if not os.path.isfile(manifest_path):
-            return ("", (), "")
+            return NO_ENTRY_ASSETS
         with open(manifest_path) as f:
             manifest = json.load(f)
         css = manifest.get("css", "")
         font = manifest.get("font", "")
         js = manifest.get("js", [])
-        authenticated_js = manifest.get("authenticatedJs", []) if include_authenticated_shell else []
+        session_js = manifest.get("authenticatedJs" if is_authenticated else "loggedOutJs", [])
         if not (
-            isinstance(css, str)
-            and isinstance(font, str)
-            and isinstance(js, list)
-            and isinstance(authenticated_js, list)
+            isinstance(css, str) and isinstance(font, str) and isinstance(js, list) and isinstance(session_js, list)
         ):
             raise ValueError("preload manifest fields have unexpected types")
         js_urls: list[str] = []
-        for url in [*js, *authenticated_js]:
+        for url in [*js, *session_js]:
             if not isinstance(url, str):
                 raise ValueError("preload manifest fields have unexpected types")
             if url not in js_urls:
                 js_urls.append(url)
-        return (css, tuple(js_urls), font)
+        return EntryAssets(css_url=css, js_preload_urls=tuple(js_urls), font_url=font)
     except Exception as e:
         logger.warning("preload_manifest_unreadable", manifest_path=manifest_path, error=str(e))
         capture_exception(e)
-        return ("", (), "")
+        return NO_ENTRY_ASSETS
 
 
 APP_EVALUATION_CONTEXT = "posthog-web-app"
@@ -803,9 +811,10 @@ def _build_template_context(
         if not is_authenticated and (reason := signed_out_session_reason(request)):
             # Never log the path or the cookie: both can carry a credential.
             logger.info("signed_out_page_with_session_cookie", reason=reason)
-        context["preload_css_url"], context["preload_js_urls"], context["preload_font_url"] = _resolve_entry_assets(
-            is_authenticated
-        )
+        entry_assets = _resolve_entry_assets(is_authenticated)
+        context["preload_css_url"] = entry_assets.css_url
+        context["preload_js_urls"] = entry_assets.js_preload_urls
+        context["preload_font_url"] = entry_assets.font_url
         stable_chunks = stable_chunks_for_request(request)
         if stable_chunks:
             context["stable_chunks"] = True

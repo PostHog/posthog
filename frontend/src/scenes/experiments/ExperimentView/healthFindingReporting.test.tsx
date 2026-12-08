@@ -254,6 +254,26 @@ describe('health finding reporting', () => {
     })
 
     it.each([
+        { activeTab: 'metrics', expected: [['experiment health checks opened', 'meta_bar']] },
+        { activeTab: 'health', expected: [] },
+    ] as const)(
+        'reports a health visit from the header chip only when the $activeTab tab is open',
+        async ({ activeTab, expected }) => {
+            renderHealth(UNEVEN_EXPOSURES, ExperimentHealthChip)
+            experimentSceneLogic({ experimentId: EXPERIMENT_ID }).actions.setActiveTabKey(activeTab)
+            captureSpy.mockClear()
+
+            await userEvent.click(screen.getByText('3 issues'))
+
+            expect(
+                captureSpy.mock.calls
+                    .filter(([event]) => event === 'experiment health checks opened')
+                    .map(([event, properties]) => [event, properties.opened_from])
+            ).toEqual(expected)
+        }
+    )
+
+    it.each([
         {
             pick: 'The experiment is paused',
             control: 'Open feature flag',
@@ -339,56 +359,77 @@ describe('health finding reporting', () => {
         {
             container: 'wide',
             isNarrow: false,
+            // The panel opens the top issue by itself, so picking it again opens nothing new.
+            onLoad: [['experiment health finding opened by default', 'flag_off_while_running', undefined]],
             expected: [
-                ['experiment health finding opened', 'flag_off_while_running'],
-                ['experiment health finding opened', 'srm'],
-                ['experiment health check expanded', 'no_metric'],
-                ['experiment health summary opened', undefined],
+                ['experiment health finding opened', 'srm', 'why'],
+                ['experiment health check list toggled', undefined, undefined],
+                ['experiment health check expanded', 'no_metric', 'list'],
+                ['experiment health summary opened', undefined, 'setup'],
+                ['experiment health summary opened', undefined, 'overview'],
             ],
         },
         {
             container: 'narrow',
             isNarrow: true,
+            // A narrow container shows the list first, so the top issue is not on screen until a pick.
+            onLoad: [],
             expected: [
-                ['experiment health finding opened', 'flag_off_while_running'],
-                ['experiment health finding opened', 'srm'],
-                ['experiment health finding opened', 'srm'],
-                ['experiment health check expanded', 'no_metric'],
-                ['experiment health summary opened', undefined],
-                ['experiment health summary opened', undefined],
+                ['experiment health finding opened', 'flag_off_while_running', 'why'],
+                ['experiment health finding opened', 'srm', 'why'],
+                ['experiment health finding opened', 'srm', 'why'],
+                ['experiment health check list toggled', undefined, undefined],
+                ['experiment health check expanded', 'no_metric', 'list'],
+                ['experiment health summary opened', undefined, 'setup'],
+                ['experiment health summary opened', undefined, 'setup'],
+                ['experiment health summary opened', undefined, 'overview'],
+                ['experiment health summary opened', undefined, 'overview'],
             ],
         },
     ])(
-        'reports each finding, check or summary a person opens on the health tab in a $container container',
-        async ({ isNarrow, expected }) => {
+        'reports each finding, check or setup a person opens on the health tab in a $container container',
+        async ({ isNarrow, onLoad, expected }) => {
             // jsdom applies no container query, so the detail stays beside the list until `hidden` takes effect,
             // as it does below the breakpoint.
             const narrowStyles = document.head.appendChild(document.createElement('style'))
             narrowStyles.textContent = isNarrow ? '.hidden { display: none; }' : ''
             try {
                 renderHealth(UNEVEN_EXPOSURES)
-                expect(screen.getByText('Overview')).toBeInTheDocument()
                 const pickEvents = (): (string | undefined)[][] =>
                     captureSpy.mock.calls
                         .filter(([event]) =>
                             [
                                 'experiment health finding opened',
+                                'experiment health finding opened by default',
+                                'experiment health check list toggled',
                                 'experiment health check expanded',
                                 'experiment health summary opened',
                             ].includes(String(event))
                         )
-                        .map(([event, properties]) => [event, properties.finding_code ?? properties.check_key])
-                expect(pickEvents()).toEqual([])
+                        .map(([event, properties]) => [
+                            event,
+                            properties.finding_code ?? properties.check_key,
+                            properties.open_kind ?? properties.summary_view,
+                        ])
+                expect(pickEvents()).toEqual(onLoad)
+                captureSpy.mockClear()
 
                 // A narrow container shows the list or the detail, so the reader goes back to the list between picks.
                 for (const title of [
                     'The experiment is paused',
                     'Users are not split across variants as configured',
                     'Users are not split across variants as configured',
+                    null,
                     'Metrics not set up',
+                    'Setup and configuration',
+                    'Setup and configuration',
                     'Health checks',
                     'Health checks',
                 ]) {
+                    if (title === null) {
+                        await userEvent.click(screen.getByText(/^\d+ checks?$/))
+                        continue
+                    }
                     await pickFromList(title)
                     if (isNarrow) {
                         await userEvent.click(screen.getByText('All checks'))
@@ -401,6 +442,40 @@ describe('health finding reporting', () => {
             }
         }
     )
+
+    it.each([
+        {
+            count: 'Issues',
+            expected: [['experiment health finding opened', 'flag_off_while_running', 'overview']],
+            isCheckListExpanded: 'false',
+        },
+        {
+            count: 'Without issue',
+            expected: [['experiment health check expanded', 'no_metric', 'overview']],
+            isCheckListExpanded: 'true',
+        },
+    ])('opens the first item of the $count count on the overview', async ({ count, expected, isCheckListExpanded }) => {
+        renderHealth(UNEVEN_EXPOSURES)
+        await pickFromList('Health checks')
+        captureSpy.mockClear()
+
+        await userEvent.click(screen.getByText(count))
+
+        expect(
+            captureSpy.mock.calls
+                .filter(([event]) =>
+                    ['experiment health finding opened', 'experiment health check expanded'].includes(String(event))
+                )
+                .map(([event, properties]) => [
+                    event,
+                    properties.finding_code ?? properties.check_key,
+                    properties.open_kind,
+                ])
+        ).toEqual(expected)
+        expect(
+            document.querySelector('[data-attr="experiment-health-check-list-toggle"]')?.getAttribute('aria-expanded')
+        ).toEqual(isCheckListExpanded)
+    })
 
     it('reports zero exposures only from the open panel, as shown and then as opened', async () => {
         renderWarnings(NO_EXPOSURES)

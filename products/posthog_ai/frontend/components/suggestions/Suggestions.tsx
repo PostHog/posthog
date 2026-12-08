@@ -114,6 +114,7 @@ function SuggestionsRoot({
     }, [activeGroup, onActiveGroupChange])
 
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <SuggestionsContext.Provider value={{ activeGroup, handleGroupClick, handleSelect, disabled, disabledReason }}>
             <div ref={rootRef} className="contents">
                 {children}

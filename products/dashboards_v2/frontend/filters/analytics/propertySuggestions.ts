@@ -13,10 +13,10 @@ import type {
     TaxonomyItem,
     TaxonomyKind,
     TaxonomyList,
+    TaxonomyPickerVariant,
     TaxonomyValueType,
     TaxonomyValuesLoader,
 } from '../pickers/taxonomy'
-import type { TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 
 /** Sampling keeps the query cheap on a busy project: it reads a capped number of rows, never the whole window. */
 
@@ -197,7 +197,12 @@ const COHORT_KIND: TaxonomyKind = {
     load: cohorts,
 }
 
-export const PROPERTY_KINDS: TaxonomyKind[] = [propertyKind('event'), propertyKind('person'), COHORT_KIND]
+const EVENT_KIND = propertyKind('event')
+const PERSON_KIND = propertyKind('person')
+
+export const PROPERTY_KINDS: TaxonomyKind[] = [EVENT_KIND, PERSON_KIND, COHORT_KIND]
+
+export const BREAKDOWN_KINDS: TaxonomyKind[] = [EVENT_KIND, PERSON_KIND]
 
 export const loadPropertyValues: TaxonomyValuesLoader = async ({ kind, item }, signal) => {
     if (kind !== 'event') {

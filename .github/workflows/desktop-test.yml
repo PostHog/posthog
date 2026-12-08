@@ -37,7 +37,7 @@ env:
 
 jobs:
     changes:
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: github.event_name != 'merge_group' && inputs.run-suite == ''
         permissions:
@@ -102,7 +102,7 @@ jobs:
         needs: changes
         # Fail closed: if change detection itself failed, run instead of skipping.
         if: ${{ !cancelled() && (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) &&github.event_name != 'merge_group' && (inputs.run-suite == 'true' || (inputs.run-suite == '' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.workflow == 'true'))) }}
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         permissions:
             contents: read
@@ -115,6 +115,13 @@ jobs:
               uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
+                  sparse-checkout: |
+                      /products/desktop/
+                      /packages/agent/
+                      /products/canvas/packages/canvas_builder/
+                      /products/canvas/backend/sandbox/sandbox_document.html
+                      /products/tasks/backend/models.py
+                  sparse-checkout-cone-mode: false
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -160,7 +167,7 @@ jobs:
         needs: changes
         # Fail closed: if change detection itself failed, run instead of skipping.
         if: ${{ !cancelled() && (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) &&github.event_name != 'merge_group' && (inputs.run-suite == 'true' || (inputs.run-suite == '' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.workflow == 'true'))) }}
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         permissions:
             contents: read
@@ -173,6 +180,10 @@ jobs:
               uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
+                  sparse-checkout: |
+                      /products/desktop/
+                      /packages/agent/
+                  sparse-checkout-cone-mode: false
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -324,6 +335,7 @@ jobs:
             run:
                 working-directory: products/desktop
         steps:
+            # Full checkout: session-startup.e2e.test.ts clones it over file://, which a sparse, blobless checkout cannot serve.
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
               uses: actions/checkout@v6.1.0
@@ -402,7 +414,7 @@ jobs:
     desktop-tests-pass:
         needs: [changes, unit-test, electron-test, e2e]
         name: Desktop Tests Pass
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

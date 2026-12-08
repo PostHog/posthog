@@ -108,6 +108,11 @@ elif [[ ! -f "$REPOSITORY_ROOT/.env.local" ]] && [[ -f "$REPOSITORY_ROOT/.env.lo
     echo "💡 No .env.local found — running with committed defaults only."
     echo "   For personal overrides or secrets: cp .env.local.example .env.local"
 fi
+# Keep presigned media requests same-site because browsers can omit Origin on them.
+if [[ "${POSTHOG_SANDBOX:-}" != 1 && -z "${OBJECT_STORAGE_PUBLIC_ENDPOINT:-}" &&
+      "${SITE_URL:-}" =~ ^http://127\.0\.0\.1(:[0-9]+)?([/?#]|$) ]]; then
+    export OBJECT_STORAGE_PUBLIC_ENDPOINT=http://127.0.0.1:19000
+fi
 source_env_defaults "$REPOSITORY_ROOT/.env.development"
 source_env_defaults "$REPOSITORY_ROOT/.env.services"
 

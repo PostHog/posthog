@@ -4,6 +4,7 @@ from parameterized import parameterized
 
 from products.warehouse_sources.sources.fly_io._config import FlyIoSourceConfig
 from products.warehouse_sources.sources.fly_io.fly_io import _sanitize_config_field, validate_credentials
+from products.warehouse_sources.sources.fly_io.settings import FLY_IO_ENDPOINTS
 from products.warehouse_sources.sources.fly_io.source import FlyIoSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 
@@ -37,6 +38,20 @@ class TestPaginationAndUrls:
 
         assert result.raised is None
         assert result.paths == [f"/v1/orgs/ac%2Fme/{endpoint}"]
+
+    @parameterized.expand(
+        [
+            ("apps", "apps", "/v1/apps"),
+            ("postgres_clusters", "data", "/v1/postgres"),
+        ]
+    )
+    def test_query_scoped_endpoint_sends_org_as_param(self, endpoint: str, wrapper: str, expected_path: str) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json={wrapper: [{"id": "x"}]})])
+
+        assert result.raised is None
+        assert result.paths == [expected_path]
+        assert result.queries == [{"org_slug": ("acme",)}]
+        assert result.rows == [{"id": "x"}]
 
     def test_unexpected_response_shape_raises(self) -> None:
         # A bare list where an object wrapper is expected must fail loudly, not silently sync zero rows.
@@ -72,6 +87,14 @@ class TestFanout:
                 "https://api.machines.dev/v1/apps/app1/volumes/vol1/snapshots",
                 {"volume_id": "vol1", "app_name": "app1"},
             ),
+            (
+                "postgres_databases",
+                "postgres_clusters",
+                {"id": "pg1", "name": "main-db", "created_at": "2026-01-01T00:00:00Z"},
+                [{"name": "app_db"}, {"name": "postgres"}],
+                "https://api.machines.dev/v1/postgres/pg1/databases",
+                {"postgres_cluster_id": "pg1"},
+            ),
         ]
     )
     def test_child_path_binds_to_its_parent_row_and_carries_its_columns(
@@ -83,11 +106,17 @@ class TestFanout:
         expected_child_url: str,
         expected_parent_columns: dict[str, str],
     ) -> None:
-        # The child path needs BOTH the app name and the resource id from the same parent row, and
-        # each row has to carry them as flat columns — the composite primary key is built from them.
+        # The child path needs the resource id (and, for app-scoped children, the app name) from the
+        # same parent row, and each row has to carry them as flat columns — the composite primary key
+        # is built from them.
+        parent_wrapper = FLY_IO_ENDPOINTS[parent].response_data_path
+        child_wrapper = FLY_IO_ENDPOINTS[endpoint].response_data_path
         result = _driver().run(
             endpoint,
-            [ScriptedResponse(json={parent: [parent_row], "next_cursor": None}), ScriptedResponse(json=child_rows)],
+            [
+                ScriptedResponse(json={parent_wrapper: [parent_row], "next_cursor": None}),
+                ScriptedResponse(json={child_wrapper: child_rows} if child_wrapper else child_rows),
+            ],
         )
 
         assert result.raised is None
@@ -99,6 +128,16 @@ class TestFanout:
                 assert row[column] == value
             # The raw `_<parent>_<field>` keys the fan-out injects must not survive into the table.
             assert not any(key.startswith(f"_{parent}_") for key in row)
+
+    @parameterized.expand([("empty_list", []), ("null", None)])
+    def test_postgres_cluster_without_databases_yields_no_rows(self, _name: str, data: Any) -> None:
+        result = _driver().run(
+            "postgres_databases",
+            [ScriptedResponse(json={"data": [{"id": "pg1"}]}), ScriptedResponse(json={"data": data})],
+        )
+
+        assert result.raised is None
+        assert result.rows == []
 
     def test_machine_versions_sanitizes_its_user_config(self) -> None:
         # A version row carries the whole machine config under `user_config`, so it needs the same
@@ -265,30 +304,36 @@ class TestValidateCredentials:
         assert {request.path for request in network.requests_log} == {"/v1/apps"}
 
 
+def _first_request_wrapper(endpoint: str) -> str | None:
+    config = FLY_IO_ENDPOINTS[endpoint]
+    first = FLY_IO_ENDPOINTS[config.fanout.parent] if config.fanout else config
+    return first.response_data_path
+
+
 class TestFlyIoSourceResponse:
     @parameterized.expand(
         [
             ("machines", "created_at"),
             ("volumes", "created_at"),
             ("volume_snapshots", "created_at"),
+            ("postgres_clusters", "created_at"),
         ]
     )
     def test_timestamped_endpoints_partition_on_created_at(self, endpoint: str, partition_key: str) -> None:
-        parent = "volumes" if endpoint == "volume_snapshots" else endpoint
-        result = _driver().run(endpoint, [ScriptedResponse(json={parent: [], "next_cursor": None})])
+        result = _driver().run(endpoint, [ScriptedResponse(json={_first_request_wrapper(endpoint): []})])
 
         assert result.raised is None
         assert result.response is not None
         assert result.response.partition_mode == "datetime"
         assert result.response.partition_keys == [partition_key]
 
-    @parameterized.expand([("apps",), ("regions",), ("machine_events",), ("machine_versions",)])
+    @parameterized.expand(
+        [("apps",), ("regions",), ("machine_events",), ("machine_versions",), ("postgres_databases",)]
+    )
     def test_timestampless_endpoints_have_no_partitioning(self, endpoint: str) -> None:
         # These rows carry no RFC 3339 timestamp (machine events only carry epoch milliseconds), so
         # partitioning on one would break the sync.
-        parent = "machines" if endpoint in ("machine_events", "machine_versions") else endpoint
-        wrapper = "Regions" if endpoint == "regions" else parent
-        result = _driver().run(endpoint, [ScriptedResponse(json={wrapper: [], "next_cursor": None})])
+        result = _driver().run(endpoint, [ScriptedResponse(json={_first_request_wrapper(endpoint): []})])
 
         assert result.raised is None
         assert result.response is not None

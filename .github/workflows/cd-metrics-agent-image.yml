@@ -34,7 +34,7 @@ jobs:
     test:
         name: Agent render, helm and integration tests
         # No secrets needed, so this also runs on fork PRs.
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 20
         permissions:
             contents: read
@@ -120,7 +120,7 @@ jobs:
               with:
                   image-name: metrics-agent
                   github-token: ${{ secrets.GITHUB_TOKEN }}
-                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
+                  dockerhub-username: ${{ vars.DOCKERHUB_USER }}
                   dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
                   # Docker Hub is the primary customer-facing registry for this image.
                   push-to-dockerhub: 'true'

@@ -130,6 +130,7 @@ export interface tracingSceneLogicValues {
     currentWindowMs: OverlayWindow // tracingFiltersLogic
     filters: TracingFilters // tracingFiltersLogic
     previousWindowMs: OverlayWindow // tracingFiltersLogic
+    sessionId: string | null // tracingFiltersLogic
     sparklineWindowMs: OverlayWindow // tracingFiltersLogic
     utcDateRange: {
         date_from: string | null | undefined
@@ -248,6 +249,13 @@ export interface tracingSceneLogicActions {
     } // tracingFiltersLogic
     setServiceNames: (serviceNames: string[]) => {
         serviceNames: string[]
+    } // tracingFiltersLogic
+    setSessionId: (
+        sessionId: string | null,
+        skipQuery?: boolean | undefined
+    ) => {
+        sessionId: string | null
+        skipQuery: boolean
     } // tracingFiltersLogic
     setSort: (
         orderBy: TracingOrderBy,
@@ -395,7 +403,15 @@ export const tracingSceneLogic = kea<tracingSceneLogicType>([
                 'showHeatmap',
             ],
             tracingFiltersLogic({ id: TRACING_SCENE_VIEWER_ID }),
-            ['filters', 'utcDateRange', 'sparklineWindowMs', 'currentWindowMs', 'previousWindowMs', 'compareActive'],
+            [
+                'filters',
+                'sessionId',
+                'utcDateRange',
+                'sparklineWindowMs',
+                'currentWindowMs',
+                'previousWindowMs',
+                'compareActive',
+            ],
             spanErrorsLogic({ id: TRACING_SCENE_VIEWER_ID }),
             ['errorBadgeByRow'],
             tracingViewerLogic({ id: TRACING_SCENE_VIEWER_ID }),
@@ -439,6 +455,7 @@ export const tracingSceneLogic = kea<tracingSceneLogicType>([
             [
                 'setDateRange',
                 'setServiceNames',
+                'setSessionId',
                 'setFilterGroup',
                 'setSort',
                 'setViewMode',
@@ -735,6 +752,15 @@ export const tracingSceneLogic = kea<tracingSceneLogicType>([
                 hasChanges = true
             }
 
+            // Set without its own query, so the restore below runs one query for every changed param.
+            // Read raw because kea-router JSON-decodes values, which mangles ids like `12345` or `true`.
+            const rawSessionId = new URLSearchParams(router.values.location.search).get('sessionId')?.trim()
+            const sessionIdFromUrl = rawSessionId || null
+            const sessionIdChanged = sessionIdFromUrl !== values.sessionId
+            if (sessionIdChanged) {
+                actions.setSessionId(sessionIdFromUrl, true)
+            }
+
             if (searchParams.orderBy) {
                 if (searchParams.orderBy !== values.filters.orderBy) {
                     filtersFromUrl.orderBy = searchParams.orderBy
@@ -810,7 +836,7 @@ export const tracingSceneLogic = kea<tracingSceneLogicType>([
                 actions.setSceneTab(sceneTabFromUrl)
             }
 
-            if (hasChanges) {
+            if (hasChanges || sessionIdChanged) {
                 actions.setFilters(filtersFromUrl)
             } else if (!values.hasRunQuery) {
                 actions.runQuery()
@@ -873,6 +899,9 @@ export const tracingSceneLogic = kea<tracingSceneLogicType>([
             }
             if (!equal(values.filters.filterGroup, DEFAULT_UNIVERSAL_GROUP_FILTER)) {
                 searchParams.filterGroup = JSON.stringify(values.filters.filterGroup)
+            }
+            if (values.sessionId) {
+                searchParams.sessionId = values.sessionId
             }
             if (values.filters.orderBy !== DEFAULT_ORDER_BY) {
                 searchParams.orderBy = values.filters.orderBy

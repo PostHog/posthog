@@ -87,11 +87,16 @@ LINEAR_APP_CLIENT_SECRET = get_from_env("LINEAR_APP_CLIENT_SECRET", "")
 # The signing secret from the Linear App's webhook settings. Empty leaves `webhooks/linear` unconfigured.
 LINEAR_APP_WEBHOOK_SECRET = get_from_env("LINEAR_APP_WEBHOOK_SECRET", "")
 
+# The base64 keys, newest first and comma-separated so the key can rotate, that the docs feedback CDP destination signs its pings with. Empty leaves `webhooks/knowledge_writer/docs-reports` unconfigured.
+DOCS_REPORT_WEBHOOK_SECRET = get_from_env("DOCS_REPORT_WEBHOOK_SECRET", "")
+
 HELPSCOUT_APP_CLIENT_ID = get_from_env("HELPSCOUT_APP_CLIENT_ID", "")
 HELPSCOUT_APP_CLIENT_SECRET = get_from_env("HELPSCOUT_APP_CLIENT_SECRET", "")
 
 GITHUB_APP_CLIENT_ID = get_from_env("GITHUB_APP_CLIENT_ID", "")
 GITHUB_APP_PRIVATE_KEY = get_from_env("GITHUB_APP_PRIVATE_KEY", "")
+GITHUB_AGENT_MINT_PER_MINUTE = get_from_env("GITHUB_AGENT_MINT_PER_MINUTE", 30, type_cast=int)
+GITHUB_AGENT_MINT_PER_HOUR = get_from_env("GITHUB_AGENT_MINT_PER_HOUR", 300, type_cast=int)
 # OAuth *secret* for the same GitHub App as above - generated in the App's settings
 # when "Request user authorization during installation" is enabled.
 # Used with GITHUB_APP_CLIENT_ID to exchange an authorization code for a user access token,

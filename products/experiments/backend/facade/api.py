@@ -72,6 +72,7 @@ from .contracts import (
     EndedExperiment,
     Experiment,
     ExperimentAssistantContext,
+    ExperimentDefinition,
     ExperimentDetectableEffectCheckpoint,
     ExperimentFlagVariantSplit,
     ExperimentHealth,
@@ -445,6 +446,24 @@ async def aget_experiment_assistant_context(
     return _to_assistant_context(experiment)
 
 
+def get_experiment_definition(*, team_id: int, experiment_id: int) -> ExperimentDefinition | None:
+    """The split and primary metric of this team's experiment. None when the team has no such experiment."""
+    experiment = (
+        ExperimentModel.objects.filter(team_id=team_id, pk=experiment_id, deleted=False)
+        .select_related("feature_flag")
+        .first()
+    )
+    if experiment is None:
+        return None
+    return ExperimentDefinition(
+        variant_rollouts={
+            variant["key"]: variant.get("rollout_percentage", 0) for variant in experiment_variants(experiment)
+        },
+        primary_metric=(experiment.metrics or [None])[0],
+        created_by_id=experiment.created_by_id,
+    )
+
+
 def get_experiment_team_id(experiment_id: int) -> int | None:
     """The team of the experiment with this id, deleted experiments included. None when no experiment has the id.
 
@@ -598,6 +617,15 @@ RECALCULATION_REQUEST_TRIGGER_CHOICES: list[tuple[str, str]] = [
     (value, str(label)) for value, label in ExperimentMetricsRecalculation.RequestTrigger.choices
 ]
 RECALCULATION_TRIGGER_AGENT_MCP: str = ExperimentMetricsRecalculation.Trigger.AGENT_MCP.value
+
+
+def api_client_recalculation_trigger(requested_trigger: str) -> str:
+    """The trigger to record for a recalculation request that does not use a web session."""
+    from products.experiments.backend.recalculation import (  # noqa: PLC0415, these modules load temporalio, which must stay off the django.setup() path
+        admission,
+    )
+
+    return admission.api_client_trigger(requested_trigger)
 
 
 def start_metrics_recalculation(

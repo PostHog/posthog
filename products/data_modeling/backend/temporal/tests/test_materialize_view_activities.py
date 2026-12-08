@@ -511,6 +511,12 @@ class TestFailMaterializationActivity:
         if expect_captured:
             assert isinstance(capture.call_args.args[0], DataModelingJob.DoesNotExist)
 
+        # The node is marked failed even though the job it ran for is gone.
+        await database_sync_to_async(anode.refresh_from_db)()
+        system_props = anode.properties.get("system", {})
+        assert system_props["last_run_status"] == DataModelingJobStatus.FAILED
+        assert system_props["last_run_error"] == "Query failed: timeout"
+
     @pytest.mark.parametrize(
         "status,error",
         [
@@ -1003,6 +1009,64 @@ class TestQualityBlockMaterializationActivity:
         )
 
 
+class TestFailedJobThatSavedProgress:
+    @pytest.mark.parametrize("progressed", [True, False])
+    async def test_only_a_failed_job_that_saved_no_progress_counts_toward_suspension(
+        self, activity_environment, ateam, anode, asaved_query, adag, progressed
+    ):
+        from products.data_modeling.backend.facade.api import set_incremental_state
+        from products.data_modeling.backend.temporal.activities.utils import (
+            CONSECUTIVE_FAILURES_TO_SUSPEND,
+            is_node_suspended,
+        )
+
+        through = dt.datetime(2026, 11, 18, tzinfo=dt.UTC)
+        jobs = []
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.notify_materialization_failure.create_notification"
+            ),
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.notify_materialization_failure.send_matview_failure_immediate_email"
+            ),
+        ):
+            for _ in range(CONSECUTIVE_FAILURES_TO_SUSPEND):
+                job = await _make_job(ateam, asaved_query, DataModelingJob.Status.RUNNING)
+                jobs.append(job)
+                await database_sync_to_async(set_incremental_state)(
+                    asaved_query,
+                    watermark=through,
+                    fingerprint="definition",
+                    mode="full_refresh",
+                    progress_job_id=str(job.id) if progressed else None,
+                )
+                await activity_environment.run(
+                    fail_materialization_activity,
+                    FailMaterializationInputs(
+                        team_id=ateam.pk,
+                        node_id=str(anode.id),
+                        dag_id=str(adag.id),
+                        job_id=str(job.id),
+                        error="Timeout exceeded",
+                    ),
+                )
+
+        await database_sync_to_async(anode.refresh_from_db)()
+        assert is_node_suspended(anode, DataModelingJobEngine.CLICKHOUSE) is not progressed
+        await database_sync_to_async(jobs[0].refresh_from_db)()
+        if progressed:
+            assert jobs[0].error == (
+                "Built through 2026-11-18 00:00:00 UTC so far. Progress is saved, and the next run "
+                "continues from there. Last error: Timeout exceeded"
+            )
+        else:
+            assert jobs[0].error == "Timeout exceeded"
+
+        # DataModelingJob.team is SET_NULL, so it survives the ateam fixture's team teardown.
+        for job in jobs:
+            await database_sync_to_async(job.delete)()
+
+
 class TestNodeSuspension:
     async def test_suspends_for_engine_after_consecutive_failures(self, ateam, anode, asaved_query, adag):
         from products.data_modeling.backend.temporal.activities.utils import (
@@ -1092,13 +1156,16 @@ class TestNodeSuspension:
             'encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>'
             "</Error>",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
-            "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
+            "url: /v1/statement (Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection "
             "failed: 407 Request rejected by proxy')))",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by NewConnectionError('Failed to establish a new connection: "
             "[Errno 111] Connection refused'))",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by ConnectTimeoutError('Connection to trino.example.com timed out.'))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by NameResolutionError(\"HTTPSConnection(host='trino.example.com', "
+            "port=443): Failed to resolve 'trino.example.com' ([Errno -2] Name or service not known)\"))",
             "Managed warehouse shadow activity did not finalize: Activity cancelled",
         ],
     )

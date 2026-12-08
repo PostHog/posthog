@@ -1,5 +1,5 @@
 import base64
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import field
 from datetime import datetime
 from typing import Any, Optional
@@ -17,7 +17,7 @@ from products.warehouse_sources.sources.sdk import (
     make_tracked_session,
     rest_api_resource,
 )
-from products.warehouse_sources.sources.vitally.settings import CUSTOM_OBJECT_SCHEMA_PREFIX
+from products.warehouse_sources.sources.vitally.settings import CUSTOM_FIELD_MODELS, CUSTOM_OBJECT_SCHEMA_PREFIX
 
 
 @frozen
@@ -366,7 +366,9 @@ def get_custom_object_records_resource(
     }
 
 
-def list_custom_object_definitions(secret_token: str, region: str, subdomain: Optional[str]) -> list[dict[str, Any]]:
+def list_custom_object_definitions(
+    secret_token: str, region: str, subdomain: Optional[str], on_page: Callable[[], None] | None = None
+) -> list[dict[str, Any]]:
     """Page through the Vitally custom object *definitions* endpoint.
 
     Used at schema discovery time to enumerate every custom object the workspace has,
@@ -392,6 +394,8 @@ def list_custom_object_definitions(secret_token: str, region: str, subdomain: Op
             data = response.json()
             results.extend(data.get("results") or [])
             paginator.update_state(response)
+            if on_page is not None:
+                on_page()
 
     return results
 
@@ -582,6 +586,66 @@ def _conversation_messages(
     return []
 
 
+def get_custom_fields(
+    secret_token: str,
+    region: str,
+    subdomain: Optional[str],
+    logger: FilteringBoundLogger,
+    manager: ResumableSourceManager[VitallyResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """Custom trait definitions are listed per model, and per custom object for custom object traits.
+
+    Each list is one unpaginated array, so the resume cursor is the position of the next scope to read."""
+    basic_token = base64.b64encode(f"{secret_token}:".encode("ascii")).decode("ascii")
+    headers = {"Authorization": f"Basic {basic_token}"}
+    url = f"{get_base_url(region, subdomain)}resources/customFields"
+
+    scopes: list[tuple[str, str | None]] = [(model, None) for model in CUSTOM_FIELD_MODELS]
+    # The listing holds no rows, so each of its pages is a safe point.
+    definitions = list_custom_object_definitions(secret_token, region, subdomain, on_page=manager.safe_point)
+    # Sorted so that a resumed run reads the scopes in the same order as the first attempt.
+    custom_object_ids = sorted({str(d["id"]) for d in definitions if d.get("id")})
+    scopes.extend(("customObjects", custom_object_id) for custom_object_id in custom_object_ids)
+
+    resume = manager.load_state() if manager.can_resume() else None
+    start = int(resume.cursor) if resume is not None and resume.cursor else 0
+
+    with make_tracked_session() as session:
+        for index in range(start, len(scopes)):
+            model, custom_object_id = scopes[index]
+            params = (
+                {"model": model} if custom_object_id is None else {"model": model, "customObjectId": custom_object_id}
+            )
+            response = session.get(url, params=params, headers=headers, timeout=60)
+            if response.status_code == 404 and custom_object_id is not None:
+                # The custom object was deleted after it was listed.
+                logger.debug(f"Vitally custom object {custom_object_id} not found, skipping its custom fields")
+                rows: list[dict[str, Any]] = []
+            else:
+                response.raise_for_status()
+                rows = _custom_field_rows(response.json(), model, custom_object_id)
+
+            manager.save_state(VitallyResumeConfig(cursor=str(index + 1)))
+            if rows:
+                yield rows
+            else:
+                manager.safe_point()
+
+
+def _custom_field_rows(body: Any, model: str, custom_object_id: str | None) -> list[dict[str, Any]]:
+    items = body if isinstance(body, list) else (body or {}).get("results") or []
+    return [
+        {
+            **trait,
+            "model": model,
+            "customObjectId": custom_object_id,
+            "trait_key": f"{model}:{custom_object_id or ''}:{trait.get('path')}",
+        }
+        for trait in items
+        if isinstance(trait, dict)
+    ]
+
+
 def get_base_url(region: str, subdomain: Optional[str]) -> str:
     if region == "US" and subdomain:
         return f"https://{subdomain}.rest.vitally.io/"
@@ -611,6 +675,9 @@ def vitally_source(
             logger,
             resumable_source_manager,
         )
+
+    if endpoint == "Custom_Fields":
+        return get_custom_fields(secret_token, region, subdomain, logger, resumable_source_manager)
 
     if endpoint.startswith(CUSTOM_OBJECT_SCHEMA_PREFIX):
         machine_name = endpoint[len(CUSTOM_OBJECT_SCHEMA_PREFIX) :]

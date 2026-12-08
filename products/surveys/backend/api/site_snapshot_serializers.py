@@ -5,6 +5,7 @@ from products.surveys.backend.site_snapshot import (
     DEVICE_VIEWPORTS,
     SnapshotDevice,
     SnapshotStatus,
+    SnapshotUnavailableReason,
     UrlTarget,
     parse_url_match_type,
 )
@@ -61,7 +62,18 @@ class SiteSnapshotSerializer(serializers.Serializer):
         choices=SnapshotStatus.choices,
         help_text=(
             "`ready` when the snapshot image can be loaded, `rendering` while it is being created, "
-            "`unavailable` when no recent session recording matches the survey or the user cannot view recordings."
+            "`unavailable` when no snapshot can be shown. `unavailable_reason` says why."
+        ),
+    )
+    unavailable_reason = serializers.ChoiceField(
+        choices=SnapshotUnavailableReason.choices,
+        allow_null=True,
+        help_text=(
+            "Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. "
+            "`page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many "
+            "snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last "
+            "4 weeks, or the user cannot view the newest matching recording. "
+            "`render_failed`: the snapshot image could not be created."
         ),
     )
     exported_asset_id = serializers.IntegerField(

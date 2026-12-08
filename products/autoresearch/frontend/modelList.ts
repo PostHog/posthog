@@ -22,10 +22,14 @@ type ListedPipeline = Pick<
     | 'champion_realized_auc'
     | 'champion_lift_at_10'
     | 'champion_is_preliminary'
+    | 'research_mode'
 >
 
-/** Not live and not training toward it ranks first, then a weak model, then the rest. */
+/** Not live and not training toward it, or flagged as needing attention, ranks first, then a weak model, then the rest. */
 function attentionRank(pipeline: ListedPipeline): number {
+    if (pipeline.research_mode === 'needs_attention') {
+        return 0
+    }
     const training = !!pipeline.live_training_run
     if (!training && (!!pipeline.not_promoted_reason || pipeline.status === 'paused' || pipeline.status === 'draft')) {
         return 0

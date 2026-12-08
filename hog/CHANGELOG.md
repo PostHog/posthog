@@ -1,5 +1,83 @@
 # hog
 
+## 1.2.0 — 2026-12-08
+
+### Minor changes
+
+- [14f333c07df](https://github.com/PostHog/posthog/commit/14f333c07dfbf86fd38438a45cc7a1246d5a9ffb) `hog error-tracking bundle` and `process` take `--mapping` for an obfuscated JVM build, and put its ProGuard or R8 mapping into the bundle with the sources, so PostHog deobfuscates each frame before it shows its code. A mapping larger than the 512 MB PostHog reads fails the command. — Thanks @ablaszkiewicz!
+
+### Patch changes
+
+- [0b739641586](https://github.com/PostHog/posthog/commit/0b739641586ce817f32d5c906fe26e8e86b9dd4b) `hog setup --products` now takes `ai-observability` instead of `llm-analytics` and `warehouse` instead of `data-warehouse`. — Thanks @rafaeelaudibert!
+- [61475593d88](https://github.com/PostHog/posthog/commit/61475593d88ec115c91e934eb3c7590cb24e08a3) feat(tasks): read run logs in the mcp tool through log_entries — Thanks @jonathanlab!
+- Changes built into hog since v1.1.1, from these pull requests:
+
+  - [#144913](https://github.com/PostHog/posthog/pull/144913) feat(product-tours): remove the product tours API and scope
+  - [#148310](https://github.com/PostHog/posthog/pull/148310) feat(error-tracking): create question tag rules through the api
+  - [#121559](https://github.com/PostHog/posthog/pull/121559) feat(billing): add mcp tools for the project billing routes
+  - [#146455](https://github.com/PostHog/posthog/pull/146455) feat(cohorts): let agents join the realtime cohorts beta through mcp
+  - [#143993](https://github.com/PostHog/posthog/pull/143993) feat(aeo): show each competitor's head-to-head in the rankings brands table
+  - [#147593](https://github.com/PostHog/posthog/pull/147593) feat(signals): quill inbox list, report page and triage behind today-rail-nav
+  - [#148317](https://github.com/PostHog/posthog/pull/148317) perf(signals): default inbox report search to the last 30 days
+  - [#146216](https://github.com/PostHog/posthog/pull/146216) feat(autoresearch): apply supported verdicts to pipeline research mode
+  - [#145055](https://github.com/PostHog/posthog/pull/145055) feat(aeo): remove claude no-search, offer only web search in settings
+  - [#148666](https://github.com/PostHog/posthog/pull/148666) feat(aeo): enable read-only ai visibility mcp tools
+  - [#148785](https://github.com/PostHog/posthog/pull/148785) chore(signals): fold prioritizing-my-inbox into the inbox-exploration skill
+  - [#148810](https://github.com/PostHog/posthog/pull/148810) fix(signals): say a scout can go over its spend limit by one run
+  - [#148804](https://github.com/PostHog/posthog/pull/148804) fix(mcp): lead with the refusal reason when a scout run gets a 429
+  - [#148805](https://github.com/PostHog/posthog/pull/148805) feat(mcp): show spend limit state in scout-config-list
+  - [#143719](https://github.com/PostHog/posthog/pull/143719) feat(marketing-analytics): recommend fixing search campaign default settings
+  - [#149097](https://github.com/PostHog/posthog/pull/149097) fix(mcp): let the prompt list tool page past the first 100 prompts
+  - [#148386](https://github.com/PostHog/posthog/pull/148386) feat(dashboards): make the today primary dashboard a per-user choice
+  - [#148831](https://github.com/PostHog/posthog/pull/148831) fix(mcp): keep retries for a coded 429 that is not a known refusal
+  - [#149171](https://github.com/PostHog/posthog/pull/149171) fix(workflows): refuse a test run without globals.event with a validation error
+  - [#148911](https://github.com/PostHog/posthog/pull/148911) fix(visual-review): name stale approvals and block a finalize that cannot pass
+  - [#148166](https://github.com/PostHog/posthog/pull/148166) fix(mcp): list events older than 30 days in read-data-schema
+  - [#149192](https://github.com/PostHog/posthog/pull/149192) refactor(replay-vision): retry observations in place and share workflow plumbing
+  - [#148459](https://github.com/PostHog/posthog/pull/148459) fix(flags): stop the failures agents hit in four flag and cohort tools
+  - [#149440](https://github.com/PostHog/posthog/pull/149440) feat(workflows): add the ab-testing-workflows agent skill
+  - [#148498](https://github.com/PostHog/posthog/pull/148498) feat(billing): add self-build cost estimate mcp tool
+  - [#149417](https://github.com/PostHog/posthog/pull/149417) feat(autoresearch): expose a training cap update through MCP
+  - [#149030](https://github.com/PostHog/posthog/pull/149030) feat(file-system): rank the items people come back to
+  - [#149394](https://github.com/PostHog/posthog/pull/149394) feat(replay-vision): typed api contract and one-step renames
+  - [#148847](https://github.com/PostHog/posthog/pull/148847) fix(aeo): count overview cited sites by registrable domain
+  - [#149201](https://github.com/PostHog/posthog/pull/149201) feat(signals): expose report relationships in inbox list and retrieve
+  - [#149540](https://github.com/PostHog/posthog/pull/149540) feat(signals): add a scout-written report brief
+  - [#144504](https://github.com/PostHog/posthog/pull/144504) feat(marketing-analytics): recommend fixing weak responsive search ads
+  - [#149567](https://github.com/PostHog/posthog/pull/149567) fix(cdp): refuse a test invocation of a type the worker can't test
+  - [#149075](https://github.com/PostHog/posthog/pull/149075) fix(metrics): accept attribute as an alias for key in attribute values tool
+  - [#149074](https://github.com/PostHog/posthog/pull/149074) feat(metrics): hint when the step is wider than the promql range
+
+- [000bc957e77](https://github.com/PostHog/posthog/commit/000bc957e777b5b164e2ddd50e08717754a6fab6) feat(aio): show tool failure rates and unknown tools called on tools tab — Thanks @DanielVisca!
+- [d86609f52a1](https://github.com/PostHog/posthog/commit/d86609f52a1c0a85677060148c755f13b683b363) When hog can't write its lock file or read or save your login while it renews it, for example in a sandbox that blocks hog's folder, the command now fails with `lock_unwritable`, `login_unreadable` or `login_not_saved` and a hint that names the folder. Before, it failed with `internal_error` and no hint. — Thanks @rafaeelaudibert!
+- [076795b98f5](https://github.com/PostHog/posthog/commit/076795b98f59d03aa017cc47dc2216af922ff7c2) feat(logs): store new logs alert destinations as rows only — Thanks @jzhu13!
+- [b62589deb0b](https://github.com/PostHog/posthog/commit/b62589deb0b03058aaefa932c7e29b7e69869001) What hog prints does not change. The PostHog MCP code that hog includes now records which project a confirmed email send went to, for a notice that the PostHog MCP server shows after a test send. The notice is behind a PostHog feature flag and is off for now. — Thanks @Silthus!
+- [c9d74fe96da](https://github.com/PostHog/posthog/commit/c9d74fe96da486b2214bdb04f404d4bf9b506407) `hog skills` lists a renamed PostHog setup skill once and still reads it by its former name. — Thanks @rafaeelaudibert!
+- [931f60edfd7](https://github.com/PostHog/posthog/commit/931f60edfd7c2a9e9fb05876773113202b441b35) `hog error-tracking upload` and `process` now take `--source-root <folder>` with `--include-source`, as posthog-cli does, to bundle only the source files inside that folder. hog's port of `--include-source` had left the option out. For Flutter `.symbols` files, pass your app's `lib` folder so the Flutter SDK's sources stay out. — Thanks @rafaeelaudibert!
+
+## 1.1.1 — 2026-12-04
+
+### Patch changes
+
+- [bc32f398ef3](https://github.com/PostHog/posthog/commit/bc32f398ef3dbce0295852a63838253bf7dd1a9a) `hog error-tracking upload` and `process` now skip a JavaScript bundle without a sourcemap when you pass it as a path or on stdin, and list it as skipped, as they do in a folder. Before, the whole upload stopped with `unknown_artifact`, which broke uploads from the posthog-js bundler plugins. — Thanks @posthog[bot]!
+- Changes built into hog since v1.1.0, from these pull requests:
+
+  - [#147349](https://github.com/PostHog/posthog/pull/147349) perf(frontend): cut production build memory and time
+  - [#145885](https://github.com/PostHog/posthog/pull/145885) feat(mcp): add a get-started tool for projects with no events
+  - [#146002](https://github.com/PostHog/posthog/pull/146002) feat(mcp): add a card arm to the get-started experiment
+  - [#147648](https://github.com/PostHog/posthog/pull/147648) chore(aeo): remove the exa and perplexity engines
+  - [#147456](https://github.com/PostHog/posthog/pull/147456) feat(experiments): expose the completed window setting to mcp agents
+  - [#143617](https://github.com/PostHog/posthog/pull/143617) feat(marketing-analytics): recommend fixing google ads conversion mismatch
+  - [#146160](https://github.com/PostHog/posthog/pull/146160) feat(skills): add customer skills for actions and conversion goals
+  - [#147957](https://github.com/PostHog/posthog/pull/147957) chore(deps): Update @posthog/mcp to 1.12.0
+  - [#146570](https://github.com/PostHog/posthog/pull/146570) feat(experiments): flag significant secondary metrics that chance can explain
+  - [#147397](https://github.com/PostHog/posthog/pull/147397) feat(error-tracking): expose platform alerts through mcp
+  - [#147845](https://github.com/PostHog/posthog/pull/147845) fix(mcp): keep each capped log row with its full resource attributes
+  - [#145361](https://github.com/PostHog/posthog/pull/145361) feat(mcp): let one query tool run several query kinds
+  - [#148051](https://github.com/PostHog/posthog/pull/148051) fix(marketing-analytics): give each overcounted campaign its own steps
+  - [#146968](https://github.com/PostHog/posthog/pull/146968) feat(mcp): show the cohorts-create messaging hint once per user
+  - [#148006](https://github.com/PostHog/posthog/pull/148006) fix(mcp): pass the api error message field to the agent
+
 ## 1.1.0 — 2026-12-03
 
 ### Minor changes

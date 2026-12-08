@@ -183,4 +183,58 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "role_name": "Role the API key's identity holds in the workspace.",
         },
     },
+    "model_price_map": {
+        "description": (
+            "Model prices LangSmith uses to compute run costs: the workspace's custom entries and the "
+            "LangSmith default entries. Each entry matches model names with a regular expression."
+        ),
+        "docs_url": "https://docs.langchain.com/langsmith/cost-tracking",
+        "columns": {
+            "id": "Unique identifier (UUID) for the price entry.",
+            "name": "Display name for the entry, usually the model name.",
+            "start_time": "Only runs that started at or after this time are priced with the entry. Null applies to runs from any time.",
+            "tenant_id": "Workspace that owns the entry. Null for organization entries and LangSmith default entries.",
+            "organization_id": "Organization that owns the entry, if it is an organization entry.",
+            "scope": "Which scope owns the entry: BUILTIN, ORGANIZATION, or WORKSPACE.",
+            "match_path": "Invocation parameter keys checked, in order, for the model name when the run reports no model name metadata.",
+            "match_pattern": "Regular expression matched against the run's model name, for example ^gpt-4o-mini$.",
+            "prompt_cost": "Cost in US dollars per input (prompt) token.",
+            "completion_cost": "Cost in US dollars per output (completion) token.",
+            "prompt_cost_details": "Cost in US dollars per input token for each input token type, such as cached tokens.",
+            "completion_cost_details": "Cost in US dollars per output token for each output token type, such as reasoning tokens.",
+            "provider": "Only runs from this provider (the ls_provider metadata) are priced with the entry.",
+        },
+    },
+    "dataset_versions": {
+        "description": (
+            "Version history of each dataset. A version is the state of the dataset's examples at a point in "
+            "time, which experiments are run against."
+        ),
+        "docs_url": "https://docs.langchain.com/langsmith/manage-datasets",
+        "columns": {
+            "dataset_id": "Id of the dataset the version belongs to.",
+            "as_of": "When the version was made. Reading the dataset as of this time returns this version.",
+            "tags": "Tags given to the version, for example prod.",
+        },
+    },
+    "workspace_members": {
+        "description": "Active members of the API key's workspace. Resolves the user ids on feedback sources.",
+        "docs_url": "https://docs.langchain.com/langsmith/manage-organization-by-api",
+        "columns": {
+            "id": "Unique identifier (UUID) for the member's identity in the workspace.",
+            "organization_id": "Id of the organization the workspace belongs to.",
+            "tenant_id": "Id of the workspace.",
+            "created_at": "When the member was added.",
+            "user_id": "Id of the user.",
+            "ls_user_id": "LangSmith id of the user. Matches ls_user_id on feedback sources.",
+            "role_id": "Id of the member's workspace role.",
+            "role_name": "Name of the member's workspace role.",
+            "access_scope": "Whether the member's access comes from the organization or the workspace.",
+            "email": "Email address of the member.",
+            "full_name": "Full name of the member.",
+            "display_name": "Display name of the member.",
+            "is_disabled": "Whether the member is disabled.",
+            "org_role_name": "Name of the member's organization role.",
+        },
+    },
 }

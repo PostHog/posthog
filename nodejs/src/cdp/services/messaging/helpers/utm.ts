@@ -4,9 +4,9 @@ import { HogFunctionInvocationGlobalsWithInputs } from '~/cdp/types'
 import { throwIfDeadlinePassed } from '~/cdp/utils/deadline'
 import { LiquidRenderBudget, LiquidRenderer } from '~/cdp/utils/liquid'
 
-import { decodeHtmlEntitiesInHref } from '../email-tracking.service'
 import { escapeHtml } from './escape-html'
 import { WORKFLOW_RUN_PARAM, isNeverClickTracked, removeWorkflowRunTag } from './link-tags'
+import { decodeHtmlEntitiesInHref } from './outbound-email-tracking'
 import { addUtmTagsToEmailLegacy } from './utm-legacy'
 
 export type UtmTags = {

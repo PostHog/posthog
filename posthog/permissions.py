@@ -622,8 +622,7 @@ class SharingTokenPermission(BasePermission):
     """
 
     def has_object_permission(self, request, view, object) -> bool:
-        # A sharing configuration grants access to specific model instances, so it never covers a
-        # contract-backed object.
+        # A view whose records are bare access references shares none of them through a link.
         if isinstance(object, ObjectAccessRef):
             return False
         if not isinstance(
@@ -632,7 +631,19 @@ class SharingTokenPermission(BasePermission):
             raise ValueError(
                 "SharingTokenPermission only works if SharingAccessTokenAuthentication or SharingPasswordProtectedAuthentication succeeded"
             )
-        return request.successful_authenticator.sharing_configuration.can_access_object(object)
+        sharing_configuration = request.successful_authenticator.sharing_configuration
+        if not isinstance(object, Model):
+            # A view that reads through a facade names its record by the reference access control checks.
+            object_access_ref = getattr(view, "object_access_ref", None)
+            if object_access_ref is None:
+                return False
+            try:
+                ref = object_access_ref(object)
+            except NotImplementedError:
+                # The routing mixin's default raises for a view that never named its records.
+                return False
+            return sharing_configuration.can_access_ref(ref)
+        return sharing_configuration.can_access_object(object)
 
     def has_permission(self, request, view) -> bool:
         assert hasattr(view, "sharing_enabled_actions"), (

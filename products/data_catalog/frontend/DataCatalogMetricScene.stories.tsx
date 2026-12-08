@@ -64,7 +64,7 @@ const meta: Meta<StoryProps> = {
         layout: 'padded',
         viewMode: 'story',
         mockDate: '2026-09-04',
-        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: { snapshotBrowsers: [] },
     },
     render: ({ metric: storyMetric, className }) => {
@@ -110,11 +110,7 @@ export const QuillProposedSqlMetricNarrow: Story = { args: { className: 'w-130 @
 
 export const QuillWithSceneMenuBar: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.SCENE_MENU_BAR,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.SCENE_MENU_BAR],
     },
 }
 

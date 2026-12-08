@@ -1263,6 +1263,406 @@ export interface BillingProjectsApi {
     results: BillingProjectApi[]
 }
 
+/**
+ * * `product_analytics` - Product analytics
+ * * `session_replay` - Session replay
+ * * `feature_flags` - Feature flags
+ */
+export type SelfBuildCostProductEnumApi = (typeof SelfBuildCostProductEnumApi)[keyof typeof SelfBuildCostProductEnumApi]
+
+export const SelfBuildCostProductEnumApi = {
+    ProductAnalytics: 'product_analytics',
+    SessionReplay: 'session_replay',
+    FeatureFlags: 'feature_flags',
+} as const
+
+/**
+ * * `build` - Build their own
+ * * `self_host` - Self-host PostHog
+ */
+export type SelfBuildCostOptionEnumApi = (typeof SelfBuildCostOptionEnumApi)[keyof typeof SelfBuildCostOptionEnumApi]
+
+export const SelfBuildCostOptionEnumApi = {
+    Build: 'build',
+    SelfHost: 'self_host',
+} as const
+
+/**
+ * * `united_states` - United States
+ * * `canada_uk_australia` - Canada, UK, Australia
+ * * `western_northern_europe` - Western and Northern Europe
+ * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+ * * `india_southeast_asia` - India, Southeast Asia
+ */
+export type SelfBuildCostEngineerLocationEnumApi =
+    (typeof SelfBuildCostEngineerLocationEnumApi)[keyof typeof SelfBuildCostEngineerLocationEnumApi]
+
+export const SelfBuildCostEngineerLocationEnumApi = {
+    UnitedStates: 'united_states',
+    CanadaUkAustralia: 'canada_uk_australia',
+    WesternNorthernEurope: 'western_northern_europe',
+    EasternEuropeLatinAmerica: 'eastern_europe_latin_america',
+    IndiaSoutheastAsia: 'india_southeast_asia',
+} as const
+
+/**
+ * * `two_step` - Two-step search
+ * * `native` - Native search
+ */
+export type SelfBuildCostReplaySearchEnumApi =
+    (typeof SelfBuildCostReplaySearchEnumApi)[keyof typeof SelfBuildCostReplaySearchEnumApi]
+
+export const SelfBuildCostReplaySearchEnumApi = {
+    TwoStep: 'two_step',
+    Native: 'native',
+} as const
+
+/**
+ * * `toggles` - Toggles, rollouts and targeting on sent properties
+ * * `stored_properties` - Stored person and group properties and static cohorts
+ * * `flag_call_events` - Flag call events for analysis
+ */
+export type SelfBuildCostFlagNeedEnumApi =
+    (typeof SelfBuildCostFlagNeedEnumApi)[keyof typeof SelfBuildCostFlagNeedEnumApi]
+
+export const SelfBuildCostFlagNeedEnumApi = {
+    Toggles: 'toggles',
+    StoredProperties: 'stored_properties',
+    FlagCallEvents: 'flag_call_events',
+} as const
+
+/**
+ * Every field is optional. A missing field comes from the organization's billing, or else from the
+ * defaults in PostHog's build-vs-buy guide, and the response labels which.
+ */
+export interface SelfBuildCostRequestApi {
+    /**
+     * The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products.
+     * @maxItems 3
+     */
+    products_replaced?: SelfBuildCostProductEnumApi[]
+    /** build: replace PostHog with their own system. self_host: run PostHog on their own infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.
+     *
+     * * `build` - Build their own
+     * * `self_host` - Self-host PostHog */
+    option?: SelfBuildCostOptionEnumApi
+    /**
+     * Events a month. Omit to use this billing period's projected events from the organization's bill.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    events_per_month?: number
+    /**
+     * Web and mobile recordings a month. Omit to use the projected recordings from the bill.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    recordings_per_month?: number
+    /**
+     * Feature flag requests a month. Omit to use the projected requests from the bill.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    feature_flag_requests_per_month?: number
+    /**
+     * Months of data the team needs to keep. Recorded with the estimate but not priced: pass storage_monthly_usd to price storage.
+     * @minimum 1
+     * @maximum 120
+     */
+    retention_months?: number
+    /**
+     * What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. Omit to use the default for engineer_location.
+     * @minimum 1
+     * @maximum 10000000
+     */
+    engineer_cost_per_year_usd?: number
+    /** Where the engineers are based, or would be hired. Picks the engineer cost default.
+     *
+     * * `united_states` - United States
+     * * `canada_uk_australia` - Canada, UK, Australia
+     * * `western_northern_europe` - Western and Northern Europe
+     * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+     * * `india_southeast_asia` - India, Southeast Asia */
+    engineer_location?: SelfBuildCostEngineerLocationEnumApi
+    /**
+     * ISO 3166-1 alpha-2 code of the country where the engineers are based or would be hired, for example DE. Picks engineer_location when the country sits in one row of the guide's table. A country in no row is treated as unknown, and the response says so: then pass engineer_location with the closest match. Ignored when engineer_location or engineer_cost_per_year_usd is given.
+     * @pattern ^[A-Za-z]{2}$
+     */
+    engineer_country?: string
+    /**
+     * Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build.
+     * @minimum 0
+     * @maximum 10000
+     */
+    build_engineer_months?: number
+    /**
+     * The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to use the guide's staffing default for the volume.
+     * @minimum 0
+     * @maximum 1000
+     */
+    maintenance_fte?: number
+    /**
+     * Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which exists only for events.
+     * @minimum 0
+     * @maximum 1000000000
+     */
+    infra_monthly_usd?: number
+    /**
+     * Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already includes storage, so pass this only with the team's own figure.
+     * @minimum 0
+     * @maximum 1000000000
+     */
+    storage_monthly_usd?: number
+    /** Session replay only. two_step: another analytics tool finds sessions. native: filtering inside the replay tool. Defaults to two_step.
+     *
+     * * `two_step` - Two-step search
+     * * `native` - Native search */
+    replay_search?: SelfBuildCostReplaySearchEnumApi
+    /**
+     * Session replay only. Mobile platforms (iOS, Android) a replay build must record. Defaults to 0.
+     * @minimum 0
+     * @maximum 2
+     */
+    mobile_platforms?: number
+    /**
+     * Feature flags only. What the flag build must do. toggles is always included. Defaults to toggles only.
+     * @maxItems 3
+     */
+    flag_needs?: SelfBuildCostFlagNeedEnumApi[]
+    /**
+     * Share of events and recordings the user would keep with sampling, between 0.01 and 1. Used to price the sampling reduction on the organization's own tiers.
+     * @minimum 0.01
+     * @maximum 1
+     */
+    sampling_rate?: number
+    /**
+     * Share of events the user could stop sending because nobody uses them. Used to price that reduction on the organization's own tiers.
+     * @minimum 0
+     * @maximum 0.99
+     */
+    drop_events_share?: number
+    /**
+     * Share of events the build would take over, between 0.01 and 1, when the user keeps the rest on PostHog. Defaults to 1. The build is sized for that share, and the events left on PostHog are priced on the organization's tiers.
+     * @minimum 0.01
+     * @maximum 1
+     */
+    events_share_replaced?: number
+    /** Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute by default and keeps them on the PostHog side. False leaves persons out of both sides. */
+    person_processing?: boolean
+    /**
+     * The team's estimate of extra ongoing headcount for person processing. Has no default, so the estimate leaves it out when omitted. Ask the team.
+     * @minimum 0
+     * @maximum 100
+     */
+    person_processing_extra_fte?: number
+    /**
+     * The team's estimate of extra engineer-months to build person processing. Has no default. Ask the team.
+     * @minimum 0
+     * @maximum 600
+     */
+    person_processing_extra_build_months?: number
+    /**
+     * How many times the compute of an anonymous event an event with person processing needs. Defaults to 2, a planning figure. Pass the team's own figure when they have one.
+     * @minimum 1
+     * @maximum 10
+     */
+    person_processing_compute_factor?: number
+}
+
+export interface SelfBuildCostBySalaryApi {
+    /** The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd. */
+    min_location_salary: number
+    /** The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal to min_location_salary when the engineer cost is one figure. */
+    max_location_salary: number
+}
+
+/**
+ * Every row of the guide's engineer cost table, as yearly all-in cost per engineer. Use it to show the user how the result moves with location.
+ */
+export type SelfBuildCostApiEngineerCostByLocation = { [key: string]: SelfBuildCostBySalaryApi }
+
+/**
+ * What each field in this response means, keyed by field name.
+ */
+export type SelfBuildCostApiDefinitions = { [key: string]: string }
+
+/**
+ * * `agent_cost` - Agent cost
+ * * `agent_location` - Agent location
+ * * `country` - Country
+ * * `unknown_location` - Unknown location
+ */
+export type SelfBuildCostEngineerCostBasisEnumApi =
+    (typeof SelfBuildCostEngineerCostBasisEnumApi)[keyof typeof SelfBuildCostEngineerCostBasisEnumApi]
+
+export const SelfBuildCostEngineerCostBasisEnumApi = {
+    AgentCost: 'agent_cost',
+    AgentLocation: 'agent_location',
+    Country: 'country',
+    UnknownLocation: 'unknown_location',
+} as const
+
+/**
+ * * `one_time` - One-time
+ * * `year` - Per year
+ */
+export type SelfBuildCostPerEnumApi = (typeof SelfBuildCostPerEnumApi)[keyof typeof SelfBuildCostPerEnumApi]
+
+export const SelfBuildCostPerEnumApi = {
+    OneTime: 'one_time',
+    Year: 'year',
+} as const
+
+export interface SelfBuildCostLineItemApi {
+    key: string
+    label: string
+    /** Whether cost_usd is paid once or each year.
+     *
+     * * `one_time` - One-time
+     * * `year` - Per year */
+    per: SelfBuildCostPerEnumApi
+    cost_usd: SelfBuildCostBySalaryApi
+    /** How the line is worked out. */
+    basis: string
+}
+
+export interface SelfBuildCostBuildApi {
+    /** The row of the guide's engineer cost table the costs use. Null when the agent passed engineer_cost_per_year_usd.
+     *
+     * * `united_states` - United States
+     * * `canada_uk_australia` - Canada, UK, Australia
+     * * `western_northern_europe` - Western and Northern Europe
+     * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+     * * `india_southeast_asia` - India, Southeast Asia */
+    engineer_location: SelfBuildCostEngineerLocationEnumApi | null
+    /** Where the engineer cost came from. agent_cost: the agent passed a cost. agent_location: the agent passed engineer_location. country: the agent passed engineer_country and it maps to a row. unknown_location: the location is unknown, so the US row is used. Tell the user, and offer to rerun with their location.
+     *
+     * * `agent_cost` - Agent cost
+     * * `agent_location` - Agent location
+     * * `country` - Country
+     * * `unknown_location` - Unknown location */
+    engineer_cost_basis: SelfBuildCostEngineerCostBasisEnumApi
+    engineer_cost_per_year_usd: SelfBuildCostBySalaryApi
+    /** Engineer-months to build or set up the alternative: the team's figure, or the middle of the guide's range. */
+    build_engineer_months: number
+    /** Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's figure, or typical_headcount_for_volume, plus person_processing_extra_fte when given. */
+    maintenance_fte: number
+    one_time_usd: SelfBuildCostBySalaryApi
+    yearly_usd: SelfBuildCostBySalaryApi
+    total_over_horizon_usd: SelfBuildCostBySalaryApi
+    line_items: SelfBuildCostLineItemApi[]
+}
+
+/**
+ * Monthly cost per bill line.
+ */
+export type SelfBuildCostPostHogApiLines = { [key: string]: number }
+
+export interface SelfBuildCostPostHogApi {
+    /** After the organization's discount. */
+    monthly_usd: number
+    monthly_usd_before_discount: number
+    yearly_usd: number
+    total_over_horizon_usd: number
+    /** Monthly cost per bill line. */
+    lines: SelfBuildCostPostHogApiLines
+    /** What stays on the PostHog bill when only part of the events move, from events_share_replaced. 0 when every event moves. */
+    kept_on_posthog_monthly_usd: number
+}
+
+/**
+ * * `estimated` - Estimated
+ * * `already_applied` - Already applied
+ * * `needs_input` - Needs input
+ * * `not_estimated` - Not estimated
+ */
+export type SelfBuildCostReductionStatusEnumApi =
+    (typeof SelfBuildCostReductionStatusEnumApi)[keyof typeof SelfBuildCostReductionStatusEnumApi]
+
+export const SelfBuildCostReductionStatusEnumApi = {
+    Estimated: 'estimated',
+    AlreadyApplied: 'already_applied',
+    NeedsInput: 'needs_input',
+    NotEstimated: 'not_estimated',
+} as const
+
+export interface SelfBuildCostReductionApi {
+    key: string
+    label: string
+    status: SelfBuildCostReductionStatusEnumApi
+    /** @nullable */
+    monthly_saving_usd: number | null
+    note: string
+}
+
+export interface SelfBuildCostHeadcountApi {
+    /** The current PostHog bill minus the alternative's infrastructure and its one-off build cost spread over the horizon. This is what is left each month to pay the engineers who run it. Below 0, the bill does not cover those costs even before anyone runs it. */
+    monthly_left_for_engineers_usd: SelfBuildCostBySalaryApi
+    /** The same, against posthog_after_reductions. */
+    monthly_left_for_engineers_after_reductions_usd: SelfBuildCostBySalaryApi
+    /** How many full-time engineers monthly_left_for_engineers_usd pays for. The alternative saves money only if it runs on fewer. Never below 0. */
+    headcount_to_beat_current_bill: SelfBuildCostBySalaryApi
+    /** The same, against posthog_after_reductions. */
+    headcount_to_beat_reduced_bill: SelfBuildCostBySalaryApi
+    /** headcount_to_beat_current_bill with no one-off build cost, for a user who expects a very fast build. */
+    headcount_to_beat_current_bill_if_build_is_free: SelfBuildCostBySalaryApi
+    /** The middle of PostHog's build-vs-buy guide's estimate of the ongoing headcount, including on-call, to run the alternative at this volume. A planning judgement, not a benchmark. */
+    typical_headcount_for_volume: number
+    /** The guide's floor: at least two engineers who know each system, so one can be away. 0.2 for analytics or any self-host, 0.5 for a replay or flags build, added up across the products. */
+    minimum_headcount_to_own_it: number
+    /**
+     * The team's own headcount estimate, when the agent passed maintenance_fte.
+     * @nullable
+     */
+    team_headcount_estimate: number | null
+}
+
+/**
+ * * `agent` - Passed in the call
+ * * `organization` - Read from the organization's billing
+ * * `default` - Build-vs-buy guide default
+ */
+export type SelfBuildCostInputSourceEnumApi =
+    (typeof SelfBuildCostInputSourceEnumApi)[keyof typeof SelfBuildCostInputSourceEnumApi]
+
+export const SelfBuildCostInputSourceEnumApi = {
+    Agent: 'agent',
+    Organization: 'organization',
+    Default: 'default',
+} as const
+
+export interface SelfBuildCostInputApi {
+    name: string
+    value: unknown
+    /** agent: passed in the call. organization: read from the organization's billing. default: the build-vs-buy guide's default.
+     *
+     * * `agent` - Passed in the call
+     * * `organization` - Read from the organization's billing
+     * * `default` - Build-vs-buy guide default */
+    source: SelfBuildCostInputSourceEnumApi
+    /** @nullable */
+    note: string | null
+}
+
+export interface SelfBuildCostApi {
+    model_version: string
+    option: SelfBuildCostOptionEnumApi
+    products_replaced: SelfBuildCostProductEnumApi[]
+    horizon_months: number
+    self_build: SelfBuildCostBuildApi
+    posthog_current: SelfBuildCostPostHogApi
+    posthog_after_reductions: SelfBuildCostPostHogApi
+    reductions: SelfBuildCostReductionApi[]
+    headcount: SelfBuildCostHeadcountApi
+    /** Every row of the guide's engineer cost table, as yearly all-in cost per engineer. Use it to show the user how the result moves with location. */
+    engineer_cost_by_location: SelfBuildCostApiEngineerCostByLocation
+    inputs: SelfBuildCostInputApi[]
+    caveats: string[]
+    summary: string
+    /** What each field in this response means, keyed by field name. */
+    definitions: SelfBuildCostApiDefinitions
+}
+
 export interface TierSpendApi {
     /** @nullable */
     up_to: number | null
@@ -1430,34 +1830,40 @@ export interface BillingUsageSummaryApi {
     products: ProductUsageApi[]
 }
 
+/**
+ * A usage status item as the project routes serve it, without the limit.
+ */
 export interface UsageStatusItemApi {
     kind: CatalogKindEnumApi
     key: string
     /** @nullable */
     usage_key: string | null
-    /** @nullable */
-    usage_limit: number | null
     has_exceeded_limit: boolean
     approaching_limit: boolean
     /** @nullable */
     quota_limited_until: string | null
     /** @nullable */
     quota_limiting_suspended_until: string | null
+    /** @nullable */
+    usage_limit: number | null
 }
 
+/**
+ * A usage status item as the project routes serve it, without the limit.
+ */
 export interface ProductUsageStatusApi {
     kind: CatalogKindEnumApi
     key: string
     /** @nullable */
     usage_key: string | null
-    /** @nullable */
-    usage_limit: number | null
     has_exceeded_limit: boolean
     approaching_limit: boolean
     /** @nullable */
     quota_limited_until: string | null
     /** @nullable */
     quota_limiting_suspended_until: string | null
+    /** @nullable */
+    usage_limit: number | null
     addons: UsageStatusItemApi[]
 }
 
@@ -1487,10 +1893,50 @@ export interface ProjectUsageItemApi {
 }
 
 export interface ProjectUsageSummaryApi {
-    /** The period the usage covers. Null when the organization has no billing period yet, and the usage then covers the current calendar month in UTC. */
+    /** The billing period the usage covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the usage then covers the current calendar month in UTC. */
     billing_period: BillingPeriodApi | null
     /** One entry per usage counter the project reported. */
     results: ProjectUsageItemApi[]
+}
+
+/**
+ * A usage status item as the project routes serve it, without the limit.
+ */
+export interface ProjectUsageStatusItemApi {
+    kind: CatalogKindEnumApi
+    key: string
+    /** @nullable */
+    usage_key: string | null
+    has_exceeded_limit: boolean
+    approaching_limit: boolean
+    /** @nullable */
+    quota_limited_until: string | null
+    /** @nullable */
+    quota_limiting_suspended_until: string | null
+}
+
+/**
+ * A usage status item as the project routes serve it, without the limit.
+ */
+export interface ProjectProductUsageStatusApi {
+    kind: CatalogKindEnumApi
+    key: string
+    /** @nullable */
+    usage_key: string | null
+    has_exceeded_limit: boolean
+    approaching_limit: boolean
+    /** @nullable */
+    quota_limited_until: string | null
+    /** @nullable */
+    quota_limiting_suspended_until: string | null
+    addons: ProjectUsageStatusItemApi[]
+}
+
+export interface ProjectBillingUsageStatusApi {
+    billing_period: BillingPeriodApi | null
+    /** @nullable */
+    usage_reported_through: string | null
+    products: ProjectProductUsageStatusApi[]
 }
 
 export type BillingListParams = {

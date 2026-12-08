@@ -57,6 +57,7 @@ def _report(
         started_at="2000-01-01T00:00:00+00:00",
         tool_names=tool_names,
         scenarios_digest=scenarios_digest,
+        run_digest="",
         grader_models={grader: grader_model},
         grades=grades,
     )

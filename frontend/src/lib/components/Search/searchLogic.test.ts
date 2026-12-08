@@ -110,8 +110,8 @@ describe('searchLogic', () => {
     })
 
     it.each([
-        ['materialized views', 'productsItems', 'Models'],
-        ['data modeling', 'productsItems', 'Models'],
+        ['materialized views', 'productsItems', 'Data catalog Tables & views'],
+        ['data modeling', 'productsItems', 'Data catalog Tables & views'],
         ['batch exports', 'productsItems', 'Destinations Batch exports'],
         ['insights', 'productsItems', 'Product analytics'],
         ['semantic layer', 'productsItems', 'Data catalog'],
@@ -129,16 +129,15 @@ describe('searchLogic', () => {
         ['data quality', true],
         ['dataquality', true],
         ['Data-Quality', true],
-        ['models data quality', true],
         ['', false],
-    ])('lists the Models data quality tab for search %j: %s', async (search, listed) => {
+    ])('lists the Data catalog data quality section for search %j: %s', async (search, listed) => {
         await searchOnceProductsLoad(search)
 
         const rows = logic.values.allCategories.flatMap((category) =>
-            category.items.filter((item) => item.href === urls.models('data-quality'))
+            category.items.filter((item) => item.href === urls.dataCatalog('data-quality'))
         )
         expect(rows.map((row) => ({ displayName: row.displayName, parentName: row.parentName }))).toEqual(
-            listed ? [{ displayName: 'Data quality', parentName: 'Models' }] : []
+            listed ? [{ displayName: 'Data quality', parentName: 'Data catalog' }] : []
         )
     })
 
@@ -146,7 +145,7 @@ describe('searchLogic', () => {
         ['batch exports', [], '/data-management/destinations?tab=batch'],
         ['metrics viewer', [], '/metrics?activeTab=viewer'],
         ['dashboards cross-project', [FEATURE_FLAGS.CROSS_PROJECT_DASHBOARDS], '/dashboard?tab=cross-project'],
-        ['tracing sql', [FEATURE_FLAGS.TRACING, FEATURE_FLAGS.TRACING_SCENE_TABS], '/tracing?tab=sql'],
+        ['tracing sql', [FEATURE_FLAGS.TRACING_SCENE_TABS], '/tracing?tab=sql'],
         ['reusable widgets', [], '/notebooks?tab=widgets'],
         ['replay vision usage', [], '/replay-vision?tab=usage'],
     ])('links the tab row found by %j with flags %j to %s', async (search, flags, href) => {
@@ -292,6 +291,44 @@ describe('searchLogic', () => {
                 itemType: 'endpoints',
             }),
         ])
+    })
+
+    it.each([
+        ['shows canvases when the Today navigation flag is on', true, [urls.canvasDetail('canvas-id')]],
+        ['hides canvases when the Today navigation flag is off', false, undefined],
+    ])('%s', async (_name, flagOn, expectedHrefs) => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: flagOn })
+        useMocks({
+            get: {
+                '/api/environments/:team_id/search/': ({ request }) => {
+                    const entities = new URL(request.url).searchParams.getAll('entities')
+                    const canvasRequested = entities.length === 0 || entities.includes('canvas')
+                    return [
+                        200,
+                        {
+                            results: canvasRequested
+                                ? [
+                                      {
+                                          result_id: 'canvas-id',
+                                          type: 'canvas',
+                                          rank: 1,
+                                          extra_fields: { name: 'Revenue board' },
+                                      },
+                                  ]
+                                : [],
+                            counts: {},
+                        },
+                    ]
+                },
+            },
+        })
+
+        await expectLogic(logic, () => logic.actions.setSearch('revenue')).toDispatchActions([
+            'loadUnifiedSearchResultsSuccess',
+        ])
+
+        const canvasCategory = logic.values.allCategories.find((category) => category.key === 'canvas')
+        expect(canvasCategory?.items.map((item) => item.href)).toEqual(expectedHrefs)
     })
 
     // A Slack or widget ticket has no email subject, so the first message stands in as the title.

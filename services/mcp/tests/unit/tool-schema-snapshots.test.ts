@@ -117,7 +117,6 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'scouts-tool-access': true,
         'subscription-source-summaries': true,
         'marketing-analytics-conversion-setup-ai': true,
-        'marketing-analytics-recommendations': true,
         'insight-data-checks': true,
         'activity-summary': true,
         'warehouse-migration-import': true,

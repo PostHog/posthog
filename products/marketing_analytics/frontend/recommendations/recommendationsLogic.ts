@@ -1,9 +1,7 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 
 import { ApiError, isAccessDeniedError } from 'lib/api-error'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import {
     MarketingAnalyticsTab,
@@ -104,8 +102,6 @@ export interface recommendationsLogicValues {
     dataGapCount: number
     conversionSource: MarketingAnalyticsRecommendationsConversionSource | null
     setupEnabled: boolean
-    featureFlags: FeatureFlagsSet
-    utmAuditEnabled: boolean
     hasAdsSource: boolean
     connectedSourceTypes: string[]
     query: MarketingAnalyticsRecommendationsQuery
@@ -208,8 +204,6 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
             ['dataWarehouseSources', 'integrationFilter', 'dateFilter', 'setupEnabled'],
             teamLogic,
             ['currentTeamId'],
-            featureFlagLogic,
-            ['featureFlags'],
             dataNodeLogic(RECOMMENDATIONS_DATA_NODE),
             ['response', 'responseLoading', 'responseError', 'queryId'],
         ],
@@ -344,18 +338,10 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
                 searchConsoleMissing: boolean
             ): number => dataGaps.length + serverDataGaps.length + (searchConsoleMissing ? 1 : 0),
         ],
-        utmAuditEnabled: [
-            (s) => [s.featureFlags],
-            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT],
-        ],
         serverDataGaps: [
-            (s) => [s.response, s.selectedSources, s.utmAuditEnabled],
-            (
-                response: dataNodeLogicValues['response'],
-                selectedSources: ExternalDataSource[],
-                utmAuditEnabled: boolean
-            ): ServerDataGap[] =>
-                serverDataGaps(recommendationsResponse(response)?.dataGaps ?? [], selectedSources, utmAuditEnabled),
+            (s) => [s.response, s.selectedSources],
+            (response: dataNodeLogicValues['response'], selectedSources: ExternalDataSource[]): ServerDataGap[] =>
+                serverDataGaps(recommendationsResponse(response)?.dataGaps ?? [], selectedSources),
         ],
         conversionSource: [
             (s) => [s.response],

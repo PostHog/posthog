@@ -40,6 +40,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
+from posthog.slack.app_mentions import AppMention, dispatch_app_mention, may_handle_app_mention
 from posthog.slack.block_actions import BlockActionHandler, block_action_handler_for
 from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
 from posthog.temporal.common.client import sync_connect
@@ -47,7 +48,6 @@ from posthog.user_permissions import UserPermissions
 from posthog.utils import get_instance_region, safe_cache_delete, safe_cache_set
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.commands.backend.facade import api as commands_api
 from products.security.backend.facade.api import access_refused as security_access_refused
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
@@ -3570,7 +3570,7 @@ def _hand_off_command(
     ):
         return False
     # Nearly every mention is free text for the agent, and this keeps their path free of queries.
-    if not commands_api.may_hold_command(text):
+    if not may_handle_app_mention(text):
         return False
     # The answer is visible in the thread, which would announce PostHog in a shared channel that has
     # not approved it yet. The agent path has the approval gate for that.
@@ -3593,7 +3593,7 @@ def _hand_off_command(
             posthog_user.id,
             *linked_posthog_user_ids(slack_user_id=slack_user_id, slack_team_id=slack_team_id),
         )
-        mention = commands_api.SlackMention(
+        mention = AppMention(
             text=decode_slack_entities(unwrap_slack_links(text.removeprefix(bot_mention).strip())),
             slack_team_id=slack_team_id,
             slack_user_id=slack_user_id,
@@ -3605,7 +3605,7 @@ def _hand_off_command(
             user_ids=tuple(dict.fromkeys(user_ids)),
             organization_ids=_connected_organization_ids(candidates),
         )
-        verb = commands_api.accept_slack_mention(mention)
+        verb = dispatch_app_mention(mention)
     except Exception:
         logger.warning("slack_app_command_failed", slack_team_id=slack_team_id, exc_info=True)
         return False

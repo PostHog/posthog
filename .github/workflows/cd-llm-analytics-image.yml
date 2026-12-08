@@ -15,9 +15,6 @@ on:
             - 'posthog/temporal/llm_analytics/**'
             - 'products/ai_observability/**'
             - 'products/llm_analytics/**'
-            # temporal-worker-aeo runs this image and deploys from the temporal-worker-llm-analytics
-            # state, so the dispatch below rolls it out too.
-            - 'products/aeo/**'
             - 'posthog/temporal/common/**'
             - 'common/log-scrubbing/credentials.txt'
             - 'posthog/helpers/url_scrubbing.py'
@@ -37,9 +34,6 @@ on:
             - 'posthog/temporal/llm_analytics/**'
             - 'products/ai_observability/**'
             - 'products/llm_analytics/**'
-            # temporal-worker-aeo runs this image and deploys from the temporal-worker-llm-analytics
-            # state, so the dispatch below rolls it out too.
-            - 'products/aeo/**'
             - 'posthog/temporal/common/**'
             - 'common/log-scrubbing/credentials.txt'
             - 'posthog/helpers/url_scrubbing.py'
@@ -51,6 +45,11 @@ on:
             - 'pyproject.toml'
             - 'bin/temporal-django-worker'
     workflow_dispatch:
+        inputs:
+            expected-sha:
+                description: 'Refuse to build unless the dispatched ref still points at this commit'
+                type: string
+                default: ''
 
 jobs:
     posthog_llm_analytics_build:
@@ -61,7 +60,7 @@ jobs:
                 github.event_name == 'workflow_dispatch' ||
                 contains(github.event.pull_request.labels.*.name, 'build-llm-analytics-image')
             )
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         permissions:
             id-token: write
@@ -77,6 +76,15 @@ jobs:
             ECR_ROLE: ${{ github.ref == 'refs/heads/master' && secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE || secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
 
         steps:
+            - name: Refuse a dispatch that resolved to another commit
+              id: expected-sha
+              if: inputs.expected-sha != '' && inputs.expected-sha != github.sha
+              env:
+                  EXPECTED_SHA: ${{ inputs.expected-sha }}
+              run: |
+                  echo "::error::Dispatched for ${EXPECTED_SHA}, but the ref resolved to ${GITHUB_SHA}. That commit's own push run releases it."
+                  exit 1
+
             - name: Assert default-branch publish role is configured
               # Only the repo with CD_DEPLOY_ENABLED publishes master images; elsewhere master builds without pushing.
               if: github.ref == 'refs/heads/master' && vars.CD_DEPLOY_ENABLED == 'true'
@@ -169,66 +177,6 @@ jobs:
             - name: Warn when image annotations are missing
               if: ${{ always() && (steps.docker-meta.outcome != 'success' || steps.image-annotations.outcome != 'success' || steps.image-annotations.outputs.value == '') }}
               run: echo "::warning::OCI image annotations are missing because annotation generation did not complete successfully."
-
-    deploy_dispatch:
-        name: Trigger deployment
-        needs: posthog_llm_analytics_build
-        if: >-
-            needs.posthog_llm_analytics_build.result == 'success'
-            && github.repository_owner == 'PostHog'
-            && vars.CD_DEPLOY_ENABLED == 'true'
-            && github.ref == 'refs/heads/master'
-        runs-on: ubuntu-24.04
-        timeout-minutes: 10
-        permissions:
-            contents: read
-
-        steps:
-            - name: Check out
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.1.0
-              with:
-                  ref: ${{ github.sha }}
-                  persist-credentials: false
-                  sparse-checkout: .github/actions/get-pr-labels
-                  sparse-checkout-cone-mode: false
-
-            - name: Get deployer token
-              id: deployer
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.4.0
-              with:
-                  client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
-                  owner: PostHog
-                  repositories: charts
-
-            - name: Get PR labels
-              id: labels
-              uses: ./.github/actions/get-pr-labels
-              with:
-                  token: ${{ secrets.GITHUB_TOKEN }}
-
-            - name: Trigger LLM Analytics Temporal Worker deployment
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: peter-evans/repository-dispatch@v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ needs.posthog_llm_analytics_build.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-llm-analytics",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ github.event.head_commit.timestamp }}"
-                      }
 
     ordered_image_alias:
         name: Publish ordered image alias

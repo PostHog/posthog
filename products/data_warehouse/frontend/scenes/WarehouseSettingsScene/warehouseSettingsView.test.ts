@@ -7,7 +7,13 @@ function status(state: string, trinoState = 'ready', message = ''): WarehouseSta
         state,
         status_message: message,
         ready_at: null,
-        trino: { state: trinoState, ready_at: '2026-11-01T10:00:00Z', hoglake: false, connection: null },
+        trino: {
+            state: trinoState,
+            ready_at: '2026-11-01T10:00:00Z',
+            hoglake: false,
+            shared_hoglake_access: false,
+            connection: null,
+        },
     } as unknown as WarehouseStatusResponseApi
 }
 

@@ -33,6 +33,17 @@ export type TaxonomyKind = {
 
 export type TaxonomyPick = { kind: string; item: TaxonomyItem }
 
+/** Looks to compare while the design settles, not a setting a person changes. */
+export type TaxonomyPickerVariant = 'sections' | 'compact' | 'split'
+
+export type TaxonomySearch = {
+    kinds: TaxonomyKind[]
+    /** Read when the picker opens, so a host can switch looks without a reload. */
+    variant?: () => TaxonomyPickerVariant
+    values?: TaxonomyValuesLoader
+    namespace?: () => string
+}
+
 export type TaxonomyValue = { value: string; count?: number }
 
 export type TaxonomyValuesLoader = (pick: TaxonomyPick, signal: AbortSignal) => Promise<TaxonomyValue[]>

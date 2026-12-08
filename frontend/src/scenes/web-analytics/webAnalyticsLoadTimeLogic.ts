@@ -152,20 +152,25 @@ export const webAnalyticsLoadTimeLogic = kea<webAnalyticsLoadTimeLogicType>([
         collectionNodeLoadDataSuccess: sharedListeners.maybeCaptureLoaded,
         collectionNodeLoadDataFailure: sharedListeners.maybeCaptureLoaded,
         recordVisit: async () => {
-            if (
-                cache.recordedVisitThisSession ||
-                !isWebAnalyticsAchievementsEnabled(values.featureFlags, values.achievementsOptOut)
-            ) {
+            if (cache.recordedVisitThisSession) {
                 return
             }
             const projectId = values.currentProjectId
             if (projectId === undefined || projectId === null) {
                 return
             }
+            const achievementsEnabled = isWebAnalyticsAchievementsEnabled(
+                values.featureFlags,
+                values.achievementsOptOut
+            )
             cache.recordedVisitThisSession = true
             try {
-                await webAnalyticsAchievementsRecordVisit(String(projectId))
-                webAnalyticsAchievementsLogic.findMounted()?.actions.loadAchievements()
+                await webAnalyticsAchievementsRecordVisit(String(projectId), {
+                    recompute_achievements: achievementsEnabled,
+                })
+                if (achievementsEnabled) {
+                    webAnalyticsAchievementsLogic.findMounted()?.actions.loadAchievements()
+                }
             } catch {
                 cache.recordedVisitThisSession = false
             }

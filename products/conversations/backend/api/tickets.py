@@ -12,7 +12,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import CharField, Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Cast
-from django.http import Http404
+from django.http import Http404, HttpResponseRedirect
 from django.utils import timezone
 
 import structlog
@@ -32,7 +32,7 @@ from rest_framework import (
     viewsets,
 )
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, MethodNotAllowed, NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
@@ -64,6 +64,10 @@ from posthog.models.activity_logging.activity_log import Change, Detail, Trigger
 from posthog.models.comment import Comment
 from posthog.models.person.person import Person
 from posthog.models.person.util import get_person_by_distinct_id, get_persons_by_distinct_ids
+from posthog.models.uploaded_media import (
+    MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+    is_inline_safe_content_type,
+)
 from posthog.permissions import (
     APIScopePermission,
     filter_visible_project_objects,
@@ -147,6 +151,7 @@ from products.conversations.backend.models.constants import (
 )
 from products.conversations.backend.person_lookup import _get_persons_by_email
 from products.conversations.backend.services.attachments import (
+    CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
     CONVERSATIONS_MAX_IMAGE_BYTES,
     find_disallowed_image_sources,
     resolve_attachment_content_type,
@@ -162,6 +167,12 @@ from products.conversations.backend.services.messages import (
 from products.conversations.backend.services.setup_test_ticket import (
     DEFAULT_SETUP_TEST_MESSAGE,
     create_setup_test_ticket,
+)
+from products.conversations.backend.services.team_attachments import (
+    TEAM_DOWNLOAD_URL_SECONDS,
+    download_url,
+    get_ticket_team_attachment,
+    team_attachment_url,
 )
 from products.conversations.backend.tasks.email import cancel_pending_email_replies_for_ticket
 
@@ -340,7 +351,9 @@ class TicketAttachmentUploadRequestSerializer(serializers.Serializer):
 
 class TicketAttachmentSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="ID of the stored file.")
-    url = serializers.CharField(help_text="Public download URL of the stored file.")
+    url = serializers.CharField(
+        help_text="Download URL of the stored file. A document on a widget ticket needs a signed-in team member."
+    )
     name = serializers.CharField(help_text="Sanitized file name.")
     content_type = serializers.CharField(
         help_text="Stored content type. Inline-safe images come back as their decoded image type."
@@ -851,6 +864,8 @@ class TicketUnreadCountResponseSerializer(serializers.Serializer):
 
 
 _AI_HANDOFF_COUNT_KEYS = ("total", *AiHandoffReason.values, "in_progress")
+# The handoffs tab filters, other than the reason. The reason is what the counts break down by.
+_AI_HANDOFF_COUNT_FILTER_KEYS = frozenset({"assignee", "channel", "priority", "search"})
 
 
 class TicketAiHandoffCountsResponseSerializer(serializers.Serializer):
@@ -872,6 +887,47 @@ class TicketAiHandoffCountsResponseSerializer(serializers.Serializer):
 class TicketTagSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Tag name, as it appears on tickets.")
 
+
+PRIORITY_FILTER_PARAM = OpenApiParameter(
+    "priority",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    description=(
+        "Filter by priority. Accepts a single value or a comma-separated list "
+        "(e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`."
+    ),
+)
+
+CHANNEL_SOURCE_FILTER_PARAM = OpenApiParameter(
+    "channel_source",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    enum=[c.value for c in Channel],
+    description="Filter by the channel the ticket originated from.",
+)
+
+ASSIGNEE_FILTER_PARAM = OpenApiParameter(
+    "assignee",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    description=(
+        "Filter by assignee. Accepts a single value or a comma-separated list "
+        "(matches any, max 100 entries). Each entry is `unassigned` (no assignee), "
+        "`me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, "
+        "e.g. `assignee=unassigned,user:123`."
+    ),
+)
+
+SEARCH_FILTER_PARAM = OpenApiParameter(
+    "search",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    description=(
+        "Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number "
+        "exactly; otherwise matches against the customer's name or email, the email subject, or "
+        "message content (case-insensitive, partial match)."
+    ),
+)
 
 TICKET_ID_PARAM = OpenApiParameter(
     name="id",
@@ -1377,22 +1433,8 @@ class TicketViewSet(
                     "(e.g. `new,open,pending`). Valid values: `new`, `open`, `pending`, `on_hold`, `resolved`."
                 ),
             ),
-            OpenApiParameter(
-                "priority",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                description=(
-                    "Filter by priority. Accepts a single value or a comma-separated list "
-                    "(e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`."
-                ),
-            ),
-            OpenApiParameter(
-                "channel_source",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                enum=[c.value for c in Channel],
-                description="Filter by the channel the ticket originated from.",
-            ),
+            PRIORITY_FILTER_PARAM,
+            CHANNEL_SOURCE_FILTER_PARAM,
             OpenApiParameter(
                 "channel_detail",
                 OpenApiTypes.STR,
@@ -1400,17 +1442,7 @@ class TicketViewSet(
                 enum=[d.value for d in ChannelDetail],
                 description="Filter by the channel sub-type (e.g. `widget_embedded`, `slack_bot_mention`).",
             ),
-            OpenApiParameter(
-                "assignee",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                description=(
-                    "Filter by assignee. Accepts a single value or a comma-separated list "
-                    "(matches any, max 100 entries). Each entry is `unassigned` (no assignee), "
-                    "`me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, "
-                    "e.g. `assignee=unassigned,user:123`."
-                ),
-            ),
+            ASSIGNEE_FILTER_PARAM,
             OpenApiParameter(
                 "date_from",
                 OpenApiTypes.STR,
@@ -1442,16 +1474,7 @@ class TicketViewSet(
                     "either the distinct_ids or the emails are returned (OR)."
                 ),
             ),
-            OpenApiParameter(
-                "search",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                description=(
-                    "Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number "
-                    "exactly; otherwise matches against the customer's name or email, the email subject, or "
-                    "message content (case-insensitive, partial match)."
-                ),
-            ),
+            SEARCH_FILTER_PARAM,
             OpenApiParameter(
                 "sla",
                 OpenApiTypes.STR,
@@ -1818,6 +1841,12 @@ class TicketViewSet(
 
     @extend_schema(
         summary="Count AI handoffs",
+        parameters=[
+            ASSIGNEE_FILTER_PARAM,
+            CHANNEL_SOURCE_FILTER_PARAM,
+            PRIORITY_FILTER_PARAM,
+            SEARCH_FILTER_PARAM,
+        ],
         responses={200: TicketAiHandoffCountsResponseSerializer},
     )
     @action(detail=False, methods=["get"], pagination_class=None)
@@ -1825,14 +1854,24 @@ class TicketViewSet(
         """
         Count the tickets the AI agent has handed to a teammate, by what each one needs.
 
-        Counts only tickets the caller can see. Returns zeros when support is turned off.
+        Counts only tickets the caller can see. The filter params narrow every count, so the
+        counts match a list request that passes the same params. Returns zeros when support is
+        turned off.
         """
         if not self.team.conversations_enabled:
             return Response(TicketAiHandoffCountsResponseSerializer(dict.fromkeys(_AI_HANDOFF_COUNT_KEYS, 0)).data)
 
+        filters = {
+            key: value
+            for key, value in query_params_to_view_filters(request.query_params).items()
+            if key in _AI_HANDOFF_COUNT_FILTER_KEYS
+        }
+
         # The tab polls this action, and each call scans the project's open tickets. A short cache
         # per user absorbs repeated calls from several tabs. Service credentials have no user id.
-        user_id = request.user.pk if request.user.is_authenticated else None
+        # Only the unfiltered counts are cached, because the cache key does not carry the filters.
+        user = cast("User", request.user) if request.user.is_authenticated else None
+        user_id = user.pk if user is not None and not filters else None
         if user_id is not None:
             cached = get_cached_ai_handoff_counts(self.team_id, user_id)
             if cached is not None:
@@ -1844,6 +1883,8 @@ class TicketViewSet(
             Ticket.objects.filter(team_id=self.team_id),
             resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
         )
+        if filters:
+            visible = apply_ticket_filters(visible, filters, team=self.team, user=user)
         counts = filter_ai_handoffs(visible, team=self.team).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
@@ -2256,16 +2297,17 @@ class TicketViewSet(
         parser_classes=[MultiPartParser],
         throttle_classes=[ComposeTicketBurstThrottle, ComposeTicketSustainedThrottle],
     )
-    def attachments(self, request, *args, **kwargs):
+    def attachments(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Upload a file to put in a reply to this ticket.
 
         Images are validated and shown inline. Other files are stored as they are and
-        served as a download. Widget tickets do not accept file attachments yet.
+        served as a download. A document on a widget ticket is private: its URL needs a signed-in
+        team member, and the widget gives the customer a short-lived link.
         """
         ticket = self.get_object()
 
-        if ticket.channel_source == Channel.WIDGET:
-            raise ValidationError(code="channel_not_supported", detail="Widget tickets do not accept file attachments.")
+        if not self.team.conversations_enabled:
+            raise ValidationError(code="support_disabled", detail="Support is not enabled.")
         if not settings.OBJECT_STORAGE_ENABLED:
             raise ValidationError(
                 code="object_storage_required", detail="Object storage must be available to attach files."
@@ -2281,8 +2323,19 @@ class TicketViewSet(
         if content_type is None:
             raise ValidationError(code="invalid_image", detail="The file is not a valid image.")
 
+        # A widget customer has no login, so a public link would be the only protection of the document.
+        is_private = ticket.channel_source == Channel.WIDGET and not is_inline_safe_content_type(content_type)
         uploaded_media = save_uploaded_media(
-            self.team, sanitize_attachment_filename(file.name), content_type, content, validate_images=False
+            self.team,
+            sanitize_attachment_filename(file.name),
+            content_type,
+            content,
+            validate_images=False,
+            purpose=MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
+            if is_private
+            else CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
+            # A ticket serves a private document only from a message that its uploader wrote.
+            created_by_id=request.user.id if is_private else None,
         )
         if uploaded_media is None:
             raise APIException("Could not store the file.")
@@ -2291,13 +2344,52 @@ class TicketViewSet(
             TicketAttachmentSerializer(
                 {
                     "id": uploaded_media.id,
-                    "url": uploaded_media.get_absolute_url(),
+                    "url": team_attachment_url(self.team_id, str(ticket.id), str(uploaded_media.id))
+                    if is_private
+                    else uploaded_media.get_absolute_url(),
                     "name": uploaded_media.file_name,
                     "content_type": uploaded_media.content_type,
                 }
             ).data,
             status=drf_status.HTTP_201_CREATED,
         )
+
+    @extend_schema(
+        parameters=[
+            TICKET_ID_PARAM,
+            OpenApiParameter(
+                name="media_id",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="ID of a private document that a message on this ticket links to.",
+            ),
+        ],
+        request=None,
+        responses={
+            302: OpenApiResponse(description="Redirect to a download URL that expires after a short time."),
+            404: OpenApiResponse(response=TicketErrorSerializer),
+        },
+    )
+    @action(
+        detail=True,
+        methods=["get"],
+        pagination_class=None,
+        url_path=r"attachments/(?P<media_id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+    )
+    def attachment_download(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponseRedirect:
+        """Download a private document from this ticket.
+
+        A document is served only while a message on this ticket links it, and only when the
+        author of that message uploaded it.
+        """
+        ticket = self.get_object()
+        media = get_ticket_team_attachment(self.team_id, str(ticket.id), kwargs["media_id"])
+        url = download_url(media, seconds=TEAM_DOWNLOAD_URL_SECONDS) if media else None
+        if url is None:
+            raise NotFound("Attachment not found.")
+        response = HttpResponseRedirect(url)
+        response["Cache-Control"] = "no-store"
+        return response
 
     @extend_schema(
         parameters=[TICKET_ID_PARAM],

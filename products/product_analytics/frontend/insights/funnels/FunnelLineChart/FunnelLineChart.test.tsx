@@ -241,11 +241,11 @@ describe('FunnelLineChart', () => {
 
                 if (expectsBadges) {
                     await waitFor(() => {
-                        expect(document.querySelectorAll('.AnnotationsBadge').length).toBeGreaterThan(0)
+                        expect(getChart().annotationBadges().length).toBeGreaterThan(0)
                     })
                 } else {
                     await screen.findByLabelText(/chart with/i)
-                    expect(document.querySelectorAll('.AnnotationsBadge')).toHaveLength(0)
+                    expect(getChart().annotationsOverlay()).toBeNull()
                 }
             }
         )

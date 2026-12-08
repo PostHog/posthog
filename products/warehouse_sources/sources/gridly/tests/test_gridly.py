@@ -132,14 +132,78 @@ class TestHierarchy:
         assert result.items == expected_batches
 
 
-class TestDependencies:
-    def test_reads_dependencies_of_the_view(self) -> None:
-        dependencies = [{"id": "d1", "sourceColumnId": "enUS", "targetColumnId": "frFR"}]
-        result = _driver().run("dependencies", [ScriptedResponse(json=dependencies)])
+_WEB_REQUEST_ACTION = {
+    "id": "act1",
+    "name": "Send web request",
+    "enabled": True,
+    "params": {"url": "https://hooks.example.com", "headers": {"Authorization": "Bearer fake-token"}},
+}
+
+
+class TestSingleRequestLists:
+    @pytest.mark.parametrize(
+        "endpoint, answer, expected_path, expected_view_id, expected_items",
+        [
+            (
+                "dependencies",
+                [{"id": "d1", "sourceColumnId": "enUS", "targetColumnId": "frFR"}],
+                "/v1/views/view/dependencies",
+                None,
+                [[{"id": "d1", "sourceColumnId": "enUS", "targetColumnId": "frFR"}]],
+            ),
+            (
+                "automations",
+                [
+                    {"id": "a1", "title": "Notify", "actions": [_WEB_REQUEST_ACTION, {"id": "act2", "name": "Lock"}]},
+                    {"id": "a2", "title": "Draft"},
+                ],
+                "/v1/automations",
+                "view",
+                [
+                    [
+                        {
+                            "id": "a1",
+                            "title": "Notify",
+                            "actions": [
+                                {"id": "act1", "name": "Send web request", "enabled": True},
+                                {"id": "act2", "name": "Lock"},
+                            ],
+                        },
+                        {"id": "a2", "title": "Draft"},
+                    ]
+                ],
+            ),
+            (
+                "glossaries",
+                [{"id": "123", "name": "Glossary 1", "projects": [{"projectId": 123, "databaseIds": []}]}],
+                "/v1/glossaries",
+                None,
+                [[{"id": "123", "name": "Glossary 1", "projects": [{"projectId": 123, "databaseIds": []}]}]],
+            ),
+            (
+                "translation_memories",
+                [{"id": "q6zmv4GLPl", "name": "Sample TM", "projectIds": [1, 3]}],
+                "/v1/transmems",
+                None,
+                [[{"id": "q6zmv4GLPl", "name": "Sample TM", "projectIds": [1, 3]}]],
+            ),
+            ("glossaries", [], "/v1/glossaries", None, []),
+        ],
+    )
+    def test_reads_the_list_in_one_request(
+        self,
+        endpoint: str,
+        answer: list[dict[str, Any]],
+        expected_path: str,
+        expected_view_id: str | None,
+        expected_items: list[list[dict[str, Any]]],
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=answer)])
 
         assert result.raised is None
-        assert result.items == [dependencies]
-        assert result.paths == ["/v1/views/view/dependencies"]
+        assert result.items == expected_items
+        assert result.paths == [expected_path]
+        assert result.requests[0].param("viewId") == expected_view_id
 
 
 _EXECUTIONS: dict[str, list[dict[str, Any]]] = {

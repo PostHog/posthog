@@ -327,7 +327,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 },
                 deadLetters: { recordMessageFailure: () => false, produceForBatch: () => Promise.resolve() },
                 invocationResults: api['invocationResultsService'].invocationResultsRowsService,
-                emailStatus: api['emailStatusService'],
+                emailStatus: api['transactionalEmail']['emailStatusService'],
                 stateOpener: opener,
             },
             { kind: 'transactional-email', claimRetry: { initialDelayMs: 0, maxElapsedMs: 0 } }

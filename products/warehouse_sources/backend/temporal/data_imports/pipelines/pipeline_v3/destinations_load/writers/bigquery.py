@@ -78,6 +78,11 @@ BILLING_NOT_ENABLED_DETAIL = (
     "run the sync again."
 )
 
+CUSTOM_QUOTA_EXCEEDED_DETAIL = (
+    "Your Google Cloud project used up its custom daily BigQuery query quota. Raise the quota in "
+    "the Google Cloud console, then run the sync again."
+)
+
 
 # The Arrow type that loads into each BigQuery column type. A merge chunk whose column loads as a
 # different type is cast to it first, because a `MERGE` does not convert a STRING into an INT64.
@@ -177,8 +182,8 @@ def _is_missing_permission(err: Exception) -> bool:
     """Whether Google rejected the request outright for a missing IAM permission.
 
     e.g. "Access Denied: Project <id>: User does not have bigquery.datasets.create permission
-    ...". Distinct from BigQuery's quota-exceeded 403s, also raised as `Forbidden`, which recover
-    on their own and must stay retryable.
+    ...". Distinct from BigQuery's rate-limit and quota-exceeded 403s, also raised as `Forbidden`,
+    which recover on their own and must stay retryable.
     """
     if not isinstance(err, Forbidden):
         return False
@@ -194,6 +199,16 @@ def _is_billing_not_enabled(err: Exception) -> bool:
     quota-exceeded 403 this never recovers without the customer attaching a billing account.
     """
     return isinstance(err, Forbidden) and "reason: billingNotEnabled" in str(err)
+
+
+def _is_custom_quota_exceeded(err: Exception) -> bool:
+    """Whether a query hit a custom query quota that the project's administrator set.
+
+    e.g. "403 Custom quota exceeded: Your usage exceeded the custom quota for QueryUsagePerDay,
+    which is set by your administrator. ...". The quota resets once a day, so a retry within the
+    run hits it again. Only this wording: the other quota and rate-limit 403s stay retryable.
+    """
+    return isinstance(err, Forbidden) and "Custom quota exceeded" in str(err)
 
 
 def staging_table_name(ctx: DestinationRunContext) -> str:
@@ -281,6 +296,8 @@ class BigQueryDestinationWriter:
                 raise DestinationConfigurationError(self._ctx.destination_name, MISSING_PERMISSION_DETAIL) from err
             if _is_billing_not_enabled(err):
                 raise DestinationConfigurationError(self._ctx.destination_name, BILLING_NOT_ENABLED_DETAIL) from err
+            if _is_custom_quota_exceeded(err):
+                raise DestinationConfigurationError(self._ctx.destination_name, CUSTOM_QUOTA_EXCEEDED_DETAIL) from err
             raise
 
     def _table_ref(self, table: str) -> str:

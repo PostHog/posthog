@@ -109,6 +109,10 @@ async def cleanup_retired_logs_alert_check_schedule(client: Client):
     await _delete_retired_schedules(client, ["logs-alert-check-schedule"])
 
 
+async def cleanup_retired_ingestion_acceptance_test_turbo_schedule(client: Client) -> None:
+    await _delete_retired_schedules(client, ["ingestion-acceptance-test-turbo-schedule"])
+
+
 async def cleanup_retired_evaluation_clustering_schedules(client: Client) -> None:
     await _delete_retired_schedules(
         client, ["llma-evaluation-sampler-schedule", "llma-evaluation-clustering-coordinator-schedule"]
@@ -386,7 +390,7 @@ async def create_wa_weekly_digest_schedule(client: Client):
     wa_digest_schedule = Schedule(
         action=ScheduleActionStartWorkflow(
             "wa-weekly-digest",
-            WAWeeklyDigestInput(),
+            WAWeeklyDigestInput(use_batch_path=True),
             id="wa-weekly-digest-schedule",
             task_queue=settings.WEEKLY_DIGEST_TASK_QUEUE,
             retry_policy=common.RetryPolicy(
@@ -737,6 +741,7 @@ schedules = [
     cleanup_cohort_calculation_schedules,
     cleanup_non_cloud_ai_observability_schedules,
     create_ingestion_acceptance_test_schedule,
+    cleanup_retired_ingestion_acceptance_test_turbo_schedule,
     create_warehouse_sources_queue_partition_management_schedule,
     create_health_check_schedules,
     create_wa_weekly_digest_schedule,
