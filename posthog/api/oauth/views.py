@@ -44,7 +44,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from posthog.api import id_jag
-from posthog.api.oauth.account_selection import account_selection_continue_path, requests_account_selection
+from posthog.api.oauth.account_selection import (
+    account_selection_continue_path,
+    prompt_tokens,
+    requests_account_selection,
+)
 from posthog.api.oauth.cimd import (
     CIMD_THROTTLE_CLASSES,
     CIMDFetchError,
@@ -1755,7 +1759,7 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
             return self.error_response(error, application=error_application, state=request.query_params.get("state"))
 
         # Handle login prompt
-        if request.query_params.get("prompt") == "login":
+        if "login" in prompt_tokens(request.query_params.get("prompt")):
             return Response({"error": "login_required"}, status=status.HTTP_401_UNAUTHORIZED)
 
         # Get application and scope details

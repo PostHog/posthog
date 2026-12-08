@@ -828,20 +828,30 @@ describe('oauthAuthorizeLogic', () => {
             expect(logic.values.accountSelection?.continue_path).toBe(CONTINUE_PATH)
         })
 
-        it('continues as the current account by loading the request without the chooser', () => {
+        it.each([
+            ['loads the request without the chooser', 200, [CONTINUE_PATH]],
+            ['stays when another tab switched accounts since the page loaded', 409, []],
+        ])('continuing as the current account %s', async (_, meStatus, expectedReplacements) => {
+            useMocks({ get: { '/api/users/@me/': () => [meStatus, MOCK_DEFAULT_USER] } })
             const originalLocation = window.location
             const replace = jest.fn()
-            Object.defineProperty(window, 'location', { value: { ...originalLocation, replace }, configurable: true })
+            Object.defineProperty(window, 'location', {
+                value: { ...originalLocation, replace, reload: jest.fn() },
+                configurable: true,
+            })
             try {
-                logic.actions.chooseAccount('current_account')
+                await expectLogic(logic, () => logic.actions.chooseAccount('current_account')).toFinishAllListeners()
             } finally {
                 Object.defineProperty(window, 'location', { value: originalLocation, configurable: true })
             }
 
-            expect(replace).toHaveBeenCalledWith(CONTINUE_PATH)
+            expect(replace.mock.calls.map(([url]) => url)).toEqual(expectedReplacements)
             expect(posthog.capture).toHaveBeenCalledWith(
                 'oauth_account_selection_chosen',
-                expect.objectContaining({ choice: 'current_account' }),
+                expect.objectContaining({
+                    choice: 'current_account',
+                    $current_url: originalLocation.origin + originalLocation.pathname,
+                }),
                 { send_instantly: true }
             )
         })
@@ -881,6 +891,7 @@ describe('oauthAuthorizeLogic', () => {
                 first_name: '',
                 last_name: '',
                 is_current: false,
+                requires_sign_in: false,
             }
             useMocks({
                 get: {

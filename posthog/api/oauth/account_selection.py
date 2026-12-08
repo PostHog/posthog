@@ -6,11 +6,16 @@ AUTHORIZE_PATH = "/oauth/authorize/"
 SELECT_ACCOUNT = "select_account"
 
 
+def prompt_tokens(prompt: str | None) -> set[str]:
+    # OIDC `prompt` is a space-separated list, so each value is checked as a token, never as the whole string.
+    return set((prompt or "").split())
+
+
 def requests_account_selection(prompt: str | None) -> bool:
     # `none` forbids any interaction, and `login` asks for a new login rather than a choice,
     # so a request that also carries either one keeps the handling it has without the chooser.
-    tokens = (prompt or "").split()
-    return SELECT_ACCOUNT in tokens and not {"none", "login"} & set(tokens)
+    tokens = prompt_tokens(prompt)
+    return SELECT_ACCOUNT in tokens and not {"none", "login"} & tokens
 
 
 def account_selection_continue_path(query_string: str) -> str:

@@ -1165,7 +1165,6 @@ class TestOAuthAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("none_beside_it", "none select_account"),
-            ("login_beside_it", "login select_account"),
             ("a_longer_value", "select_accounts"),
         ]
     )
@@ -1176,6 +1175,13 @@ class TestOAuthAPI(APIBaseTest):
         app_context = response.context["posthog_app_context"]
         self.assertNotIn("oauth_account_selection", app_context)
         self.assertIn("oauth_scope_resolution", app_context)
+
+    @parameterized.expand([("login_alone", "login"), ("login_beside_select_account", "login select_account")])
+    def test_prompt_login_asks_for_a_new_login(self, _name, prompt):
+        response = self.client.get(f"{self.base_authorization_url}&{urlencode({'prompt': prompt})}")
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(response.json(), {"error": "login_required"})
 
     # The @login_required decorator on OAuthAuthorizationView intercepts unauthenticated
     # requests before validate_silent_login runs, so the validator's False branch can't

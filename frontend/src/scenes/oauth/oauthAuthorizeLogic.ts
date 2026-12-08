@@ -44,6 +44,7 @@ import { DEFAULT_OAUTH_SCOPES, getMinimumEquivalentScopes, type ScopeAccessLevel
 import { getAppContext } from 'lib/utils/getAppContext'
 import { userLogic } from 'scenes/userLogic'
 
+import { usersRetrieve } from '~/generated/core/api'
 import type { SignedInAccountApi } from '~/generated/core/api.schemas'
 import type {
     OAuthAccountSelection,
@@ -337,6 +338,9 @@ export interface oauthAuthorizeLogicActions {
     reauthenticate: () => {
         value: true
     }
+    resetAccountChoice: () => {
+        value: true
+    }
     resetOauthAuthorization: (values?: OAuthAuthorizationFormValues) => {
         values?: OAuthAuthorizationFormValues
     }
@@ -528,6 +532,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         setIsMcpResource: (isMcpResource: boolean) => ({ isMcpResource }),
         cancel: () => ({}),
         chooseAccount: (choice: OAuthAccountChoice, account?: SignedInAccountApi) => ({ choice, account }),
+        resetAccountChoice: true,
         setCanceling: (canceling: boolean) => ({ canceling }),
         setAuthorizationComplete: (complete: boolean) => ({ complete }),
         setRedirecting: (redirectUrl: string) => ({ redirectUrl }),
@@ -642,7 +647,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 actions.setCanceling(false)
             }
         },
-        chooseAccount: ({ choice, account }) => {
+        chooseAccount: async ({ choice, account }) => {
             const continuePath = values.accountSelection?.continue_path
             if (!continuePath) {
                 return
@@ -650,10 +655,23 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             // pinned: analytics event name. Sent at once, because both choices leave the page right after.
             posthog.capture(
                 'oauth_account_selection_chosen',
-                { choice, client_name: values.oauthApplication?.name },
+                {
+                    choice,
+                    client_name: values.oauthApplication?.name,
+                    // The authorize query holds `state`, `nonce` and the redirect URI, which analytics has no use for.
+                    $current_url: window.location.origin + window.location.pathname,
+                },
                 { send_instantly: true }
             )
             if (choice === 'current_account') {
+                // The request carries the account this page shows. When another tab switched accounts since, the
+                // server refuses it and the page reloads with the chooser of the account the browser uses now.
+                try {
+                    await usersRetrieve('@me')
+                } catch {
+                    actions.resetAccountChoice()
+                    return
+                }
                 window.location.replace(continuePath)
             } else if (choice === 'signed_in_account' && account) {
                 signedInAccountsLogic.actions.switchAccount(account, continuePath)
@@ -792,6 +810,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             null as OAuthAccountChoice | null,
             {
                 chooseAccount: (_, { choice }) => choice,
+                resetAccountChoice: () => null,
             },
         ],
         authorizationComplete: [
@@ -1030,6 +1049,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                               first_name: user.first_name,
                               last_name: user.last_name ?? '',
                               is_current: true,
+                              requires_sign_in: false,
                           },
                       ],
         ],

@@ -240,8 +240,22 @@ const withParkedAccount: Decorator = function ParkedAccountDecorator(Story): JSX
         get: {
             '/api/login/accounts/': {
                 accounts: [
-                    { id: 'current', email: 'test@posthog.com', first_name: 'Test', last_name: '', is_current: true },
-                    { id: 'work', email: 'jane@example.com', first_name: 'Jane', last_name: 'Doe', is_current: false },
+                    {
+                        id: 'current',
+                        email: 'test@posthog.com',
+                        first_name: 'Test',
+                        last_name: '',
+                        is_current: true,
+                        requires_sign_in: false,
+                    },
+                    {
+                        id: 'work',
+                        email: 'jane@example.com',
+                        first_name: 'Jane',
+                        last_name: 'Doe',
+                        is_current: false,
+                        requires_sign_in: false,
+                    },
                 ],
                 max_accounts: 3,
             },
