@@ -15,6 +15,10 @@ from products.access_control.backend.facade.api import (
     copy_object_access_rules,
     object_has_access_rules,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.experiments.backend.experiment_saved_metric_service import ExperimentSavedMetricService
 from products.experiments.backend.facade.contracts import LegacyMigrationError
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings, stamp_calculation_keys
@@ -176,6 +180,22 @@ def _copy_access_rules(team_id: int, resource: str, from_id: int, to_id: int, *,
             raise LegacyMigrationError(f"The access rules of {resource} {from_id} can't be copied: {e}") from e
 
 
+def _hidden_saved_metric_ids(
+    metrics: list[ExperimentSavedMetric], team_id: int, *, acting_user_id: int | None
+) -> set[int]:
+    if acting_user_id is None or not metrics:
+        return set()
+    team = Team.objects.get(id=team_id)
+    subject = Subject(user_id=acting_user_id)
+    viewable = authorization.check(
+        [
+            CheckRequest(resource=resource_for_object(metric, team=team), action=Action.VIEW, subject=subject)
+            for metric in metrics
+        ]
+    )
+    return {metric.id for metric, ok in zip(metrics, viewable, strict=True) if not ok}
+
+
 def _project_environment_ids(team_id: int) -> list[int]:
     project_id = Team.objects.values_list("project_id", flat=True).get(id=team_id)
     return list(Team.objects.filter(project_id=project_id).order_by("id").values_list("id", flat=True))
@@ -200,6 +220,10 @@ def _get_effective_saved_metrics(
         else:
             blocked_by_id[metric.id] = metric
     blocked = list(blocked_by_id.values())
+
+    # Another migration made these copies, and their rules can have changed since.
+    if _hidden_saved_metric_ids(list(already_migrated.values()), team_id, acting_user_id=acting_user_id):
+        raise LegacyMigrationError("it uses a shared metric whose new-engine copy you don't have access to")
 
     if blocked and not migrate_shared_metrics:
         names = ", ".join(f'"{metric.name}" (id {metric.id})' for metric in blocked)

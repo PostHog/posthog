@@ -126,6 +126,30 @@ class TestExperimentMigrateEndpoint(APILicensedTest):
         assert not Experiment.objects.filter(stats_config__migrated_from=self.experiment.id).exists()
         assert not ExperimentSavedMetric.objects.filter(metadata__migrated_from=self.shared_metric.id).exists()
 
+    def test_refuses_to_link_an_earlier_shared_metric_copy_the_user_cannot_view(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        second = Experiment.objects.create(
+            team=self.team,
+            name="Second legacy experiment",
+            created_by=self.user,
+            feature_flag=FeatureFlag.objects.create(team=self.team, key="second-legacy-flag", created_by=self.user),
+            metrics=[LEGACY_TRENDS_METRIC],
+        )
+        ExperimentToSavedMetric.objects.create(experiment=second, saved_metric=self.shared_metric, metadata={})
+        metric_copy_id = ExperimentToSavedMetric.objects.get(experiment_id=self._migrate().json()["id"]).saved_metric_id
+        AccessControl.objects.create(
+            team=self.team, resource="experiment_saved_metric", resource_id=str(metric_copy_id), access_level="none"
+        )
+        self.client.force_login(self._create_user("member@posthog.com"))
+
+        response = self.client.post(f"/api/projects/{self.team.id}/experiments/{second.id}/migrate")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert not Experiment.objects.filter(stats_config__migrated_from=second.id).exists()
+
     def test_refuses_an_earlier_copy_the_user_cannot_view(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
