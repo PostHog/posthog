@@ -1,8 +1,7 @@
-import { useContext } from 'react'
 
 import { ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
-import { FilterControlsContext } from '../../filters/filtersContext'
+import { useTimeFilter } from '../../filters/time/timeFilterSpec'
 
 const SHORTCUTS = [
     { from: 'now-24h', label: 'Today' },
@@ -12,7 +11,7 @@ const SHORTCUTS = [
 
 // TODO(2026-11-26): Delete with the kitchen sink fixture, once a product drives its filters from its own custom content.
 export function TimeRangeShortcuts(): JSX.Element | null {
-    const { timeRange } = useContext(FilterControlsContext)
+    const timeRange = useTimeFilter()
     if (!timeRange) {
         return null
     }

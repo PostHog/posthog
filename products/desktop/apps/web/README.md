@@ -69,7 +69,7 @@ in `web-oauth-flow.ts`, dispatched in `main.tsx`), which must load the SPA to
 relay the code back to the opener tab. The app's own routes use hash history, so
 `/callback` is the only real path that needs the fallback.
 
-The build is code-split: vendor libraries into cacheable groups (`manualChunks`
+The build is code-split: vendor libraries into cacheable groups (`vendorChunkName`
 in `vite.config.ts`) and each route's component into its own lazy chunk (the
 TanStack Router plugin's `autoCodeSplitting`, mirroring `apps/code`), so a screen
 downloads only when navigated to. All emitted assets are content-hashed — serve

@@ -93,6 +93,11 @@ class Git:
         policy.check_regular_file(path, mode, kind)
         return oid
 
+    def mode(self, ref: str, path: str) -> str | None:
+        """The file mode at ref:path, or None when absent."""
+        line = self.run("ls-tree", ref, "--", path).decode()
+        return line.split(maxsplit=1)[0] if line else None
+
     def tree(self, ref: str, path: str) -> str | None:
         """The tree id of the directory at ref:path, or None when absent."""
         line = self.run("ls-tree", ref, "--", path.removesuffix("/")).decode()

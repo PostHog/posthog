@@ -77,6 +77,8 @@ rules:
                               |AEOKeyword
                               |AEOPrompt
                               |AEOPromptVersion
+                              |AEORun
+                              |AEORunStat
                               |AEOTeamConfig
                               |AgentApplication
                               |AgentArtifact
@@ -101,6 +103,7 @@ rules:
                               |AutoresearchIteration
                               |AutoresearchModel
                               |AutoresearchPipeline
+                              |AutoresearchProjectSettings
                               |AutoresearchRun
                               |AutoresearchSuggestion
                               |AutoresearchTrainingRun
@@ -158,7 +161,9 @@ rules:
                               |CustomPropertyValue
                               |DAG
                               |TodayHighlights
+                              |TodayPlaces
                               |TodayPulsePins
+                              |TodaySeasonalProgress
                               |UserInterfaceFragment
                               |Dashboard
                               |DashboardTemplate
@@ -199,8 +204,6 @@ rules:
                               |EvaluationContext
                               |Edge
                               |Endpoint
-                              |EnterpriseEventDefinition
-                              |EnterprisePropertyDefinition
                               |EventDefinitionMetadata
                               |EventFilterConfig
                               |EventFilterPipelineOverride
@@ -247,6 +250,8 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplica
+                              |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
                               |FeatureRequestEvidence
@@ -334,6 +339,8 @@ rules:
                               |MessageRecipientPreference
                               |MessageSuppression
                               |MessageTemplate
+                              |MessagingFailureDigestEntry
+                              |MessagingNoticeEpisode
                               |MembershipCleanupCandidate
                               |MembershipCleanupScan
                               |Metric
@@ -402,7 +409,6 @@ rules:
                               |ReplayHighlightFeedEntry
                               |ReplayHighlightFeedState
                               |ReplayObservation
-                              |ReplayObservationAnchorSimilarity
                               |ReplayObservationFeedDismissal
                               |ReplayObservationFeedImpression
                               |ReplayObservationLabel
@@ -413,6 +419,7 @@ rules:
                               |ReplayObservationView
                               |ReplayScanner
                               |ReplayScannerBackfill
+                              |ReplayScannerSweepState
                               |ReplayScannerFeedGroup
                               |ReplayScannerSearchTheme
                               |ReplayScannerSemanticCenter
@@ -504,6 +511,8 @@ rules:
                               |PlatformAlertDeliveryHold
                               |PlatformAlertDeliveryPath
                               |PlatformAlertThread
+                              |PlatformOccurrence
+                              |PlatformOccurrenceCursor
                               |AlertDestination
                               |AlertReceiver
                               |AlertRoute
@@ -543,6 +552,7 @@ rules:
                               |SigningSecret
                               |Ticket
                               |TicketView
+                              |TicketExternalReference
                               |TicketMacro
                               |TicketViewFavorite
                               |ZendeskImportJob
@@ -592,6 +602,10 @@ rules:
           - pattern: $M.objects. ... .$METHOD(..., team_id=$T, ...)
           # for_team() is the team filter on fail-closed (TeamScopedManager) models
           - pattern: $M.objects.for_team(...). ... .$METHOD(...)
+          # on_exact_team() and in_project() are the team and project filters of a queryset that names its scopes,
+          # such as ExperimentQuerySet. They filter team= and team__project_id=, which the patterns above accept.
+          - pattern: $M.objects.on_exact_team(...). ... .$METHOD(...)
+          - pattern: $M.objects.in_project(...). ... .$METHOD(...)
           # get_object_or_404
           - pattern: get_object_or_404($M, ..., team__project_id=$T, ...)
           - pattern: get_object_or_404($M, ..., effective_project_id=$T, ...)
@@ -671,6 +685,7 @@ rules:
                         |AutoresearchIteration
                         |AutoresearchModel
                         |AutoresearchPipeline
+                        |AutoresearchProjectSettings
                         |AutoresearchRun
                         |AutoresearchSuggestion
                         |AutoresearchTrainingRun
@@ -728,7 +743,9 @@ rules:
                         |CustomPropertyValue
                         |DAG
                         |TodayHighlights
+                        |TodayPlaces
                         |TodayPulsePins
+                        |TodaySeasonalProgress
                         |UserInterfaceFragment
                         |Dashboard
                         |DashboardTemplate
@@ -769,8 +786,6 @@ rules:
                         |EvaluationContext
                         |Edge
                         |Endpoint
-                        |EnterpriseEventDefinition
-                        |EnterprisePropertyDefinition
                         |EventDefinitionMetadata
                         |EventFilterConfig
                         |EventFilterPipelineOverride
@@ -813,6 +828,8 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplica
+                        |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
                         |FeatureRequestEvidence
@@ -894,6 +911,8 @@ rules:
                         |MessageRecipientPreference
                         |MessageSuppression
                         |MessageTemplate
+                        |MessagingFailureDigestEntry
+                        |MessagingNoticeEpisode
                         |MembershipCleanupCandidate
                         |MembershipCleanupScan
                         |Metric
@@ -959,7 +978,6 @@ rules:
                         |ReplayHighlightFeedEntry
                         |ReplayHighlightFeedState
                         |ReplayObservation
-                        |ReplayObservationAnchorSimilarity
                         |ReplayObservationFeedDismissal
                         |ReplayObservationFeedImpression
                         |ReplayObservationLabel
@@ -970,6 +988,7 @@ rules:
                         |ReplayObservationView
                         |ReplayScanner
                         |ReplayScannerBackfill
+                        |ReplayScannerSweepState
                         |ReplayScannerFeedGroup
                         |ReplayScannerSearchTheme
                         |ReplayScannerSemanticCenter
@@ -1061,6 +1080,8 @@ rules:
                         |PlatformAlertDeliveryHold
                         |PlatformAlertDeliveryPath
                         |PlatformAlertThread
+                        |PlatformOccurrence
+                        |PlatformOccurrenceCursor
                         |AlertDestination
                         |AlertReceiver
                         |AlertRoute
@@ -1099,6 +1120,7 @@ rules:
                         |SigningSecret
                         |Ticket
                         |TicketView
+                        |TicketExternalReference
                         |TicketMacro
                         |TicketViewFavorite
                         |ZendeskImportJob
@@ -1147,6 +1169,10 @@ rules:
           - pattern-not: $M.objects. ... .$METHOD2(..., team_id=$T, ...)
           # for_team() is the team filter on fail-closed (TeamScopedManager) models
           - pattern-not: $M.objects.for_team(...). ... .$METHOD2(...)
+          # on_exact_team() and in_project() are the team and project filters of a queryset that names its scopes,
+          # such as ExperimentQuerySet. They filter team= and team__project_id=, which the patterns above accept.
+          - pattern-not: $M.objects.on_exact_team(...). ... .$METHOD2(...)
+          - pattern-not: $M.objects.in_project(...). ... .$METHOD2(...)
           # get_object_or_404
           - pattern-not: get_object_or_404($M, ..., team__project_id=$T, ...)
           - pattern-not: get_object_or_404($M, ..., effective_project_id=$T, ...)
@@ -1528,6 +1554,7 @@ rules:
                               |IdJagIdentity
                               |IdentityProviderConfig
                               |LegalDocument
+                              |ManagedWarehouseOrgSettings
                               |ManagedWarehouseSourceLifecycle
                               |ManagedWarehouseViewTranslationJob
                               |OrganizationMembership
@@ -1543,7 +1570,7 @@ rules:
                               |Plugin
                               |Project
                               |ProxyRecord
-                              |ReplayVisionOrgAdmissionBudget
+                              |ReplayVisionAdmissionBudget
                               |Role
                               |RoleExternalReference
                               |RoleMembership
@@ -1617,6 +1644,7 @@ rules:
                         |IdJagIdentity
                         |IdentityProviderConfig
                         |LegalDocument
+                        |ManagedWarehouseOrgSettings
                         |ManagedWarehouseSourceLifecycle
                         |ManagedWarehouseViewTranslationJob
                         |OrganizationMembership
@@ -1632,7 +1660,7 @@ rules:
                         |Plugin
                         |Project
                         |ProxyRecord
-                        |ReplayVisionOrgAdmissionBudget
+                        |ReplayVisionAdmissionBudget
                         |Role
                         |RoleExternalReference
                         |RoleMembership
@@ -1729,8 +1757,6 @@ rules:
                       regex: |
                           (?x)(
                               AccountAuditCredential
-                              |AdventCalendarAnswer
-                              |AdventCalendarDoorOpen
                               |CommunitySkillVote
                               |GitHubInstallRequest
                               |IdentityProviderEmailVerification
@@ -1789,8 +1815,6 @@ rules:
                 regex: |
                     (?x)(
                         AccountAuditCredential
-                        |AdventCalendarAnswer
-                        |AdventCalendarDoorOpen
                         |CommunitySkillVote
                         |GitHubInstallRequest
                         |IdentityProviderEmailVerification

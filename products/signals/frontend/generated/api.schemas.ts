@@ -919,7 +919,7 @@ export interface AnomalyInsightRowApi {
 export interface AnomalySearchResponseApi {
     /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
     scoring_enabled: boolean
-    /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
+    /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count comes from a copy of these insights that scoring refreshes every few hours, so it can lag behind recent views, edits and alerts. */
     watched_insights: number
     /** Insights with at least one scored bucket in the range. Results cover only these insights. */
     insights_scored_in_range: number
@@ -1105,6 +1105,11 @@ export interface SignalTeamConfigApi {
     implementation_repositories?: string[]
     /** Whether anomaly scoring runs while the Product analytics source (analytics / anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered. */
     anomaly_scoring_enabled?: boolean
+    /**
+     * Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.
+     * @minimum 0
+     */
+    auto_close_inactive_reports_after_days?: number
     /** Whether the anomaly scoring rollout covers this project. PostHog decides which projects it covers. A covered project is scored only while its Product analytics source is on. */
     readonly anomaly_scoring_available: boolean
     /**
@@ -2010,6 +2015,11 @@ export interface ScoutSuggestionItemApi {
     title: string
     /** Project-specific evidence for this suggestion, in prose. */
     why_here: string
+    /**
+     * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+     * @maxLength 200
+     */
+    goal?: string
     /** Custom only: the one-line description the scout would be created with. */
     description: string
     /** Custom only: the complete skill body the scout would be created with. */
@@ -3129,6 +3139,178 @@ export interface ReportPlanApi {
 }
 
 /**
+ * * `metric_threshold` - Metric Threshold
+ * * `agent` - Agent
+ */
+export type SignalReportCheckKindEnumApi =
+    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
+
+export const SignalReportCheckKindEnumApi = {
+    MetricThreshold: 'metric_threshold',
+    Agent: 'agent',
+} as const
+
+/**
+ * * `pending` - Pending
+ * * `active` - Active
+ * * `passed` - Passed
+ * * `failed` - Failed
+ * * `errored` - Errored
+ * * `inconclusive` - Inconclusive
+ * * `expired` - Expired
+ * * `cancelled` - Cancelled
+ */
+export type SignalReportCheckStatusEnumApi =
+    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
+
+export const SignalReportCheckStatusEnumApi = {
+    Pending: 'pending',
+    Active: 'active',
+    Passed: 'passed',
+    Failed: 'failed',
+    Errored: 'errored',
+    Inconclusive: 'inconclusive',
+    Expired: 'expired',
+    Cancelled: 'cancelled',
+} as const
+
+export interface ReportOpenCheckApi {
+    /** The follow-up check's ID. */
+    id: string
+    /** Short label for what the check expects after the fix ships. */
+    title: string
+    /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+     *
+     * * `metric_threshold` - Metric Threshold
+     * * `agent` - Agent */
+    kind: SignalReportCheckKindEnumApi
+    /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+     *
+     * * `pending` - Pending
+     * * `active` - Active
+     * * `passed` - Passed
+     * * `failed` - Failed
+     * * `errored` - Errored
+     * * `inconclusive` - Inconclusive
+     * * `expired` - Expired
+     * * `cancelled` - Cancelled */
+    status: SignalReportCheckStatusEnumApi
+}
+
+/**
+ * * `depends_on` - Depends on
+ * * `part_of` - Part of
+ * * `follow_up_of` - Follow-up of
+ * * `duplicate_of` - Duplicate of
+ * * `recurrence_of` - Recurrence of
+ */
+export type ReportLinkKindEnumApi = (typeof ReportLinkKindEnumApi)[keyof typeof ReportLinkKindEnumApi]
+
+export const ReportLinkKindEnumApi = {
+    DependsOn: 'depends_on',
+    PartOf: 'part_of',
+    FollowUpOf: 'follow_up_of',
+    DuplicateOf: 'duplicate_of',
+    RecurrenceOf: 'recurrence_of',
+} as const
+
+/**
+ * * `outgoing` - Outgoing
+ * * `incoming` - Incoming
+ */
+export type RelationshipDirectionEnumApi =
+    (typeof RelationshipDirectionEnumApi)[keyof typeof RelationshipDirectionEnumApi]
+
+export const RelationshipDirectionEnumApi = {
+    Outgoing: 'outgoing',
+    Incoming: 'incoming',
+} as const
+
+export interface RelationshipCountApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** How many visible links of this kind and direction the report has. */
+    count: number
+}
+
+export interface RelatedReportRefApi {
+    /** The other report's id. Read it in full with inbox-reports-retrieve. */
+    id: string
+    /**
+     * The other report's title.
+     * @nullable
+     */
+    title: string | null
+    /** The other report's status. Monitoring reads as resolved when its rollout is disabled.
+     *
+     * * `potential` - Potential
+     * * `candidate` - Candidate
+     * * `in_progress` - In Progress
+     * * `pending_input` - Pending Input
+     * * `ready` - Ready
+     * * `monitoring` - Monitoring
+     * * `resolved` - Resolved
+     * * `closed` - Closed
+     * * `failed` - Failed
+     * * `deleted` - Deleted
+     * * `suppressed` - Suppressed */
+    status: SignalReportStatusEnumApi
+}
+
+export interface ReportRelationshipApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** The report at the other end of the link. */
+    report: RelatedReportRefApi
+    /**
+     * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+     * @nullable
+     */
+    step_position: number | null
+    /**
+     * The one-line note the link was written with, if any.
+     * @nullable
+     */
+    reason: string | null
+}
+
+export interface ReportRelationshipPageApi {
+    /** Visible direct links of the report, in both directions. 0 when none. */
+    total: number
+    /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+    counts: RelationshipCountApi[]
+    /** One page of the report's visible direct links, in the same order as the list's preview: by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+    relationships: ReportRelationshipApi[]
+    /**
+     * Pass as `relationships_offset` to read the next page. Null on the last page.
+     * @nullable
+     */
+    next_offset: number | null
+}
+
+/**
  * * `not_on_track` - Not on track
  * * `on_track` - On track
  * * `awaiting_reading` - Awaiting first reading
@@ -3282,18 +3464,6 @@ export interface MonitoringLeadCheckApi {
     /** Interim readings in this Monitoring period, oldest first. */
     readings: MonitoringReadingApi[]
 }
-
-/**
- * * `metric_threshold` - Metric Threshold
- * * `agent` - Agent
- */
-export type SignalReportCheckKindEnumApi =
-    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
-
-export const SignalReportCheckKindEnumApi = {
-    MetricThreshold: 'metric_threshold',
-    Agent: 'agent',
-} as const
 
 /**
  * * `passed` - Passed
@@ -3522,23 +3692,6 @@ export interface LinkPlanSummaryApi {
     lead_step_id: string
 }
 
-/**
- * * `depends_on` - Depends on
- * * `part_of` - Part of
- * * `follow_up_of` - Follow-up of
- * * `duplicate_of` - Duplicate of
- * * `recurrence_of` - Recurrence of
- */
-export type ReportLinkKindEnumApi = (typeof ReportLinkKindEnumApi)[keyof typeof ReportLinkKindEnumApi]
-
-export const ReportLinkKindEnumApi = {
-    DependsOn: 'depends_on',
-    PartOf: 'part_of',
-    FollowUpOf: 'follow_up_of',
-    DuplicateOf: 'duplicate_of',
-    RecurrenceOf: 'recurrence_of',
-} as const
-
 export interface OtherReportLinkApi {
     /** How this report relates to the other.
      *
@@ -3570,6 +3723,40 @@ export interface ReportLinkSummaryApi {
     other_links: OtherReportLinkApi[]
 }
 
+export interface ReportRelationshipPreviewApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** The report at the other end of the link. */
+    report: RelatedReportRefApi
+    /**
+     * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+     * @nullable
+     */
+    step_position: number | null
+}
+
+export interface ReportRelationshipSummaryApi {
+    /** Visible direct links of the report, in both directions. 0 when none. */
+    total: number
+    /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+    counts: RelationshipCountApi[]
+    /** Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+    preview: ReportRelationshipPreviewApi[]
+    /** True when `total` exceeds the preview. Read every link with inbox-reports-retrieve. */
+    has_more: boolean
+}
+
 export interface SignalReportListApi {
     readonly id: string
     /** @nullable */
@@ -3578,6 +3765,11 @@ export interface SignalReportListApi {
     readonly summary: string | null
     /** The opening of `summary` as plain text on one line: the text before its first section heading, with chart links removed and other links reduced to their text. At most 450 characters. */
     readonly summary_lead: string
+    /**
+     * One or two plain sentences a scout wrote to say what the report found and what it needs from a person. Plain text on one line. Null when the report has none, which is the case for every report the pipeline or a project member authored.
+     * @nullable
+     */
+    readonly brief: string | null
     /** Reviewer control and state token for preparing an automatic proposal. */
     readonly reviewer_assignment: ReviewerControlResponseApi | null
     /** Current report status. Monitoring reads as resolved when its rollout is disabled. */
@@ -3639,7 +3831,7 @@ export interface SignalReportListApi {
      * @nullable
      */
     readonly dismissal_note: string | null
-    /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, or its pull request closed without merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
+    /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, its pull request closed without merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
     readonly suppression_source: SignalReportSuppressionSourceEnumApi | null
     /**
      * The judge's explanation when suppression_source is `safety_judge` or `not_actionable`. Null otherwise, or when the judge gave none.
@@ -3717,6 +3909,13 @@ export interface SignalReportListApi {
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
     /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+    readonly relationships: ReportRelationshipPageApi | null
+    /**
      * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
      * @nullable
      */
@@ -3731,12 +3930,16 @@ export interface SignalReportListApi {
      * @nullable
      */
     readonly personal_reason: string | null
+    /** How many reviewers the report's newest reviewer suggestion names. */
+    readonly suggested_reviewer_count: number
     /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
     readonly monitoring_summary: ReportMonitoringSummaryApi | null
     /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
     readonly monitoring_outcome: ReportMonitoringOutcomeApi | null
     /** The one link the inbox row shows, read for the whole page at once. Null when the report links to no live report, is no plan, or the inbox card links rollout is off for the organization. */
     readonly link_summary: ReportLinkSummaryApi | null
+    /** The report's visible direct links to other reports, in both directions: counts by kind and direction, a preview of up to 5 links that covers every kind present, and `has_more`. `total` 0 means no links. Null only when the links could not be read. inbox-reports-retrieve returns every link in `relationships`. */
+    readonly relationship_summary: ReportRelationshipSummaryApi | null
 }
 
 export interface PaginatedSignalReportListListApi {
@@ -4041,6 +4244,7 @@ export const ReportQualityHintSeverityEnumApi = {
  * * `title` - title
  * * `summary` - summary
  * * `suggested_prompts` - suggested_prompts
+ * * `brief` - brief
  */
 export type ReportQualityHintFieldEnumApi =
     (typeof ReportQualityHintFieldEnumApi)[keyof typeof ReportQualityHintFieldEnumApi]
@@ -4049,6 +4253,7 @@ export const ReportQualityHintFieldEnumApi = {
     Title: 'title',
     Summary: 'summary',
     SuggestedPrompts: 'suggested_prompts',
+    Brief: 'brief',
 } as const
 
 export interface ReportQualityHintApi {
@@ -4063,7 +4268,8 @@ export interface ReportQualityHintApi {
      *
      * * `title` - title
      * * `summary` - summary
-     * * `suggested_prompts` - suggested_prompts */
+     * * `suggested_prompts` - suggested_prompts
+     * * `brief` - brief */
     field: ReportQualityHintFieldEnumApi
     /** What the check found and what to do next time. */
     message: string
@@ -4099,7 +4305,7 @@ export interface EmitReportResponseApi {
     remediation: string | null
     /** True when this call authored nothing because the emission had already landed — the fields above describe that first report. Expected on a retry; treat the report as filed and don't send it again. */
     idempotent_replay: boolean
-    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep the brief and suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
 }
 
@@ -4218,6 +4424,11 @@ export interface SignalReportApi {
     readonly summary: string | null
     /** The opening of `summary` as plain text on one line: the text before its first section heading, with chart links removed and other links reduced to their text. At most 450 characters. */
     readonly summary_lead: string
+    /**
+     * One or two plain sentences a scout wrote to say what the report found and what it needs from a person. Plain text on one line. Null when the report has none, which is the case for every report the pipeline or a project member authored.
+     * @nullable
+     */
+    readonly brief: string | null
     /** Reviewer control and state token for preparing an automatic proposal. */
     readonly reviewer_assignment: ReviewerControlResponseApi | null
     /** Current report status. Monitoring reads as resolved when its rollout is disabled. */
@@ -4279,7 +4490,7 @@ export interface SignalReportApi {
      * @nullable
      */
     readonly dismissal_note: string | null
-    /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, or its pull request closed without merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
+    /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, its pull request closed without merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
     readonly suppression_source: SignalReportSuppressionSourceEnumApi | null
     /**
      * The judge's explanation when suppression_source is `safety_judge` or `not_actionable`. Null otherwise, or when the judge gave none.
@@ -4356,6 +4567,13 @@ export interface SignalReportApi {
     readonly ranking: ReportRankingApi
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
+    /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+    readonly relationships: ReportRelationshipPageApi | null
 }
 
 /**
@@ -7607,7 +7825,7 @@ export interface SignalReportStateRequestApi {
      * * `monitoring` - monitoring
      * * `ready` - ready */
     state: SignalReportStateEnumApi
-    /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes (report_unclear, analysis_wrong, wrong_assignee, wontfix_*) go with state='suppressed' and absorb later signals silently. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
+    /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes go with state='suppressed'. Only 'wontfix_intentional' and 'wontfix_irrelevant' say the issue itself is unwanted, so later matching signals join the dismissed report silently. Every other code leaves the issue open: the next matching signal starts a fresh report linked to this one, and further signals join that report. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
      *
      * * `already_fixed` - Already fixed
      * * `report_unclear` - Report is unclear to me
@@ -7864,30 +8082,6 @@ export interface CommitDiffResponseApi {
     /** True when the diff was too large to return in full and has been truncated. */
     readonly truncated: boolean
 }
-
-/**
- * * `pending` - Pending
- * * `active` - Active
- * * `passed` - Passed
- * * `failed` - Failed
- * * `errored` - Errored
- * * `inconclusive` - Inconclusive
- * * `expired` - Expired
- * * `cancelled` - Cancelled
- */
-export type SignalReportCheckStatusEnumApi =
-    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
-
-export const SignalReportCheckStatusEnumApi = {
-    Pending: 'pending',
-    Active: 'active',
-    Passed: 'passed',
-    Failed: 'failed',
-    Errored: 'errored',
-    Inconclusive: 'inconclusive',
-    Expired: 'expired',
-    Cancelled: 'cancelled',
-} as const
 
 /**
  * How to draw this measurement; copied from a referenced metric.
@@ -8288,7 +8482,7 @@ export interface SignalReportBulkStateRequestApi {
      * * `monitoring` - monitoring
      * * `ready` - ready */
     state: SignalReportStateEnumApi
-    /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes (report_unclear, analysis_wrong, wrong_assignee, wontfix_*) go with state='suppressed' and absorb later signals silently. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
+    /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes go with state='suppressed'. Only 'wontfix_intentional' and 'wontfix_irrelevant' say the issue itself is unwanted, so later matching signals join the dismissed report silently. Every other code leaves the issue open: the next matching signal starts a fresh report linked to this one, and further signals join that report. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
      *
      * * `already_fixed` - Already fixed
      * * `report_unclear` - Report is unclear to me
@@ -8389,6 +8583,11 @@ export interface SignalReportBulkClaimResponseApi {
     conflict_count: number
     /** Number of requested ids not visible to the caller. */
     not_found_count: number
+}
+
+export interface SignalReportErrorTrackingIssueResponseApi {
+    /** Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report references the issue when its signals came from the issue, when a scout cited the issue as evidence, or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list means no report references the issue. */
+    report_ids: string[]
 }
 
 /**
@@ -8574,6 +8773,11 @@ export interface PersonalRankingApi {
     results: PersonalRankingEntryApi[]
     /** Reports the list leaves out because another report in it covers the same work. */
     folded: PersonalRankingFoldApi[]
+}
+
+export interface SignalReportForYouCountApi {
+    /** Reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. Cached for a few minutes, so it can trail the list. */
+    count: number
 }
 
 /**
@@ -9043,8 +9247,8 @@ export interface SignalScoutConfigOptionsApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     write_scopes?: string[]
     /**
@@ -9065,6 +9269,11 @@ export interface SignalScoutConfigOptionsApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9158,6 +9367,13 @@ export const ScoutRoleEnumApi = {
     Operational: 'operational',
 } as const
 
+export type ScoutRunBillingEnumApi = (typeof ScoutRunBillingEnumApi)[keyof typeof ScoutRunBillingEnumApi]
+
+export const ScoutRunBillingEnumApi = {
+    Included: 'included',
+    Billed: 'billed',
+} as const
+
 /**
  * * `announced` - announced
  * * `retired` - retired
@@ -9189,6 +9405,17 @@ export interface ScoutDeprecationApi {
      */
     sunset_at: string | null
 }
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 /**
  * * `engineering` - Engineering
@@ -9228,6 +9455,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -9352,6 +9584,19 @@ export interface SignalScoutRoutedOutputDestinationsApi {
     messages?: SignalScoutMessageRouteApi[]
 }
 
+/**
+ * * `day` - Day
+ * * `week` - Week
+ * * `month` - Month
+ */
+export type CalendarUnitEnumApi = (typeof CalendarUnitEnumApi)[keyof typeof CalendarUnitEnumApi]
+
+export const CalendarUnitEnumApi = {
+    Day: 'day',
+    Week: 'week',
+    Month: 'month',
+} as const
+
 export type ScoutPrecheckQuerySourceEnumApi =
     (typeof ScoutPrecheckQuerySourceEnumApi)[keyof typeof ScoutPrecheckQuerySourceEnumApi]
 
@@ -9402,6 +9647,8 @@ export interface SignalScoutConfigApi {
     readonly scout_origin: ScoutOriginEnumApi
     /** What this scout is to the harness: `specialist` for one that watches a product surface, or `operational` for one PostHog ships to watch the self-driving system itself. An operational scout is exempt from the inactivity sweep and from the enabled-scout cap, and is not a scout a project should delete. Always `specialist` for a custom scout. */
     readonly scout_role: ScoutRoleEnumApi
+    /** Whether this scout's runs cost the project credits: `included` for a scout PostHog runs at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is a PostHog system scout, such as an operational one, and the project has not edited it. Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` scout saves the project nothing, so do not pause one to cut cost. */
+    readonly run_billing: ScoutRunBillingEnumApi
     /** Set when PostHog is retiring this scout, and null otherwise. Carries the phase, the reason to show, what replaces the scout, and when it stops running. Only a canonical scout the project has not edited is ever marked: a project's own copy keeps running and reads as null. */
     readonly deprecation: ScoutDeprecationApi | null
     /** Who answers for this scout, seed-creator first. Ownership is recorded on the scout's skill rather than on this config, so editing the skill or toggling the scout leaves it unchanged. Reports the scout files suggest these people as reviewers. Prefer this over `created_by`-style fields, which only say who last flipped a switch. Empty when nobody owns the scout, when the owners are no longer members with access to the project, or when the caller is a scout sandbox token: owners are member PII, and a scout reads them through the skill API instead. */
@@ -9476,8 +9723,8 @@ export interface SignalScoutConfigApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     readonly write_scopes: readonly string[]
     /**
@@ -9496,12 +9743,42 @@ export interface SignalScoutConfigApi {
      * @nullable
      */
     readonly max_messages_per_day: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    readonly combine_messages: boolean | null
     /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
     readonly message_cap: number
     /** The project default message limit, which applies while `max_messages_per_day` is null. */
     readonly message_cap_default: number
     /** The highest `max_messages_per_day` this project allows. */
     readonly message_cap_ceiling: number
+    /**
+     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
+     * @minimum 0.01
+     * @exclusiveMaximum 100000000
+     * @nullable
+     */
+    readonly spend_limit_usd: number | null
+    /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+     *
+     * * `day` - Day
+     * * `week` - Week
+     * * `month` - Month */
+    readonly spend_limit_window: CalendarUnitEnumApi | null
+    /**
+     * What this scout spent in its current spend limit window, in USD. Null when no limit is set, or when spend limits are not available on this project.
+     * @nullable
+     */
+    readonly spend_in_window_usd: number | null
+    /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
+    readonly spend_limit_reached: boolean
+    /**
+     * The earliest time this scout's spend in its window drops below its limit if it spends nothing more, so runs can start again. An estimate, because a run in progress can still add cost. Null when the scout is under its limit, has none, or spend limits are not available on this project.
+     * @nullable
+     */
+    readonly spend_limit_resumes_at: string | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     readonly lifecycle_locked: boolean
     /**
@@ -9597,6 +9874,35 @@ export const ChatTypeEnumApi = {
     RecentSignals: 'recent_signals',
 } as const
 
+export interface SlackScoutChatApi {
+    /** Id of the Slack data warehouse source the scout reads. */
+    source_id: string
+    /**
+     * Ids of the channels the scout reads, at most 20. Every channel must already have synced its message table.
+     * @minItems 1
+     * @maxItems 20
+     * @items.maxLength 64
+     */
+    channel_ids: string[]
+    /**
+     * What the person typed in the form's 'What to look for' field, if anything.
+     * @maxLength 4000
+     */
+    steer?: string
+    /**
+     * The scout name the person typed in the form, if any.
+     * @maxLength 200
+     */
+    display_name?: string
+    /**
+     * The schedule picked in the form, as a five-field cron expression. Null for the daily default.
+     * @maxLength 100
+     * @nullable
+     * @pattern ^[0-9*\/,\- ]+$
+     */
+    run_cron_schedule?: string | null
+}
+
 export interface ScoutChatTaskCreateApi {
     /** Which scout chat to start: `author_scout` (guided scout authoring), `fleet_overview` (health of the scout fleet), or `recent_signals` (walk through recently emitted signals). The prompt template is owned server-side.
      *
@@ -9614,6 +9920,8 @@ export interface ScoutChatTaskCreateApi {
      * @maxLength 2000
      */
     user_prompt?: string
+    /** Optional Slack source and channels from the Slack channel scout form. The chat then samples recent messages in those channels, drafts the scout with the user, and creates it with the Slack source as owner. `author_scout` only, and not together with `suggestion_id` or `user_prompt`. */
+    slack_channels?: SlackScoutChatApi
 }
 
 export interface ScoutChatTaskApi {
@@ -9667,8 +9975,8 @@ export interface SignalScoutConfigCreateApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     write_scopes?: string[]
     /**
@@ -9689,6 +9997,11 @@ export interface SignalScoutConfigCreateApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9860,8 +10173,8 @@ export interface PatchedSignalScoutConfigUpdateApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     write_scopes?: string[]
     /**
@@ -9882,6 +10195,24 @@ export interface PatchedSignalScoutConfigUpdateApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
+    /**
+     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
+     * @minimum 0.01
+     * @exclusiveMaximum 100000000
+     * @nullable
+     */
+    spend_limit_usd?: number | null
+    /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+     *
+     * * `day` - Day
+     * * `week` - Week
+     * * `month` - Month */
+    spend_limit_window?: CalendarUnitEnumApi | null
     /**
      * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
      * @maxLength 10000
@@ -12562,6 +12893,12 @@ export interface EditReportRequestApi {
      */
     summary?: string | null
     /**
+     * Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to clear it. When you rewrite the summary of a report that has a brief, check that the brief still matches and send a new one if it does not. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.
+     * @maxLength 2000
+     * @nullable
+     */
+    brief?: string | null
+    /**
      * Optional free-form note to append to the report's work log, attributed to this scout. Prefer it over rewriting a report you did not author: a note is additive and keeps the audit trail.
      * @maxLength 10000
      * @nullable
@@ -12669,7 +13006,7 @@ export interface EditReportWarningApi {
 export interface EditReportResponseApi {
     /** Id of the edited report. */
     report_id: string
-    /** Which presentation fields changed (e.g. `title`, `summary`); empty if only a note was appended. */
+    /** Which presentation fields changed (`title`, `summary`, `brief`); empty if only a note was appended. */
     updated_fields: string[]
     /** Whether the edit included a note. True for a collapsed corroboration too, where the report's count moves and no work-log entry is written. Read `corroboration_collapsed` to tell the two apart. */
     note_appended: boolean
@@ -12720,7 +13057,7 @@ export interface EditReportResponseApi {
     decision_fields_set: string[]
     /** Request fields the edit did not apply, each with the reason. Empty when every field applied. */
     warnings: EditReportWarningApi[]
-    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep the brief and suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
     /** Whether your note raised the report's corroboration count instead of landing as its own entry. Only notes marked corroboration_only can collapse; free-form notes remain in the work log. */
     corroboration_collapsed: boolean
@@ -12786,6 +13123,101 @@ export interface ScoutEmissionReportLinkApi {
     source_id: string
     /** The inbox report this finding linked to, or null if none could be resolved. */
     report: LinkedSignalReportApi | null
+}
+
+/**
+ * Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox
+ * report `create` action takes the base body without it.
+ */
+export interface ScoutEmitReportRequestApi {
+    /**
+     * One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type/scope styling.
+     * @maxLength 300
+     */
+    title: string
+    /** The report body the inbox shows. Markdown is supported (headings, lists, code, links; images are not rendered). Lead with one plain declarative sentence — the inbox card uses your first line verbatim as the headline (~140 chars, emphasis stripped), then renders the full markdown in the detail view. A heading, or a bold label on a line of its own with a blank line above it, marks a section that a threaded Slack delivery splits into its own reply. */
+    summary: string
+    /**
+     * The observations backing the report — each becomes a bound signal. At least one.
+     * @minItems 1
+     */
+    evidence: ReportEvidenceApi[]
+    /** 2-3 sentence evidence-grounded justification for the actionability call below. */
+    actionability_explanation: string
+    /** The scout's actionability call: `immediately_actionable` -> the report surfaces READY; `requires_human_input` -> PENDING_INPUT; `not_actionable` -> suppressed. A safety-judge failure suppresses the report regardless. A root cause you have not found is not human input: a report that names the evidence, the code surface, or a reproducible failure path is `immediately_actionable`, because investigating it is the action. Reserve `requires_human_input` for a report blocked on a decision only a person can make.
+     *
+     * * `immediately_actionable` - immediately_actionable
+     * * `requires_human_input` - requires_human_input
+     * * `not_actionable` - not_actionable */
+    actionability: ActionabilityEnumApi
+    /** Whether the issue is already being handled — fixed in recent changes, or with a fix in flight (an open PR, a recently active branch, an assigned / in-progress issue or agent task). Gates autostart of a scout report, so a wrong `false` opens a duplicate PR. Tracked separately. */
+    already_addressed?: boolean
+    /**
+     * Optional repo for opening a draft PR, by autostart of a scout report or by a person from the inbox. Pass `owner/repo` whenever you can say where a fix would land. Nothing selects a repository for you: omit the field when you can't tell, and the report records no repository unless its text links exactly one connected repo, so it cannot autostart a draft PR. Keep the `NO_REPO` sentinel for the rare report where nothing under version control could change, since a skill body, a config file, or a doc still lives in a repo.
+     * @nullable
+     */
+    repository?: string | null
+    /** Optional priority (`P0`-`P4`). Required for autostart; pair with `priority_explanation`.
+     *
+     * * `P0` - P0
+     * * `P1` - P1
+     * * `P2` - P2
+     * * `P3` - P3
+     * * `P4` - P4 */
+    priority?: AutonomyPriorityEnumApi | null
+    /**
+     * 2-3 sentence justification for `priority`. Required when `priority` is set.
+     * @nullable
+     */
+    priority_explanation?: string | null
+    /**
+     * Optional reviewers to route the report to (each a `github_login` and/or `user_uuid`). This is the primary way a report reaches a human — the inbox floats a reviewer's own reports to the top of their inbox even when no PR is involved — so set it whenever you can name a plausible owner. On a scout report it also gates autostart: a PR opens only if at least one reviewer clears their autonomy threshold. A report a person files never autostarts.
+     * @maxItems 10
+     */
+    suggested_reviewers?: SuggestedReviewerApi[]
+    /**
+     * Optional charts to attach to the report — the inbox renders them inline, so a metric move is something the reader sees rather than a number they take on trust. Attach one whenever the finding rests on a trend, a spike, or a comparison you already queried. Reference a chart from `summary` as `[label](chart:<chart_id>)` to place it in the body; an unreferenced chart renders below the summary.
+     * @maxItems 20
+     */
+    charts?: ReportChartApi[]
+    /**
+     * Optional typed impact measurements, at most 6. Mark one metric `primary` for the key observation and the rest `supporting`, for users, sessions, occurrences, conversion, latency, or revenue. Every metric needs a live `query`: an InsightVizNode wrapping one bounded TrendsQuery built only from EventsNode or ActionsNode sources, with at most 1000 estimated longitudinal points. An affected-users metric counts distinct people through one series with `math: dau`; never sum its buckets. A `value`/`value_at` snapshot is only an optional cached fallback, and a metric without a query is invalid.
+     * @maxItems 6
+     */
+    metrics?: ReportMetricWriteApi[]
+    /**
+     * Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out.
+     * @maxItems 10
+     * @items.maxLength 2000
+     */
+    suggested_prompts?: string[]
+    /**
+     * Typed, directed links from the new report to reports that already exist. Send them here, not in a later `edit-report` call, because autostart reads them when the report is created: a `duplicate_of` link to a report that already has a pull request, or a `depends_on` link to a report with no pull request yet, stops a second draft PR. Only the new report gets a row, so link from the side the sentence starts at. Links of the same kind must stay acyclic and every report must be in this project.
+     * @maxItems 10
+     */
+    links?: ReportLinkWriteApi[]
+    /**
+     * The GitHub issues this report is about, when the finding came from an issue tracker. Pass the issue whenever the report is about one, so the report links back to it: a GitHub issue signal for the same issue then joins this report instead of opening a second one. When the project turned on GitHub issue comments, the issue gets one comment that links the report once its GitHub source ingests the issue. At most 5 per call.
+     * @maxItems 5
+     */
+    source_issues?: SourceIssueWriteApi[]
+    /**
+     * Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected.
+     * @maxItems 10
+     */
+    tags?: string[]
+    /**
+     * Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report.
+     * @maxLength 200
+     * @nullable
+     */
+    idempotency_key?: string | null
+    /**
+     * Optional. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.
+     * @maxLength 2000
+     * @nullable
+     */
+    brief?: string | null
 }
 
 /**
@@ -13408,6 +13840,21 @@ export interface ScoutSuggestionRefreshApi {
     workflow_id: string
 }
 
+/**
+ * * `problems` - Problems and requests
+ * * `highlights` - Highlights and announcements
+ * * `unanswered_questions` - Unanswered questions
+ * * `custom` - Custom
+ */
+export type SlackScoutGoalEnumApi = (typeof SlackScoutGoalEnumApi)[keyof typeof SlackScoutGoalEnumApi]
+
+export const SlackScoutGoalEnumApi = {
+    Problems: 'problems',
+    Highlights: 'highlights',
+    UnansweredQuestions: 'unanswered_questions',
+    Custom: 'custom',
+} as const
+
 export interface SlackChannelScoutCreateApi {
     /**
      * Name shown wherever people identify this scout. The scout's skill name is generated from it.
@@ -13423,19 +13870,34 @@ export interface SlackChannelScoutCreateApi {
      * @items.maxLength 64
      */
     channel_ids: string[]
+    /** What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.
+     *
+     * * `problems` - Problems and requests
+     * * `highlights` - Highlights and announcements
+     * * `unanswered_questions` - Unanswered questions
+     * * `custom` - Custom */
+    goal?: SlackScoutGoalEnumApi
     /**
-     * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints.
+     * What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.
      * @maxLength 4000
      */
     steer?: string
+    /**
+     * Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.
+     * @maxLength 20000
+     */
+    instructions?: string
+    /**
+     * Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.
+     * @maxLength 1000
+     */
+    description?: string
     /**
      * Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default.
      * @maxLength 100
      * @nullable
      */
     run_cron_schedule?: string | null
-    /** Whether the scout files reports in the inbox. False is a dry run: it runs and logs only. */
-    emit?: boolean
 }
 
 export interface SlackChannelScoutCreateResponseApi {
@@ -13527,7 +13989,7 @@ export interface SourceFilterRunStatusApi {
 }
 
 /**
- * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
+ * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
  */
 export type SignalSourceConfigApiConfig = { [key: string]: unknown }
 
@@ -13541,7 +14003,7 @@ export interface SignalSourceConfigApi {
     source_product: SignalSourceProductEnumApi
     source_type: SignalSourceConfigSourceTypeEnumApi
     enabled?: boolean
-    /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
+    /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
     config?: SignalSourceConfigApiConfig
     /** Top-level config keys to set atomically on update. Unspecified keys are preserved. Cannot be combined with config. */
     config_set?: SignalSourceConfigApiConfigSet
@@ -13565,7 +14027,7 @@ export interface PaginatedSignalSourceConfigListApi {
 }
 
 /**
- * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
+ * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
  */
 export type PatchedSignalSourceConfigApiConfig = { [key: string]: unknown }
 
@@ -13579,7 +14041,7 @@ export interface PatchedSignalSourceConfigApi {
     source_product?: SignalSourceProductEnumApi
     source_type?: SignalSourceConfigSourceTypeEnumApi
     enabled?: boolean
-    /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
+    /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
     config?: PatchedSignalSourceConfigApiConfig
     /** Top-level config keys to set atomically on update. Unspecified keys are preserved. Cannot be combined with config. */
     config_set?: PatchedSignalSourceConfigApiConfigSet
@@ -13857,6 +14319,8 @@ export interface SourceFilterPreviewResponseApi {
     passing: SourceFilterPreviewRecordApi[]
     /** The newest records that the filter excludes, at most 10. */
     excluded: SourceFilterPreviewRecordApi[]
+    /** Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read every table, and 0 unless `status` is `ok`. */
+    skipped_table_count: number
 }
 
 export interface SourceFilterExpressionRequestApi {
@@ -14606,6 +15070,10 @@ export type SignalsReportsListParams = {
      */
     exclude?: string[]
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean
@@ -14736,6 +15204,20 @@ export const SignalsReportsListAssignee = {
     Mine: 'mine',
 } as const
 
+export type SignalsReportsRetrieveParams = {
+    /**
+     * How many links one page of `relationships` holds. Defaults to 50, at most 200.
+     * @minimum 1
+     * @maximum 200
+     */
+    relationships_limit?: number
+    /**
+     * Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.
+     * @minimum 0
+     */
+    relationships_offset?: number
+}
+
 export type SignalsReportsPlanStepsDestroyParams = {
     /**
      * Optional one-line note on why. Recorded on the links this call writes, or on the work-log note it leaves. Capped at 500 characters.
@@ -14835,6 +15317,13 @@ export type SignalsReportsAvailableReviewersRetrieve200 = {
     }
 }
 
+export type SignalsReportsForErrorTrackingIssueParams = {
+    /**
+     * Id of an error tracking issue in this project.
+     */
+    issue_id: string
+}
+
 export type SignalsReportsForMeRetrieveParams = {
     /**
      * Free text about what to put first, such as `error tracking` or `billing reports`. A request with focus always starts a new build, and an unfocused request never reuses it. Pass `wait_seconds` to wait for it.
@@ -14874,7 +15363,7 @@ export type SignalsReportsPrCiStatusesParams = {
 
 export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string
     /**

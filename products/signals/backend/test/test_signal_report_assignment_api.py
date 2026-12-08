@@ -1153,6 +1153,15 @@ class TestSignalReportAssignmentAPI(APIBaseTest):
             [(UUID(claim.json()["assignee"]["claim_id"]), self.user.id)] if expect_released else []
         )
 
+        released = self.client.post(
+            self._claim_url(report),
+            data={"release": True, "claim_id": claim.json()["assignee"]["claim_id"]},
+            format="json",
+        )
+        assert released.status_code == status.HTTP_200_OK
+        assert released.json()["assignee"] is None
+        assert SignalReportArtefact.objects.filter(report=report, type="work_release").count() == 1
+
     @parameterized.expand(
         [
             ("negative_number", "https://github.com/PostHog/posthog/pull/-5"),

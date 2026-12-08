@@ -577,6 +577,8 @@ export interface HogQLQueryModifiers {
     customBotDefinitions?: CustomBotRule[]
     /** Do not treat a missing user agent as automation on cookieless events. Positive bot signals and custom project rules still apply. Resolved server-side; not intended to be set by clients. */
     cookielessTrafficIsRegular?: boolean | null
+    /** Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep. */
+    keepBotClassificationOutOfPrewhere?: boolean
     useWebAnalyticsPreAggregatedTables?: boolean
     /** Serve filters on the stored session-entry attribution properties (`$channel_type`, `$entry_utm_*`, `$entry_referring_domain`) by recomputing the value from the session's first pageview. Resolved server-side; not intended to be set by clients. */
     webAnalyticsFirstPageviewFilters?: boolean
@@ -597,6 +599,8 @@ export interface HogQLQueryModifiers {
     mergeFederatedAggregateJoins?: boolean
     /** If these are provided, the query will fail if these skip indexes are not used */
     forceClickhouseDataSkippingIndexes?: string[]
+    /** On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change. */
+    ignoreUnreadColumnSkipIndexes?: boolean
     inlineCohortCalculation?: 'off' | 'auto' | 'always'
     /** HogQL parser backend; absent → `rust_py_with_cpp_shadow` (rust-py is primary, cpp runs as a sampled shadow). `*_shadow` modes return the primary result and sample-compare against the other parser, reporting divergences without failing the request. The `rust_py_*` modes drive the same hand-rolled Rust parser as `rust_*` but build `posthog.hogql.ast` dataclass instances directly via PyO3, skipping the JSON round-trip. */
     parserMode?:
@@ -1661,6 +1665,8 @@ export interface ChartSettings {
     colorBarsByCategory?: boolean
     showMovingAverage?: boolean
     movingAverageIntervals?: number
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean
     seriesBreakdownColumn?: string | null
     showXAxisTicks?: boolean
     showXAxisBorder?: boolean
@@ -1924,6 +1930,10 @@ export type TrendsFilter = {
     legendPosition?: 'top' | 'bottom' | 'left' | 'right'
     /** @default false */
     showAlertThresholdLines?: boolean
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot,
+     * or a line only for the badge being hovered.
+     * @default markers */
+    annotationsStyle?: 'markers' | 'lines' | 'hover'
     breakdown_histogram_bin_count?: number // TODO: fully move into BreakdownFilter
     // The aggregation-axis description below is duplicated, intentionally and divergently, on
     // `AssistantTrendsFilter` in schema-assistant-queries.ts. The assistant copy is deliberately
@@ -5781,6 +5791,8 @@ export interface MetricsYAxisSettings {
     max?: number
 }
 
+export type MetricsStatGoodDirection = 'up' | 'down'
+
 /** Presentation only. The query engine never reads this, and it's stripped from the result cache
  * key, so changing any of it re-renders without re-running the query. */
 export interface MetricsDisplaySettings {
@@ -5795,6 +5807,9 @@ export interface MetricsDisplaySettings {
     /** `stat` display only: whether a graph of the series shows under the value.
      * @default true */
     statSparkline?: boolean
+    /** `stat` display only: which direction of change counts as good, which sets the change pill's color.
+     * @default up */
+    statGoodDirection?: MetricsStatGoodDirection
     /** How scalar panels and legend calcs collapse a series to one number.
      * @default last */
     reduce?: MetricsReducer
@@ -6278,6 +6293,7 @@ export type FileSystemIconType =
     | 'sql_editor'
     | 'business_intelligence'
     | 'web_analytics'
+    | 'ai_visibility'
     | 'error_tracking'
     | 'heatmap'
     | 'session_replay'
@@ -7202,6 +7218,7 @@ export type ExperimentExposureHealthFindingActionKind =
     | 'adjust_distribution'
     | 'use_first_seen_variant'
     | 'move_start_date'
+    | 'show_setup_code'
 
 /** A problem that a health check found in the exposure answer. Same shape as the experiment's `health.findings`. */
 export interface ExperimentExposureHealthFinding {
@@ -9348,6 +9365,10 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
+    /** Google Ads ad group table, used for the name and status of each ad group. */
+    adGroupTable?: string
+    /** Google Ads daily ad group stats table, used for the spend of each ad group. */
+    adGroupStatsTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
@@ -9393,8 +9414,11 @@ export type MarketingAnalyticsRecommendationRule =
     | 'spend_without_conversions'
     | 'striking_distance'
     | 'keyword_tracking'
+    | 'conversion_mismatch'
+    | 'search_settings'
+    | 'ad_copy'
 
-export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
+export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 
 export type MarketingAnalyticsRecommendationImpactDirection = 'save' | 'gain' | 'invest' | 'keep'
 

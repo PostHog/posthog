@@ -142,6 +142,22 @@ describe('variantsPanelValidation', () => {
                 expect(result.hasErrors).toBe(false)
             })
 
+            it('accepts weights whose float sum is a hair off 100', () => {
+                const result = validateVariants({
+                    flagKey: 'test-flag',
+                    variants: [
+                        { key: 'control', rollout_percentage: 33.4 },
+                        { key: 'a', rollout_percentage: 33.3 },
+                        { key: 'b', rollout_percentage: 33.3 },
+                    ],
+                    featureFlagKeyValidation: null,
+                })
+
+                expect(result.rules.totalRollout).not.toBe(100)
+                expect(result.rules.isValidRollout).toBe(true)
+                expect(result.hasErrors).toBe(false)
+            })
+
             it('detects rollout sum > 100', () => {
                 const result = validateVariants({
                     flagKey: 'test-flag',

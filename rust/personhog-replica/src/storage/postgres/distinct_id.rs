@@ -243,6 +243,56 @@ impl DistinctIdLookup for PostgresStorage {
         Ok(rows)
     }
 
+    async fn resolve_person_ids(
+        &self,
+        team_id: i64,
+        distinct_ids: &[String],
+        consistency: ConsistencyLevel,
+    ) -> StorageResult<Vec<DistinctIdMapping>> {
+        if distinct_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let client = current_client_name();
+        let method = current_method_name();
+        let pool_label = PostgresStorage::pool_label(consistency);
+        let labels = [
+            ("operation".to_string(), "resolve_person_ids".to_string()),
+            ("pool".to_string(), pool_label.to_string()),
+            ("client".to_string(), client.to_string()),
+            ("method".to_string(), method.to_string()),
+        ];
+        let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
+
+        let pool = self.pool_for_consistency(consistency);
+        let mut conn = PostgresStorage::acquire_timed(pool, pool_label).await?;
+
+        let rows = sqlx::query_as!(
+            DistinctIdMapping,
+            r#"/* service='personhog-replica', operation='resolve_person_ids' */
+            SELECT person_id, distinct_id, version
+            FROM posthog_persondistinctid
+            WHERE team_id = $1 AND distinct_id = ANY($2) AND is_deleted = false
+            "#,
+            team_id as i32,
+            distinct_ids
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+
+        common_metrics::histogram(
+            DB_ROWS_RETURNED,
+            &[
+                ("operation".to_string(), "resolve_person_ids".to_string()),
+                ("client".to_string(), client.to_string()),
+                ("method".to_string(), method.to_string()),
+            ],
+            rows.len() as f64,
+        );
+
+        Ok(rows)
+    }
+
     async fn get_distinct_id_rows(
         &self,
         team_id: i64,

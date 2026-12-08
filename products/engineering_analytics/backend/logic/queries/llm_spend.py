@@ -9,6 +9,8 @@ from datetime import datetime, timedelta
 
 from django.utils import timezone
 
+import structlog
+
 from posthog.hogql import ast
 
 from products.engineering_analytics.backend.facade.contracts import (
@@ -19,14 +21,14 @@ from products.engineering_analytics.backend.facade.contracts import (
     PRState,
 )
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._pr_header import pr_header_placeholders, pr_header_query
+from products.engineering_analytics.backend.logic.queries._pr_header import read_pr_header
+
+logger = structlog.get_logger(__name__)
 
 # Tokens are spent before a PR opens, so the window reaches back this far from created_at. A branch
 # name is reused across PRs, so the window ends when the PR merges or closes, to limit how much of
 # another PR's spend a recycled branch pulls in.
 _LEAD_DAYS = 14
-
-_HEADER = pr_header_query("head_branch, base_branch, created_at, merged_at, closed_at")
 
 # argMax skips a NULL argument, so a reopened PR would keep an older snapshot's closure date. Taking
 # the whole row as one tuple keeps the newest snapshot's NULLs.
@@ -310,24 +312,32 @@ def query_pr_llm_spend(
     repo_owner: str,
     repo_name: str,
 ) -> PRLLMSpend | None:
-    header = curated.run(
-        _HEADER.replace("__PR_SOURCE__", curated.pr_source()),
+    """Raises NotFoundError when the source has no such PR."""
+    head_branch, base_branch, created_at, merged_at, closed_at = read_pr_header(
+        curated,
+        "head_branch, base_branch, created_at, merged_at, closed_at",
         query_type="engineering_analytics.pr_llm_spend.header",
-        placeholders=pr_header_placeholders(pr_number=pr_number, repo_owner=repo_owner, repo_name=repo_name),
-    )
-    if not header.results:
-        return None
-    head_branch, base_branch, created_at, merged_at, closed_at = header.results[0]
-    if not head_branch or created_at is None or head_branch == base_branch:
-        return None
-    return query_llm_spend_by_pr(
-        curated=curated,
+        pr_number=pr_number,
         repo_owner=repo_owner,
         repo_name=repo_name,
-        pr_numbers=[pr_number],
-        scan_start=created_at - timedelta(days=_LEAD_DAYS),
-        scan_end=merged_at or closed_at or timezone.now(),
-    ).get(pr_number)
+    )
+    if not head_branch or created_at is None or head_branch == base_branch:
+        return None
+    # The spend join scans the events table across the PR's whole lifetime, so it can time out.
+    # The spend is optional, so a failure of that join returns None.
+    try:
+        spend = query_llm_spend_by_pr(
+            curated=curated,
+            repo_owner=repo_owner,
+            repo_name=repo_name,
+            pr_numbers=[pr_number],
+            scan_start=created_at - timedelta(days=_LEAD_DAYS),
+            scan_end=merged_at or closed_at or timezone.now(),
+        )
+    except Exception:
+        logger.warning("engineering_analytics.pr_llm_spend_failed", pr_number=pr_number, exc_info=True)
+        return None
+    return spend.get(pr_number)
 
 
 def query_author_llm_spend(

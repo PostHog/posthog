@@ -25,7 +25,12 @@ from posthog.models.team import Team
 
 from products.aeo.backend import check_brands
 from products.aeo.backend.check_brands import (
+    MAX_MENTION_PLACE,
+    BrandIdentity,
+    BrandMatch,
     BrandMatcher,
+    Mention,
+    PlaceRole,
     brand_identity,
     catalog_identities,
     enrich_check_brands,
@@ -35,7 +40,8 @@ from products.aeo.backend.check_brands import (
     resolve_stale_brands,
     write_check_brands,
 )
-from products.aeo.backend.facade.contracts import BrandKind, BrandSource, MentionKind
+from products.aeo.backend.facade import api
+from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, BrandUpdate, MentionKind
 from products.aeo.backend.facts import write_facts
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 
@@ -52,6 +58,28 @@ def _mentions(matcher: BrandMatcher, text: str) -> list[tuple[str, MentionKind, 
 
 
 class TestBrandMatcher(SimpleTestCase):
+    def test_mention_place_stays_inside_its_column_when_more_competitors_come_first(self) -> None:
+        competitors = [uuid.uuid4() for _ in range(MAX_MENTION_PLACE + 1)]
+        own = uuid.uuid4()
+        matcher = BrandMatcher(
+            [
+                BrandIdentity(
+                    brand_id=brand_id, domain=f"{brand_id}.example.com", terms=(), role=role, key=str(brand_id)
+                )
+                for brand_id, role in [(own, PlaceRole.OWN), *((c, PlaceRole.COMPETITOR) for c in competitors)]
+            ]
+        )
+
+        def named_at(brand_id: uuid.UUID, start: int) -> BrandMatch:
+            mention = Mention(surface="Globex", kind=MentionKind.NAME, start=start)
+            return BrandMatch(
+                brand_id=brand_id, mentions=(mention,), cited=False, retrieved=False, citation_position=None
+            )
+
+        place = matcher.mention_place([named_at(own, 10), *(named_at(c, 0) for c in competitors)])
+
+        assert place == MAX_MENTION_PLACE
+
     @parameterized.expand(
         [
             ("case_ignored", "Acme", "We like ACME a lot", [("ACME", MentionKind.NAME, 8)]),
@@ -68,8 +96,8 @@ class TestBrandMatcher(SimpleTestCase):
             ),
             ("trailing_punctuation_then_a_word", "Yahoo!", "yahoo!mail", []),
             ("leading_punctuation", ".NET", "asp.net vs .NET", [(".NET", MentionKind.NAME, 11)]),
-            ("first_whole_word_after_a_partial", "Acme", "acmes, then acme", [("acme", MentionKind.NAME, 12)]),
-            ("offsets_are_code_points", "Acme", "İİ acme", [("acme", MentionKind.NAME, 3)]),
+            ("first_whole_word_after_a_partial", "Acme", "Acmes, then Acme", [("Acme", MentionKind.NAME, 12)]),
+            ("offsets_are_code_points", "Acme", "İİ Acme", [("Acme", MentionKind.NAME, 3)]),
             ("one_character_is_never_searched_for", "X", "x marks the spot", []),
             ("punctuation_only_is_never_searched_for", "!!", "wow!! !!", []),
         ]
@@ -81,8 +109,40 @@ class TestBrandMatcher(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("ordinary_word", "Massive", "massive.com", "It handles massive amounts of data.", []),
+            ("ordinary_words", "Plain", "plain.com", "Write it in plain text or plain English.", []),
+            ("domain_label", "Context.dev", "context.dev", "Give the model more context.", []),
+            ("brand_mention", "Massive", "massive.com", "Try Massive for market data.", [("Massive", 4)]),
+            ("all_capitals", "Plain", "plain.com", "PLAIN vs Zendesk", [("PLAIN", 0)]),
+            ("capital_inside_the_name", "mParticle", "mparticle.com", "Send it to mParticle.", [("mParticle", 11)]),
+            ("brand_writes_it_lowercase", "fal", "fal.ai", "Run it on fal today.", [("fal", 10)]),
+            ("alias_written_lowercase", "Fal", "fal.ai", "Run it on fal today.", [("fal", 10)], ["fal"]),
+            ("domain_written_as_the_name", "fal.ai", "fal.ai", "Run it on fal today.", [("fal", 10)]),
+            ("more_than_one_word", "Plain Support", "plain.com", "plain support works", [("plain support", 0)]),
+            ("not_only_letters", "n8n", "n8n.io", "Self-host n8n.", [("n8n", 10)]),
+        ]
+    )
+    def test_a_one_word_name_matches_only_where_the_text_capitalizes_it(
+        self,
+        _name: str,
+        name: str,
+        domain: str,
+        text: str,
+        expected: list[tuple[str, int]],
+        aliases: list[str] | None = None,
+    ) -> None:
+        found = _mentions(_matcher(name, aliases=aliases, domain=domain), text)
+        assert [(surface, start) for surface, _, start in found] == expected
+
+    def test_writing_a_name_in_lowercase_gives_the_brand_a_new_key(self) -> None:
+        capitalized = brand_identity(BRAND, name="Fal", aliases=[], domain="fal.ai")
+        lowercase = brand_identity(BRAND, name="fal", aliases=[], domain="fal.ai")
+        assert capitalized.key != lowercase.key
+
+    @parameterized.expand(
+        [
             ("alias", "Our pick: ACM.", [("ACM", MentionKind.ALIAS, 10)]),
-            ("domain_label", "see acmecorp docs", [("acmecorp", MentionKind.DOMAIN_LABEL, 4)]),
+            ("domain_label", "see Acmecorp docs", [("Acmecorp", MentionKind.DOMAIN_LABEL, 4)]),
             # A domain mention wins over the label inside it.
             ("bare_domain", "visit acmecorp.com today", [("acmecorp.com", MentionKind.DOMAIN, 6)]),
             ("subdomain", "docs.acmecorp.com.", [("docs.acmecorp.com", MentionKind.DOMAIN, 0)]),
@@ -91,8 +151,25 @@ class TestBrandMatcher(SimpleTestCase):
                 "(https://www.acmecorp.com/pricing).",
                 [("https://www.acmecorp.com/pricing", MentionKind.URL, 1)],
             ),
-            ("email_is_not_a_domain_mention", "mail sales@acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 11)]),
+            ("email_is_not_a_domain_mention", "mail sales@Acmecorp.com", [("Acmecorp", MentionKind.DOMAIN_LABEL, 11)]),
             ("one_character_alias_is_never_searched_for", "a b c", []),
+            ("citation_link_is_not_a_mention", "Fair pricing ([acmecorp.com](https://acmecorp.com/pricing)).", []),
+            ("citation_link_to_a_subdomain", "Fair ([docs.acmecorp.com](https://docs.acmecorp.com/a)).", []),
+            (
+                "citation_link_with_parentheses_in_the_url",
+                "Fair ([acmecorp.com](https://acmecorp.com/wiki/Mercury_(planet)?utm_source=openai)).",
+                [],
+            ),
+            (
+                "name_before_a_citation_link",
+                "Acme Corp is fast ([www.acmecorp.com](https://www.acmecorp.com/)).",
+                [("Acme Corp", MentionKind.NAME, 0)],
+            ),
+            (
+                "link_written_in_the_prose",
+                "Try [Acme Corp](https://acmecorp.com).",
+                [("Acme Corp", MentionKind.NAME, 5), ("https://acmecorp.com", MentionKind.URL, 16)],
+            ),
         ]
     )
     def test_a_brand_is_found_by_each_of_its_identifiers(
@@ -103,15 +180,15 @@ class TestBrandMatcher(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("registrable_domain", "acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
-            ("www_prefix", "www.acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
+            ("registrable_domain", "acmecorp.com", [("Acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
+            ("www_prefix", "www.acmecorp.com", [("Acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
             ("site_on_a_subdomain", "news.acmecorp.com", []),
         ]
     )
     def test_only_a_registrable_domain_names_a_brand_by_its_label(
         self, _name: str, domain: str, expected: list[tuple[str, MentionKind, int]]
     ) -> None:
-        assert _mentions(_matcher("Daily Wire", domain=domain), "acmecorp news") == expected
+        assert _mentions(_matcher("Daily Wire", domain=domain), "Acmecorp news") == expected
 
     def test_brands_sharing_a_first_word_are_told_apart(self) -> None:
         matcher = BrandMatcher(
@@ -120,9 +197,33 @@ class TestBrandMatcher(SimpleTestCase):
                 brand_identity(OTHER, name="Google Analytics", aliases=[], domain="analytics.example"),
             ]
         )
-        found = matcher.text_mentions("Google Analytics beats google search")
-        assert [m.start for m in found[BRAND]] == [0, 23]
+        found = matcher.text_mentions("Google Analytics beats Google search")
+        assert [m.start for m in found[BRAND]] == [23]
         assert [m.start for m in found[OTHER]] == [0]
+
+    @parameterized.expand(
+        [
+            ("longer_name_at_the_same_start", "Google Analytics 4 or Google", {BRAND: [22], OTHER: [0]}),
+            ("shorter_name_inside_a_longer_one", "Use Google Search Console", {OTHER: [4]}),
+            ("names_next_to_each_other", "Google, Search Console", {BRAND: [0], OTHER: [8]}),
+        ]
+    )
+    def test_overlapping_names_count_only_the_longest(
+        self, _name: str, text: str, expected: dict[uuid.UUID, list[int]]
+    ) -> None:
+        matcher = BrandMatcher(
+            [
+                brand_identity(BRAND, name="Google", aliases=[], domain="google.com"),
+                brand_identity(
+                    OTHER,
+                    name="Google Analytics 4",
+                    aliases=["Search Console", "Google Search Console"],
+                    domain="analytics.example",
+                ),
+            ]
+        )
+        found = matcher.text_mentions(text)
+        assert {brand: [m.start for m in mentions] for brand, mentions in found.items()} == expected
 
     def test_agrees_with_the_word_regex_the_reads_used_on_random_text(self) -> None:
         names = ["acme", "acme corp", "yahoo!", ".net", "c++", "xx"]
@@ -142,7 +243,7 @@ class TestBrandMatcher(SimpleTestCase):
                         assert found[0][2] == first.start(2)
 
     def test_a_name_on_every_line_keeps_only_the_first_mentions(self) -> None:
-        text = "the end. " * 5000
+        text = "The end. " * 5000
 
         found = _mentions(_matcher("The"), text)
 
@@ -417,7 +518,7 @@ class TestResolveCheckBrands(BaseTest):
 
     def test_a_common_word_brand_is_written_a_few_checks_at_a_time(self) -> None:
         self._brand("the.example", "The")
-        checks = [self._check(answer_text="the " * 1000) for _ in range(5)]
+        checks = [self._check(answer_text="The " * 1000) for _ in range(5)]
 
         with (
             patch.object(check_brands, "WRITE_CHUNK_CHECKS", 2),
@@ -458,6 +559,70 @@ class TestResolveCheckBrands(BaseTest):
 
         assert not has_stale_brands(self.team.id)
         assert not AEOCheckBrand.objects.for_team(self.team.id).filter(mentioned=True).exists()
+
+    def test_a_new_matcher_version_resolves_every_brand_again(self) -> None:
+        self._brand("acme.com", "Acme")
+        check = self._check(answer_text="Acme ([acme.com](https://acme.com/a))")
+        with patch.object(check_brands, "MATCHER_VERSION", check_brands.MATCHER_VERSION - 1):
+            enrich_check_brands(self.team.id)
+        AEOCheckBrand.objects.for_team(self.team.id).update(first_position=6)
+
+        assert has_stale_brands(self.team.id)
+        resolve_stale_brands(self.team.id)
+
+        assert AEOCheckBrand.objects.for_team(self.team.id).get(citation_check=check).first_position == 0
+        assert not has_stale_brands(self.team.id)
+
+    @parameterized.expand(
+        [
+            ("competitors_named_first_count", "Globex and Initech beat Acme.", 3),
+            ("several_own_brands_count_as_one", "Globex, then Acme Cloud, then Acme.", 2),
+            ("own_brand_first", "Acme beats Globex.", 1),
+            ("ignored_and_other_kinds_never_count", "Umbrella and Hooli beat Acme.", 1),
+            ("no_own_brand", "Globex only.", None),
+        ]
+    )
+    def test_a_check_stores_its_mention_place(self, _name: str, text: str, place: int | None) -> None:
+        self._brand("acme.com", "Acme", kind=BrandKind.OWN)
+        self._brand("acmecloud.com", "Acme Cloud", kind=BrandKind.OWN)
+        self._brand("globex.com", "Globex", kind=BrandKind.COMPETITOR)
+        self._brand("initech.com", "Initech", kind=BrandKind.COMPETITOR, status=BrandStatus.CONFIRMED)
+        self._brand("umbrella.com", "Umbrella", kind=BrandKind.COMPETITOR, status=BrandStatus.IGNORED)
+        self._brand("hooli.com", "Hooli", kind=BrandKind.PUBLISHER)
+        check = self._check(answer_text=text)
+
+        self._write(check)
+
+        check.refresh_from_db()
+        assert check.mention_place == place
+
+    @parameterized.expand(
+        [
+            ("competitor_added", None, BrandStatus.SUGGESTED, 3),
+            ("competitor_ignored", BrandStatus.SUGGESTED, BrandStatus.IGNORED, 2),
+            ("competitor_unignored", BrandStatus.IGNORED, BrandStatus.CONFIRMED, 3),
+        ]
+    )
+    def test_a_catalog_change_moves_the_stored_mention_place(
+        self, _name: str, before: str | None, after: str, place: int
+    ) -> None:
+        self._brand("acme.com", "Acme", kind=BrandKind.OWN)
+        self._brand("globex.com", "Globex", kind=BrandKind.COMPETITOR)
+        initech = self._brand("initech.com", "Initech", kind=BrandKind.COMPETITOR, status=before) if before else None
+        check = self._check(answer_text="Globex and Initech beat Acme.")
+        enrich_check_brands(self.team.id)
+        check.refresh_from_db()
+        assert check.mention_place == (3 if before == BrandStatus.SUGGESTED else 2)
+
+        if initech is None:
+            self._brand("initech.com", "Initech", kind=BrandKind.COMPETITOR, status=after)
+        else:
+            api.update_brand(self.team.id, str(initech.id), BrandUpdate(status=BrandStatus(after)))
+        assert has_stale_brands(self.team.id)
+        enrich_check_brands(self.team.id)
+
+        check.refresh_from_db()
+        assert check.mention_place == place
 
     def test_a_failed_check_is_resolved_without_rows(self) -> None:
         self._brand("acme.com", "Acme")
@@ -685,6 +850,26 @@ class TestBrandEditPass(BaseTest):
             result = resolve_stale_brands(self.team.id)
         assert result.checks == 1
         assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=acme, mentioned=True).count() == 1
+        assert not has_stale_brands(self.team.id)
+
+    def test_a_name_that_overlaps_another_brand_resolves_that_brand_again(self) -> None:
+        google = self._brand("google.com", "Google")
+        self._check("Google Analytics 4 is free.")
+        self._check("Google Analytics is free.")
+        self._check("Nothing about anyone.")
+        enrich_check_brands(self.team.id)
+
+        analytics = self._brand("analytics.example", "Google Analytics 4")
+        resolve_stale_brands(self.team.id)
+
+        assert self._rows() == self._every_check_matched_again()
+        assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=google).count() == 1
+
+        api.update_brand(self.team.id, str(analytics.id), BrandUpdate(name="GA Four"))
+        resolve_stale_brands(self.team.id)
+
+        assert self._rows() == self._every_check_matched_again()
+        assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=google).count() == 2
         assert not has_stale_brands(self.team.id)
 
     def test_a_brand_new_to_the_catalog_gets_its_history(self) -> None:

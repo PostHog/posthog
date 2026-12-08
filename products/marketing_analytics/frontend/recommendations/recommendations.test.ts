@@ -6,7 +6,10 @@ import {
     ResolutionOverrides,
     groupRecommendations,
     reconcileResolutionOverrides,
+    recommendationDataGaps,
     recommendationsShownState,
+    recommendationsSource,
+    searchConsoleMissing,
     sectionRecommendations,
     serverDataGaps,
     summarizeImpact,
@@ -39,22 +42,126 @@ function recommendation(overrides: Partial<MarketingAnalyticsRecommendation>): M
     }
 }
 
-function googleAdsSource(id: string, prefix: string): ExternalDataSource {
-    const schema = (name: string): ExternalDataSource['schemas'][number] =>
+function googleAdsSource(id: string, prefix: string, tables: Record<string, boolean> = {}): ExternalDataSource {
+    const schema = (name: string, should_sync: boolean = true): ExternalDataSource['schemas'][number] =>
         ({
             name,
-            should_sync: true,
-            table: { name: `${prefix}.google_ads.${name}` },
+            should_sync,
+            table: should_sync ? { name: `${prefix}.google_ads.${name}` } : null,
         }) as ExternalDataSource['schemas'][number]
     return {
         id,
         prefix,
         source_type: 'GoogleAds',
-        schemas: [schema('campaign'), schema('campaign_stats')],
+        schemas: [
+            schema('campaign'),
+            schema('campaign_stats'),
+            ...Object.entries(tables).map(([name, synced]) => schema(name, synced)),
+        ],
+    } as ExternalDataSource
+}
+
+function searchConsoleSource(tables: Record<string, boolean>): ExternalDataSource {
+    return {
+        id: 'organic',
+        prefix: 'organic',
+        source_type: 'GoogleSearchConsole',
+        schemas: Object.entries(tables).map(([name, should_sync]) => ({
+            name,
+            should_sync,
+            table: should_sync ? { name: `organic.${name}` } : null,
+        })),
     } as ExternalDataSource
 }
 
 describe('recommendations', () => {
+    describe('recommendationDataGaps', () => {
+        const ads = googleAdsSource('ads', 'us')
+
+        it.each([
+            {
+                name: 'lists the Search Console tables that are off',
+                sources: [ads, searchConsoleSource({ search_analytics_by_query: true, sites: false })],
+                expected: ['sites'],
+            },
+            {
+                name: 'does not ask for the query table while the query and page table syncs',
+                sources: [
+                    ads,
+                    searchConsoleSource({ search_analytics_by_query: false, search_analytics_by_query_page: true }),
+                ],
+                expected: [],
+            },
+            {
+                name: 'asks for both query tables when neither syncs',
+                sources: [
+                    ads,
+                    searchConsoleSource({ search_analytics_by_query: false, search_analytics_by_query_page: false }),
+                ],
+                expected: ['search_analytics_by_query', 'search_analytics_by_query_page'],
+            },
+            {
+                name: 'does not ask for the ad group overview table while ad_group_stats syncs',
+                sources: [googleAdsSource('ads', 'us', { ad_group_overview_stats: false, ad_group_stats: true })],
+                expected: [],
+            },
+            {
+                name: 'asks for the ad group overview table when neither ad group stats table syncs',
+                sources: [googleAdsSource('ads', 'us', { ad_group_overview_stats: false, ad_group_stats: false })],
+                expected: ['ad_group_overview_stats'],
+            },
+            {
+                name: 'lists nothing without an ad account, because no rule runs',
+                sources: [searchConsoleSource({ search_analytics_by_query: true, sites: false })],
+                expected: [],
+            },
+        ])('$name', ({ sources, expected }) => {
+            expect(recommendationDataGaps(sources).map((gap) => gap.table)).toEqual(expected)
+        })
+    })
+
+    describe('recommendationsSource', () => {
+        it.each([
+            {
+                name: 'reads the overview stats tables when they sync',
+                tables: { campaign_overview_stats: true, ad_group_overview_stats: true, ad_group_stats: true },
+                expected: ['us.google_ads.campaign_overview_stats', 'us.google_ads.ad_group_overview_stats'],
+            },
+            {
+                name: 'falls back to the click type stats tables',
+                tables: { campaign_overview_stats: false, ad_group_overview_stats: false, ad_group_stats: true },
+                expected: ['us.google_ads.campaign_stats', 'us.google_ads.ad_group_stats'],
+            },
+        ])('$name', ({ tables, expected }) => {
+            const source = recommendationsSource(googleAdsSource('ads', 'us', tables))
+            expect(
+                source?.sourceType === 'GoogleAds' ? [source.campaignStatsTable, source.adGroupStatsTable] : null
+            ).toEqual(expected)
+        })
+    })
+
+    describe('searchConsoleMissing', () => {
+        const ads = googleAdsSource('ads', 'us')
+
+        it.each([
+            {
+                name: 'an ad account with no Search Console connected',
+                sources: [ads],
+                connected: ['GoogleAds'],
+                expected: true,
+            },
+            {
+                name: 'a connected Search Console that the source filter left out',
+                sources: [ads],
+                connected: ['GoogleAds', 'GoogleSearchConsole'],
+                expected: false,
+            },
+            { name: 'no ad account to compare with', sources: [], connected: [], expected: false },
+        ])('$name', ({ sources, connected, expected }) => {
+            expect(searchConsoleMissing(sources, connected)).toBe(expected)
+        })
+    })
+
     describe('serverDataGaps', () => {
         const sources = [googleAdsSource('source-a', 'us'), googleAdsSource('source-b', 'eu')]
 
@@ -62,23 +169,20 @@ describe('recommendations', () => {
             {
                 name: 'a conversion action gap manages the ad account it names',
                 gap: { kind: 'conversion_action_tables_not_synced' as const, campaignTable: 'eu.google_ads.campaign' },
-                utmAuditEnabled: true,
                 expected: { action: 'manage_source', sourceId: 'source-b', sourceName: 'eu' },
             },
             {
                 name: 'a conversion action gap of an unselected account has nothing to manage',
                 gap: { kind: 'conversion_action_tables_not_synced' as const, campaignTable: 'other.campaign' },
-                utmAuditEnabled: true,
                 expected: { action: null, sourceName: null },
             },
             {
-                name: 'unmatched campaigns have no action while the UTM audit is off',
+                name: 'unmatched campaigns open the UTM audit',
                 gap: { kind: 'posthog_campaigns_unmatched' as const },
-                utmAuditEnabled: false,
-                expected: { action: null, sourceName: null },
+                expected: { action: 'open_utm_audit', sourceName: null },
             },
-        ])('$name', ({ gap, utmAuditEnabled, expected }) => {
-            expect(serverDataGaps([{ ...gap, message: 'm' }], sources, utmAuditEnabled)).toEqual([
+        ])('$name', ({ gap, expected }) => {
+            expect(serverDataGaps([{ ...gap, message: 'm' }], sources)).toEqual([
                 { kind: gap.kind, message: 'm', ...expected },
             ])
         })
@@ -248,6 +352,128 @@ describe('recommendations', () => {
                     }),
                 ],
                 expected: [{ direction: 'invest', currency: 'USD', amount: 1000 }],
+            },
+            {
+                name: 'search partner savings overlap the search term they bought',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 400 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'the larger network saving covers smaller search term savings',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 150 }),
+                    recommendation({ subject: 'other search', campaign: 'Generic', impact: 100 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'search term savings that add up past the network saving count instead',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 250 }),
+                    recommendation({ subject: 'other search', campaign: 'Generic', impact: 250 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
+            },
+            {
+                name: 'brand searches on search partners overlap the network saving',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    campaignRow('brand_leak', 'Generic', 400, 'save'),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'a shared brand leak adds only what exceeds the network savings',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 500,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
+            },
+            {
+                name: 'a shared brand leak inside the network saving adds nothing',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'a reviewed campaign covers its network saving once against a shared brand leak',
+                rows: [
+                    campaignRow('review_campaign', 'Generic', 1000, 'save'),
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 1500,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 1500 }],
+            },
+            {
+                name: 'a network saving never lowers search term savings plus a shared brand leak',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'waste', campaign: 'Generic', impact: 500 }),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 800 }],
+            },
+            {
+                name: 'reviewing a campaign whose spend is all search term savings keeps a shared brand leak',
+                rows: [
+                    recommendation({ subject: 'waste', campaign: 'Other', impact: 100 }),
+                    campaignRow('review_campaign', 'Other', 100, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 200,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 300 }],
+            },
+            {
+                name: 'one ad account saving does not cover a shared brand leak in another',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                        identity: {
+                            rule: 'brand_leak',
+                            source_type: 'google_ads',
+                            customer_id: '222',
+                            campaign_id: '',
+                            subject: 'acme',
+                        },
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 700 }],
             },
             {
                 name: 'keep and zero amounts stay out',

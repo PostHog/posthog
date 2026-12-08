@@ -96,7 +96,7 @@ jobs:
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -105,13 +105,13 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
@@ -122,7 +122,7 @@ jobs:
 
             - name: Restore pnpm store
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: desktop-pnpm-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}
@@ -154,7 +154,7 @@ jobs:
 
             - name: Configure AWS credentials
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.2.1
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_TWIG_APP_ASSETS_ROLE_ARN }}
                   aws-region: ${{ vars.AWS_TWIG_APP_ASSETS_REGION }}
@@ -253,7 +253,7 @@ jobs:
 
             - name: Upload Playwright report
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               if: failure() && matrix.arch == 'arm64'
               with:
                   name: release-playwright-report-macos-${{ matrix.arch }}
@@ -263,7 +263,7 @@ jobs:
             - name: Upload the x64 app for the native Intel e2e run
               if: matrix.arch == 'x64'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: e2e-app-macos-x64
                   path: products/desktop/apps/code/out/*-mac.zip
@@ -282,7 +282,7 @@ jobs:
 
             - name: Configure AWS credentials for the update feed
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.2.1
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_DESKTOP_APP_RELEASES_ROLE_ARN }}
                   aws-region: us-east-1
@@ -310,7 +310,7 @@ jobs:
 
             - name: Upload checksums artifact
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: checksums-macos-${{ matrix.arch }}
                   path: products/desktop/apps/code/out/checksums-macos-${{ matrix.arch }}.txt
@@ -318,7 +318,7 @@ jobs:
 
             - name: Upload mac manifest artifact
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: mac-manifest-${{ matrix.arch }}
                   path: products/desktop/apps/code/out/latest-mac.yml
@@ -336,7 +336,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       products/desktop
@@ -354,13 +354,13 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
@@ -392,7 +392,7 @@ jobs:
 
             - name: Upload Playwright report
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               if: failure()
               with:
                   name: release-playwright-report-macos-x64
@@ -433,7 +433,7 @@ jobs:
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -442,13 +442,13 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
@@ -540,7 +540,7 @@ jobs:
 
             - name: Configure AWS credentials for the update feed
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.2.1
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_DESKTOP_APP_RELEASES_ROLE_ARN }}
                   aws-region: us-east-1
@@ -563,7 +563,7 @@ jobs:
 
             - name: Upload windows manifest artifact
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: win-manifest
                   path: products/desktop/apps/code/out/latest.yml
@@ -578,7 +578,7 @@ jobs:
 
             - name: Upload checksums artifact
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: checksums-windows-x64
                   path: products/desktop/apps/code/out/checksums-windows-x64.txt
@@ -623,7 +623,7 @@ jobs:
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -640,13 +640,13 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
@@ -722,7 +722,7 @@ jobs:
 
             - name: Configure AWS credentials for the update feed
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.2.1
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_DESKTOP_APP_RELEASES_ROLE_ARN }}
                   aws-region: us-east-1
@@ -755,7 +755,7 @@ jobs:
 
             - name: Upload checksums artifact
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: checksums-linux-${{ matrix.arch }}
                   path: products/desktop/apps/code/out/checksums-linux-${{ matrix.arch }}.txt
@@ -789,7 +789,7 @@ jobs:
 
             - name: Checkout release scripts
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -806,7 +806,7 @@ jobs:
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
@@ -884,7 +884,7 @@ jobs:
 
             - name: Configure AWS credentials for the update feed
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.2.1
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_DESKTOP_APP_RELEASES_ROLE_ARN }}
                   aws-region: us-east-1

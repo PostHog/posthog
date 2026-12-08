@@ -12,20 +12,50 @@ const ISSUE: HealthPanelFinding = {
     actions: [],
 }
 
+const SECOND_ISSUE: HealthPanelFinding = { ...ISSUE, code: 'no_metric', title: 'No primary metric' }
+
+const NOTE: HealthPanelFinding = { ...ISSUE, code: 'stale_experiment', severity: 'info', title: 'Running for long' }
+
 describe('resolveHealthPanelSelection', () => {
     it.each([
-        { name: 'opens the overview without a pick, even with an issue', picked: null, expected: 'overview' },
         {
-            name: 'keeps the issue that the reader picked',
-            picked: { kind: 'finding', key: 'srm:' },
-            expected: 'finding',
+            name: 'opens the most severe issue without a pick, not a note listed before it',
+            picked: null,
+            findings: [NOTE, ISSUE, SECOND_ISSUE],
+            expected: 'srm:',
         },
         {
-            name: 'falls back to the overview when the picked issue is gone',
-            picked: { kind: 'finding', key: 'zero_exposures:' },
+            name: 'opens the overview without a pick when only notes exist',
+            picked: null,
+            findings: [NOTE],
             expected: 'overview',
         },
-    ] as const)('$name', ({ picked, expected }) => {
-        expect(resolveHealthPanelSelection(picked, [ISSUE], []).kind).toEqual(expected)
+        {
+            name: 'keeps the issue that the reader picked',
+            picked: { kind: 'finding', key: 'no_metric:' },
+            findings: [ISSUE, SECOND_ISSUE],
+            expected: 'no_metric:',
+        },
+        {
+            name: 'falls back to the top issue when the picked issue is gone',
+            picked: { kind: 'finding', key: 'zero_exposures:' },
+            findings: [ISSUE],
+            expected: 'srm:',
+        },
+        {
+            name: 'keeps the setup that the reader picked',
+            picked: { kind: 'setup' },
+            findings: [ISSUE],
+            expected: 'setup',
+        },
+        {
+            name: 'keeps the overview that the reader picked over the top issue',
+            picked: { kind: 'overview' },
+            findings: [ISSUE],
+            expected: 'overview',
+        },
+    ] as const)('$name', ({ picked, findings, expected }) => {
+        const selection = resolveHealthPanelSelection(picked, [...findings], [])
+        expect(selection.kind === 'finding' ? selection.key : selection.kind).toEqual(expected)
     })
 })

@@ -492,42 +492,200 @@ def test_full_refresh_ignores_stored_watermark() -> None:
     assert result.requests[-1].param("timespan") == "2592000"
 
 
-def test_uplink_usage_history_reads_only_appliance_networks() -> None:
-    interval = {
-        "startTime": "2026-01-01T00:00:00Z",
-        "endTime": "2026-01-01T01:00:00Z",
-        "byInterface": [{"interface": "wan1", "sent": 100, "received": 200}],
-    }
+_UPLINK_INTERVAL = {
+    "startTime": "2026-01-01T00:00:00Z",
+    "endTime": "2026-01-01T01:00:00Z",
+    "byInterface": [{"interface": "wan1", "sent": 100, "received": 200}],
+}
+_TRAFFIC_RULE = {
+    "application": "Example app",
+    "destination": "example.com",
+    "protocol": "TCP",
+    "port": 443,
+    "sent": 12.5,
+    "recv": 30.0,
+    "numClients": 3,
+    "activeTime": 600,
+    "flows": 40,
+}
+_CONNECTION_STATS = {"mac": "00:00:5e:00:53:01", "connectionStats": {"assoc": 0, "auth": 2, "success": 9}}
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "child_suffix", "row", "query", "read_networks", "partition_keys"),
+    [
+        (
+            "uplink_usage_history",
+            "appliance/uplinks/usageHistory",
+            _UPLINK_INTERVAL,
+            {"timespan": ("2592000",), "resolution": ("3600",)},
+            ["N_1"],
+            ["startTime"],
+        ),
+        ("network_traffic", "traffic", _TRAFFIC_RULE, {"timespan": ("2592000",)}, ["N_1", "N_2", "N_4"], None),
+        (
+            "wireless_client_connection_stats",
+            "wireless/clients/connectionStats",
+            _CONNECTION_STATS,
+            {"timespan": ("604800",)},
+            ["N_2"],
+            None,
+        ),
+    ],
+)
+def test_single_page_network_tables_read_matching_networks(
+    endpoint: str,
+    child_suffix: str,
+    row: dict[str, Any],
+    query: dict[str, tuple[str, ...]],
+    read_networks: list[str],
+    partition_keys: list[str] | None,
+) -> None:
+    networks = [
+        {"id": "N_1", "productTypes": ["appliance", "camera"]},
+        {"id": "N_2", "productTypes": ["wireless"]},
+        {"id": "N_3", "productTypes": ["camera", "sensor"]},
+        {"id": "N_4", "productTypes": ["switch"]},
+        {"id": "N_5", "productTypes": []},
+    ]
+    routes: dict[tuple[str, str | None], ScriptedResponse] = {(NETWORKS_PATH, None): ScriptedResponse(json=networks)}
+    for network_id in read_networks:
+        child_url = f"{API_URL}/networks/{network_id}/{child_suffix}"
+        # A Link header on these endpoints must not start a second request.
+        routes[(f"/api/v1/networks/{network_id}/{child_suffix}", None)] = ScriptedResponse(
+            json=[row], headers={"Link": f'<{child_url}?page=2>; rel="next"'}
+        )
+
+    result = make_driver().run(endpoint, network_api(routes))
+
+    assert result.raised is None
+    assert [request.path for request in result.requests] == [
+        NETWORKS_PATH,
+        *[f"/api/v1/networks/{network_id}/{child_suffix}" for network_id in read_networks],
+    ]
+    assert all(request.query == query for request in result.requests[1:])
+    assert [{k: v for k, v in r.items() if k != "id"} for r in result.rows] == [
+        {**row, "networkId": network_id} for network_id in read_networks
+    ]
+    assert result.response is not None
+    assert result.response.sort_mode is None
+    assert result.response.partition_keys == partition_keys
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expect_error"),
+    [
+        (
+            400,
+            {
+                "errors": [
+                    "Traffic Analysis with Hostname Visibility must be enabled on this network to retrieve traffic data."
+                ]
+            },
+            False,
+        ),
+        (400, {"errors": ["Invalid timespan"]}, True),
+    ],
+)
+def test_network_traffic_skips_networks_without_traffic_analysis(
+    status: int, body: dict[str, Any], expect_error: bool
+) -> None:
+    other_rule = {**_TRAFFIC_RULE, "port": 80}
     result = make_driver().run(
-        "uplink_usage_history",
+        "network_traffic",
         network_api(
             {
                 (NETWORKS_PATH, None): ScriptedResponse(
                     json=[
-                        {"id": "N_1", "productTypes": ["appliance", "switch"]},
-                        {"id": "N_2", "productTypes": ["wireless"]},
-                        {"id": "N_3", "productTypes": []},
+                        {"id": "N_1", "productTypes": ["appliance"]},
+                        {"id": "N_2", "productTypes": ["appliance"]},
                     ]
                 ),
-                # A Link header on this endpoint must not start a second request.
-                ("/api/v1/networks/N_1/appliance/uplinks/usageHistory", None): ScriptedResponse(
-                    json=[interval],
-                    headers={"Link": f'<{API_URL}/networks/N_1/appliance/uplinks/usageHistory?page=2>; rel="next"'},
-                ),
+                ("/api/v1/networks/N_1/traffic", None): ScriptedResponse(status=status, json=body),
+                ("/api/v1/networks/N_2/traffic", None): ScriptedResponse(json=[_TRAFFIC_RULE, other_rule]),
             }
         ),
     )
 
+    if expect_error:
+        assert isinstance(result.raised, HTTPError)
+        return
     assert result.raised is None
-    assert result.rows == [{**interval, "networkId": "N_1"}]
-    assert [request.path for request in result.requests] == [
-        NETWORKS_PATH,
-        "/api/v1/networks/N_1/appliance/uplinks/usageHistory",
-    ]
-    assert result.requests[1].query == {"timespan": ("2592000",), "resolution": ("3600",)}
+    assert [(row["networkId"], row["port"]) for row in result.rows] == [("N_2", 443), ("N_2", 80)]
+    assert len({row["id"] for row in result.rows}) == 2
+
+
+def test_network_traffic_id_depends_on_network_and_rule_only() -> None:
+    def run(network_id: str, rule: dict[str, Any]) -> str:
+        result = make_driver().run(
+            "network_traffic",
+            network_api(
+                {
+                    (NETWORKS_PATH, None): ScriptedResponse(json=[{"id": network_id, "productTypes": ["switch"]}]),
+                    (f"/api/v1/networks/{network_id}/traffic", None): ScriptedResponse(json=[rule]),
+                }
+            ),
+        )
+        assert result.raised is None
+        return result.rows[0]["id"]
+
+    base = run("N_1", _TRAFFIC_RULE)
+    assert run("N_1", {**_TRAFFIC_RULE, "sent": 99.0, "flows": 1}) == base
+    assert run("N_2", _TRAFFIC_RULE) != base
+    assert run("N_1", {**_TRAFFIC_RULE, "destination": "example.org"}) != base
+
+
+SECURITY_EVENTS_PATH = "/api/v1/organizations/123456/appliance/security/events"
+
+
+def _security_event(ts: str, event_type: str = "IDS Alert") -> dict[str, Any]:
+    return {"ts": ts, "eventType": event_type, "srcIp": "192.0.2.5:4000", "destIp": "198.51.100.7:443"}
+
+
+@time_machine.travel(NOW, tick=False)
+@pytest.mark.parametrize(
+    ("should_use", "watermark", "window"),
+    [
+        (False, None, {"timespan": ("31536000",)}),
+        (False, datetime(2026, 2, 1, tzinfo=UTC), {"timespan": ("31536000",)}),
+        (True, datetime(2026, 2, 1, 6, 30, 15, tzinfo=UTC), {"t0": ("2026-02-01T06:30:15Z",)}),
+        (True, "2026-02-27T00:00:00.123456Z", {"t0": ("2026-02-27T00:00:00Z",)}),
+        (True, datetime(2025, 3, 2, 13, 0, tzinfo=UTC), {"t0": ("2025-03-02T13:00:00Z",)}),
+        (True, datetime(2025, 3, 1, 12, 30, tzinfo=UTC), {"timespan": ("31536000",)}),
+        (True, datetime(2024, 1, 1, tzinfo=UTC), {"timespan": ("31536000",)}),
+    ],
+)
+def test_appliance_security_events_window_and_pagination(
+    should_use: bool, watermark: datetime | str | None, window: dict[str, tuple[str, ...]]
+) -> None:
+    next_url = f"{API_URL}/organizations/123456/appliance/security/events?perPage=1000&startingAfter=cursor-2"
+    result = make_driver().run(
+        "appliance_security_events",
+        network_api(
+            {
+                (SECURITY_EVENTS_PATH, None): ScriptedResponse(
+                    json=[_security_event("2026-02-28T00:00:00Z"), _security_event("2026-02-28T00:00:01Z")],
+                    headers={"Link": f'<{next_url}>; rel="next"'},
+                ),
+                (SECURITY_EVENTS_PATH, "cursor-2"): ScriptedResponse(
+                    json=[_security_event("2026-02-28T00:00:01Z", "File Scanned")]
+                ),
+            }
+        ),
+        incremental_field="ts",
+        should_use_incremental_field=should_use,
+        db_incremental_field_last_value=watermark,
+    )
+
+    assert result.raised is None
+    assert result.requests[0].query == {"perPage": ("1000",), "sortOrder": ("ascending",), **window}
+    assert result.urls[1] == next_url
+    assert [row["eventType"] for row in result.rows] == ["IDS Alert", "IDS Alert", "File Scanned"]
+    assert len({row["id"] for row in result.rows}) == 3
     assert result.response is not None
-    assert result.response.sort_mode is None
-    assert result.response.partition_keys == ["startTime"]
+    assert result.response.sort_mode == "asc"
+    assert result.response.partition_keys == ["ts"]
+    assert result.saved_states[-1] == CiscoMerakiResumeConfig(completed=True)
 
 
 def test_client_usage_histories_batch_client_keys_for_each_network() -> None:

@@ -1,4 +1,5 @@
 import { MakeLogicType, actions, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import posthog from 'posthog-js'
 
 import { JSONContent } from 'lib/components/RichContentEditor/types'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -140,6 +141,13 @@ export interface notebookNodeStalenessLogicActions {
         inputNodeIds: string[]
         nodeId: string
     }
+    runForWidgetVariables: (
+        names: string[],
+        content: JSONContent | null
+    ) => {
+        content: JSONContent | null
+        names: string[]
+    }
     runStaleChain: (
         content: JSONContent | null,
         rootNodeId?: string | null
@@ -243,6 +251,7 @@ export const notebookNodeStalenessLogic = kea<notebookNodeStalenessLogicType>([
         // "run downstream cells" button on the cell that just ran); without one it runs
         // every stale cell in the notebook.
         runStaleChain: (content: JSONContent | null, rootNodeId: string | null = null) => ({ content, rootNodeId }),
+        runForWidgetVariables: (names: string[], content: JSONContent | null) => ({ names, content }),
         runWidgetDataChain: (content: JSONContent | null, nodeIds: string[]) => ({ content, nodeIds }),
         // Consumed by the matching notebookNodeSQLV2Logic, which builds refs and runs itself.
         dispatchChainRun: (nodeId: string) => ({ nodeId }),
@@ -402,7 +411,30 @@ export const notebookNodeStalenessLogic = kea<notebookNodeStalenessLogicType>([
                 lastRunDownstreamNodeIds.filter((nodeId) => staleNodeIds[nodeId]),
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
+        runForWidgetVariables: ({ names, content }) => {
+            if (!content || !names.length) {
+                return
+            }
+            cache.widgetChainContent = content
+            const pending: Set<string> = (cache.pendingWidgetVariables ??= new Set<string>())
+            names.forEach((name) => pending.add(name))
+            if (values.isChainRunning) {
+                return
+            }
+            const nodes = variableDependentNodeIds(buildNotebookDependencyGraph(content), [...pending])
+            pending.clear()
+            posthog.capture('notebook widget input update', { phase: 'saved', affected_cell_count: nodes.length })
+            if (nodes.length) {
+                cache.widgetInputCascade = true
+                actions.runWidgetDataChain(content, nodes)
+            }
+        },
+        dataNodesUpdated: ({ content }) => {
+            if (!values.isChainRunning && cache.pendingWidgetVariables?.size) {
+                actions.runForWidgetVariables([...cache.pendingWidgetVariables], cache.widgetChainContent ?? content)
+            }
+        },
         nodeRunFinished: ({ nodeId, status, content }) => {
             if (status === 'done') {
                 actions.clearNodeStale(nodeId)
@@ -517,6 +549,11 @@ export const notebookNodeStalenessLogic = kea<notebookNodeStalenessLogicType>([
             actions.dispatchChainRun(queue[0])
         },
         widgetDataChainFinished: () => {
+            if (cache.widgetInputCascade) {
+                cache.widgetInputCascade = false
+                posthog.capture('notebook widget input update', { phase: 'completed' })
+                return
+            }
             lemonToast.success('Widget data refreshed.')
         },
         variablesChanged: ({ variableNames, content }) => {
@@ -529,6 +566,10 @@ export const notebookNodeStalenessLogic = kea<notebookNodeStalenessLogicType>([
             )
         },
         abortChain: ({ reason }) => {
+            if (cache.widgetInputCascade) {
+                cache.widgetInputCascade = false
+                posthog.capture('notebook widget input update', { phase: 'run_failed' })
+            }
             if (reason) {
                 lemonToast.warning('Stopped re-running stale cells: a cell did not finish successfully.')
             }

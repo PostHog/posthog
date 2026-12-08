@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { ReactNode, useState } from 'react'
 
 import { IconCheckCircle, IconCircleDashed, IconWarning } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
@@ -37,10 +37,51 @@ function stepCounts(step: ImportStepProgressApi): string {
     if (isSkipped(step)) {
         return 'Skipped'
     }
-    return `${step.processed.toLocaleString()} read · ${step.imported.toLocaleString()} new or changed`
+    const read =
+        typeof step.total === 'number'
+            ? `${step.processed.toLocaleString()} of about ${step.total.toLocaleString()} read`
+            : `${step.processed.toLocaleString()} read`
+    return `${read} · ${step.imported.toLocaleString()} new or changed`
 }
 
-function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: () => void }): JSX.Element {
+function timeLeft(seconds: number): string {
+    const minutes = Math.round(seconds / 60)
+    if (minutes < 1) {
+        return 'Less than a minute left'
+    }
+    if (minutes < 90) {
+        return `About ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} left`
+    }
+    const hours = Math.round(minutes / 60)
+    return `About ${hours} hours left`
+}
+
+function StepTimeLeft({ step }: { step: ImportStepProgressApi }): JSX.Element | null {
+    if (typeof step.seconds_left !== 'number') {
+        return null
+    }
+    return (
+        <div className="ml-6 text-xs text-secondary" data-attr={`${step.key}-import-time-left`}>
+            {timeLeft(step.seconds_left)}
+        </div>
+    )
+}
+
+/** Slots for a step's own content, such as the DNS records the domain setup step asks the person to publish. */
+interface StepExtras {
+    renderStepExtra?: (step: ImportStepProgressApi) => ReactNode
+    renderItemExtra?: (step: ImportStepProgressApi, item: ImportStepItemApi) => ReactNode
+}
+
+function ItemRow({
+    item,
+    extra,
+    onOpenLink,
+}: {
+    item: ImportStepItemApi
+    extra?: ReactNode
+    onOpenLink?: () => void
+}): JSX.Element {
     return (
         <li className="flex flex-col gap-0.5 py-1.5">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -60,6 +101,7 @@ function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: (
                     {note}
                 </div>
             ))}
+            {extra}
         </li>
     )
 }
@@ -67,7 +109,15 @@ function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: (
 // The window scrolls as a whole, so a long list shows its first rows until the person asks for the rest.
 const COLLAPSED_ITEM_COUNT = 5
 
-function StepItems({ step, onOpenLink }: { step: ImportStepProgressApi; onOpenLink?: () => void }): JSX.Element {
+function StepItems({
+    step,
+    renderItemExtra,
+    onOpenLink,
+}: {
+    step: ImportStepProgressApi
+    renderItemExtra?: StepExtras['renderItemExtra']
+    onOpenLink?: () => void
+}): JSX.Element {
     const [expanded, setExpanded] = useState(false)
     const shown = expanded ? step.items : step.items.slice(0, COLLAPSED_ITEM_COUNT)
     const hidden = step.items.length - shown.length
@@ -75,7 +125,12 @@ function StepItems({ step, onOpenLink }: { step: ImportStepProgressApi; onOpenLi
     return (
         <ul className="m-0 ml-6 pl-0 list-none divide-y divide-border">
             {shown.map((item, index) => (
-                <ItemRow key={`${item.label}-${index}`} item={item} onOpenLink={onOpenLink} />
+                <ItemRow
+                    key={`${item.label}-${index}`}
+                    item={item}
+                    extra={renderItemExtra?.(step, item)}
+                    onOpenLink={onOpenLink}
+                />
             ))}
             {hidden > 0 && (
                 <li className="py-1">
@@ -122,16 +177,24 @@ function SkippedStepsBanner({ steps }: { steps: ImportStepProgressApi[] }): JSX.
 export function ProviderImportRunProgress({
     run,
     onOpenLink,
+    renderStepExtra,
+    renderItemExtra,
 }: {
     run: ProviderImportRunApi
     onOpenLink?: () => void
-}): JSX.Element {
+} & StepExtras): JSX.Element {
     return (
         <>
             <SkippedStepsBanner steps={run.steps} />
             <ul className="flex flex-col gap-3 m-0 p-0 list-none" data-attr={`${run.provider}-import-run-progress`}>
                 {run.steps.map((step) => (
-                    <ProviderImportStep key={step.key} step={step} onOpenLink={onOpenLink} />
+                    <ProviderImportStep
+                        key={step.key}
+                        step={step}
+                        onOpenLink={onOpenLink}
+                        renderStepExtra={renderStepExtra}
+                        renderItemExtra={renderItemExtra}
+                    />
                 ))}
             </ul>
         </>
@@ -141,10 +204,12 @@ export function ProviderImportRunProgress({
 function ProviderImportStep({
     step,
     onOpenLink,
+    renderStepExtra,
+    renderItemExtra,
 }: {
     step: ImportStepProgressApi
     onOpenLink?: () => void
-}): JSX.Element {
+} & StepExtras): JSX.Element {
     const skipped = isSkipped(step)
     // The banner above the steps already shows why a step was skipped.
     const warnings = skipped ? step.warnings.slice(1) : step.warnings
@@ -159,6 +224,7 @@ function ProviderImportStep({
                     {stepCounts(step)}
                 </span>
             </div>
+            <StepTimeLeft step={step} />
             {step.last_error && (
                 <div className={`ml-6 text-xs ${step.status === 'failed' ? 'text-danger' : 'text-warning'}`}>
                     {step.status === 'failed' ? step.last_error : `Retrying after an error: ${step.last_error}`}
@@ -184,7 +250,10 @@ function ProviderImportStep({
                     )}
                 </ul>
             )}
-            {step.items.length > 0 && <StepItems step={step} onOpenLink={onOpenLink} />}
+            {renderStepExtra?.(step)}
+            {step.items.length > 0 && (
+                <StepItems step={step} renderItemExtra={renderItemExtra} onOpenLink={onOpenLink} />
+            )}
         </li>
     )
 }

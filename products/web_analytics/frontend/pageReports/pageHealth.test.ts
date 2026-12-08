@@ -5,6 +5,7 @@ import {
     PageHealthStatus,
     computeAiHealth,
     computeEngagementHealth,
+    computePageHealth,
     computeSearchHealth,
 } from './pageHealth'
 
@@ -133,5 +134,24 @@ describe('pageHealth', () => {
         })
         expect(card.status).toEqual(status)
         expect(card.headline).toContain(headlineIncludes)
+    })
+
+    test.each<[string, WebPageDirectoryRow, WebPageDirectorySiteTotals, (string | null)[]]>([
+        ['scored cards show their number', page({ timeOnPageP90: 45 }), site(), ['30%', '2%', '45s']],
+        [
+            'cards without enough visitors show no number',
+            page({ visitors: { current: 12 }, aiCrawls: { current: 0 }, aiCrawlers: 0 }),
+            site(),
+            [null, null, null],
+        ],
+        [
+            'an AI card that is not set up shows no number',
+            page({ timeOnPageP90: 45, aiReferrals: { current: 0 }, aiCrawls: { current: 0 }, aiCrawlers: 0 }),
+            site({ serverLogs: 0, aiCrawls: { current: 0 } }),
+            ['30%', null, '45s'],
+        ],
+    ])('summary values: %s', (_name, pageRow, siteTotals, values) => {
+        const cards = computePageHealth({ page: pageRow, site: siteTotals, searchConsole: connected })
+        expect(cards.map((card) => card.value)).toEqual(values)
     })
 })

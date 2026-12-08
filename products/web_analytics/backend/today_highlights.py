@@ -5,9 +5,9 @@ from urllib.parse import quote, urlencode
 from posthog.hogql.escape_sql import escape_hogql_string
 
 from products.error_tracking.backend.facade.api import get_issue_basics
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
-from products.today.backend.facade.highlight_helpers import human, short, users, uses_product
+from products.highlights.backend.facade.api import human, short, users, uses_product
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.web_analytics.backend.facade.rage_pages import (
     ErrorsBeforeRage,
     RagePage,

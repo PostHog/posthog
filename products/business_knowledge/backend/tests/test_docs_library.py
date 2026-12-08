@@ -11,7 +11,7 @@ from parameterized import parameterized
 
 from products.business_knowledge.backend import docs_library
 from products.business_knowledge.backend.docs_library import pages_from_results, search_docs_library
-from products.business_knowledge.backend.facade.contracts import DocsPage
+from products.business_knowledge.backend.facade.contracts import DocsLibrarySearch, DocsPage
 
 LIBRARY_SETTINGS = {
     "DOCS_SEARCH_LIBRARY_API_KEY": "phs_docs_library_test_key",
@@ -86,9 +86,11 @@ class TestSearchDocsLibrary(SimpleTestCase):
         url = "https://posthog.com/docs/feature-flags"
         transport = self._transport(httpx.Response(200, json=[_chunk("doc-1", 0, "Create a flag.", url)]))
 
-        pages = await search_docs_library("how do flags work", organization_id=ORGANIZATION_ID, transport=transport)
+        search = await search_docs_library("how do flags work", organization_id=ORGANIZATION_ID, transport=transport)
 
-        assert pages == [DocsPage(title="Feature flags", url=url, text="Create a flag.")]
+        assert search == DocsLibrarySearch(
+            outcome="found", pages=[DocsPage(title="Feature flags", url=url, text="Create a flag.")]
+        )
         request = self.requests[0]
         assert request.url.host == "docs-library.example.com"
         assert request.headers["Authorization"] == "Bearer phs_docs_library_test_key"
@@ -111,20 +113,24 @@ class TestSearchDocsLibrary(SimpleTestCase):
         ]
     )
     async def test_a_failed_search_returns_no_pages(self, _name: str, response: httpx.Response | Exception) -> None:
-        pages = await search_docs_library(
+        search = await search_docs_library(
             "how do flags work", organization_id=ORGANIZATION_ID, transport=self._transport(response)
         )
 
-        assert pages == []
+        assert search == DocsLibrarySearch(outcome="failed", pages=[])
         assert len(self.requests) == 1
 
     async def test_a_throttled_library_gets_no_request_until_the_wait_ends(self) -> None:
         transport = self._transport(httpx.Response(429, headers={"Retry-After": "30"}, json={"detail": "Throttled."}))
 
-        for _ in range(2):
-            pages = await search_docs_library("how do flags work", organization_id=ORGANIZATION_ID, transport=transport)
-            assert pages == []
+        outcomes = [
+            (
+                await search_docs_library("how do flags work", organization_id=ORGANIZATION_ID, transport=transport)
+            ).outcome
+            for _ in range(2)
+        ]
 
+        assert outcomes == ["failed", "throttled"]
         assert len(self.requests) == 1
 
     @parameterized.expand(
@@ -141,7 +147,9 @@ class TestSearchDocsLibrary(SimpleTestCase):
         transport = self._transport(httpx.Response(200, json=[]))
 
         with override_settings(**settings_override):
-            pages = await search_docs_library("how do flags work", organization_id=ORGANIZATION_ID, transport=transport)
+            search = await search_docs_library(
+                "how do flags work", organization_id=ORGANIZATION_ID, transport=transport
+            )
 
-        assert pages == []
+        assert search == DocsLibrarySearch(outcome="off", pages=[])
         assert self.requests == []

@@ -163,10 +163,12 @@ ActivityScope = Literal[
     "SandboxEnvironment",
     "SandboxCustomImage",
     "StamphogRepoConfig",
+    "StamphogProjectSettings",
     "ReviewRepository",
     "ReviewProjectSettings",
     "ReviewInstallationClaim",
     "RecommendationResolution",
+    "AutoresearchProjectSettings",
 ]
 ChangeAction = Literal[
     "changed", "created", "deleted", "merged", "split", "exported", "revoked", "logged_in", "logged_out", "copied"
@@ -619,8 +621,6 @@ field_exclusions: dict[AuditableScope, list[str]] = {
         "updated_at",
         "created_at",
         "id",
-        "secret_api_token",
-        "secret_api_token_backup",
     ],
     "Project": ["id", "created_at"],
     "Organization": [

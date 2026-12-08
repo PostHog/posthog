@@ -13,6 +13,8 @@ export interface RankingsChartSeries {
 export interface RankingsChart {
     labels: string[]
     series: RankingsChartSeries[]
+    /** False when no brand has a value on any day, so there is no line to draw. */
+    hasData: boolean
 }
 
 /** One line per brand over every day of the window, in the order of the brands table. A day without answers is NaN, so the line breaks instead of dropping to 0. */
@@ -42,5 +44,16 @@ export function rankingsChart(rankings: AEOPromptSetRankingsApi): RankingsChart 
     return {
         labels: days.map((index) => labels[index]),
         series: series.map((line) => ({ ...line, data: days.map((index) => line.data[index]) })),
+        hasData: series.some(({ data }) => data.some(Number.isFinite)),
     }
+}
+
+/** The note under the Brands table when it leaves out competitors, or undefined when it shows them all. */
+export function competitorsShownNote(
+    rankings: Pick<AEOPromptSetRankingsApi, 'brands' | 'competitors_total'>
+): string | undefined {
+    const shown = rankings.brands.filter((brand) => !brand.is_target).length
+    return shown < rankings.competitors_total
+        ? `Showing your ${shown} most visible competitors of ${rankings.competitors_total}.`
+        : undefined
 }

@@ -122,6 +122,7 @@ export function QuillGithubReposSetting({ onDisconnect }: { onDisconnect: () => 
                     }}
                     repositoryFilter={(repository) => !draftRepos.includes(repository.full_name.toLowerCase())}
                     loadAll
+                    showVisibility
                     disabled={saving || atCap}
                     disabledReason={atCap ? `You can select up to ${MAX_GITHUB_REPOS} repositories` : undefined}
                     placeholder="Add a repository"

@@ -53,12 +53,13 @@ def _reap_childless_inline_scanners() -> int:
     # Re-check emptiness in the DELETE itself: an observation can land between the two statements, and
     # the FK cascade would take it with the scanner.
     with bounded_queries(REAPER_OP_TIMEOUT):
-        deleted, _ = (
+        _, deleted_by_model = (
             ReplayScanner.all_origins.filter(id__in=unclaimed)
             .exclude(id__in=ReplayObservation.objects.filter(scanner_id__in=unclaimed).values("scanner_id"))
             .delete()
         )
-    return deleted
+    # The total also counts rows the delete cascades to, such as each scanner's sweep state.
+    return deleted_by_model.get(ReplayScanner._meta.label, 0)
 
 
 @activity.defn

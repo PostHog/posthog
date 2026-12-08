@@ -3,7 +3,7 @@ import { hogql } from 'lib/utils/hogql'
 import type { SurveyApi } from 'products/surveys/frontend/generated/api.schemas'
 
 import type { LinkedInsightDTOApi, LinkedSurveyDTOApi } from './generated/api.schemas'
-import { nameTokens } from './releaseUtils'
+import { type LinkKind, nameTokens } from './releaseUtils'
 
 export interface RelatedSurvey {
     id: string
@@ -25,6 +25,25 @@ export interface RelatedInsight {
 }
 
 export type RelatedKind = 'survey' | 'insight'
+
+export type SuggestionKind = LinkKind | RelatedKind
+
+export interface SuggestionCounts {
+    found: number
+    maybe: number
+}
+
+export function impressionProperties(
+    reportedFor: string | null,
+    releaseId: string,
+    ready: boolean,
+    counts: SuggestionCounts
+): Record<string, string | number> | null {
+    if (!ready || reportedFor === releaseId || (!counts.found && !counts.maybe)) {
+        return null
+    }
+    return { release_id: releaseId, found_count: counts.found, maybe_count: counts.maybe }
+}
 
 export interface RelatedSuggestion {
     key: string

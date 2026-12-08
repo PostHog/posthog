@@ -50,6 +50,23 @@ class TestPagination:
         assert result.rows == [{"sandboxID": "a"}]
         assert result.paths == ["/v2/sandboxes", "/v2/sandboxes"]
 
+    def test_volumes_is_one_request_and_never_stores_a_volume_token(self) -> None:
+        # The volume list documents no page-size or cursor param, and a volume's auth token grants
+        # access to its content, so it must not reach the warehouse if the list ever returns it.
+        result = _driver().run(
+            "volumes",
+            [
+                _response(
+                    [{"volumeID": "v1", "name": "cache", "token": "vol_secret"}, {"volumeID": "v2", "name": "data"}]
+                )
+            ],
+        )
+        assert result.raised is None
+        assert result.rows == [{"volumeID": "v1", "name": "cache"}, {"volumeID": "v2", "name": "data"}]
+        assert result.paths == ["/volumes"]
+        assert result.params("limit") == [None]
+        assert result.params("nextToken") == [None]
+
 
 class TestValidateCredentials:
     @parameterized.expand([("ok", 200, True), ("unauthorized", 401, False), ("forbidden", 403, False)])
@@ -102,6 +119,8 @@ class TestSourceResponsePartitioning:
             # One row per sandbox, and its sample timestamp moves every sync, so it can't partition.
             ("sandbox_metrics_latest", ["sandboxID"], None),
             ("team_metrics", ["timestampUnix"], "timestamp"),
+            # A volume carries no timestamp at all.
+            ("volumes", ["volumeID"], None),
         ]
     )
     def test_primary_keys_and_partitioning_per_endpoint(

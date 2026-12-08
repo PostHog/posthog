@@ -80,12 +80,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
     WebhookSyncResult,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.file_parsing import FILE_MODIFIED_AT_COLUMN
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.config import CsvOptions
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.discovery import (
+    TableDefinition,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.errors import (
     ACCESS_DENIED_ERROR,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.self_managed import (
-    parse_self_managed_url,
-    table_definition_for,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.tests.fake_source import (
     PrefixScopedS3Client,
@@ -228,6 +228,32 @@ class TestExternalDataSchema(APIBaseTest):
         assert {k: v for k, v in schema.sync_type_config.items() if k != MANUAL_RUN_REQUESTED_AT_KEY} == expected
         assert schema.manual_sync_pending is True
 
+    def test_sync_now_of_a_paused_source_type_is_refused_and_leaves_the_schema_alone(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        schema = ExternalDataSchema.objects.create(
+            name="Charge",
+            team=self.team,
+            source=source,
+            should_sync=True,
+            status=ExternalDataSchema.Status.COMPLETED,
+        )
+
+        with (
+            mock.patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *_, **__: flag == "warehouse-sources-paused",
+            ),
+            mock.patch(
+                "products.warehouse_sources.backend.presentation.views.external_data_schema._trigger_schema_sync"
+            ) as trigger,
+        ):
+            response = self.client.post(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/reload/")
+
+        assert response.status_code == 400, response.content
+        trigger.assert_not_called()
+        schema.refresh_from_db()
+        assert schema.status == ExternalDataSchema.Status.COMPLETED
+
     @parameterized.expand(
         [("flag_off", False, True, False), ("flag_on", True, True, True), ("unsupported", True, False, False)]
     )
@@ -269,6 +295,8 @@ class TestExternalDataSchema(APIBaseTest):
             "cdc_available": None,
             "xmin_available": None,
             "incremental_history_available": history_available,
+            "incremental_history_unavailable_reason": None,
+            "history_only_unavailable_reason": None,
             "full_refresh_available": True,
             "supports_webhooks": False,
             "webhook_only": False,
@@ -537,6 +565,8 @@ class TestExternalDataSchema(APIBaseTest):
             "cdc_available": None,
             "xmin_available": True,
             "incremental_history_available": False,
+            "incremental_history_unavailable_reason": None,
+            "history_only_unavailable_reason": None,
             "full_refresh_available": True,
             "supports_webhooks": False,
             "webhook_only": False,
@@ -2314,8 +2344,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule") as temporal_update,
-            mock.patch(f"{service}.pause_schedule"),
-            mock.patch(f"{service}.unpause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule") as temporal_trigger,
         ):
             response = self.client.patch(
@@ -2392,7 +2421,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule"),
-            mock.patch(f"{service}.pause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule"),
             mock.patch(f"{reconcile}.async_connect", new=mock.AsyncMock(return_value=data_modeling_temporal)),
             mock.patch(f"{reconcile}.a_create_schedule", new=mock.AsyncMock()) as create_tier_schedule,
@@ -2433,7 +2462,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule") as temporal_update,
-            mock.patch(f"{service}.unpause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule", side_effect=error),
         ):
             response = self.client.patch(
@@ -7477,12 +7506,15 @@ class TestExternalDataSchemaLogs(ClickhouseTestMixin, APIBaseTest):
         assert [entry["message"] for entry in second_page["results"]] == ["entry 1"]
 
 
-MIGRATED_ORDERS_METADATA = table_definition_for(
-    "orders",
-    parse_self_managed_url("https://example-bucket.s3.us-east-1.amazonaws.com/tables/orders/*.csv"),
-    "CSVWithNames",
-    {},
-    None,
+MIGRATED_ORDERS_METADATA = TableDefinition(
+    name="orders",
+    kind="files",
+    path="tables/orders",
+    scope="glob",
+    file_format="csv",
+    csv=CsvOptions(null_marker=True, delimiter=","),
+    pattern="tables/orders/*.csv",
+    source_format="csv",
 ).schema_metadata()
 
 

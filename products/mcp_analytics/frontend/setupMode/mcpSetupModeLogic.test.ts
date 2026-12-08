@@ -1,5 +1,6 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -10,6 +11,7 @@ import posthog from 'lib/posthog-typed'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { initKeaTests } from '~/test/init'
 import { SidePanelTab } from '~/types'
@@ -42,6 +44,7 @@ describe('mcpSetupModeLogic', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         initKeaTests()
+        aiPromptLogic.mount()
         resetSetupModeTrackingForTests()
         jest.spyOn(api, 'query').mockResolvedValue({ results: [NOT_INSTRUMENTED] } as any)
         router.actions.push(urls.mcpAnalyticsDashboard(), { landing: 'auto' })
@@ -99,8 +102,10 @@ describe('mcpSetupModeLogic', () => {
 
         expect(logic.values.isOpen).toBe(false)
         expect(router.values.location.pathname).toBe(`/project/${MOCK_TEAM_ID}${urls.mcpAnalyticsActivity()}`)
+        await waitFor(() =>
+            expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toBe('What can MCP analytics tell me?')
+        )
         expect(sidePanelStateLogic.values.selectedTab).toBe(SidePanelTab.Max)
-        expect(sidePanelStateLogic.values.selectedTabOptions).toBe('!What can MCP analytics tell me?')
         expect(captureRawMock).toHaveBeenCalledWith('mcp analytics setup mode exited', {
             step: 'connect',
             reason: 'ask_ai',

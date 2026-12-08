@@ -32,6 +32,7 @@ from products.experiments.backend.temporal.registry import (
     EXPERIMENT_ENROLLMENT_CENSUS_WORKFLOWS,
     EXPERIMENT_RECALCULATION_ACTIVITY_QUEUE_ACTIVITIES,
     EXPERIMENT_SCHEDULED_RECALCULATION_ACTIVITIES,
+    EXPERIMENT_SCHEDULED_RECALCULATION_RUN_ACTIVITIES,
     EXPERIMENT_SCHEDULED_RECALCULATION_WORKFLOWS,
     TIMESERIES_ACTIVITIES,
     TIMESERIES_WORKFLOWS,
@@ -40,6 +41,8 @@ from products.experiments.backend.temporal.registry import (
 from products.experiments.backend.temporal.schedule import (
     create_experiment_precompute_canary_schedule,
     create_experiment_precompute_enrollment_census_schedule,
+)
+from products.experiments.backend.temporal.scheduled_recalculation.schedule import (
     create_experiment_scheduled_recalculation_schedules,
 )
 from products.experiments.backend.temporal.timeseries.schedule import (
@@ -61,6 +64,7 @@ __all__ = [
     "EXPERIMENT_METRICS_RECALCULATION_SCHEDULE_TO_START_HISTOGRAM_METRICS",
     "EXPERIMENT_RECALCULATION_ACTIVITY_QUEUE_ACTIVITIES",
     "EXPERIMENT_SCHEDULED_RECALCULATION_ACTIVITIES",
+    "EXPERIMENT_SCHEDULED_RECALCULATION_RUN_ACTIVITIES",
     "EXPERIMENT_SCHEDULED_RECALCULATION_WORKFLOWS",
     "TIMESERIES_ACTIVITIES",
     "TIMESERIES_WORKFLOWS",
@@ -112,6 +116,10 @@ TEMPORAL = TemporalRegistration(
         QueueBinding(
             queue_setting="EXPERIMENTS_RECALCULATION_DIRECT_HEAVY_TASK_QUEUE",
             activities=tuple(EXPERIMENT_RECALCULATION_ACTIVITY_QUEUE_ACTIVITIES),
+        ),
+        QueueBinding(
+            queue_setting="EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE",
+            activities=tuple(EXPERIMENT_SCHEDULED_RECALCULATION_RUN_ACTIVITIES),
         ),
     ),
     schedules=(

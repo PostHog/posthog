@@ -94,6 +94,7 @@ describe('insertIntakeBatch', () => {
         overrides: {
             id?: string
             fingerprint?: string
+            alsoMatches?: string[]
             reply?: Record<string, unknown>
             to?: string
             shadow?: boolean
@@ -115,6 +116,7 @@ describe('insertIntakeBatch', () => {
         const encoded = encodeIntakeMessage({
             kind: 'transactional-email',
             fingerprint: overrides.fingerprint ?? 'fingerprint-a',
+            alsoMatches: overrides.alsoMatches,
             reply: overrides.reply,
             shadow: overrides.shadow,
             job: {
@@ -332,6 +334,32 @@ describe('insertIntakeBatch', () => {
         const [job] = await storedJobs([id])
         expect(job.state.state.event.properties.to).toBe('ada@example.com')
         expect(recorded).toEqual([])
+    })
+
+    it('replays a retry that its sender fingerprinted after a key rotation promoted a new key', async () => {
+        const claims = async (outcome: string): Promise<number> =>
+            (await register.getSingleMetric('cdp_intake_claims_total')!.get()).values.find(
+                (v) => v.labels.kind === 'transactional-email' && v.labels.outcome === outcome
+            )?.value ?? 0
+        const [oldKey, newKey] = ['o'.repeat(32), 'n'.repeat(32)]
+        const fingerprints = (ring: string): string[] => new EncryptedFields(ring).signatures('purpose', 'request')
+        const promoted = fingerprints(`${newKey},${oldKey}`)
+        const id = new UUIDT().toString()
+        const before = { replayed: await claims('replayed'), mismatch: await claims('mismatch') }
+
+        await insertIntakeBatch(
+            [send({ id, fingerprint: fingerprints(`${oldKey},${newKey}`)[0] }).message],
+            services,
+            OPTIONS
+        )
+        await insertIntakeBatch(
+            [send({ id, fingerprint: promoted[0], alsoMatches: promoted }).message],
+            services,
+            OPTIONS
+        )
+
+        expect((await claims('replayed')) - before.replayed).toBe(1)
+        expect((await claims('mismatch')) - before.mismatch).toBe(0)
     })
 
     it('retries a claim that hits a Postgres error, then queues the run', async () => {

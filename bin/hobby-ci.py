@@ -32,7 +32,7 @@ FALLBACK_SIZE = "g-8vcpu-32gb"
 # smoke test has passed. Hobby has to fit on a small host. Each Python service loads the whole app,
 # so one more process or one more import at startup costs hundreds of MiB. A change that needs more
 # memory raises this number in the same pull request and says why in its description.
-HOBBY_MEMORY_BUDGET_MIB = 10000
+HOBBY_MEMORY_BUDGET_MIB = 11000
 # A total below this means the measurement failed, because no working install is this small.
 HOBBY_MEMORY_FLOOR_MIB = 2000
 
@@ -56,11 +56,19 @@ HOBBY_REQUIRED_SERVICES = (
     "kafka",
     "capture",
     "plugins",
-    "ingestion-general",
+    "ingestion-analytics-processor",
+    "ingestion-heatmaps-processor",
+    "ingestion-clientwarnings-processor",
+    "ingestion-analytics-main-consumer",
+    "ingestion-analytics-historical-consumer",
+    "ingestion-analytics-overflow-consumer",
+    "ingestion-heatmaps-consumer",
+    "ingestion-clientwarnings-consumer",
+    "ingestion-ai",
     "ingestion-error-tracking",
     "cymbal",
 )
-HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-general", "ingestion-error-tracking")
+HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-analytics-processor", "ingestion-ai", "ingestion-error-tracking")
 # GeoIPService resolves the default '../share' path from the image's /code working directory.
 HOBBY_MMDB_CHECK_SCRIPT = (
     "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"
@@ -71,6 +79,10 @@ HOBBY_MMDB_CHECK_SCRIPT = (
     "console.log(`${path} ${country}`);"
     "}).catch((error) => { console.error(error.message); process.exit(1) })"
 )
+
+# kafka-init in docker-compose.hobby.yml sets these on every start. Update both together.
+HOBBY_KAFKA_CLUSTER_CONFIG = {"log_retention_ms": "86400000", "retention_bytes": "1073741824"}
+HOBBY_KAFKA_TOPIC_CONFIG = {"personhog_updates": {"cleanup.policy": "compact,delete"}}
 
 DOCKER_MEMORY_UNITS_IN_MIB = {"B": 1 / 1024**2, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
 
@@ -200,8 +212,8 @@ class HobbyTester:
     def _get_node_image_fallback_script(self):
         """Return bash script to resolve the posthog-node image tag.
 
-        ci-nodejs-container.yml tags images as pr-<number> for PRs, and builds one only when the
-        PR changes the Node code. Checks GHCR for that tag; if found, exports POSTHOG_NODE_TAG
+        ci-nodejs-container.yml tags images as pr-<number> for PRs, and builds one only for a non-draft PR that
+        changes the Node code. Checks GHCR for that tag; if found, exports POSTHOG_NODE_TAG
         so the hobby-installer writes it to .env and docker-compose uses the branch image.
         Otherwise falls back to 'latest', the newest master build. check_node_image_age fails
         the smoke test when that fallback is an old image.
@@ -560,6 +572,10 @@ runcmd:
         if mmdb_error:
             return False, mmdb_error
 
+        kafka_config_error = self.check_kafka_config()
+        if kafka_config_error:
+            return False, kafka_config_error
+
         print("📝 Creating test user and fetching API keys via Django shell...", flush=True)
         script_path = os.path.join(os.path.dirname(__file__), "hobby-ci-setup-user.py")
         remote_script = "/tmp/hobby-ci-setup-user.py"
@@ -631,6 +647,13 @@ runcmd:
                     f"Capture failed for {event['event']}: HTTP {capture_resp.status_code} - {capture_resp.text[:200]}",
                 )
 
+        # Legacy capture above and capture v1 here both stay covered while SDKs on both are supported.
+        v1_event = {"event": "hobby_ci_smoke_test_v1", "properties": {"source": "hobby-ci", "capture_id": capture_id}}
+        v1_error = self._capture_v1_event(base_url, project_api_token, v1_event)
+        if v1_error:
+            return False, v1_error
+        events.append(v1_event)
+
         print(f"⏳ Polling for events (timeout {timeout_seconds}s)...", flush=True)
         deadline = time.time() + timeout_seconds
         attempt = 0
@@ -663,6 +686,10 @@ runcmd:
         if pending_event_names:
             missing_events = ", ".join(sorted(pending_event_names))
             return False, f"Events did not appear within {timeout_seconds}s ({attempt} polls): {missing_events}"
+
+        internal_capture_error = self._smoke_test_internal_capture(base_url, headers, timeout_seconds, poll_interval)
+        if internal_capture_error:
+            return False, internal_capture_error
 
         log_body = f"hobby_ci_log_smoke_test_{time.time_ns()}"
         log_date_from = datetime.datetime.now(datetime.UTC).isoformat()
@@ -899,7 +926,7 @@ runcmd:
                     print(f"✅ Trace found after {attempt} poll(s)", flush=True)
                     return (
                         True,
-                        "Preflight healthy; required services running; MMDB loaded; feature flag evaluated; events, log, exception issue, session recording, and trace ingested successfully",
+                        "Preflight healthy; required services running; MMDB loaded; Kafka retention set; feature flag evaluated; events, person property set through internal capture, log, exception issue, session recording, and trace ingested successfully",
                     )
                 if query_resp.status_code != 200:
                     print(f"   Poll {attempt}: trace HTTP {query_resp.status_code}", flush=True)
@@ -910,6 +937,39 @@ runcmd:
             time.sleep(poll_interval)
 
         return False, f"Trace did not appear within {timeout_seconds}s ({attempt} polls)"
+
+    def _capture_v1_event(self, base_url: str, project_api_token: str, event: dict) -> str | None:
+        """Send one event through the public capture v1 endpoint and require capture to store it."""
+        print(f"📤 Sending test event '{event['event']}' through capture v1...", flush=True)
+        event_uuid = str(uuid.uuid4())
+        sent_at = datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds")
+        try:
+            response = requests.post(
+                f"{base_url}/i/v1/analytics/events",  # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http
+                json={
+                    "created_at": sent_at,
+                    "batch": [{"uuid": event_uuid, "distinct_id": "ci-test-user", "timestamp": sent_at, **event}],
+                },
+                headers={
+                    "Authorization": f"Bearer {project_api_token}",
+                    "PostHog-Sdk-Info": "posthog-hobby-ci/1.0",
+                    "PostHog-Attempt": "1",
+                    "PostHog-Request-Id": str(uuid.uuid4()),
+                    "PostHog-Request-Timestamp": sent_at,
+                },
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            return f"Capture v1 request failed for {event['event']}: {e}"
+        if response.status_code != 200:
+            return f"Capture v1 failed for {event['event']}: HTTP {response.status_code} - {response.text[:200]}"
+        try:
+            result = response.json()["results"][event_uuid]["result"]
+        except (ValueError, KeyError, TypeError):
+            result = None
+        if result not in ("ok", "warning"):
+            return f"Capture v1 did not store {event['event']}: {response.text[:200]}"
+        return None
 
     def check_required_services(self, timeout_seconds: int, poll_interval: int) -> str | None:
         """Return an error naming each required service without a running container at the deadline, or None."""
@@ -952,6 +1012,57 @@ runcmd:
             return f"MMDB could not be loaded: {'; '.join(failures)}"
         print("✅ MMDB loads in every GeoIP service", flush=True)
         return None
+
+    @staticmethod
+    def _smoke_test_internal_capture(
+        base_url: str, headers: dict[str, str], timeout_seconds: int, poll_interval: int
+    ) -> str | None:
+        # Django writes person properties through capture_internal, so this fails when CAPTURE_INTERNAL_URL is wrong.
+        persons_url = f"{base_url}/api/projects/@current/persons/"  # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http
+        key = "hobby_ci_internal_capture"
+        value = f"hobby_ci_internal_capture_{time.time_ns()}"
+
+        def find_person() -> dict | None:
+            try:
+                resp = requests.get(persons_url, params={"distinct_id": "ci-test-user"}, headers=headers, timeout=10)
+            except requests.RequestException:
+                return None
+            results = resp.json().get("results", []) if resp.status_code == 200 else []
+            return results[0] if results else None
+
+        print("👤 Setting a person property through internal capture...", flush=True)
+        deadline = time.time() + timeout_seconds
+        person = find_person()
+        while person is None and time.time() < deadline:
+            time.sleep(poll_interval)
+            person = find_person()
+        if person is None:
+            return f"Person 'ci-test-user' did not appear within {timeout_seconds}s"
+
+        try:
+            update_resp = requests.post(
+                f"{persons_url}{person.get('uuid') or person['id']}/update_property/",
+                json={"key": key, "value": value},
+                headers=headers,
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            return f"Person property update request failed: {e}"
+        if update_resp.status_code != 202:
+            return f"Person property update failed: HTTP {update_resp.status_code} - {update_resp.text[:200]}"
+
+        attempt = 0
+        while time.time() < deadline:
+            attempt += 1
+            person = find_person()
+            if person and person.get("properties", {}).get(key) == value:
+                print(f"✅ Person property found after {attempt} poll(s)", flush=True)
+                return None
+            print(f"   Poll {attempt}: person property not set yet", flush=True)
+            time.sleep(poll_interval)
+        return (
+            f"Person property set through internal capture did not appear within {timeout_seconds}s ({attempt} polls)"
+        )
 
     @staticmethod
     def _smoke_test_feature_flag(
@@ -1014,6 +1125,31 @@ runcmd:
         if not evaluated_true:
             return f"Feature flag test evaluation failed: HTTP {test_resp.status_code} - {test_resp.text[:200]}"
         print("✅ Test evaluation returned true", flush=True)
+        return None
+
+    def check_kafka_config(self) -> str | None:
+        """Return an error naming each Redpanda setting that differs from what kafka-init sets, or None."""
+        print("🗄️ Checking Redpanda retention and topic config...", flush=True)
+        problems = []
+        for key, expected in HOBBY_KAFKA_CLUSTER_CONFIG.items():
+            result = self.run_ssh_command(f"docker exec hobby-kafka-1 rpk cluster config get {key}", timeout=30)
+            actual = result["stdout"].strip() if result["exit_code"] == 0 else f"error: {result['stderr'][:200]}"
+            if actual != expected:
+                problems.append(f"cluster {key} is {actual!r}, expected {expected!r}")
+        for topic, expected_config in HOBBY_KAFKA_TOPIC_CONFIG.items():
+            result = self.run_ssh_command(
+                f"docker exec hobby-kafka-1 rpk topic describe {topic} --print-configs", timeout=30
+            )
+            if result["exit_code"] != 0:
+                problems.append(f"could not describe topic {topic}: {result['stderr'][:200]}")
+                continue
+            actual_config = dict(line.split()[:2] for line in result["stdout"].splitlines() if len(line.split()) >= 2)
+            for key, expected in expected_config.items():
+                if actual_config.get(key) != expected:
+                    problems.append(f"topic {topic} {key} is {actual_config.get(key)!r}, expected {expected!r}")
+        if problems:
+            return "Redpanda config differs from kafka-init: " + "; ".join(problems)
+        print("✅ Redpanda retention and topic config match kafka-init", flush=True)
         return None
 
     def check_memory_budget(self, budget_mib=HOBBY_MEMORY_BUDGET_MIB):

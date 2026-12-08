@@ -109,6 +109,7 @@ export function TaskComposer({
         // Permission modes belong to the harness, so they follow the model actually shown — the
         // server-resolved default's own runtime when nothing is picked, the pick's otherwise.
         composerAdapter,
+        seedChips,
     } = useValues(taskTrackerSceneLogic)
     const { catalogue } = useValues(modelCatalogueLogic)
     const offeredModels = useMemo(() => pickerModels(catalogue, displayModel), [catalogue, displayModel])
@@ -305,7 +306,7 @@ export function TaskComposer({
                                                     onToggleDefault={toggleDefaultRepository}
                                                 />
                                             )}
-                                            <QuillAttachedContextChips />
+                                            <QuillAttachedContextChips seedChips={seedChips} />
                                             <ComposerAttachmentChips attachmentsKey={attachmentsKey} />
                                         </>
                                     }
@@ -355,7 +356,7 @@ export function TaskComposer({
                             ) : (
                                 <Composer.Frame ref={frameRef}>
                                     <Composer.Header className="flex flex-wrap items-center gap-2 empty:hidden">
-                                        <AttachedContextChips />
+                                        <AttachedContextChips seedChips={seedChips} />
                                         <ComposerAttachmentChips attachmentsKey={attachmentsKey} />
                                     </Composer.Header>
                                     {field}

@@ -1,6 +1,6 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -8,6 +8,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { useMocks } from '~/mocks/jest'
@@ -33,6 +34,7 @@ describe('Analytics sidebar options', () => {
         // The layout persists per person, so one test's saved layout would leak into the next.
         localStorage.clear()
         initKeaTests()
+        aiPromptLogic.mount()
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.UI_CUSTOMIZATION]: true })
     })
     afterEach(cleanup)
@@ -73,7 +75,7 @@ describe('Analytics sidebar options', () => {
         expect(screen.queryByText('Apps') !== null).toBe(shown)
     })
 
-    it('offers only personalization before a layout is saved, and opens PostHog AI in the side panel', () => {
+    it('offers only personalization before a layout is saved, and opens PostHog AI in the side panel', async () => {
         featureFlagLogic.actions.setFeatureFlags([], {
             [FEATURE_FLAGS.UI_CUSTOMIZATION]: true,
             [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
@@ -85,8 +87,8 @@ describe('Analytics sidebar options', () => {
 
         fireEvent.click(container.querySelector('[data-attr="analytics-sidebar-customize"]')!)
 
-        expect(sidePanelStateLogic.values.selectedTab).toBe(SidePanelTab.Max)
-        expect(sidePanelStateLogic.values.selectedTabOptions).toMatch(/^!Help me personalize my Analyze sidebar/)
+        await waitFor(() => expect(sidePanelStateLogic.values.selectedTab).toBe(SidePanelTab.Max))
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toMatch(/^Help me personalize my Analyze sidebar/)
         expect(router.values.location.pathname).toContain(urls.analyticsList())
     })
 

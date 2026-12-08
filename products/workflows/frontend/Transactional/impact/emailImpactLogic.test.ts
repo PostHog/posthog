@@ -15,6 +15,7 @@ import { TeamType } from '~/types'
 import type { TransactionalEmailImpactApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import { RUNNING_QUERY_WAIT_LIMIT_MS, emailImpactLogic } from './emailImpactLogic'
+import type { ImpactStep } from './impactSteps'
 
 const ENVIRONMENT: TeamType = { ...MOCK_DEFAULT_TEAM, id: MOCK_TEAM_ID + 5, project_id: MOCK_TEAM_ID }
 
@@ -34,6 +35,8 @@ const IMPACT: TransactionalEmailImpactApi = {
     without_click: { sends: 7, converted: 1 },
 }
 const WITHOUT_EVENT: TransactionalEmailImpactApi = { ...IMPACT, after_click: null, without_click: null }
+
+const TAG_DATE_NOTE = `started carrying the tag around ${dayjs.utc('2026-12-01T20:00:00Z').local().format('MMMM D, YYYY')}`
 
 describe('emailImpactLogic', () => {
     let logic: ReturnType<typeof emailImpactLogic.build>
@@ -351,6 +354,98 @@ describe('emailImpactLogic', () => {
 
         const step = logic.values.steps?.find(({ key }) => key === 'session')
         expect([step?.value ?? null, !!step?.missingFixedByLinkTagging]).toEqual([sessions, offered])
+    })
+
+    it.each([
+        ['every send of a sensitive template', 'every-send', true],
+        ['the sends of a code email marked sensitive', 'by-default', true],
+        ['the sends of any other email', 'none', false],
+    ] as const)(
+        'counts the sessions of %s and names the tag date only for a period that starts before it',
+        async (_, sensitive, sensitiveNote) => {
+            jest.useFakeTimers({
+                now: new Date('2026-12-15T12:00:00Z'),
+                doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],
+            })
+            try {
+                initKeaTests(true, MOCK_DEFAULT_TEAM)
+                answer = [200, { ...WITHOUT_EVENT, sessions: 3 }]
+                logic = emailImpactLogic({ workflowId, sensitive })
+                logic.mount()
+                await jest.advanceTimersByTimeAsync(500)
+                const session = (): ImpactStep | undefined => logic.values.steps?.find(({ key }) => key === 'session')
+
+                expect(session()?.value).toBe(3)
+                expect(session()?.note).toBe(
+                    sensitiveNote
+                        ? "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends."
+                        : 'From sends with link tracking on'
+                )
+                expect(!!session()?.noteDetail?.includes(TAG_DATE_NOTE)).toBe(sensitiveNote)
+
+                logic.actions.setDays(7)
+                await jest.advanceTimersByTimeAsync(500)
+
+                expect(session()?.noteDetail?.includes('started carrying the tag around')).not.toBe(true)
+            } finally {
+                jest.useRealTimers()
+            }
+        }
+    )
+
+    it('drops the tag date once a reload asks for a period that starts after it', async () => {
+        jest.useFakeTimers({
+            now: new Date('2026-12-02T19:00:00Z'),
+            doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],
+        })
+        try {
+            initKeaTests(true, MOCK_DEFAULT_TEAM)
+            answer = [200, { ...WITHOUT_EVENT, sessions: 3 }]
+            logic = emailImpactLogic({ workflowId, sensitive: 'every-send' })
+            logic.mount()
+            logic.actions.setDays(1)
+            await jest.advanceTimersByTimeAsync(500)
+            const detail = (): string | undefined =>
+                logic.values.steps?.find(({ key }) => key === 'session')?.noteDetail
+
+            expect(detail()).toContain(TAG_DATE_NOTE)
+
+            jest.setSystemTime(new Date('2026-12-02T23:00:00Z'))
+            answer = [200, { ...IMPACT, sessions: 3 }]
+            logic.actions.setEvent('plan upgraded')
+            await jest.advanceTimersByTimeAsync(500)
+
+            expect(detail()).not.toContain('started carrying the tag around')
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
+    it('keeps the tag date when a request that starts before it answers after it', async () => {
+        jest.useFakeTimers({
+            now: new Date('2026-12-02T19:59:00Z'),
+            doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],
+        })
+        try {
+            initKeaTests(true, MOCK_DEFAULT_TEAM)
+            answer = [200, { ...WITHOUT_EVENT, sessions: 3 }]
+            logic = emailImpactLogic({ workflowId, sensitive: 'every-send' })
+            logic.mount()
+            await jest.advanceTimersByTimeAsync(500)
+            const finish = holdAnswer()
+            logic.actions.setDays(1)
+            await jest.advanceTimersByTimeAsync(500)
+
+            jest.setSystemTime(new Date('2026-12-02T20:30:00Z'))
+            finish([200, { ...WITHOUT_EVENT, sessions: 5 }])
+            await jest.advanceTimersByTimeAsync(500)
+            const session = logic.values.steps?.find(({ key }) => key === 'session')
+
+            expect(session?.value).toBe(5)
+            expect(session?.noteDetail).toContain(TAG_DATE_NOTE)
+        } finally {
+            jest.useRealTimers()
+        }
     })
 
     it('asks for the last 24 hours, not one calendar day, the day after the clocks change', async () => {

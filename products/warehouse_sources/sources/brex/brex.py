@@ -1,5 +1,7 @@
+import functools
 import dataclasses
-from datetime import UTC, date, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
 from products.warehouse_sources.sources.brex.settings import BREX_ENDPOINTS, BrexEndpointConfig, BrexFanOutConfig
@@ -11,8 +13,10 @@ from products.warehouse_sources.sources.sdk import (
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    format_datetime,
     make_tracked_session,
     rename_parent_fields,
+    resolve_incremental_start,
     rest_api_resource,
     rest_api_resources,
     validate_via_probe,
@@ -64,6 +68,12 @@ def _to_rfc3339(value: Any) -> Optional[str]:
     return None
 
 
+def _start_before_watermark(value: Any, lookback: timedelta) -> Optional[str]:
+    if value is None:
+        return None
+    return format_datetime(resolve_incremental_start(True, value, default=lookback, lookback=lookback), "iso_z")
+
+
 def _resolve_path(config: BrexEndpointConfig, api_version: str) -> str:
     """Path for the endpoint under the resolved vendor API version, honoring any per-version
     override. Falls back to the endpoint's default path when the version has none."""
@@ -101,7 +111,11 @@ def _endpoint_config(config: BrexEndpointConfig, path: str, should_use_increment
     if should_use_incremental_field and config.incremental_param is not None:
         # Brex docs don't state whether the cursor re-encodes the original filters, so the
         # timestamp filter is re-sent on every page to be safe.
-        endpoint["incremental"] = {"start_param": config.incremental_param, "convert": _to_rfc3339}
+        lookback = config.incremental_lookback
+        convert: Callable[[Any], Optional[str]] = (
+            _to_rfc3339 if lookback is None else functools.partial(_start_before_watermark, lookback=lookback)
+        )
+        endpoint["incremental"] = {"start_param": config.incremental_param, "convert": convert}
     return endpoint
 
 
@@ -170,6 +184,8 @@ def brex_source(
                 "paginator": _paginator(),
             },
         }
+        if fan_out.resume_parent_pagination:
+            child_resource["resume_parent_pagination"] = True
         if fan_out.parent_field_renames:
             # include_from_parent injects each parent field as `_<parent>_<field>`; the data_map
             # renames it to the key the child rows are expected to carry.

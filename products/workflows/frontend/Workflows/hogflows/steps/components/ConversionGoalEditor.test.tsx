@@ -91,6 +91,21 @@ describe('ConversionGoalEditor', () => {
         }
     )
 
+    it('shows the default window it is given when the goal sets none', () => {
+        render(
+            <BindLogic logic={workflowLogic} props={LOGIC_PROPS}>
+                <ConversionGoalEditor
+                    conversion={{ events: [] }}
+                    onChange={jest.fn()}
+                    pageKey="goal"
+                    defaultWindow="7d"
+                />
+            </BindLogic>
+        )
+
+        expect(screen.getByDisplayValue('7')).toBeInTheDocument()
+    })
+
     it("shows an entry's own property filters and removes one from that entry only", () => {
         const onChange = renderEditor(true)
 

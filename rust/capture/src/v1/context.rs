@@ -24,6 +24,7 @@ pub struct RequestContext {
     pub request_id: Uuid,
     pub client_timestamp: DateTime<Utc>,
     pub client_ip: IpAddr,
+    pub forwarded_for: String,
     /// Raw, un-parsed request query string. Each capture mode refines this into
     /// its own typed query when wrapping into a product context.
     pub raw_query: Option<String>,
@@ -35,7 +36,6 @@ pub struct RequestContext {
     pub historical_migration: bool,
     /// AI-gateway provenance signature parsed from the request headers, if present.
     pub gateway_signature: Option<super::gateway_provenance::GatewaySignature>,
-    pub legacy_property_splice: bool,
 }
 
 /// Extracts a required header as &str, assuming presence was already checked.
@@ -193,6 +193,7 @@ impl RequestContext {
             request_id,
             client_timestamp,
             client_ip: ip.0,
+            forwarded_for: crate::utils::forwarded_for_for_logs(headers).to_string(),
             raw_query,
             method,
             path,
@@ -201,7 +202,6 @@ impl RequestContext {
             capture_internal: false,
             historical_migration: false,
             gateway_signature,
-            legacy_property_splice: true,
         })
     }
 

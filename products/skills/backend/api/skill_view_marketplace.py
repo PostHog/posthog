@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from posthog.api.monitoring import monitor
 from posthog.auth import IDJagAccessTokenAuthentication
+from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
 
 from products.skills.backend.api.metrics import skills_track_latency
@@ -92,6 +93,12 @@ class SkillMarketplaceActionsMixin(SkillAccessMixin):
         if isinstance(request.successful_authenticator, IDJagAccessTokenAuthentication):
             return Response(
                 {"detail": "Sign in to PostHog to create or rotate the skill store install command."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        # For the same reason, an impersonating staff member must not leave a key behind after the session ends.
+        if is_impersonated(request):
+            return Response(
+                {"detail": "The skill store install command can't be created or rotated while impersonating a user."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 

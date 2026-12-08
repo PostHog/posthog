@@ -116,9 +116,9 @@ class TestInsightFramesFromCachedRows(SimpleTestCase):
         frames = insight_frames(query.model_dump(), result)
 
         assert frames is not None
-        assert [(frame.name, frame.labels["breakdown_value"]) for frame in frames] == [
-            ("chrome", "chrome"),
-            ("None", "$$_posthog_breakdown_null_$$"),
+        assert [(frame.name, frame.labels["breakdown_value"], frame.labels["breakdown"]) for frame in frames] == [
+            ("chrome", "chrome", "$browser"),
+            ("None", "$$_posthog_breakdown_null_$$", "$browser"),
         ]
 
     def _trends_row(self, label: str, breakdown_value: Any, order: int, custom_name: str | None = None) -> dict:

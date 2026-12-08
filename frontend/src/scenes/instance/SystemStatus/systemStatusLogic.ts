@@ -9,7 +9,13 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { isUserLoggedIn } from 'lib/utils/getAppContext'
 import { userLogic } from 'scenes/userLogic'
 
-import { InstanceSetting, SystemStatus, SystemStatusQueriesResult, SystemStatusRow } from '~/types'
+import {
+    InstanceSetting,
+    MovedInstanceSetting,
+    SystemStatus,
+    SystemStatusQueriesResult,
+    SystemStatusRow,
+} from '~/types'
 
 export enum ConfigMode {
     View = 'view',
@@ -25,35 +31,11 @@ export type InstanceStatusTabName = 'overview' | 'metrics' | 'settings' | 'staff
  * For example: async migrations settings are handled in their own page.
  */
 const EDITABLE_INSTANCE_SETTINGS = [
-    'EMAIL_ENABLED',
-    'EMAIL_HOST',
-    'EMAIL_PORT',
-    'EMAIL_HOST_USER',
-    'EMAIL_HOST_PASSWORD',
-    'EMAIL_USE_TLS',
-    'EMAIL_USE_SSL',
-    'EMAIL_DEFAULT_FROM',
-    'EMAIL_REPLY_TO',
-    'CONVERSATIONS_EMAIL_INBOUND_DOMAIN',
-    'CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY',
-    'CONVERSATIONS_EMAIL_MAILGUN_API_KEY',
-    'CONVERSATIONS_HMAC_SIGNING_SECRET',
     'AGGREGATE_BY_DISTINCT_IDS_TEAMS',
-    'GITHUB_APP_SLUG',
     'PERSON_ON_EVENTS_ENABLED',
     'CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA',
     'CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS',
     'STRICT_CACHING_TEAMS',
-    'SLACK_APP_CLIENT_ID',
-    'SLACK_APP_CLIENT_SECRET',
-    'SLACK_APP_SIGNING_SECRET',
-    'SUPPORT_SLACK_APP_CLIENT_ID',
-    'SUPPORT_SLACK_APP_CLIENT_SECRET',
-    'SUPPORT_SLACK_SIGNING_SECRET',
-    'SUPPORT_TEAMS_APP_ID',
-    'SUPPORT_TEAMS_APP_SECRET',
-    'SUPPORT_TEAMS_APP_TENANT_ID',
-    'SUPPORT_TEAMS_CATALOG_APP_ID',
     'RATE_LIMIT_ENABLED',
     'RATE_LIMITING_ALLOW_LIST_TEAMS',
     'TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS',
@@ -78,6 +60,8 @@ export interface systemStatusLogicValues {
     instanceConfigMode: ConfigMode
     instanceSettings: InstanceSetting[]
     instanceSettingsLoading: boolean
+    movedInstanceSettings: MovedInstanceSetting[]
+    movedInstanceSettingsLoading: boolean
     openSections: string[]
     overview: SystemStatusRow[]
     queries: SystemStatusQueriesResult | null
@@ -109,6 +93,21 @@ export interface systemStatusLogicActions {
         payload?: any
     ) => {
         instanceSettings: InstanceSetting[]
+        payload?: any
+    }
+    loadMovedInstanceSettings: () => any
+    loadMovedInstanceSettingsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadMovedInstanceSettingsSuccess: (
+        movedInstanceSettings: MovedInstanceSetting[],
+        payload?: any
+    ) => {
+        movedInstanceSettings: MovedInstanceSetting[]
         payload?: any
     }
     loadQueries: () => any
@@ -218,6 +217,15 @@ export const systemStatusLogic = kea<systemStatusLogicType>([
                 loadInstanceSettings: async () => {
                     // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
                     return (await api.get('api/instance_settings')).results ?? []
+                },
+            },
+        ],
+        movedInstanceSettings: [
+            [] as MovedInstanceSetting[],
+            {
+                loadMovedInstanceSettings: async () => {
+                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
+                    return (await api.get('api/instance_settings/moved')) ?? []
                 },
             },
         ],

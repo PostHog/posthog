@@ -208,6 +208,40 @@ describe('runningTimeLogic', () => {
         })
     })
 
+    describe('effect', () => {
+        it.each([
+            {
+                name: 'the running time settings win over parameters',
+                changes: {
+                    running_time_calculation: { minimum_detectable_effect: 12 },
+                    parameters: { minimum_detectable_effect: 10 },
+                },
+                expected: 12,
+            },
+            {
+                name: 'parameters, which the API still accepts, come before the default',
+                changes: { parameters: { minimum_detectable_effect: 10 } },
+                expected: 10,
+            },
+            {
+                name: 'an effect that is not positive falls through to the default',
+                changes: { parameters: { minimum_detectable_effect: 0 } },
+                expected: 30,
+            },
+        ])('$name', async ({ changes, expected }) => {
+            runningTimeTargetMock.mockResolvedValue({
+                recommended_sample_size: 2000,
+                minimum_detectable_effect: expected,
+            })
+            experimentLogicInstance.actions.setExperiment({ ...experiment, ...changes } as Experiment)
+
+            logic = runningTimeLogic({ experiment })
+            logic.mount()
+
+            expect(logic.values.config.mde).toEqual(expected)
+        })
+    })
+
     describe('automatic target', () => {
         it('rescales the target for an edited effect without asking the backend', async () => {
             runningTimeTargetMock.mockResolvedValue({ recommended_sample_size: 2000, minimum_detectable_effect: 30 })
@@ -383,6 +417,47 @@ describe('runningTimeLogic', () => {
             expect(logic.values.configOverrides).toEqual({ mde: 7 })
             // The experiment save reports the failure itself, so the modal adds no second toast.
             expect(lemonToast.error).toHaveBeenCalledTimes(1)
+        })
+    })
+
+    describe('numberOfVariants', () => {
+        const experimentRule = (id: string, keys: string[]): Record<string, unknown> => ({
+            id,
+            rule_type: 'experiment',
+            targeting: { properties: [] },
+            rollout_percentage: 100,
+            on_rollout_miss: 'continue',
+            assignment_algorithm: 'sha1_60_v1',
+            seed: `seed-${id}`,
+            paused: false,
+            variants: keys.map((key, index) => ({ key, weight: 100 / keys.length, value: index })),
+        })
+
+        it('counts the variants of the rule the experiment runs on', () => {
+            runningTimeTargetMock.mockResolvedValue({ recommended_sample_size: 2000, minimum_detectable_effect: 30 })
+            experimentLogicInstance.actions.setExperiment({
+                ...experiment,
+                feature_flag: {
+                    id: 7,
+                    team_id: 1,
+                    key: 'autosave-race',
+                    filters: {
+                        version: 2,
+                        return_type: 'number',
+                        default_value: 0,
+                        rules: [
+                            experimentRule('rule-a', ['control', 'test']),
+                            experimentRule('rule-b', ['a', 'b', 'c']),
+                        ],
+                    },
+                },
+                feature_flag_rule_id: 'rule-b',
+            } as unknown as Experiment)
+
+            logic = runningTimeLogic({ experiment })
+            logic.mount()
+
+            expect(logic.values.numberOfVariants).toEqual(3)
         })
     })
 

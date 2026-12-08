@@ -51,6 +51,7 @@ const SUBJECT_NOUNS: Record<MarketingAnalyticsRecommendation['level'], [string, 
     account: ['account', 'accounts'],
     campaign: ['campaign', 'campaigns'],
     search_term: ['search term', 'search terms'],
+    ad_group: ['ad group', 'ad groups'],
 }
 
 function subjectCount(group: RecommendationGroup): string {
@@ -214,7 +215,7 @@ export function RecommendationsModal(): JSX.Element {
         selectedGroup,
         selectedGroupTotals,
         dataGaps,
-        serverDataGaps,
+        dataGapCount,
         conversionSource,
         disclaimer,
     } = useValues(recommendationsLogic)
@@ -258,11 +259,9 @@ export function RecommendationsModal(): JSX.Element {
             title={
                 <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
                     <span>Recommendations</span>
-                    {dataGaps.length + serverDataGaps.length > 0 && (
+                    {dataGapCount > 0 && (
                         <span className="flex items-center gap-2 text-sm font-normal">
                             <RecommendationDataGapButton
-                                gaps={dataGaps}
-                                serverGaps={serverDataGaps}
                                 dataAttr="marketing-recommendations-modal-data-gaps"
                                 location="modal_data_gaps"
                             />

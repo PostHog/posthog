@@ -6,6 +6,7 @@ import posthog from 'posthog-js'
 import api from 'lib/api'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { UserType } from '~/types'
@@ -76,6 +77,7 @@ describe('userLogic', () => {
                 }
                 localStorage.setItem('theme', 'dark')
                 sessionStorage.setItem('other-session-state', 'keep')
+                sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, '{}')
 
                 userLogic.actions.logout(false, nextUrl)
 
@@ -262,6 +264,75 @@ describe('userLogic', () => {
                 }),
             })
         })
+    })
+
+    describe('workflow failure emails', () => {
+        let patched: Record<string, unknown>[]
+
+        beforeEach(() => {
+            patched = []
+            useMocks({
+                patch: {
+                    '/api/users/@me/': async ({ request }) => {
+                        patched.push((await request.json()) as Record<string, unknown>)
+                        return [200, userWithLightTheme]
+                    },
+                },
+            })
+            userLogic.actions.loadUserSuccess({
+                ...MOCK_DEFAULT_USER,
+                notification_settings: {
+                    ...MOCK_DEFAULT_USER.notification_settings,
+                    messaging_failures_disabled: { '3': true },
+                    realtime_notifications_disabled: { messaging_workflow_failing: { '3': true } },
+                },
+            } as any)
+        })
+
+        it.each([
+            ['muting one project', () => userLogic.actions.updateMessagingFailuresForTeam(42, false), { '42': true }],
+            ['unmuting one project', () => userLogic.actions.updateMessagingFailuresForTeam(3, true), { '3': false }],
+            [
+                'muting every project',
+                () => userLogic.actions.updateMessagingFailuresForAllTeams([1, 2], false),
+                { '1': true, '2': true },
+            ],
+            [
+                'unmuting every project',
+                () => userLogic.actions.updateMessagingFailuresForAllTeams([3, 4], true),
+                { '3': false, '4': false },
+            ],
+        ])('%s sends only the changed failure mutes', async (_, toggle, changed) => {
+            toggle()
+            await expectLogic(userLogic).toFinishAllListeners()
+
+            expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: changed } }])
+        })
+
+        it.each([
+            [
+                'error tracking',
+                () => userLogic.actions.updateETWeeklyDigestForAllTeams([3], true),
+                'error_tracking_weekly_digest_project_enabled',
+            ],
+            [
+                'web analytics',
+                () => userLogic.actions.updateWAWeeklyDigestForAllTeams([3], true),
+                'web_analytics_weekly_digest_project_enabled',
+            ],
+        ])(
+            'saving the %s digest before an unmute lands leaves the project unmuted',
+            async (_, toggleDigest, digestKey) => {
+                userLogic.actions.updateMessagingFailuresForTeam(3, true)
+                toggleDigest()
+                await expectLogic(userLogic).toFinishAllListeners()
+
+                expect(patched).toEqual([
+                    { notification_settings: { messaging_failures_disabled: { '3': false } } },
+                    { notification_settings: { [digestKey]: { '3': true } } },
+                ])
+            }
+        )
     })
 
     describe('updateUser failure handling', () => {

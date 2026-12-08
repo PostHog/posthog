@@ -51,8 +51,7 @@ export function WatchPanelSections({
         ...(debug ? (['debug'] as const) : []),
     ]
     const stored = watchPanelOpenSections[watchPanelOpenSections.length - 1]
-    const fallback: WatchPanelSection = observations ? 'observations' : 'overview'
-    const open: WatchPanelSection[] = stored ? [shown.includes(stored) ? stored : fallback] : []
+    const open: WatchPanelSection[] = stored && shown.includes(stored) ? [stored] : []
     const onOpenChange = (value: unknown[]): void => {
         const [opened] = value as WatchPanelSection[]
         if (opened) {

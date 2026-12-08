@@ -35,6 +35,8 @@ import { EmailStatusService } from '../messaging/email-status.service'
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
+import { ABTestAssignmentService } from './ab-test-assignment.service'
+import { ABTestHandler } from './actions/ab_test'
 import { ActionHandler } from './actions/action.interface'
 import { ConditionalBranchHandler, counterHogflowCohortLookupFailure } from './actions/conditional_branch'
 import { DelayHandler } from './actions/delay'
@@ -179,6 +181,7 @@ export class HogFlowExecutorService {
         usageReporter?: CdpUsageReporterService,
         options: {
             awaitedStepsEnabled?: boolean
+            abTestAssignments?: ABTestAssignmentService | null
             sandboxEmail?: {
                 enabled: boolean
                 send?: SandboxEmailStep | null
@@ -231,6 +234,7 @@ export class HogFlowExecutorService {
             delay: new DelayHandler(),
             wait_until_time_window: new WaitUntilTimeWindowHandler(),
             random_cohort_branch: new RandomCohortBranchHandler(),
+            ab_test: new ABTestHandler(options.abTestAssignments ?? null),
             function: hogFunctionHandler,
             function_sms: hogFunctionSmsHandler,
             function_push: hogFunctionPushHandler,
@@ -390,11 +394,13 @@ export class HogFlowExecutorService {
 
         const runsOneActionOnly = invocation.queue === SANDBOX_QUEUE
 
+        let emailSentEarlierInDequeue = false
         while (!result || !result.finished) {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation)
+            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
+            emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {
                 if (result.error) {
@@ -547,6 +553,15 @@ export class HogFlowExecutorService {
                     message: `Workflow is aborting because ${
                         lastExecutedAction ? actionIdForLogging(lastExecutedAction) : lastExecutedActionId
                     } could not look up cohort membership`,
+                })
+            } else if (result.invocation.state.currentAction?.abTestAssignmentFailed) {
+                shouldAbortAfterError = true
+                logs.push({
+                    level: 'info',
+                    timestamp: DateTime.now(),
+                    message: `Workflow is aborting because ${
+                        lastExecutedAction ? actionIdForLogging(lastExecutedAction) : lastExecutedActionId
+                    } could not get the A/B test variant`,
                 })
             }
         }
@@ -737,6 +752,7 @@ export class HogFlowExecutorService {
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+            emailSentEarlierInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         // queuePriority is carried over explicitly: createInvocationResult resets it to
@@ -801,6 +817,7 @@ export class HogFlowExecutorService {
                     action: currentAction,
                     result,
                     hogExecutorOptions: options?.hogExecutorOptions,
+                    emailSentEarlierInDequeue: options?.emailSentEarlierInDequeue,
                 })
 
                 // Stored before the error so `on_error: continue` still sees what the step returned.
@@ -1002,7 +1019,8 @@ export class HogFlowExecutorService {
             // entry and drop it.
             if (
                 invocation.state.currentAction?.delayUntilUnresolved ||
-                invocation.state.currentAction?.cohortLookupFailed
+                invocation.state.currentAction?.cohortLookupFailed ||
+                invocation.state.currentAction?.abTestAssignmentFailed
             ) {
                 return
             }

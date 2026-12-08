@@ -1,7 +1,9 @@
 import Table from 'cli-table3'
 import { styleText } from 'node:util'
 
-import type { Mode } from './agent'
+import { canDrawColors, strip } from '@/brand/draw'
+
+import { type Mode, personAtTerminal } from './agent'
 import { type HogError, SERVER_DETAIL_HIDDEN, withServerDetail } from './errors'
 import type { Runtime } from './runtime'
 
@@ -59,11 +61,42 @@ const STATUS_MARKS: Record<NonNullable<Report['status']>, { mark: string; styles
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
+interface Brand {
+    strip?: string
+    logo?: string[]
+}
+
 export class Output {
     constructor(
         private readonly runtime: Runtime,
-        private readonly mode: Mode
+        private readonly mode: Mode,
+        private readonly brand: Brand = {}
     ) {}
+
+    // Only a person at a color terminal that can show the drawing gets one, because asking the terminal
+    // for its background costs a round trip.
+    static async forBrand(runtime: Runtime, mode: Mode, draws: 'strip' | 'logo'): Promise<Output> {
+        const depth = runtime.stdoutColorDepth
+        const deepEnough = draws === 'logo' ? depth >= 24 : canDrawColors(depth)
+        if (!mode.color || !personAtTerminal(mode, runtime) || !deepEnough) {
+            return new Output(runtime, mode)
+        }
+        const background = await runtime.terminalBackground()
+        if (draws === 'strip') {
+            return new Output(runtime, mode, { strip: strip(depth, background) })
+        }
+        // A terminal that doesn't name its background gets no logo, rather than one that may vanish on it.
+        const logo = background ? (await import('@/brand/logo')).logo(background) : undefined
+        return new Output(runtime, mode, { logo })
+    }
+
+    strip(): string | undefined {
+        return this.brand.strip
+    }
+
+    logo(): string[] | undefined {
+        return this.brand.logo
+    }
 
     style(text: string, ...styles: Style[]): string {
         // hog decides about color itself, so styleText must not check the stream again.

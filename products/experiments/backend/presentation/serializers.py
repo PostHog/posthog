@@ -687,7 +687,10 @@ class ExperimentBaseSerializer(UserAccessControlSerializerMixin, serializers.Ser
     feature_flag = serializers.SerializerMethodField(read_only=True)
     holdout = serializers.SerializerMethodField(read_only=True)
     exposure_cohort = serializers.IntegerField(source="exposure_cohort_id", read_only=True, allow_null=True)
-    deleted = serializers.BooleanField(required=False, allow_null=True)
+    deleted = serializers.BooleanField(
+        required=False,
+        help_text="Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it.",
+    )
     created_at = serializers.DateTimeField(read_only=True)
     updated_at = serializers.DateTimeField(read_only=True)
     name = serializers.CharField(
@@ -1879,7 +1882,9 @@ class RecalculateMetricsRequestSerializer(serializers.Serializer):
         default="manual",
         help_text=(
             "What triggered this recalculation (manual is the default for user-initiated runs). Only client "
-            "triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server."
+            "triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the "
+            "server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends "
+            "manual_retry, metric_config_change or heal_latest_run, and as api otherwise."
         ),
     )
 

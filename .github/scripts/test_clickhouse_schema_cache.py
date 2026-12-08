@@ -66,6 +66,12 @@ def test_operation_text_ignores_random_zookeeper_paths_but_not_sql() -> None:
     assert operation_text(SimpleNamespace(_sql=["a", "b"])) != operation_text(SimpleNamespace(_sql=["a", "c"]))
 
 
+def test_other_databases_follows_the_configured_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clickhouse_schema_cache, "DATABASE", "default")
+    snapshot = "database\tdefault\tAtomic\ntable\tdefault\tevents\ntable\tposthog_test\tt\n"
+    assert _other_databases(snapshot) == ["table\tposthog_test\tt"]
+
+
 def test_other_databases_skips_the_test_database_and_functions() -> None:
     snapshot = "database\tposthog_test\tAtomic\ntable\tposthog_test\tevents\nfunction\tf\tq\ntable\tdefault\tt\n"
     assert _other_databases(snapshot) == ["table\tdefault\tt"]
