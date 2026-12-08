@@ -10,6 +10,7 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
+from posthog.errors import wrap_clickhouse_query_error
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import Team
 from posthog.personhog_client.fake_client import get_active_fake
@@ -159,7 +160,7 @@ class TestRemoveUserByUuid(BaseTest):
     @parameterized.expand(
         [
             ("mutation_refusal_asks_the_caller_to_retry", TOO_MANY_MUTATIONS, StaticCohortRemovalBusy, False),
-            ("other_error_propagates_and_is_captured", 241, ServerException, True),
+            ("other_error_propagates_and_is_captured", 242, ServerException, True),
         ]
     )
     @patch("products.cohorts.backend.models.cohort.capture_exception")
@@ -175,7 +176,8 @@ class TestRemoveUserByUuid(BaseTest):
         mock_remove_ch,
         mock_capture,
     ):
-        mock_remove_ch.side_effect = ServerException("ClickHouse error", code=error_code)
+        # sync_execute wraps the driver error, so the cohort code sees the wrapped class.
+        mock_remove_ch.side_effect = wrap_clickhouse_query_error(ServerException("ClickHouse error", code=error_code))
         person = create_person(team=self.team, distinct_ids=["d1"])
         cohort = self._create_static_cohort()
         add_cohort_members(cohort, [person])

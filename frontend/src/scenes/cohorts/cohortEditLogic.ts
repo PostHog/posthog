@@ -21,7 +21,7 @@ import posthog from 'posthog-js'
 import { v4 as uuidv4 } from 'uuid'
 
 import api from 'lib/api'
-import { ApiError, shouldReportApiFailure } from 'lib/api-error'
+import { ApiError } from 'lib/api-error'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
 import { ENTITY_MATCH_TYPE, FEATURE_FLAGS } from 'lib/constants'
@@ -1401,7 +1401,8 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                 await api.cohorts.removePersonFromCohort(values.cohort.id, personId)
             } catch (error: any) {
                 lemonToast.error(error.detail || 'Failed to remove person from cohort')
-                if (shouldReportApiFailure(error)) {
+                // The backend sends this code when the cohort was busy and nothing changed.
+                if (!(error instanceof ApiError && error.code === 'static_cohort_removal_busy')) {
                     posthog.captureException(error, { feature: 'cohort-remove-person' })
                 }
                 return
