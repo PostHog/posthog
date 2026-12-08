@@ -880,7 +880,7 @@ CACHES["cohort_dependencies"] = {
 # token would let a run delete a mark a newer run owns.
 CACHES["ingress_dedup"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
 
-CACHES["task_artifact_preview"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
+CACHES["task_artifact_preview"] = plain_data_cache_config({**CACHES["default"], "LOCATION": REDIS_URL})
 
 # Survey site snapshot polls must read the render claim and asset pointer they wrote, or they start duplicate renders.
 CACHES["survey_site_snapshot"] = {
