@@ -362,9 +362,14 @@ export function flameFromFrames(frames: DataFrame[]): FlameNode {
 }
 
 const COUNTRY_CODE = /^[A-Z]{2}$/
+// Room for a code in its JSON array with padding. Event properties can be huge, and parsing them blocks the main thread.
+const MAX_COUNTRY_LABEL_LENGTH = 64
 
 // A trends query with a list of breakdowns sends each value as a JSON array, such as `["US"]`.
 function countryCodeOf(label: string): string | null {
+    if (label.length > MAX_COUNTRY_LABEL_LENGTH) {
+        return null
+    }
     let text = label.trim()
     if (text.startsWith('[')) {
         try {
