@@ -329,16 +329,23 @@ def test_deadline_seconds_rejects(header: str, kind: TransportErrorKind) -> None
     assert rejected.value.error.retry_safe
 
 
+def _assert_refused(refused: pytest.ExceptionInfo[flight.FlightUnavailableError], kind: str) -> None:
+    # The router's failover matches these exact status details, so a change here breaks retries.
+    assert refused.type is flight.FlightUnavailableError
+    assert refused.value.extra_info == f"connector-gateway-refused:{kind}".encode()
+
+
 def test_draining_worker_refuses_calls(gateway: Gateway, handled: list[ActionRequest]) -> None:
+    labels = {"action": str(ACTION), "source_type": "unknown", "outcome": "draining"}
+    before = _sample("connector_gateway_action_total", **labels)
     gateway.state.begin_drain()
 
-    response = gateway.call_request(build_request())
+    with pytest.raises(flight.FlightUnavailableError) as refused:
+        gateway.call_request(build_request())
 
-    error = _transport_error(response)
-    assert error.kind == TransportErrorKind.DRAINING
-    assert error.retry_safe
-    assert response.request_id == "req-1"
+    _assert_refused(refused, "draining")
     assert handled == []
+    assert _sample("connector_gateway_action_total", **labels) == before + 1
 
 
 def test_call_over_capacity_is_busy() -> None:
@@ -359,15 +366,14 @@ def test_call_over_capacity_is_busy() -> None:
         assert entered.wait(timeout=10)
         assert _sample("connector_gateway_in_flight") >= 1
 
-        second = gateway.call_request(build_request(request_id="req-2"))
+        with pytest.raises(flight.FlightUnavailableError) as refused:
+            gateway.call_request(build_request(request_id="req-2"))
     finally:
         release.set()
         thread.join(timeout=10)
         gateway.server.shutdown()
 
-    error = _transport_error(second)
-    assert error.kind == TransportErrorKind.BUSY
-    assert error.retry_safe
+    _assert_refused(refused, "busy")
     assert _sample("connector_gateway_busy_total") == busy_before + 1
     assert first[0].ok
     assert gateway.state.in_flight == 0
@@ -412,13 +418,14 @@ def test_slot_is_held_until_the_response_is_encoded(monkeypatch: pytest.MonkeyPa
         thread.start()
         assert encoding.wait(timeout=10)
 
-        second = gateway.call_request(build_request(request_id="req-2"))
+        with pytest.raises(flight.FlightUnavailableError) as refused:
+            gateway.call_request(build_request(request_id="req-2"))
     finally:
         release.set()
         thread.join(timeout=10)
         gateway.server.shutdown()
 
-    assert _transport_error(second).kind == TransportErrorKind.BUSY
+    _assert_refused(refused, "busy")
     assert first[0].ok
     assert first[0].result == OK
 

@@ -34,7 +34,10 @@ The worker checks each call in this order:
 8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
 9. The deadline has not passed when the handler would start.
 
-A failure before the handler runs returns a `TransportError` with `retry_safe: true`.
+A busy or draining worker (checks 2 and 8) does not return a response.
+It fails the call with gRPC `UNAVAILABLE` (`FlightUnavailableError`) and the status details `connector-gateway-refused:busy` or `connector-gateway-refused:draining`.
+The router retries a call on another worker only when it reads one of these markers, for every action.
+Any other failure before the handler runs returns a `TransportError` with `retry_safe: true`.
 A handler returns the action's result model. Its failures map like this:
 
 - `ClassifiedSourceError(SourceError)`: the `SourceError` it holds.
