@@ -5,7 +5,7 @@ from pydantic import JsonValue
 
 from products.feature_flags.backend.types import PropertyFilterType
 
-_V1_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
+TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
 
 
 def without_flag_dependency_labels(filters: JsonValue) -> JsonValue:
@@ -19,7 +19,7 @@ def without_flag_dependency_labels(filters: JsonValue) -> JsonValue:
     if not isinstance(filters, Mapping):
         return filters
     result: dict[str, Any] = dict(filters)
-    for key in _V1_CONDITION_KEYS:
+    for key in TARGETING_CONDITION_KEYS:
         conditions = filters.get(key)
         if isinstance(conditions, list):
             result[key] = [_condition_without_labels(condition) for condition in conditions]
@@ -27,7 +27,7 @@ def without_flag_dependency_labels(filters: JsonValue) -> JsonValue:
     if isinstance(rules, list):
         result["rules"] = [
             {**rule, "targeting": _condition_without_labels(rule["targeting"])}
-            if isinstance(rule, Mapping) and isinstance(rule.get("targeting"), Mapping)
+            if isinstance(rule, Mapping) and "targeting" in rule
             else rule
             for rule in rules
         ]

@@ -24,16 +24,9 @@ import { Link } from 'lib/lemon-ui/Link'
 import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
-import {
-    FeatureFlagEvaluationRuntime,
-    FeatureFlagFilters,
-    FeatureFlagGroupType,
-    FeatureFlagType,
-    PropertyFilterType,
-} from '~/types'
+import { FeatureFlagEvaluationRuntime, FeatureFlagFilters, FeatureFlagGroupType, FeatureFlagType } from '~/types'
 
 import { FeatureFlagReleaseConditionsChange } from 'products/feature_flags/frontend/FeatureFlagReleaseConditionsChange'
-import { FlagDependencyFilterButton } from 'products/feature_flags/frontend/FlagDependencyFilterButton'
 import { LinkedFlagLink } from 'products/feature_flags/frontend/LinkedFlagLink'
 import {
     ConditionSetAspect,
@@ -83,11 +76,7 @@ const conditionSetLabel = (group: FeatureFlagGroupType): JSX.Element => {
     }
     return (
         <>
-            {properties[0].type === PropertyFilterType.Flag ? (
-                <FlagDependencyFilterButton property={properties[0]} />
-            ) : (
-                <PropertyFilterButton item={properties[0]} />
-            )}
+            <PropertyFilterButton item={properties[0]} />
             {properties.length > 1 && (
                 <span className="text-muted">
                     {' '}

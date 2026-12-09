@@ -96,4 +96,28 @@ describe('PropertyFilterButton', () => {
         )
         await waitFor(() => expect(contentTitle(container)).toContain('CSM ≠ Robin Finch, 9002'))
     })
+
+    it.each([
+        ['labels a flag dependency with the key of a flag the viewer may read', 200, 'checkout-redesign'],
+        ['labels a flag dependency with the flag id when the lookup is denied', 403, '7'],
+    ])('%s', async (_name: string, status: number, expectedLabel: string) => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/feature_flags/:id/': () => [status, { id: 7, key: 'checkout-redesign' }],
+            },
+        })
+        const item = {
+            key: '7',
+            type: PropertyFilterType.Flag,
+            value: true,
+            operator: PropertyOperator.FlagEvaluatesTo,
+        }
+        const { container } = render(
+            <Provider>
+                <PropertyFilterButton item={item as AnyPropertyFilter} />
+            </Provider>
+        )
+
+        await waitFor(() => expect(contentTitle(container)).toEqual(`${expectedLabel} = evaluates to true`))
+    })
 })

@@ -161,6 +161,7 @@ from products.feature_flags.backend.dependency_formats import (
     parse_flag_reference,
     validate_dependency_formats,
 )
+from products.feature_flags.backend.dependency_labels import TARGETING_CONDITION_KEYS
 from products.feature_flags.backend.encrypted_flag_payloads import (
     REDACTED_PAYLOAD_VALUE,
     apply_approved_encrypted_payloads,
@@ -1051,8 +1052,6 @@ APPROVED_FLAG_CHANGE_REPLAY = "approved_flag_change_replay"
 # its payload against the person who saved it. The change applies as saved even if that person's access has changed.
 SCHEDULED_FLAG_CHANGE_APPLY = "scheduled_flag_change_apply"
 
-_TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
-
 # Each field the flags service reads when it buckets users, with how it reads the stored value.
 _BUCKETING_FIELDS: dict[str, Callable[[Any], Any]] = {
     "key": lambda value: value,
@@ -1079,7 +1078,7 @@ def _targeting_conditions(filters: Mapping[str, Any]) -> Iterator[Mapping[str, A
     else:
         candidates = [
             condition
-            for key in _TARGETING_CONDITION_KEYS
+            for key in TARGETING_CONDITION_KEYS
             if isinstance(filters.get(key), list)
             for condition in filters[key]
         ]
@@ -1183,7 +1182,7 @@ def _with_condition_aggregation(filters: Mapping[str, Any]) -> Mapping[str, Any]
     """
     flag_aggregation = filters.get("aggregation_group_type_index")
     resolved = dict(filters)
-    for key in _TARGETING_CONDITION_KEYS:
+    for key in TARGETING_CONDITION_KEYS:
         conditions = filters.get(key)
         if isinstance(conditions, list):
             resolved[key] = [

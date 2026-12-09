@@ -97,13 +97,11 @@ class Command(BaseCommand):
                     entries.filter(item_id__in=chunk)
                     .annotate(detail_text=Cast("detail", TextField()))
                     .filter(Q(detail_text__contains='"type": "flag"') | Q(detail_text__contains='"flag_key"'))
-                    .order_by("id")
-                    .values_list("id", "detail")
+                    .values_list("id", flat=True)
                 )
-                # PgBouncer rules out a server-side cursor. The read pages by id to bound memory.
-                page = list(rows[:rows_per_query])
-                while page:
-                    for entry_id, detail in page:
+                # PgBouncer rules out a server-side cursor. The details load in batches by id to bound memory.
+                for id_batch in batched(list(rows), rows_per_query, strict=False):
+                    for entry_id, detail in ActivityLog.objects.filter(id__in=id_batch).values_list("id", "detail"):
                         scanned += 1
                         stripped = without_dependency_flag_keys(detail)
                         if stripped == detail:
@@ -111,7 +109,6 @@ class Command(BaseCommand):
                         if not dry_run:
                             ActivityLog.objects.filter(id=entry_id).update(detail=stripped)
                         team_changed += 1
-                    page = list(rows.filter(id__gt=page[-1][0])[:rows_per_query])
             changed += team_changed
             if team_changed:
                 self.stdout.write(f"team_id={team_id} changed={team_changed}")

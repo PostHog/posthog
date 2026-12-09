@@ -7,6 +7,7 @@ import React, { useEffect } from 'react'
 import { IconX } from '@posthog/icons'
 import { LemonButton, PopoverReferenceContext, Tooltip } from '@posthog/lemon-ui'
 
+import { flagSelectorLogic } from 'lib/components/flagSelectorLogic'
 import { PropertyFilterIcon } from 'lib/components/PropertyFilters/components/PropertyFilterIcon'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { fullNameOrEmail, midEllipsis } from 'lib/utils/strings'
@@ -14,7 +15,7 @@ import { fullNameOrEmail, midEllipsis } from 'lib/utils/strings'
 import { cohortsModel } from '~/models/cohortsModel'
 import { membersLogic } from '~/models/membersLogic'
 import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
-import { AnyPropertyFilter, GroupPropertyFilter, GroupTypeIndex } from '~/types'
+import { AnyPropertyFilter, GroupPropertyFilter, GroupTypeIndex, PropertyFilterType } from '~/types'
 
 import {
     formatPropertyLabel,
@@ -38,8 +39,8 @@ export interface PropertyFilterButtonProps {
     triggerProps?: PropertyFilterTriggerProps
 }
 
-export const PropertyFilterButton = React.forwardRef<HTMLElement, PropertyFilterButtonProps>(
-    function PropertyFilterButton(
+const PropertyFilterButtonBase = React.forwardRef<HTMLElement, PropertyFilterButtonProps>(
+    function PropertyFilterButtonBase(
         { onClick, onClose, children, item, disabledReason, compact = false, triggerProps },
         ref
     ): JSX.Element {
@@ -202,5 +203,24 @@ export const PropertyFilterButton = React.forwardRef<HTMLElement, PropertyFilter
         }
 
         return button
+    }
+)
+
+const FlagDependencyPropertyFilterButton = React.forwardRef<HTMLElement, PropertyFilterButtonProps>(
+    function FlagDependencyPropertyFilterButton(props, ref): JSX.Element {
+        const { flagKey } = useValues(flagSelectorLogic({ id: Number(props.item.key) || undefined }))
+        const item = flagKey ? { ...props.item, label: flagKey } : props.item
+        return <PropertyFilterButtonBase {...props} item={item} ref={ref} />
+    }
+)
+
+/** A flag dependency stores only the flag id, so an unlabeled one shows the key of a flag the viewer may read. */
+export const PropertyFilterButton = React.forwardRef<HTMLElement, PropertyFilterButtonProps>(
+    function PropertyFilterButton(props, ref): JSX.Element {
+        const { item, children } = props
+        const isUnlabeledFlagDependency =
+            item.type === PropertyFilterType.Flag && !('label' in item && item.label) && !children
+        const Button = isUnlabeledFlagDependency ? FlagDependencyPropertyFilterButton : PropertyFilterButtonBase
+        return <Button {...props} ref={ref} />
     }
 )
