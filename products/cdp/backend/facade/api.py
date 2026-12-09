@@ -27,6 +27,7 @@ from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, g
 from products.cdp.backend.internal_events import register_alert_destination_edit_gate
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions import HogFunction
+from products.cdp.backend.services.client_compiled_keys import report_client_compiled_keys
 
 _B = "products.cdp.backend."
 
@@ -42,6 +43,7 @@ __all__ = [
     "HogFunctionTemplateAvailabilityUnknown",
     "is_hog_function_template_available",
     "register_alert_destination_edit_gate",
+    "report_client_compiled_keys",
     "warehouse_tables_with_enabled_hog_functions",
 ]
 

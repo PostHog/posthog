@@ -18,6 +18,7 @@ from django.utils import timezone
 
 import requests
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
 from structlog.testing import capture_logs
 
@@ -4626,6 +4627,37 @@ class TestHogFlowAPI(APIBaseTest):
         sync_template_to_db(_email_function_template())
         actions = [{"id": "action_1", "type": "function", "config": {"template_id": template_id, **config}}]
         assert workflow_test_run_context(actions, "action_1").integration_ids == expected_ids
+
+    @parameterized.expand([("on_an_input", True, 1), ("only_on_the_trigger_filters", False, 0)])
+    def test_test_invocation_counts_compiled_keys_sent_by_the_client(self, _name, on_input, expected_increase):
+        url_input: dict[str, Any] = {"value": "https://example.com"}
+        if on_input:
+            url_input["bytecode"] = ["_H", 1, 32, "caller-code"]
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {"template_id": "template-webhook", "inputs": {"url": url_input}}
+        )
+        # The app's test panel sends back the trigger's compiled filters, so they are not counted.
+        hog_flow["actions"][0]["config"]["filters"]["bytecode"] = ["_H", 1, 32, "caller-code"]
+        labels = {"route": "hog_flow", "auth": "session"}
+        before = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
+
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
+        ) as mock_invoke:
+            mock_invoke.return_value = MagicMock(status_code=200, json=lambda: {"status": "success", "logs": []})
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/new/invocations/",
+                {
+                    "configuration": hog_flow,
+                    "globals": {"event": {"event": "$pageview", "distinct_id": "d"}},
+                    "current_action_id": "action_1",
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        after = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
+        assert after == before + expected_increase
 
     def test_test_invocation_with_real_requests_does_not_run_when_its_activity_log_write_fails(self):
         hog_flow, _ = self._create_hog_flow_with_action(
