@@ -109,7 +109,10 @@ function ExploreStoryCard(): JSX.Element {
                 </header>
 
                 <main className="relative z-10 w-full max-w-2xl my-auto py-8">
-                    <Card className="p-0 overflow-hidden border border-border shadow-lg bg-card text-foreground">
+                    <Card
+                        flush
+                        className="gap-0 p-0 overflow-hidden border border-border shadow-lg bg-card text-foreground"
+                    >
                         {!isLandingStep && chapter ? (
                             <>
                                 <div className="bg-muted/30">

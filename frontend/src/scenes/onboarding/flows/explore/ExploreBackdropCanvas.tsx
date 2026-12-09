@@ -99,7 +99,9 @@ export function ExploreBackdropCanvas({ stepIndex }: { stepIndex: number }): JSX
                     const threshold = (BAYER_4X4[gy & 3][gx & 3] + 0.5) / 16
                     if (intensity > threshold) {
                         ctx.globalAlpha = 0.08 + intensity * 0.14
-                        ctx.fillRect(px, py, 4, 4)
+                        ctx.beginPath()
+                        ctx.arc(px + 2, py + 2, 2, 0, Math.PI * 2)
+                        ctx.fill()
                     }
                 }
             }
