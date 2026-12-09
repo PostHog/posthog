@@ -8,7 +8,12 @@
             "type": "number"
         },
         "member_id": {
-            "description": "Optional. Narrow the result to one member, by organization membership id.",
+            "description": "Filter by organization membership ID.",
+            "type": "string"
+        },
+        "user_type": {
+            "description": "Filter by account type. Omit to include humans and service accounts.",
+            "enum": ["human", "service_account"],
             "type": "string"
         }
     },

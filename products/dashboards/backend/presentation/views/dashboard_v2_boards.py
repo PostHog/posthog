@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from typing import Any, cast
+from uuid import UUID
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import exceptions, serializers, status, viewsets
@@ -23,8 +24,10 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.contracts import (
+    BOARD_VIEW_TYPE,
     BoardDetail,
     BoardListAccess,
+    BoardListQuery,
     BoardNotFound,
     BoardPanelAccessDenied,
     BoardReadOnly,
@@ -33,7 +36,7 @@ from products.dashboards.backend.facade.contracts import (
     BoardVersionConflict,
     BoardVersionNotFound,
 )
-from products.dashboards.backend.facade.enums import BoardManagedBy
+from products.dashboards.backend.facade.enums import BoardListOrder, BoardManagedBy
 
 
 @extend_schema_field({"type": "object", "additionalProperties": True})
@@ -49,9 +52,6 @@ class BoardSpecField(serializers.JSONField):
         except BoardSpecInvalid as error:
             raise serializers.ValidationError(str(error))
         return super().to_internal_value(data)
-
-
-BOARD_VIEW_TYPE = "dashboard_v2"
 
 
 def _last_viewed(context: dict[str, Any], board_ids: list[Any]) -> dict[str, Any]:
@@ -75,6 +75,15 @@ class _BoardListSerializer(serializers.ListSerializer):
         self.context["creators"] = {user.id: user for user in User.objects.filter(id__in=creator_ids)}
         self.context["last_viewed"] = _last_viewed(self.context, [row.id for row in rows])
         return super().to_representation(rows)
+
+
+def _access_ref(board: BoardSummary) -> ObjectAccessRef:
+    return ObjectAccessRef(
+        resource="dashboard", id=str(board.id), team_id=board.team_id, created_by_id=board.created_by_id
+    )
+
+
+_ACCESS_LEVELS = ((Action.MANAGE_ACCESS, "manager"), (Action.EDIT, "editor"), (Action.VIEW, "viewer"))
 
 
 class BoardSummarySerializer(serializers.Serializer):
@@ -108,6 +117,25 @@ class BoardSummarySerializer(serializers.Serializer):
         allow_null=True, help_text="ID of the user who last saved the board."
     )
 
+    user_access_level = serializers.SerializerMethodField(
+        help_text="The effective access level the user has for this object"
+    )
+
+    def get_user_access_level(self, obj: BoardSummary) -> str | None:
+        request = self.context.get("request")
+        if request is None or not isinstance(request.user, User):
+            return None
+        allowed = authorization.permissions(
+            resource=Resource(
+                type=ResourceType.DASHBOARD, id=str(obj.id), project_id=obj.team_id, created_by_id=obj.created_by_id
+            ),
+            subject=Subject(user_id=request.user.id),
+        )
+        for granting, level in _ACCESS_LEVELS:
+            if granting in allowed:
+                return level
+        return "none"
+
 
 class BoardListItemSerializer(BoardSummarySerializer):
     created_by = serializers.SerializerMethodField(help_text="The user who created the board, or null.")
@@ -131,6 +159,34 @@ class BoardListItemSerializer(BoardSummarySerializer):
 
 class BoardDetailSerializer(BoardSummarySerializer):
     spec = BoardSpecField(help_text="The whole board document, upgraded to the current schema version.")
+
+
+class _BoardPagination(FacadeLimitOffsetPagination):
+    max_limit = 100
+
+
+class BoardListQuerySerializer(serializers.Serializer):
+    search = serializers.CharField(
+        required=False, allow_blank=True, max_length=400, help_text="Only boards whose title contains this text."
+    )
+    created_by = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=4000,
+        help_text="Only boards created by these users: comma-separated user UUIDs.",
+    )
+    order = serializers.ChoiceField(
+        choices=BoardListOrder.choices,
+        required=False,
+        default=BoardListOrder.LAST_VIEWED_DESC.value,
+        help_text="How to order the boards. A leading `-` puts the latest first.",
+    )
+
+    def validate_created_by(self, value: str) -> list[UUID]:
+        try:
+            return [UUID(part.strip()) for part in value.split(",") if part.strip()]
+        except ValueError:
+            raise serializers.ValidationError("Give user UUIDs separated by commas.")
 
 
 class BoardCreateSerializer(serializers.Serializer):
@@ -208,7 +264,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "dashboard"
     scope_object_read_actions = ["list", "retrieve", "versions"]
     scope_object_write_actions = ["create", "update", "destroy", "restore", "undelete"]
-    pagination_class = FacadeLimitOffsetPagination
+    pagination_class = _BoardPagination
     serializer_class = BoardDetailSerializer
     lookup_field = "uid"
     path_parameters = {"uid": PathParameter(type=str, description="The `uid` of the board.")}
@@ -232,9 +288,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return None
 
     def object_access_ref(self, record: BoardSummary) -> ObjectAccessRef:
-        return ObjectAccessRef(
-            resource="dashboard", id=str(record.id), team_id=record.team_id, created_by_id=record.created_by_id
-        )
+        return _access_ref(record)
 
     def _list_access(self) -> BoardListAccess | None:
         if is_service_auth(self.request):
@@ -250,12 +304,22 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             blocked_ids=access.blocked_ids,
         )
 
-    @extend_schema(responses={200: BoardListItemSerializer(many=True), 404: _NOT_FOUND})
-    def list(self, request: Request, **kwargs: Any) -> Response:
-        """List the project's boards, the most recently saved first. Rows leave out the document."""
+    @validated_request(
+        query_serializer=BoardListQuerySerializer,
+        responses={200: OpenApiResponse(response=BoardListItemSerializer(many=True)), 404: _NOT_FOUND},
+    )
+    def list(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        """List the project's boards, filtered and ordered as asked, the ones you viewed most recently first by default. Rows leave out the document."""
+        params = request.validated_query_data
+        query = BoardListQuery(
+            viewer_id=request.user.id if isinstance(request.user, User) else None,
+            search=params.get("search", ""),
+            created_by_uuids=tuple(params.get("created_by", [])),
+            order=BoardListOrder(params["order"]),
+        )
         return facade_page_response(
             self,
-            lambda page: api.list_boards(self.team_id, page, self._list_access()),
+            lambda page: api.list_boards(self.team_id, page, self._list_access(), query),
             serializer_class=BoardListItemSerializer,
         )
 
@@ -281,12 +345,14 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise exceptions.ValidationError({"spec": str(error)}, code="invalid_spec")
         except BoardPanelAccessDenied as error:
             raise _panel_denied(error)
-        return Response(BoardDetailSerializer(board).data, status=status.HTTP_201_CREATED)
+        return Response(
+            BoardDetailSerializer(board, context=self.get_serializer_context()).data, status=status.HTTP_201_CREATED
+        )
 
     @extend_schema(responses={200: BoardDetailSerializer, 404: _NOT_FOUND})
     def retrieve(self, request: Request, uid: str, **kwargs: Any) -> Response:
         """Get a board with its document."""
-        return Response(BoardDetailSerializer(self.get_object()).data)
+        return Response(BoardDetailSerializer(self.get_object(), context=self.get_serializer_context()).data)
 
     @validated_request(
         request_serializer=BoardUpdateSerializer,
@@ -321,7 +387,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise exceptions.PermissionDenied("This board is read-only.")
         except BoardVersionConflict as error:
             raise _conflict(error)
-        return Response(BoardDetailSerializer(board).data)
+        return Response(BoardDetailSerializer(board, context=self.get_serializer_context()).data)
 
     @extend_schema(responses={200: BoardVersionSerializer(many=True), 404: _NOT_FOUND})
     @action(methods=["GET"], detail=True)
@@ -367,7 +433,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise exceptions.PermissionDenied("This board is read-only.")
         except BoardVersionConflict as error:
             raise _conflict(error)
-        return Response(BoardDetailSerializer(board).data)
+        return Response(BoardDetailSerializer(board, context=self.get_serializer_context()).data)
 
     @extend_schema(responses={204: None, 403: _READ_ONLY, 404: _NOT_FOUND})
     def destroy(self, request: Request, uid: str, **kwargs: Any) -> Response:
@@ -399,4 +465,4 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise exceptions.NotFound()
         except BoardUidTaken:
             raise Conflict("A live board already has this uid.", code="uid_taken")
-        return Response(BoardDetailSerializer(board).data)
+        return Response(BoardDetailSerializer(board, context=self.get_serializer_context()).data)

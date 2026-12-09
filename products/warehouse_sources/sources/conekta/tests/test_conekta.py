@@ -135,6 +135,31 @@ class TestRequests:
         ]
         assert result.saved_states == [ConektaResumeConfig(next_cursor="ord_1")]
 
+    @pytest.mark.parametrize(
+        "endpoint, path",
+        [
+            ("antifraud_blacklists", "/antifraud/blacklists"),
+            ("antifraud_whitelists", "/antifraud/whitelists"),
+        ],
+    )
+    def test_antifraud_rules_walk_every_page_as_full_refresh(self, endpoint: str, path: str) -> None:
+        rule = {"field": "email", "value": "blocked@example.com", "created_at": "2024-03-05T10:00:00.000Z"}
+        result = _driver().run(
+            endpoint,
+            [_scripted_page([{"id": "rule_1", **rule}], "rule_1"), _scripted_page([{"id": "rule_2", **rule}], None)],
+            incremental_field="created_at",
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=1676328434,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["rule_1", "rule_2"]
+        assert result.paths == [path, path]
+        assert result.queries == [
+            {"limit": (str(PAGE_SIZE),)},
+            {"limit": (str(PAGE_SIZE),), "next": ("rule_1",)},
+        ]
+
     def test_resumes_from_saved_cursor(self) -> None:
         result = _driver().run(
             "orders",

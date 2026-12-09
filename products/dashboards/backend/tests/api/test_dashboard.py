@@ -17,6 +17,7 @@ from django.utils.timezone import now
 from dateutil.parser import isoparse
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
 from posthog.schema import DateRange, EventPropertyFilter, EventsNode, InsightVizNode, PropertyOperator, TrendsQuery
 
@@ -37,9 +38,11 @@ from posthog.models.group_type_mapping import (
     update_group_type_mapping_fields,
 )
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.quick_filter import QuickFilter
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.signals import mute_selected_signals
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.insight_queries import browser_filtered_pageview_query, default_pageview_query, insight_query
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
@@ -1411,6 +1414,91 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         log = ActivityLog.objects.get(scope="Dashboard", activity="restored", item_id=str(dashboard_id))
         assert log.detail["name"] == "Activity board"  # type: ignore
 
+    @patch(
+        "products.dashboards.backend.presentation.views.dashboard.DashboardSerializer._validate_tiles_before_saving",
+        side_effect=ValidationError("rejected"),
+    )
+    @patch("products.dashboards.backend.presentation.views.dashboard.clear_dashboard_from_group_type_mapping")
+    def test_rejected_delete_keeps_group_type_mapping(self, mock_clear, _mock_validate) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Group board"})
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": True}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_clear.assert_not_called()
+
+    @parameterized.expand([("viewer",), ("none",)])
+    def test_dashboard_delete_and_restore_skip_insights_the_member_cannot_edit(self, insight_access: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Team"})
+        locked_id, _ = self.dashboard_api.create_insight({"name": "Locked", "dashboards": [dashboard_id]})
+        open_id, _ = self.dashboard_api.create_insight({"name": "Open", "dashboards": [dashboard_id]})
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(locked_id), access_level=insight_access
+        )
+        member = self._create_user("member@example.com", level=OrganizationMembership.Level.MEMBER)
+        self.client.force_login(member)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_delete/",
+            {"ids": [dashboard_id], "delete_insights": True},
+            format="json",
+        )
+
+        assert response.json()["skipped_insights"] == [locked_id]
+        assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is False
+        assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is True
+
+        Insight.objects_including_soft_deleted.filter(id=locked_id).update(deleted=True)
+        response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": False})
+
+        assert response.json()["skipped_insights"] == [locked_id]
+        assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is True
+        assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is False
+        tiles = DashboardTile.objects_including_soft_deleted.filter(dashboard_id=dashboard_id)
+        assert tiles.get(insight_id=locked_id).deleted is True
+        assert tiles.get(insight_id=open_id).deleted is False
+
+    def test_dashboard_write_key_cannot_cascade_to_insights(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "For the key"})
+        insight_id, _ = self.dashboard_api.create_insight({"name": "Requests", "dashboards": [dashboard_id]})
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="dashboards only",
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["dashboard:write"],
+            scoped_teams=[],
+            scoped_organizations=[],
+        )
+        self.client.logout()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_delete/",
+            {"ids": [dashboard_id], "delete_insights": True},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert Insight.objects_including_soft_deleted.get(id=insight_id).deleted is False
+
+        Dashboard.objects.filter(id=dashboard_id).update(deleted=True)
+        Insight.objects_including_soft_deleted.filter(id=insight_id).update(deleted=True)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/",
+            {"deleted": False},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert Insight.objects_including_soft_deleted.get(id=insight_id).deleted is True
+
     def test_delete_does_not_delete_insights_by_default(self):
         dashboard_id, _ = self.dashboard_api.create_dashboard({"filters": {"date_from": "-14d"}})
         insight_id, _ = self.dashboard_api.create_insight(
@@ -1458,6 +1546,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json() == {
             "deleted": [first_id, second_id],
             "skipped": [{"id": other_dashboard.id, "reason": "Dashboard not found"}],
+            "skipped_insights": [],
         }
         bulk_events = [
             call for call in mock_report_user_action.call_args_list if call.args[1] == "dashboards bulk deleted"
@@ -1517,6 +1606,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json() == {
             "deleted": [editable_id],
             "skipped": [{"id": viewer_id, "reason": "You do not have permission to edit this dashboard"}],
+            "skipped_insights": [],
         }
         assert Dashboard.objects.filter(team=self.team, id=viewer_id).exists()
 
@@ -1638,7 +1728,8 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         cache.set(cache_key, [{"stale": True}], 300)
         cache.set(stale_cache_key, [{"stale": True}], 300)
 
-        self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
+        with self.captureOnCommitCallbacks(execute=True):
+            self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
         self.assertIsNone(cache.get(cache_key))
         self.assertIsNone(cache.get(stale_cache_key))
         # Strong consistency bypasses the cache so this read doesn't re-populate the keys asserted above.
@@ -2192,6 +2283,34 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
             expected_status=status.HTTP_400_BAD_REQUEST,
         )
         self.assertEqual(response["attr"], "badge")
+
+    def test_duplicating_a_dashboard_keeps_a_tile_with_a_legacy_or_group_override(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "test"})
+        self.dashboard_api.create_insight({"dashboards": [dashboard_id], "name": "insight"})
+        legacy_override = {"properties": {"type": "OR", "values": [{"key": "plan", "value": "free", "type": "event"}]}}
+        DashboardTile.objects.filter(dashboard_id=dashboard_id).update(filters_overrides=legacy_override)
+
+        _, copied = self.dashboard_api.create_dashboard(
+            {"name": "copy", "use_dashboard": dashboard_id, "duplicate_tiles": True}
+        )
+
+        self.assertEqual(copied["tiles"][0]["filters_overrides"], legacy_override)
+
+    def test_copying_a_tile_with_a_legacy_or_group_override_to_a_shared_dashboard(self) -> None:
+        source_id, _ = self.dashboard_api.create_dashboard({"name": "source"})
+        destination_id, _ = self.dashboard_api.create_dashboard({"name": "destination"})
+        self.dashboard_api.create_insight({"dashboards": [source_id], "name": "insight"})
+        legacy_override = {"properties": {"type": "OR", "values": [{"key": "plan", "value": "free", "type": "event"}]}}
+        DashboardTile.objects.filter(dashboard_id=source_id).update(filters_overrides=legacy_override)
+        SharingConfiguration.objects.create(team=self.team, dashboard_id=destination_id, enabled=True)
+        tile_id = DashboardTile.objects.get(dashboard_id=source_id).id
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/{destination_id}/copy_tile",
+            {"fromDashboardId": source_id, "tileId": tile_id},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
 
     @parameterized.expand(
         [
@@ -3420,8 +3539,8 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         self.assertEqual(tile_text.team_id, destination_team.id)
         self.assertEqual(tile_text.body, "edited from destination team")
 
-    @parameterized.expand([("source",), ("target",)])
-    def test_move_tile_respects_access_control(self, blocked_dashboard: str) -> None:
+    @parameterized.expand([("source",), ("target",), ("insight",)])
+    def test_move_tile_respects_access_control(self, blocked: str) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -3432,12 +3551,18 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
 
         dashboard_one_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard one"})
         dashboard_two_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard two"})
-        self.dashboard_api.create_insight({"dashboards": [dashboard_one_id]})
+        insight_id, _ = self.dashboard_api.create_insight({"dashboards": [dashboard_one_id]})
         dashboard_one = self.dashboard_api.get_dashboard(dashboard_one_id)
         tile = dashboard_one["tiles"][0]
 
-        blocked_id = dashboard_one_id if blocked_dashboard == "source" else dashboard_two_id
-        AccessControl.objects.create(resource="dashboard", resource_id=blocked_id, team=self.team, access_level="none")
+        blocked_resource, blocked_id = {
+            "source": ("dashboard", dashboard_one_id),
+            "target": ("dashboard", dashboard_two_id),
+            "insight": ("insight", insight_id),
+        }[blocked]
+        AccessControl.objects.create(
+            resource=blocked_resource, resource_id=blocked_id, team=self.team, access_level="none"
+        )
 
         self.client.force_login(user2)
 
