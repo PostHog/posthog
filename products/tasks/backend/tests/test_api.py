@@ -19186,6 +19186,44 @@ class TestSandboxEnvironmentAPI(BaseTaskAPITest):
         names = [e["name"] for e in response.json()["results"]]
         self.assertIn("Public Env", names)
 
+    @parameterized.expand(
+        [
+            ("update_shared_as_creator", "update", False, "creator", status.HTTP_200_OK),
+            ("update_shared_as_other_member", "update", False, "other_member", status.HTTP_403_FORBIDDEN),
+            ("update_shared_as_project_admin", "update", False, "project_admin", status.HTTP_200_OK),
+            ("update_private_as_project_admin", "update", True, "project_admin", status.HTTP_404_NOT_FOUND),
+            ("delete_shared_as_creator", "delete", False, "creator", status.HTTP_204_NO_CONTENT),
+            ("delete_shared_as_other_member", "delete", False, "other_member", status.HTTP_403_FORBIDDEN),
+            ("delete_shared_as_project_admin", "delete", False, "project_admin", status.HTTP_204_NO_CONTENT),
+            ("delete_private_as_project_admin", "delete", True, "project_admin", status.HTTP_404_NOT_FOUND),
+        ]
+    )
+    def test_environment_writes_need_creator_or_project_admin(self, _name, action, private, actor, expected_status):
+        owner = self.create_organization_user("owner")
+        env = SandboxEnvironment.objects.create(
+            team=self.team, name="Original", created_by=owner, private=private, network_access_level="trusted"
+        )
+        client = APIClient()
+        client.force_authenticate(
+            {"creator": owner, "other_member": self.create_organization_user("member"), "project_admin": self.user}[
+                actor
+            ]
+        )
+
+        if action == "update":
+            response = client.patch(
+                self.detail_url(env.id), {"name": "Renamed", "network_access_level": "full"}, format="json"
+            )
+        else:
+            response = client.delete(self.detail_url(env.id))
+
+        self.assertEqual(response.status_code, expected_status)
+        if expected_status >= status.HTTP_400_BAD_REQUEST:
+            self.assertEqual(
+                SandboxEnvironment.objects.filter(id=env.id).values_list("name", "network_access_level").first(),
+                ("Original", "trusted"),
+            )
+
     def test_full_access_returns_empty_effective_domains(self):
         response = self.client.post(
             self.base_url,

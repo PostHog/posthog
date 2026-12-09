@@ -3098,6 +3098,18 @@ def _accessible_sandbox_envs(team_id: int, user_id: int):
     )
 
 
+def _get_writable_sandbox_env(env_id: str | UUID, team_id: int, user_id: int) -> SandboxEnvironment | None:
+    env = _accessible_sandbox_envs(team_id, user_id).filter(pk=env_id, internal=False).first()
+    if env is None or env.created_by_id == user_id:
+        return env
+    level = UserPermissions(
+        user=User.objects.get(id=user_id), team=Team.objects.get(id=team_id)
+    ).current_team.effective_membership_level
+    if level is None or level < OrganizationMembership.Level.ADMIN:
+        raise ApiPermissionDenied("Only the environment's creator or a project admin can change a shared environment.")
+    return env
+
+
 def list_sandbox_environments(team_id: int, user_id: int) -> list[contracts.SandboxEnvironmentDTO]:
     """Non-internal environments visible to the user, for the list view."""
     return [_sandbox_env_to_dto(env) for env in _accessible_sandbox_envs(team_id, user_id).filter(internal=False)]
@@ -3157,7 +3169,7 @@ def update_sandbox_environment(
     env_id: str | UUID, team_id: int, user_id: int, **fields
 ) -> contracts.SandboxEnvironmentDTO | None:
     """Partially update a visible environment. Returns ``None`` if not found/visible."""
-    env = _accessible_sandbox_envs(team_id, user_id).filter(pk=env_id, internal=False).first()
+    env = _get_writable_sandbox_env(env_id, team_id, user_id)
     if env is None:
         return None
     if "environment_variables" in fields:
@@ -3190,7 +3202,7 @@ def delete_organization_task_storage(organization_id: UUID | str, *, should_stop
 
 def delete_sandbox_environment(env_id: str | UUID, team_id: int, user_id: int) -> bool:
     """Delete a visible environment. Returns whether a row was deleted."""
-    env = _accessible_sandbox_envs(team_id, user_id).filter(pk=env_id, internal=False).first()
+    env = _get_writable_sandbox_env(env_id, team_id, user_id)
     if env is None:
         return False
     env.delete()
