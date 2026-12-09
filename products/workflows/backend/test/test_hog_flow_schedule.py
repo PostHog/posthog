@@ -422,6 +422,19 @@ class TestProcessDueSchedules(APIBaseTest):
         [
             ("rejected", {"return_value": _cdp_response(400)}, True),
             ("never_connected", {"side_effect": requests.ConnectTimeout()}, True),
+            (
+                "connection_refused",
+                {
+                    "side_effect": requests.ConnectionError(
+                        MaxRetryError(
+                            HTTPConnectionPool("localhost"),
+                            "/",
+                            NewConnectionError(HTTPConnection("localhost"), "Connection refused"),
+                        )
+                    )
+                },
+                True,
+            ),
             ("failed_after_the_enqueue", {"return_value": _cdp_response(500)}, False),
             ("timed_out_after_sending", {"side_effect": requests.ReadTimeout()}, False),
         ]

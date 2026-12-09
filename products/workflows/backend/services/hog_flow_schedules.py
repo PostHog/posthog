@@ -10,7 +10,6 @@ from django.utils import timezone
 
 import requests
 import structlog
-from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from posthog.dataclasses import frozen
 from posthog.plugins.plugin_server_api import (
@@ -27,6 +26,7 @@ from products.workflows.backend.facade.contracts import (
 from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
+from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import dispatch_never_connected
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
 from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
@@ -199,7 +199,7 @@ class _ScheduledRunDispatch:
             try:
                 response = create_hog_flow_scheduled_invocations(runs)
             except requests.ConnectionError as error:
-                if _never_reached_the_cdp_api(error):
+                if dispatch_never_connected(error):
                     _return_to_due(chunk)
                 raise
             if response.status_code in REFUSED_BEFORE_QUEUEING:
@@ -226,19 +226,12 @@ class _ScheduledRunDispatch:
                 self.failed.append(run.schedule_id)
 
 
-def _never_reached_the_cdp_api(error: requests.ConnectionError) -> bool:
-    if isinstance(error, requests.ConnectTimeout):
-        return True
-    cause = error.args[0] if error.args else None
-    return isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
-
-
 def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
-    # A 5xx can follow the enqueue, so only a rejection or a connect timeout proves no resolver runs.
+    # A 5xx can follow the enqueue, so only a rejection or a connection that never opened proves no resolver runs.
     if isinstance(error, requests.HTTPError):
         queued_nothing = error.response is not None and error.response.status_code < 500
     else:
-        queued_nothing = isinstance(error, requests.ConnectTimeout)
+        queued_nothing = dispatch_never_connected(error)
     within_window = claim.claimed_run_at and timezone.now() - claim.claimed_run_at < BATCH_DISPATCH_RETRY_WINDOW
     if queued_nothing and within_window:
         _return_to_due([claim])
