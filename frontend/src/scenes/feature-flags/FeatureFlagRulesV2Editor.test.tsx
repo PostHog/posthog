@@ -216,10 +216,10 @@ describe('FeatureFlagRulesV2Editor', () => {
         it('estimates how many users each rule matches and its rollout reaches', async () => {
             const [firstRule, rolloutRule] = document.querySelectorAll('[data-attr="rules-v2-rule"]')
             await waitFor(() => expect(firstRule).toHaveTextContent('≈ 120 users'))
+            expect(firstRule).not.toHaveTextContent('up to')
             // Rule 2 sees only the users rule 1 leaves, so its counts are upper bounds.
-            await waitFor(() => expect(rolloutRule).toHaveTextContent('up to 120 users'))
-            expect(rolloutRule).toHaveTextContent('up to 24 users')
-            expect(rolloutRule).not.toHaveTextContent('≈')
+            await waitFor(() => expect(rolloutRule).toHaveTextContent('up to ≈ 120 users'))
+            expect(rolloutRule).toHaveTextContent('up to ≈ 24 users')
         })
 
         it('warns that a rule after a rule claiming everyone is never reached, until it moves up', async () => {

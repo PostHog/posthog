@@ -117,6 +117,8 @@ export function rulesV2AllSubjectsText(index: number, subjects: Noun): string {
 }
 
 const ROW_LABEL = 'text-xxs font-semibold uppercase tracking-wide text-muted'
+/** Rule rows and the default step share this width, so If, Else if and Else line up in one column. */
+const ROW_LABEL_WIDTH = 'w-[4.5rem] shrink-0'
 
 /** One labelled line of a rule card. The labels line up into a column, so a card reads as "if … serve …". */
 export function RulesV2RuleRow({
@@ -131,8 +133,8 @@ export function RulesV2RuleRow({
     className?: string
 }): JSX.Element {
     return (
-        <div className={clsx('grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 items-start', className)}>
-            <span className={clsx(ROW_LABEL, 'leading-7')}>{label}</span>
+        <div className={clsx('grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 items-start', className)}>
+            <span className={clsx(ROW_LABEL, ROW_LABEL_WIDTH, 'leading-7')}>{label}</span>
             <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-h-7">
                 <div className="flex flex-col gap-1 min-w-0 flex-1">{children}</div>
                 {aside && <div className="shrink-0 text-xs text-secondary leading-7">{aside}</div>}
@@ -310,7 +312,7 @@ export function RulesV2MatchCountText({
     }
     const reached =
         rolloutPercentage === undefined ? count.affected : Math.floor((count.affected * rolloutPercentage) / 100)
-    const reachedText = `${count.afterEarlierRules ? 'up to' : '≈'} ${pluralize(reached, subjects.singular, subjects.plural)}`
+    const reachedText = `${count.afterEarlierRules ? 'up to ≈' : '≈'} ${pluralize(reached, subjects.singular, subjects.plural)}`
     if (rolloutPercentage !== undefined) {
         return <span className="tabular-nums">{reachedText}</span>
     }
@@ -343,7 +345,7 @@ export function RulesV2DefaultStep({
             data-attr="rules-v2-default-step"
         >
             {hasRules ? (
-                <span className={clsx(ROW_LABEL, 'w-[4.5rem] shrink-0 self-start leading-5')}>Else</span>
+                <span className={clsx(ROW_LABEL, ROW_LABEL_WIDTH, 'self-start leading-5')}>Else</span>
             ) : (
                 <span className="inline-flex items-center justify-center shrink-0 size-6 rounded-full text-secondary">
                     <IconCornerDownRight className="text-base" />
@@ -401,7 +403,7 @@ export function RulesV2RulesHeading({ className }: { className?: string }): JSX.
         <div className={clsx('flex flex-col', className)}>
             <span className="font-semibold">Rules</span>
             <span className="text-xs text-secondary">
-                Rules run from top to bottom. Once a rule returns a value, later rules are skipped.
+                Rules run from top to bottom and stop at the first rule that returns a value.
             </span>
         </div>
     )
