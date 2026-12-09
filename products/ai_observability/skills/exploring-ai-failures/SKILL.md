@@ -126,6 +126,30 @@ with an online evaluation (`creating-online-evaluations`).
 (A list assembled from error messages or metric counts you never read is the loud subset, not this — go
 back to Step 3.)
 
+## Step 5 — Test the eval, fix, and confirm
+
+When the user wants to fix a mode, close the loop with the same examples you linked:
+
+1. **Test the eval on the failures you found.** Draft the eval, then call `llma-evaluation-test-hog` (Hog) or
+   `llma-evaluation-test-judge` (LLM judge or decision model) with the eval's `target` and the example trace IDs
+   in `sample_ids`. Each example should come back `fail`. If one passes, fix the eval before anything else. Both
+   tools save nothing and record no results.
+2. **Fix and ship.** The user changes their prompt, tools, or code.
+3. **Confirm on new traffic.** Create or enable the eval (`creating-online-evaluations`) so it scores traffic
+   after the fix, then compare its fail rate before and after the deploy with `$ai_evaluation` events. For a
+   baseline from before the fix, run a backfill over the days before the deploy
+   (`llma-evaluation-backfill-estimate`, then `llma-evaluation-backfill-create`).
+
+Where the data lives decides how far back each step reaches:
+
+- `posthog.ai_events` keeps prompts and outputs for the project's AI events retention, 30 days by default.
+  Pinned `sample_ids`, `llma-evaluation-run`, backfills and summaries all read from here.
+- `events` keeps metadata (model, tokens, cost, latency, errors, trace IDs) and every `$ai_evaluation` result
+  for the project's normal retention, so before-and-after comparisons work for as long as the project keeps events.
+- Random samples in the test tools read only the last 7 days. Pass `sample_ids` to test anything older.
+- Past the AI events retention, a trace has no content to grade. A tool that needs it fails with a retention
+  error: tell the user the content aged out rather than guessing.
+
 ## When there's little to look at
 
 If the use case is new or low-volume and you can't find enough failures: widen the time window or loosen

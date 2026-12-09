@@ -453,6 +453,10 @@ Always surface the relevant link so the user can verify in the UI.
 - Hog evaluators are reproducible — if you suspect a regression, `llma-evaluation-test-hog`
   with the suspect source against the failing generations is the fastest way to bisect
   whether the change is in the evaluator or in the producer of the generations
+- Evaluation results (`$ai_evaluation`) live on `events` for the project's normal retention, so
+  pass rates and reasoning stay queryable long after the run. The prompts and outputs they graded live in
+  `posthog.ai_events` for the project's AI events retention (30 days by default), so a generation older than
+  that can't be run, tested, or drilled into for content, even though its result row is still there
 - LLM-judge evaluators are non-deterministic across reruns; expect 1-5% noise even with
   a fixed prompt and model. If you're chasing a small regression in fail rate, prefer
   Hog or pin a deterministic provider/seed in the `model_configuration`
