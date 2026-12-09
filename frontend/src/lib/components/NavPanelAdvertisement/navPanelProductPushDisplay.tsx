@@ -18,6 +18,7 @@ import * as reading from '@posthog/brand/hoggies/png/reading'
 import * as reporter from '@posthog/brand/hoggies/png/reporter'
 import * as robot from '@posthog/brand/hoggies/png/robot'
 import * as scientist from '@posthog/brand/hoggies/png/scientist'
+import * as swirl from '@posthog/brand/hoggies/png/swirl'
 import * as trafficController from '@posthog/brand/hoggies/png/traffic-controller'
 import * as transformer from '@posthog/brand/hoggies/png/transformer'
 import * as workflows from '@posthog/brand/hoggies/png/workflows'
@@ -55,6 +56,7 @@ const HedgehogReading = pngHoggie(reading)
 const HedgehogReporter = pngHoggie(reporter)
 const HedgehogRobot = pngHoggie(robot)
 const HedgehogScientist = pngHoggie(scientist)
+const HedgehogSwirl = pngHoggie(swirl)
 const HedgehogTrafficController = pngHoggie(trafficController)
 const HedgehogTransformer = pngHoggie(transformer)
 const HedgehogWorkflows = pngHoggie(workflows)
@@ -221,6 +223,13 @@ export const PRODUCT_PUSH_DISPLAY: Partial<Record<ProductKey, ProductPushDisplay
         label: 'PostHog Self-driving',
         href: urls.inbox(),
         hoggieOffset: { x: 58, y: 18 },
+    },
+    [ProductKey.POSTHOG_AI]: {
+        Hoggie: HedgehogSwirl,
+        accentColor: 'var(--color-product-tasks-light)',
+        tagline: 'Ask questions about your data, or give PostHog AI a coding task to work on.',
+        label: 'PostHog AI',
+        href: urls.ai(),
     },
     [ProductKey.POSTHOG_SLACK]: {
         Icon: <IconSlack className={SURFACE_ICON_CLASS} />,

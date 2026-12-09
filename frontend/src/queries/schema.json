@@ -47240,6 +47240,7 @@
                 "pipeline_destinations",
                 "pipeline_transformations",
                 "platform_and_support",
+                "posthog_ai",
                 "posthog_ai_onboarding",
                 "posthog_desktop",
                 "posthog_github",
