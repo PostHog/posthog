@@ -403,7 +403,7 @@ describe('todayHighlightsLogic', () => {
         expect(events[1][1]).toMatchObject({ duration_ms: 400, first_number_duration_ms: 400, number_count: 1 })
         expect(events[2][1]).toMatchObject({
             load_id: events[0][1]?.load_id,
-            duration_ms: 700,
+            duration_ms: 400,
             first_number_duration_ms: 400,
             outcome: 'ready',
             initial_status: 'computing',

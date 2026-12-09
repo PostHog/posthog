@@ -74,11 +74,11 @@ function pulseLoadOutcome(
     if (status === 'failed') {
         return 'failed'
     }
-    if (status !== 'ready') {
-        return null
-    }
     if (numberCount > 0) {
         return 'ready'
+    }
+    if (status !== 'ready') {
+        return null
     }
     return pinsSettled ? 'empty' : null
 }
