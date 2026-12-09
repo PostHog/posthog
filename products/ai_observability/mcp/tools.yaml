@@ -896,8 +896,8 @@ tools:
             it, and rerun_existing true. Enqueues a Temporal workflow that asynchronously executes the evaluation and
             stores the result as a '$ai_evaluation' event. Returns a workflow_id and status "started". The generation
             must still be inside the project's AI events retention (30 days by default): an older one returns a
-            not-found error that says it is past the retention window. Results stay on `events` for the project's
-            normal retention, so query them with execute-sql: SELECT * FROM events WHERE event = '$ai_evaluation'.
+            not-found error that says it is past the retention window. Results stay on `events` for the project's normal
+            retention, so query them with execute-sql: SELECT * FROM events WHERE event = '$ai_evaluation'.
         param_overrides:
             evaluation_id:
                 aliases:
