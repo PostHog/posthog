@@ -35,6 +35,7 @@ from products.slack_app.backend.api import (
 from products.slack_app.backend.logic.shared_channels import SHARED_CHANNELS_TURNED_OFF_MESSAGE
 from products.slack_app.backend.models import (
     SlackChannel,
+    SlackChannelSettings,
     SlackSettings,
     SlackThreadJoin,
     SlackThreadTaskMapping,
@@ -566,9 +567,29 @@ class TestUntaggedQuestionInteractivity(TestCase):
     def test_stop_offering_turns_answers_off(self, mock_slack_cls, mock_post):
         mock_slack_cls.slack_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
 
-        assert not self._click(UNTAGGED_QUESTION_ACTION_TURN_OFF).called
+        with patch("products.slack_app.backend.api.capture_setting_changed") as captured:
+            assert not self._click(UNTAGGED_QUESTION_ACTION_TURN_OFF).called
         assert self._stored_mode() == UntaggedFollowupMode.NEVER
+        assert captured.call_args.kwargs["setting"] == "untagged_questions"
+        assert captured.call_args.kwargs["source"] == "unprompted_offer"
         assert mock_post.call_args.kwargs["json"]["replace_original"] is True
+
+    def test_turning_answers_off_in_a_channel_with_its_own_mode_says_the_channel_still_decides(
+        self, mock_slack_cls, mock_post
+    ):
+        mock_slack_cls.slack_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        SlackChannelSettings.objects.create(
+            slack_workspace_id=self.slack_team_id,
+            slack_channel_id="C002",
+            organization=self.organization,
+            untagged_question_mode=UntaggedFollowupMode.ASK,
+        )
+
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            self._click(UNTAGGED_QUESTION_ACTION_TURN_OFF)
+
+        assert self._stored_mode() == UntaggedFollowupMode.NEVER
+        assert "This channel has its own setting" in mock_post.call_args.kwargs["json"]["text"]
 
     def test_confirmation_after_the_author_turned_answers_off_answers_nothing(self, mock_slack_cls, mock_post):
         mock_slack_cls.slack_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}

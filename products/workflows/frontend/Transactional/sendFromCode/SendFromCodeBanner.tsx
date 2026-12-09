@@ -3,8 +3,6 @@ import posthog from 'posthog-js'
 
 import { LemonBanner, LemonModal } from '@posthog/lemon-ui'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-
 import { transactionalEmailsLogic } from '../transactionalEmailsLogic'
 import { SendFromCodeSetup } from './SendFromCodeSetup'
 import { SendingDomainRow } from './SendingDomainRow'
@@ -18,12 +16,7 @@ export function SendFromCodeBanner({
 }): JSX.Element | null {
     const { codeEmails, transactionalTemplatesLoading, transactionalTemplatesFailed } =
         useValues(transactionalEmailsLogic)
-    const sendFromCodeEnabled = useFeatureFlag('WORKFLOWS_EMAIL_FROM_CODE')
-    const offered =
-        sendFromCodeEnabled &&
-        codeEmails?.length === 0 &&
-        !transactionalTemplatesLoading &&
-        !transactionalTemplatesFailed
+    const offered = codeEmails?.length === 0 && !transactionalTemplatesLoading && !transactionalTemplatesFailed
 
     if (!offered) {
         return null

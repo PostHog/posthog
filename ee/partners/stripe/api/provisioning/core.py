@@ -13,7 +13,6 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import IntegrityError, router, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -28,10 +27,12 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
-from posthog.helpers.email_utils import EmailLookupHandler
+from posthog.helpers.email_utils import EmailLookupHandler, EmailNormalizer
+from posthog.helpers.normal_login import NormalLoginRequiredReason, normal_login_required_reason
 from posthog.models.activity_logging.personal_api_key_utils import OrganizationAdminKeyActionContext
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, lock_oauth_connection
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
@@ -61,6 +62,7 @@ from ee.partners.stripe.api.provisioning.constants import (
     PROVISIONED_PAT_LABEL_MAX_LENGTH,
     PROVISIONED_PAT_LABEL_PREFIX_MAX_LENGTH,
     STRIPE_CONTRACTED_SCOPES,
+    provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.exceptions import SpecError
 
@@ -196,7 +198,7 @@ def mint_auth_code(
     Stripe is a fixed, partner-less identity.
     """
     code = secrets.token_urlsafe(32)
-    cache.set(
+    provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
             "issued_at": timezone.now().isoformat(),
@@ -278,9 +280,23 @@ def resolve_team_for_existing_user(user: User, requested_team_id: int | None = N
     return Team.objects.create_with_data(initiating_user=user, organization=organization)
 
 
+def login_policy_refusal_reason(user: User) -> NormalLoginRequiredReason | None:
+    """Return why `user` must not get a credential or session from this namespace, or None when it may.
+
+    These are issued without a login, so they must not skip the second factor or SSO the account would face
+    there. An organization that enforces 2FA counts even before the user enrolls a device, because without a
+    password the 2FA setup step would let the holder enroll their own device.
+    """
+    reason = normal_login_required_reason(user)
+    if reason is None and user.organizations.filter(enforce_2fa=True).exists():
+        return NormalLoginRequiredReason.TWO_FACTOR_REQUIRED
+    return reason
+
+
 def handle_existing_user(
     request_id: str,
     user: User,
+    email: str,
     scopes: list[str],
     partner_account_id: str,
     region: str,
@@ -293,12 +309,27 @@ def handle_existing_user(
 
     The refusals run before team resolution because resolving a team can create a project.
     """
-    if kyc_email_verified is False:
-        capture_provisioning_event("account_request", "email_not_verified", region=region, kyc_email_verified=False)
+    # The email lookup folds case with Postgres LOWER, which maps İ (U+0130) to i, so the account it found can
+    # have a different address than the one Stripe verified.
+    if EmailNormalizer.normalize(email) != EmailNormalizer.normalize(user.email):
+        capture_provisioning_event(
+            "account_request", "email_mismatch", region=region, kyc_email_verified=kyc_email_verified
+        )
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
+    if kyc_email_verified is not True:
+        capture_provisioning_event(
+            "account_request", "email_not_verified", region=region, kyc_email_verified=kyc_email_verified
+        )
         raise SpecError("requires_kyc", EMAIL_NOT_VERIFIED_MESSAGE, request_id=request_id, status=403)
     if not user.is_active:
         capture_provisioning_event(
             "account_request", "user_inactive", region=region, kyc_email_verified=kyc_email_verified
+        )
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
+    normal_login_reason = login_policy_refusal_reason(user)
+    if normal_login_reason is not None:
+        capture_provisioning_event(
+            "account_request", normal_login_reason.value, region=region, kyc_email_verified=kyc_email_verified
         )
         raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
 
@@ -352,6 +383,11 @@ def handle_new_user(
     # (500) where the spec calls for a 400 invalid_request.
     org_name = configuration.get("organization_name") or f"{PARTNER_LABEL} ({email})"
 
+    # A user on this domain can only sign in through SSO, so the code exchange would refuse the new account.
+    if OrganizationDomain.objects.get_sso_enforcement_for_email_address(email):
+        capture_provisioning_event("account_request", NormalLoginRequiredReason.SSO_ENFORCED.value, region=region)
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
+
     try:
         stripe_app = get_stripe_oauth_app()
     except StripeOAuthAppMissingError:
@@ -381,6 +417,7 @@ def handle_new_user(
             return handle_existing_user(
                 request_id,
                 existing,
+                email,
                 scopes,
                 partner_account_id,
                 region,

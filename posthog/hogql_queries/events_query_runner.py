@@ -28,6 +28,8 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.ast import Alias
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
+from posthog.hogql.database.request_scope import building_alone
 from posthog.hogql.database.schema.flag_evaluations import EVENTS_LIST_JOINED_FIELDS, join_persons_to_flag_evaluations
 from posthog.hogql.database.schema.util.null_sentinels import MAT_COL_NULL_SENTINELS
 from posthog.hogql.parser import parse_expr, parse_order_expr
@@ -40,6 +42,7 @@ from posthog.hogql.property import (
 )
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.restricted_properties import PERSON_PROPERTY_CONTAINERS
+from posthog.hogql.timings import HogQLTimings
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.api.element import ElementSerializer
@@ -82,6 +85,8 @@ SELECT_STAR_FROM_EVENTS_FIELDS = [
 
 # Wide columns that defeat presorted optimization
 WIDE_COLUMNS = {"elements_chain", "properties"}
+
+WHOLE_PROPERTIES_COLUMNS = (["properties"], ["person", "properties"], ["poe", "properties"])
 
 
 @frozen
@@ -499,6 +504,13 @@ class EventsQueryRunner(AnalyticsQueryRunner[EventsQueryResponse]):
         modifiers = self.query.modifiers
         return modifiers is None or modifiers.personsOnEventsMode not in STORED_PERSON_PROPERTIES_MODES
 
+    def _create_database(self, *, timings: HogQLTimings | None = None, trigger: str) -> Database:
+        if not self._adds_persons_join(self._list_table):
+            return super()._create_database(timings=timings, trigger=trigger)
+        # _query_context changes this catalog, so it must not be one shared with other queries in a batch.
+        with building_alone():
+            return super()._create_database(timings=timings, trigger=trigger)
+
     def _query_context(self, table: EventsListTable) -> HogQLContext:
         context = self.build_hogql_context()
         assert context.database is not None
@@ -688,7 +700,17 @@ class EventsQueryRunner(AnalyticsQueryRunner[EventsQueryResponse]):
         self, select_input: list[str], select: list[ast.Expr], aggregations: list[ast.Expr]
     ) -> list[ast.OrderExpr]:
         if self._default_order_is_first_column(select_input, len(aggregations) > 0):
-            return [ast.OrderExpr(expr=select[0], order="ASC")] if select else []
+            if not select:
+                return []
+            first_column = select[0].expr if isinstance(select[0], ast.Alias) else select[0]
+            # A sort on a whole properties column makes the native events table rebuild the JSON text of every
+            # matching row. The "*" tuple starts with uuid, which is unique, so a sort on uuid alone gives the same
+            # order. A whole properties column has no cheap equivalent, so it gets the same uuid order.
+            if self.select_input_raw()[0] == "*" or (
+                isinstance(first_column, ast.Field) and first_column.chain in WHOLE_PROPERTIES_COLUMNS
+            ):
+                return [ast.OrderExpr(expr=ast.Field(chain=["uuid"]), order="ASC")]
+            return [ast.OrderExpr(expr=select[0], order="ASC")]
         if "count()" in select_input:
             return [ast.OrderExpr(expr=parse_expr("count()"), order="DESC")]
         if len(aggregations) > 0:

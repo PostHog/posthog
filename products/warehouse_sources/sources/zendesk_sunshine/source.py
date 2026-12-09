@@ -55,6 +55,10 @@ class ZendeskSunshineSource(ResumableSource[ZendeskSunshineSourceConfig, Zendesk
     def source_type(self) -> ExternalDataSourceType:
         return ExternalDataSourceType.ZENDESKSUNSHINE
 
+    @property
+    def connection_host_fields(self) -> list[str]:
+        return ["subdomain"]
+
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.zendesk_sunshine.canonical_descriptions import (  # noqa: PLC0415 — sibling data module, loaded only when descriptions are requested
             CANONICAL_DESCRIPTIONS,

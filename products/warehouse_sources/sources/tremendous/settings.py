@@ -21,6 +21,10 @@ class TremendousEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # False for tables that start disabled in the schema picker and one-shot setup.
     should_sync_default: bool = True
+    # Fan-out child: the endpoint lists rows for one parent at a time, bound by this query param
+    # to the `id` of each row of the `fanout_parent` endpoint.
+    fanout_parent: Optional[str] = None
+    fanout_param: Optional[str] = None
 
 
 # Tremendous API v2 list endpoints (https://developers.tremendous.com). Paginated lists are ordered
@@ -98,6 +102,40 @@ TREMENDOUS_ENDPOINTS: dict[str, TremendousEndpointConfig] = {
     "fields": TremendousEndpointConfig(path="/fields", data_key="fields"),
     # Lists only the organization the API key belongs to.
     "organizations": TremendousEndpointConfig(path="/organizations", data_key="organizations"),
+    # Child organizations of a platform partner. Only partner accounts have them, so the
+    # connected-organization tables start opt-in. No timestamp filter, so full refresh.
+    "connected_organizations": TremendousEndpointConfig(
+        path="/connected_organizations",
+        data_key="connected_organizations",
+        paginated=True,
+        page_size=100,  # /connected_organizations caps `limit` at 100
+        partition_key="created_at",
+        should_sync_default=False,
+    ),
+    "connected_organization_members": TremendousEndpointConfig(
+        path="/connected_organization_members",
+        data_key="connected_organization_members",
+        paginated=True,
+        page_size=100,  # /connected_organization_members caps `limit` at 100
+        partition_key="created_at",
+        # Rows already carry connected_organization_id; it keeps the key unique across parents.
+        primary_keys=["connected_organization_id", "id"],
+        should_sync_default=False,
+        fanout_parent="connected_organizations",
+        fanout_param="connected_organization_id",
+    ),
+    # Rewards held for fraud review. The status changes after review and rows carry no
+    # created_at, so full refresh. Rows have no id: a review belongs to exactly one reward, so
+    # reward.id is lifted to `reward_id` (see tremendous.py). Opt-in, because only accounts that
+    # use fraud prevention have reviews.
+    "fraud_reviews": TremendousEndpointConfig(
+        path="/fraud_reviews",
+        data_key="fraud_reviews",
+        paginated=True,
+        page_size=100,  # /fraud_reviews caps `limit` at 100
+        primary_keys=["reward_id"],
+        should_sync_default=False,
+    ),
 }
 
 ENDPOINTS = tuple(TREMENDOUS_ENDPOINTS.keys())

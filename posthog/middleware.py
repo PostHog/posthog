@@ -26,7 +26,6 @@ from django.db import (
 )
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound, JsonResponse
-from django.middleware.csrf import CsrfViewMiddleware
 from django.shortcuts import redirect, render
 from django.urls import Resolver404, resolve
 from django.utils.cache import add_never_cache_headers
@@ -97,9 +96,8 @@ from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade.mcp_intents import buffer_mcp_intent
 
-from .auth import PersonalAPIKeyAuthentication
-
 logger = structlog.get_logger(__name__)
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
 
 # A finished request that grew the worker's RSS by at least this many MiB is logged as
 # `request_memory_growth`. Tunable via env so the threshold can be tightened/relaxed in
@@ -374,24 +372,6 @@ class OAuthCorsPreflightMiddleware:
             return response
 
         return self.get_response(request)
-
-
-class CsrfOrKeyViewMiddleware(CsrfViewMiddleware):
-    """Middleware accepting requests that either contain a valid CSRF token or a personal API key."""
-
-    def process_view(self, request, callback, callback_args, callback_kwargs):
-        result = super().process_view(request, callback, callback_args, callback_kwargs)  # None if request accepted
-        # Admin pages authenticate by session only, so a personal API key never stands in for their CSRF token.
-        if request.path.startswith("/admin/"):
-            return result
-        # if super().process_view did not find a valid CSRF token, try looking for a personal API key
-        if result is not None and PersonalAPIKeyAuthentication.find_key_with_source(request) is not None:
-            return self._accept(request)
-        return result
-
-    def _accept(self, request):
-        request.csrf_processing_done = True
-        return None
 
 
 # Work around cloudflare by default caching csv files
@@ -695,7 +675,8 @@ class CHQueries:
             is_impersonated=is_impersonated_session(request) if user.is_authenticated else None,
             client_query_id=self._get_param(request, "client_query_id"),
             session_id=self._get_param(request, "session_id"),
-            http_referer=request.headers.get("referer"),
+            # The query string can carry filter values a user picked, such as an email.
+            http_referer=(request.headers.get("referer") or "").split("?", 1)[0] or None,
             http_user_agent=request.headers.get("user-agent"),
             source=get_event_source(request),
             **get_mcp_properties(request),
@@ -755,9 +736,14 @@ class CHQueries:
         if request.resolver_match is not None:
             tag_queries(route_id=request.resolver_match.route)
 
-    def _get_param(self, request: HttpRequest, name: str):
+    def _get_param(self, request: HttpRequest, name: str) -> str | None:
         if name in request.GET:
             return request.GET[name]
+        # This runs on every request before URL resolution, so it reads only the urlencoded form, which
+        # DATA_UPLOAD_MAX_MEMORY_SIZE bounds. Reading a multipart form would parse every part and spool its
+        # files to disk for any URL, and no client sends these tags in a multipart body.
+        if request.content_type != "application/x-www-form-urlencoded":
+            return None
         try:
             if name in request.POST:
                 return request.POST[name]
@@ -1731,7 +1717,17 @@ class ActivityLoggingMiddleware:
             # django-structlog's RequestMiddleware wraps this one, so it logs request_finished after clear_all()
             # below. request_failed fires inside the view, so it calls the live resolver set above instead.
             credential = request_credential()
-            setattr(request, REQUEST_CREDENTIAL_RESOLVER_ATTR, lambda: credential)
+            if credential is not None and credential.type == "session" and credential.id is None:
+                # A login over another user's session flushes it, so the new session has no key yet.
+                # SessionMiddleware saves it with a key before django-structlog writes request_finished.
+                impersonated_by_id = credential.impersonated_by_id
+                setattr(
+                    request,
+                    REQUEST_CREDENTIAL_RESOLVER_ATTR,
+                    lambda: session_activity_credential(request, impersonated_by_id),
+                )
+            else:
+                setattr(request, REQUEST_CREDENTIAL_RESOLVER_ATTR, lambda: credential)
             # Clean up activity storage after request
             activity_storage.clear_all()
 
@@ -1763,6 +1759,16 @@ class SocialAuthExceptionMiddleware:
         # Only handle exceptions on OAuth callback URLs
         if not request.path.startswith("/complete/") and not request.path.startswith("/login/"):
             return None
+
+        if request.path == "/complete/oidc/" and isinstance(
+            exception, (AuthException, ValidationError, requests.RequestException)
+        ):
+            oidc_logger.info(
+                "oidc_callback_failed",
+                failure_type=type(exception).__name__,
+                identity_provider_config_id=request.session.get("oidc_config_id"),
+                organization_id=request.session.get("oidc_organization_id"),
+            )
 
         # Handle AuthCanceled (user cancelled OAuth flow)
         if isinstance(exception, AuthCanceled):
@@ -2138,6 +2144,8 @@ class ImpersonationReadOnlyMiddleware:
             return False
 
 
+_FORMAT_SUFFIX = re.compile(r"\.[a-z0-9]+/?$")
+
 IMPERSONATION_BLOCKED_PATHS: list[str] = [
     "/api/users/",
     "/api/personal_api_keys/",
@@ -2179,10 +2187,9 @@ class ImpersonationBlockedPathsMiddleware:
         )
 
     def _is_path_blocked(self, path: str) -> bool:
-        # DefaultRouterPlusPlus accepts an optional trailing slash, so /api/personal_api_keys
-        # and /api/personal_api_keys/ both reach the same viewset. Normalize before matching
-        # so the slashless form cannot bypass the block list.
-        normalized_path = path if path.endswith("/") else f"{path}/"
+        # The router also routes paths with no trailing slash or with a format suffix (.json) to the same viewset.
+        normalized_path = _FORMAT_SUFFIX.sub("", path)
+        normalized_path = normalized_path if normalized_path.endswith("/") else f"{normalized_path}/"
         return any(normalized_path.startswith(blocked_path) for blocked_path in IMPERSONATION_BLOCKED_PATHS)
 
     def _is_allowed_users_request(self, request: HttpRequest) -> bool:

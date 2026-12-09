@@ -155,7 +155,6 @@ describe('ReplayObservation', () => {
             { status: 'failed', error_reason: 'provider_transient:Timed out.', scanner_result: null },
             false,
             false,
-            // A retry replaces a failed scan with a new id, which would strand its notes.
             false,
         ],
     ])(

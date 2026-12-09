@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.models.ssh_tunnel import (
     SSHGatewayClosedBeforeBannerError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.clickhouse import (
+    INVALID_ARROW_STREAM_RESPONSE,
     NOT_A_CLICKHOUSE_HTTP_RESPONSE,
     BypassEnvProxy,
     ClickHouseConnectionError,
@@ -462,6 +463,7 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # interface, so retrying replays the identical failure. We match the stable phrase
             # from the wrapped message, not the volatile per-request URL or host.
             "did not return a valid ClickHouse response": NOT_A_CLICKHOUSE_HTTP_RESPONSE,
+            "ArrowStream data that failed validation": INVALID_ARROW_STREAM_RESPONSE,
             # MEMORY_LIMIT_EXCEEDED — the source ClickHouse server (per-query
             # `max_memory_usage` budget or a server-wide OvercommitTracker kill)
             # ran out of memory running our extraction query. We already stream
@@ -571,6 +573,8 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # `_get_client`'s in-process retry never sees it; Temporal's activity retry
             # reopens a fresh tunnel + client and resumes from the last committed cursor.
             "Connection broken: IncompleteRead",
+            # The same drop landing between chunks of the chunked response.
+            "Response ended prematurely",
             # pyarrow raises this `OSError` from its own IPC framing (not urllib3) when the
             # connection carrying `query_arrow_stream` closes mid-message: the Arrow message
             # header already promised a body length, and the stream delivered fewer bytes
@@ -801,7 +805,11 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
                 return value
         return None
 
-    def get_connection_metadata(self, config: ClickHouseSourceConfig, team_id: int) -> dict[str, object]:
+    def get_connection_metadata(
+        self, config: ClickHouseSourceConfig, team_id: int, require_ssl: bool = False
+    ) -> dict[str, object]:
+        # `require_ssl` keeps signature parity with Postgres/MySQL; ClickHouse TLS is governed by
+        # `config.secure`.
         with self.with_ssh_tunnel(config, team_id) as (host, port):
             return get_clickhouse_connection_metadata(
                 host=host,

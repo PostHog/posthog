@@ -24,6 +24,9 @@ class PropertyGroupDefinition:
     # Bloom filters on mapKeys and mapValues slow inserts and don't speed up reads of a group with hundreds of keys.
     has_indexes: bool = True
     map_type: str = "Map(String, String)"
+    # HogQL reads one key's value from the map's `key_<key>` subcolumn instead of `map[key]`. On a map stored with
+    # `map_serialization_version = 'with_buckets'`, that subcolumn reads only the bucket that holds the key.
+    reads_key_subcolumn: bool = False
 
     def contains(self, property_key: str) -> bool:
         if self.hidden:
@@ -88,10 +91,17 @@ class PropertyGroupManager:
         column. The iterable may contain zero items if no maps contain the property key, or multiple items if more than
         one map if the keyspaces of the defined groups for that source column are overlapping.
         """
+        for column_name, _ in self.get_property_group_definitions(table, source_column, property_key):
+            yield column_name
+
+    def get_property_group_definitions(
+        self, table: TableName, source_column: PropertySourceColumnName, property_key: str
+    ) -> Iterable[tuple[str, PropertyGroupDefinition]]:
+        """The map columns that `get_property_group_columns` returns, each with its group definition."""
         if (table_groups := self.__groups.get(table)) and (column_groups := table_groups.get(source_column)):
             for group_name, group_definition in column_groups.items():
                 if group_definition.contains(property_key):
-                    yield group_definition.get_column_name(source_column, group_name)
+                    yield group_definition.get_column_name(source_column, group_name), group_definition
 
     def get_create_table_pieces(self, table: TableName) -> Iterable[str]:
         """
@@ -255,6 +265,7 @@ flag_evaluations_property_group_definitions: PropertyGroupDefinitions = {
             has_indexes=False,
             # A team sends the same flag keys on every call, and almost every value is true, false or a variant key.
             map_type="Map(LowCardinality(String), LowCardinality(String))",
+            reads_key_subcolumn=True,
         ),
     },
     "person_properties": {

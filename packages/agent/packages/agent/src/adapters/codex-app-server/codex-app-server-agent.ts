@@ -64,9 +64,11 @@ import {
   estimateTokens,
 } from "../claude/context-breakdown";
 import {
+  type AgentErrorClassification,
   agentErrorRetryAfterMs,
   classifyAgentError,
   isRetryableUpstreamErrorClassification,
+  providerSafetyRefusalCause,
   rejectedRequestMessage,
   sanitizeAgentErrorCause,
 } from "../error-classification";
@@ -78,7 +80,11 @@ import {
   type AppServerClientHandlers,
   type AppServerRpc,
 } from "./app-server-client";
-import { handleServerRequest, networkApprovalOptions } from "./approvals";
+import {
+  cancelReason,
+  handleServerRequest,
+  networkApprovalOptions,
+} from "./approvals";
 import {
   buildSdkSessionParams,
   buildTurnCompleteParams,
@@ -112,6 +118,8 @@ import {
   type CodexAppServerProcess,
   type CodexAppServerProcessOptions,
   spawnCodexAppServerProcess,
+  TOOL_ONLY_APPROVAL_POLICY,
+  TOOL_ONLY_SANDBOX_POLICY,
 } from "./spawn";
 import {
   parseStructuredOutput,
@@ -370,6 +378,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   >();
   /** Extra writable roots for this session, folded into workspaceWrite sandbox turns. */
   private additionalDirectories?: string[];
+  private readonly toolOnly: boolean;
   /** The session workspace stays writable when extra roots are applied per turn. */
   private workspaceDirectory?: string;
   private threadSetup?: {
@@ -413,6 +422,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.developerInstructions = options.processOptions.developerInstructions;
     this.contextWiki = options.processOptions.contextWiki;
     this.gatewayConfigured = Boolean(options.processOptions.apiBaseUrl);
+    this.toolOnly = options.processOptions.toolOnly === true;
     this.chatgptAuthTokens = options.chatgptAuthTokens;
     this.refreshChatgptAuthTokens = options.refreshChatgptAuthTokens;
 
@@ -603,7 +613,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
     const mcpServers = toCodexMcpServers(
       [...servers, ...(localTools ? [localTools] : [])],
-      { gatePosthogExec: true },
+      { gatePosthogExec: true, toolOnly: this.toolOnly, localTools },
     );
     const config = buildThreadConfig(mcpServers, this.additionalDirectories);
     if (config && localTools && cwd && isTaskRunSandbox(process.env)) {
@@ -750,6 +760,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       {
         gatePosthogExec: true,
         requirePosthogMcp: this.environment === "cloud",
+        toolOnly: this.toolOnly,
+        localTools,
       },
     );
     const config = buildThreadConfig(mcpServers, params.additionalDirectories);
@@ -799,7 +811,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private localToolsMeta(
     meta: AppServerSessionMeta | undefined,
   ): LocalToolsMeta | undefined {
-    if (!meta) return undefined;
+    if (!meta) return this.toolOnly ? { toolOnly: true } : undefined;
     return {
       environment: meta.environment,
       background: meta.mode === "background",
@@ -812,6 +824,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       finishTool: meta.finishTool === true,
       finishReportRequired: meta.finishReportRequired === true,
       reportActivityTool: meta.reportActivityTool === true,
+      toolOnly: this.toolOnly,
     };
   }
 
@@ -1187,6 +1200,19 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   }
 
   private turnStartParams(input: CodexUserInput[]): Record<string, unknown> {
+    if (this.toolOnly) {
+      return {
+        ...this.modeTurnStartParams(input),
+        approvalPolicy: TOOL_ONLY_APPROVAL_POLICY,
+        sandboxPolicy: TOOL_ONLY_SANDBOX_POLICY,
+      };
+    }
+    return this.modeTurnStartParams(input);
+  }
+
+  private modeTurnStartParams(
+    input: CodexUserInput[],
+  ): Record<string, unknown> {
     const approvalPolicy = this.config.approvalPolicy();
     const sandboxPolicy = this.sandboxPolicyForTurn();
     const outputSchema = this.jsonSchema
@@ -1924,7 +1950,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           policyErrorMessage = POLICY_ERROR_MESSAGE;
         }
         if (policyErrorMessage) {
-          void this.refuseTurnWithMessage(policyErrorMessage);
+          void this.refuseTurnWithMessage(
+            policyErrorMessage,
+            "upstream_request_rejected",
+          );
           return;
         }
         // ChatGPT's own usage limit, not a PostHog gateway denial — show the
@@ -2324,7 +2353,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         void this.failTurn(failure.error, false);
         return;
       }
-      this.refuseTurnWithMessage(describeFatalError(cause));
+      this.refuseTurnWithMessage(
+        providerSafetyRefusalCause(cause) ?? describeFatalError(cause),
+        failure.classification,
+      );
     }, 250);
   }
 
@@ -2348,7 +2380,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     };
   }
 
-  private refuseTurnWithMessage(message: string): void {
+  private refuseTurnWithMessage(
+    message: string,
+    errorCategory?: AgentErrorClassification,
+  ): void {
     if (this.session.cancelled) return;
     this.turns.markInterrupted();
     const pending = this.turns.claim();
@@ -2361,6 +2396,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     pending.resolve({
       stopReason: "refusal",
       ...(usage ? { usage } : {}),
+      ...(errorCategory ? { _meta: { errorCategory } } : {}),
     });
   }
 
@@ -2449,6 +2485,21 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     );
   }
 
+  private steerActiveTurn(text: string, purpose: string): void {
+    const activeTurnId = this.turns.activeTurnId;
+    if (!activeTurnId) return;
+    void this.rpc
+      .request<{ turnId?: string }>(APP_SERVER_METHODS.TURN_STEER, {
+        threadId: this.threadId,
+        input: toCodexInput([{ type: "text", text }]),
+        expectedTurnId: activeTurnId,
+      })
+      // codex rotates the turn id on steer; adopt it or later
+      // interrupts/steers target a dead turn.
+      .then((res) => this.turns.onSteered(res?.turnId))
+      .catch((err) => this.logger.warn(`turn/steer (${purpose}) failed`, err));
+  }
+
   private shouldAutoAcceptMcpToolCall(mcp: {
     server: string;
     tool: string;
@@ -2516,6 +2567,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       resolveMcpToolCall: (serverName) => this.mcp.byServer(serverName),
       shouldAutoAcceptMcpToolCall: (mcp) =>
         this.shouldAutoAcceptMcpToolCall(mcp),
+      steerReason: (reason) => this.steerActiveTurn(reason, "cancel reason"),
     });
     if (richer.handled) {
       return richer.response;
@@ -2654,23 +2706,18 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           // into the running turn (as its TUI does: Denied + a follow-up message).
           const feedback = (response as { _meta?: { customInput?: unknown } })
             ._meta?.customInput;
-          const activeTurnId = this.turns.activeTurnId;
-          if (typeof feedback === "string" && feedback.trim() && activeTurnId) {
-            void this.rpc
-              .request<{ turnId?: string }>(APP_SERVER_METHODS.TURN_STEER, {
-                threadId: this.threadId,
-                input: toCodexInput([{ type: "text", text: feedback.trim() }]),
-                expectedTurnId: activeTurnId,
-              })
-              // codex rotates the turn id on steer; adopt it or later
-              // interrupts/steers target a dead turn.
-              .then((res) => this.turns.onSteered(res?.turnId))
-              .catch((err) =>
-                this.logger.warn("turn/steer (reject feedback) failed", err),
-              );
+          if (typeof feedback === "string" && feedback.trim()) {
+            this.steerActiveTurn(feedback.trim(), "reject feedback");
           }
           return { decision: "decline" };
         }
+      }
+      // A cancel aborts codex's whole turn, so a refusal the model should act
+      // on is a decline with its reason steered in.
+      const reason = cancelReason(response);
+      if (reason) {
+        this.steerActiveTurn(reason, "cancel reason");
+        return { decision: "decline" };
       }
       if (response.outcome.outcome === "cancelled") {
         return { decision: "cancel" };

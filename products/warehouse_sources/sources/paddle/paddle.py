@@ -9,6 +9,8 @@ from dateutil import parser
 from products.warehouse_sources.sources.paddle.constants import (
     CUSTOMER_ADDRESS_RESOURCE_NAME,
     CUSTOMER_BUSINESS_RESOURCE_NAME,
+    CUSTOMER_CREDIT_BALANCE_RESOURCE_NAME,
+    CUSTOMER_PAYMENT_METHOD_RESOURCE_NAME,
     EXPLORE_METRICS_RESOURCE_NAME,
     SUBSCRIPTION_HISTORY_RESOURCE_NAME,
 )
@@ -18,9 +20,12 @@ from products.warehouse_sources.sources.paddle.settings import (
     ENDPOINTS,
     FANOUT_ENDPOINTS,
     INCREMENTAL_FIELDS,
+    INCREMENTAL_FILTER_PARAMS,
     MANAGED_SCHEMA_ENDPOINTS,
+    ORDER_BY,
     PAGE_SIZE,
     PARTITION_KEYS,
+    PRIMARY_KEYS,
 )
 from products.warehouse_sources.sources.sdk import (
     DEFAULT_RETRY,
@@ -52,6 +57,8 @@ PROBE_PATHS = {
     EXPLORE_METRICS_RESOURCE_NAME: EXPLORE_ENTITIES_PATH,
     CUSTOMER_ADDRESS_RESOURCE_NAME: "customers",
     CUSTOMER_BUSINESS_RESOURCE_NAME: "customers",
+    CUSTOMER_PAYMENT_METHOD_RESOURCE_NAME: "customers",
+    CUSTOMER_CREDIT_BALANCE_RESOURCE_NAME: "customers",
     SUBSCRIPTION_HISTORY_RESOURCE_NAME: "subscriptions",
     **ENDPOINT_PATHS,
 }
@@ -341,7 +348,7 @@ def paddle_fanout_source(
         team_id=team_id,
         job_id=job_id,
         db_incremental_field_last_value=None,
-        page_size_param="per_page",
+        page_size_param="per_page" if config.paginated else None,
         child_params_extra=child_params_extra or None,
         parent_endpoint_extra={"data_selector": "data"},
         child_endpoint_extra={"data_selector": "data"},
@@ -406,13 +413,16 @@ def paddle_source(
     partition_key = incremental_field_name or PARTITION_KEYS.get(endpoint)
 
     params: dict[str, Any] = {"per_page": PAGE_SIZE}
-    params["order_by"] = f"{incremental_field_name}[ASC]" if incremental_field_name else "id[ASC]"
+    params["order_by"] = ORDER_BY.get(endpoint) or (
+        f"{incremental_field_name}[ASC]" if incremental_field_name else "id[ASC]"
+    )
 
     # Server-side incremental filter: Paddle supports a `<field>[GT]` query param, so only rows newer
     # than the last-synced watermark are returned. The paginator's self-contained `next` links carry
     # this filter forward, so it's set once on the first request.
     if should_use_incremental_field and incremental_field_name and db_incremental_field_last_value:
-        params[f"{incremental_field_name}[GT]"] = _format_paddle_datetime_query_value(db_incremental_field_last_value)
+        filter_param = INCREMENTAL_FILTER_PARAMS.get(endpoint, f"{incremental_field_name}[GT]")
+        params[filter_param] = _format_paddle_datetime_query_value(db_incremental_field_last_value)
 
     rest_config: RESTAPIConfig = {
         "client": {
@@ -459,10 +469,11 @@ def paddle_source(
 
     return SourceResponse(
         items=lambda: resource,
-        primary_keys=["id"],
+        primary_keys=PRIMARY_KEYS.get(endpoint, ["id"]),
         name=endpoint,
         column_hints=column_hints,
-        sort_mode="asc",
+        # An endpoint with its own order is not sorted on the incremental field.
+        sort_mode=None if endpoint in ORDER_BY else "asc",
         partition_keys=[partition_key] if partition_key else None,
         partition_mode="datetime" if partition_key else None,
         partition_count=1,
@@ -497,7 +508,7 @@ def _probe_url(api_key: str, endpoint: str) -> str:
         parent_id = _first_parent_id(api_key, endpoint)
         if parent_id is not None:
             child_path = config.path.replace(f"{{{config.fanout.resolve_param}}}", parent_id)
-            return f"{PADDLE_BASE_URL}/{child_path}?per_page=1"
+            return f"{PADDLE_BASE_URL}/{child_path}" + ("?per_page=1" if config.paginated else "")
     return f"{PADDLE_BASE_URL}/{PROBE_PATHS.get(endpoint, endpoint)}"
 
 

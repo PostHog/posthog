@@ -6,8 +6,9 @@ import { LemonBanner, LemonSwitch } from '@posthog/lemon-ui'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonInputSelect, type LemonInputSelectOption } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect'
 import { Link } from 'lib/lemon-ui/Link'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { urls } from 'scenes/urls'
+
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { experimentScannerPickerLogic } from '../experimentScannerPickerLogic'
 import { replayScannerLogic } from '../replayScannerLogic'

@@ -28,8 +28,10 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import DEPRECATED_ATTRS
 from posthog.models.user import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.actions.backend.facade.api import get_actions
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.experiments.backend.experiment_service import ExperimentService
 from products.experiments.backend.flag_enrollment import enrolled_people_by_flag
 from products.experiments.backend.health.loader import evaluate_experiment_health
@@ -72,6 +74,7 @@ from .contracts import (
     EndedExperiment,
     Experiment,
     ExperimentAssistantContext,
+    ExperimentDefinition,
     ExperimentDetectableEffectCheckpoint,
     ExperimentFlagVariantSplit,
     ExperimentHealth,
@@ -247,7 +250,7 @@ def get_stored_primary_result(*, team_id: int, experiment_id: int, user_id: int 
     None for an experiment that reports absolute differences: the calculation key leaves out the difference type,
     so the stored interval can be in either unit. None for a warehouse-native experiment whose connection the reader
     cannot read, because the stored totals came from that connection."""
-    experiment = ExperimentModel.objects.for_team(team_id).deleted_is_false().filter(pk=experiment_id).first()
+    experiment = ExperimentModel.objects.for_team(team_id).not_deleted().filter(pk=experiment_id).first()
     config = next(iter(build_primary_calculation_configs(experiment)), None) if experiment else None
     if experiment is None or config is None or config.settings.stats.difference_type == DifferenceType.ABSOLUTE:
         return None
@@ -383,14 +386,19 @@ def viewable_experiment_names(*, team: Team, user: User, experiment_ids: Collect
         .filter(id__in=experiment_ids)
         .values_list("id", "name", "team_id", "created_by_id")
     )
-    denied = set(
-        UserAccessControl(user=user, team=team, organization_id=str(team.organization_id)).denied_object_ids(
-            "experiment",
-            ((str(id), team_id, created_by_id) for id, _name, team_id, created_by_id in rows),
-            "viewer",
-        )
+    viewable = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.EXPERIMENT, id=str(id), project_id=team_id, created_by_id=created_by_id
+                ),
+                action=Action.VIEW,
+                subject=Subject(user_id=user.pk),
+            )
+            for id, _name, team_id, created_by_id in rows
+        ]
     )
-    return {id: name for id, name, _team_id, _created_by_id in rows if str(id) not in denied}
+    return {id: name for (id, name, _team_id, _created_by_id), allowed in zip(rows, viewable, strict=True) if allowed}
 
 
 def count_enrolled_people(*, team: Team, user: User, flag_keys: list[str]) -> dict[str, int]:
@@ -429,11 +437,10 @@ async def aget_experiment_assistant_context(
     team_id: int, *, experiment_id: int | None = None, feature_flag_key: str | None = None
 ) -> ExperimentAssistantContext | None:
     """The experiment with `experiment_id`, or else the experiment on the flag with `feature_flag_key`. None when
-    neither is given, or when no experiment of the team matches. Only rows whose `deleted` is false match, so a row
-    whose `deleted` is NULL does not."""
+    neither is given, or when no experiment of the team matches. A deleted experiment does not match."""
     # The result's `team_id` must be `team_id`, because an object access check of the caller's team requires it. So
     # this reads the exact team, and `for_team` would resolve an environment to the project's root team.
-    experiments = ExperimentModel.objects.on_exact_team(team_id).deleted_is_false().select_related("feature_flag")
+    experiments = ExperimentModel.objects.on_exact_team(team_id).not_deleted().select_related("feature_flag")
     try:
         if experiment_id is not None:
             experiment = await experiments.aget(id=experiment_id)
@@ -444,6 +451,24 @@ async def aget_experiment_assistant_context(
     except ExperimentModel.DoesNotExist:
         return None
     return _to_assistant_context(experiment)
+
+
+def get_experiment_definition(*, team_id: int, experiment_id: int) -> ExperimentDefinition | None:
+    """The split and primary metric of this team's experiment. None when the team has no such experiment."""
+    experiment = (
+        ExperimentModel.objects.filter(team_id=team_id, pk=experiment_id, deleted=False)
+        .select_related("feature_flag")
+        .first()
+    )
+    if experiment is None:
+        return None
+    return ExperimentDefinition(
+        variant_rollouts={
+            variant["key"]: variant.get("rollout_percentage", 0) for variant in experiment_variants(experiment)
+        },
+        primary_metric=(experiment.metrics or [None])[0],
+        created_by_id=experiment.created_by_id,
+    )
 
 
 def get_experiment_team_id(experiment_id: int) -> int | None:
@@ -479,7 +504,7 @@ def experiment_flag_ids(team_ids: Collection[int], *, include_deleted: bool) -> 
     """Ids of the flags that the teams' experiments use, archived experiments included."""
     experiments = ExperimentModel.objects.on_exact_teams(team_ids)
     if not include_deleted:
-        experiments = experiments.deleted_is_false()
+        experiments = experiments.not_deleted()
     return set(experiments.values_list("feature_flag_id", flat=True))
 
 
@@ -599,6 +624,15 @@ RECALCULATION_REQUEST_TRIGGER_CHOICES: list[tuple[str, str]] = [
     (value, str(label)) for value, label in ExperimentMetricsRecalculation.RequestTrigger.choices
 ]
 RECALCULATION_TRIGGER_AGENT_MCP: str = ExperimentMetricsRecalculation.Trigger.AGENT_MCP.value
+
+
+def api_client_recalculation_trigger(requested_trigger: str) -> str:
+    """The trigger to record for a recalculation request that does not use a web session."""
+    from products.experiments.backend.recalculation import (  # noqa: PLC0415, these modules load temporalio, which must stay off the django.setup() path
+        admission,
+    )
+
+    return admission.api_client_trigger(requested_trigger)
 
 
 def start_metrics_recalculation(
@@ -830,7 +864,7 @@ def live_experiments_by_flag(feature_flag_ids: Collection[int]) -> dict[int, tup
     experiments: defaultdict[int, list[LinkedExperiment]] = defaultdict(list)
     for experiment in (
         ExperimentModel.objects.for_feature_flags(feature_flag_ids)
-        .deleted_is_false()
+        .not_deleted()
         .only("id", "name", "feature_flag_id", "feature_flag_rule_id", "start_date", "end_date")
     ):
         experiments[experiment.feature_flag_id].append(

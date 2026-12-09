@@ -1,10 +1,13 @@
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone as django_timezone
 
 from parameterized import parameterized
 from rest_framework import status
@@ -324,29 +327,38 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         ).exists()
 
     def test_complete_writes_backend_derived_summary(self):
-        run_id = self._open_run()
-        self._record(run_id, number=0, status_value="kept", holdout=0.75)
-        self._record(run_id, number=1, status_value="discarded", holdout=0.70)
-        self._record(
-            run_id,
-            number=2,
-            status_value="kept",
-            holdout=0.82,
-            spec={"model_class": "xgboost.XGBClassifier", "model_params": {}},
-        )
-        resp = self.client.post(f"{self.runs_url}/{run_id}/complete/", {}, format="json")
-        assert resp.status_code == status.HTTP_200_OK
-        summary = resp.json()["summary"]
-        assert summary["target_event"] == "$pageview"
-        assert summary["best_holdout_score"] == 0.82
-        assert summary["champion_promoted"] is True
-        assert summary["champion_model_class"] == "xgboost.XGBClassifier"
-        # kept iterations are ranked highest-AUC first; discarded land in dead_ends.
-        assert [it["iteration_number"] for it in summary["kept_ladder"]] == [2, 0]
-        assert [it["iteration_number"] for it in summary["dead_ends"]] == [1]
-        # Backend leaves the two judgment fields empty when the agent does not supply them.
-        assert summary["recommended_next"] == ""
-        assert summary["distillation"] == ""
+        with time_machine.travel(django_timezone.now(), tick=False):
+            run_id = self._open_run()
+            self._record(run_id, number=0, status_value="kept", holdout=0.75)
+            self._record(run_id, number=1, status_value="discarded", holdout=0.70)
+            self._record(
+                run_id,
+                number=2,
+                status_value="kept",
+                holdout=0.82,
+                spec={"model_class": "xgboost.XGBClassifier", "model_params": {}},
+            )
+            resp = self.client.post(f"{self.runs_url}/{run_id}/complete/", {}, format="json")
+            assert resp.status_code == status.HTTP_200_OK
+            summary = resp.json()["summary"]
+            assert summary["target_event"] == "$pageview"
+            assert summary["best_holdout_score"] == 0.82
+            assert summary["champion_promoted"] is True
+            assert summary["champion_model_class"] == "xgboost.XGBClassifier"
+            # kept iterations are ranked highest-AUC first; discarded land in dead_ends.
+            assert [it["iteration_number"] for it in summary["kept_ladder"]] == [2, 0]
+            assert [it["iteration_number"] for it in summary["dead_ends"]] == [1]
+            # Backend leaves the two judgment fields empty when the agent does not supply them.
+            assert summary["recommended_next"] == ""
+            assert summary["distillation"] == ""
+            assert resp.json()["research_evidence"] == {
+                "research_runs_since_gain": 1,
+                "champion_validated_dates": 0,
+                "first_outcome_due": (django_timezone.now() + timedelta(days=self.pipeline.horizon_days))
+                .date()
+                .isoformat(),
+                "consecutive_failed_runs": 0,
+            }
 
     def test_complete_persists_agent_summary_enrichment(self):
         run_id = self._open_run()

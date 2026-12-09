@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import snappy from 'snappy'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { SessionMetadataStore } from '~/ingestion/pipelines/sessionreplay/shared/metadata/session-metadata-store'
 import { SessionKey } from '~/ingestion/pipelines/sessionreplay/shared/types'
 
-import { ClickHouseCredential } from './clickhouse-credential'
 import { RecordingService } from './recording-service'
 import { KeyStore, RecordingDecryptor, SessionKeyDeletedError } from './types'
 
@@ -76,6 +76,7 @@ describe('RecordingService', () => {
         it.each([
             ['session_recordings/30d/1764634738680-3cca0f5d3c7cc7ee', true],
             ['session_recordings/90d/1764634738680-abcdef0123456789', true],
+            ['session_recordings/6m/1764634738680-abcdef0123456789', true],
             ['session_recordings/1y/1764634738680-0000000000000000', true],
             ['session_recordings/5y/1764634738680-ffffffffffffffff', true],
             ['../etc/passwd', false],

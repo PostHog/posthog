@@ -1,21 +1,20 @@
 from collections.abc import Collection
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from posthog.hogql.database.database import Database
 
 from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.data_modeling.backend.facade import api as data_modeling_facade
-from products.warehouse_sources.backend.facade import api as warehouse_facade
 
 from ..facade.enums import SubjectType
 from . import posthog_tables
-from .access import can_access
+from .access import allowed_table_ids, allowed_view_ids, can_access
 from .subject_access import DenialContext, ReadableSubjects, denial_context
 
 if TYPE_CHECKING:
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
+    from posthog.models import Team
 
 _SUBJECT_RESOURCES: dict[SubjectType, ResourceType] = {
     SubjectType.TABLE: ResourceType.WAREHOUSE_TABLE,
@@ -27,18 +26,19 @@ _WAREHOUSE_FAMILY_SCOPE = "warehouse_objects"
 
 
 def authorized_subject_types(
-    access: "UserAccessControl",
+    team: "Team",
+    subject: Subject | None,
     scopes: Collection[str] | None,
     *,
     write: bool = False,
 ) -> frozenset[SubjectType]:
-    level: Literal["editor", "viewer"] = "editor" if write else "viewer"
+    action = Action.EDIT if write else Action.VIEW
     # One session for every kind, so a caller outside a request loads its user once.
     with authorization.authorization_session():
         return frozenset(
             kind
             for kind, resource in _SUBJECT_RESOURCES.items()
-            if _scope_reaches(scopes, kind, resource, write) and _has_subject_access(access, kind, level)
+            if _scope_reaches(scopes, kind, resource, write) and _has_subject_access(team, subject, kind, action)
         )
 
 
@@ -48,18 +48,18 @@ def _scope_reaches(scopes: Collection[str] | None, kind: SubjectType, resource: 
     return kind != SubjectType.METRIC and _scope_allows(scopes, _WAREHOUSE_FAMILY_SCOPE, write)
 
 
-def _has_subject_access(access: "UserAccessControl", kind: SubjectType, level: Literal["editor", "viewer"]) -> bool:
-    if can_access(access, _SUBJECT_RESOURCES[kind], Action.EDIT if level == "editor" else Action.VIEW):
+def _has_subject_access(team: "Team", subject: Subject | None, kind: SubjectType, action: Action) -> bool:
+    if can_access(team, subject, _SUBJECT_RESOURCES[kind], action):
         return True
-    if access.team is None or kind in (SubjectType.METRIC, SubjectType.POSTHOG_TABLE):
+    if kind in (SubjectType.METRIC, SubjectType.POSTHOG_TABLE):
         return False
     if kind == SubjectType.TABLE:
-        return bool(warehouse_facade.allowed_table_ids(access.team.id, access, required_level=level))
-    return bool(data_modeling_facade.allowed_saved_query_ids(access.team.id, access, required_level=level))
+        return bool(allowed_table_ids(team, subject, action))
+    return bool(allowed_view_ids(team, subject, action))
 
 
 def writable_subjects(
-    context: DenialContext, access: "UserAccessControl", *, allowed: Collection[SubjectType]
+    context: DenialContext, team: "Team", subject: Subject | None, *, allowed: Collection[SubjectType]
 ) -> ReadableSubjects:
     """The subjects this caller may change, narrowed to the kinds ``allowed`` permits.
 
@@ -68,28 +68,23 @@ def writable_subjects(
     allow.
     """
     context = restrict_subject_types(context, allowed)
-    if access.team is None:
-        return ReadableSubjects(table_ids=frozenset(), view_ids=frozenset())
-    return ReadableSubjects(
-        table_ids=context.readable.table_ids
-        & warehouse_facade.allowed_table_ids(access.team.id, access, required_level="editor"),
-        view_ids=context.readable.view_ids
-        & data_modeling_facade.allowed_saved_query_ids(access.team.id, access, required_level="editor"),
-        metric_ids=context.readable.metric_ids
-        if can_access(access, ResourceType.DATA_CATALOG, Action.EDIT)
-        else frozenset(),
-        posthog_table_ids=context.readable.posthog_table_ids
-        if can_access(access, ResourceType(posthog_tables.RESOURCE), Action.EDIT)
-        else frozenset(),
-    )
+    with authorization.authorization_session():
+        return ReadableSubjects(
+            table_ids=context.readable.table_ids & allowed_table_ids(team, subject, Action.EDIT),
+            view_ids=context.readable.view_ids & allowed_view_ids(team, subject, Action.EDIT),
+            metric_ids=context.readable.metric_ids
+            if can_access(team, subject, ResourceType.DATA_CATALOG, Action.EDIT)
+            else frozenset(),
+            posthog_table_ids=context.readable.posthog_table_ids
+            if can_access(team, subject, ResourceType(posthog_tables.RESOURCE), Action.EDIT)
+            else frozenset(),
+        )
 
 
-def sql_denial_context(team_id: int, database: Database) -> DenialContext:
+def sql_denial_context(team: "Team", subject: Subject | None, database: Database) -> DenialContext:
     """The denial state a HogQL query runs under, narrowed to the subject kinds its caller may read."""
-    context = denial_context(team_id, database)
-    access = database.user_access_control
-    allowed = authorized_subject_types(access, None) if access is not None else frozenset()
-    return restrict_subject_types(context, allowed)
+    context = denial_context(team, subject, database)
+    return restrict_subject_types(context, authorized_subject_types(team, subject, None))
 
 
 def _scope_allows(scopes: Collection[str] | None, resource: str, write: bool) -> bool:

@@ -83,6 +83,7 @@ from posthog.clickhouse.client.async_task_chain import task_chain_context
 from posthog.constants import GENERATED_DASHBOARD_PREFIX, AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource, get_event_source, report_user_action
+from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.trigram_search import (
@@ -104,12 +105,12 @@ from posthog.models.group_type_mapping import (
     get_group_type_mapping_dashboard_ids,
 )
 from posthog.models.quick_filter import QuickFilter
+from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
-from posthog.permissions import dashboard_v2_enabled
+from posthog.permissions import dashboard_v2_enabled, scopes_caller_lacks
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
-from posthog.session_recordings.session_recording_api import get_replay_listing_throttle_error
 from posthog.sync import database_sync_to_async
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import (
@@ -130,6 +131,9 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_observability.backend.facade import api as ai_observability_api
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.access import (
     dashboard_access_method,
     record_dashboard_access,
@@ -235,12 +239,12 @@ from products.dashboards.backend.presentation.widget_openapi_serializers import 
     BreakdownColorConfigSerializer,
     DashboardTileGroupSerializer,
     DashboardWidgetConfigField,
-    DashboardWidgetType,
     PatchedDashboardOpenApiSerializer,
     UpdateDashboardWidgetRequestOpenApi,
     WidgetCatalogResponseSerializer,
 )
 from products.dashboards.backend.presentation.widget_query_throttle import get_dashboard_widget_query_throttle_error
+from products.dashboards.backend.presentation.widget_rate_limits import get_widget_rate_limit_error
 from products.dashboards.backend.presentation.widgets import get_widget_api_scope_error, parse_widget_type_filter
 from products.mcp_analytics.backend.facade import api as mcp_analytics_api
 from products.notifications.backend.facade.api import (
@@ -1026,6 +1030,10 @@ class DashboardBulkDeleteResponseSerializer(serializers.Serializer):
         child=serializers.IntegerField(), help_text="IDs of dashboards that were soft-deleted."
     )
     skipped = DashboardBulkDeleteSkippedSerializer(many=True, help_text="Dashboards that were not deleted.")
+    skipped_insights = serializers.ListField(
+        child=serializers.IntegerField(),
+        help_text="IDs of insights kept despite `delete_insights` because you can't edit them.",
+    )
 
 
 class CanEditDashboard(BasePermission):
@@ -2065,6 +2073,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         default=False,
         help_text="When deleting, also delete insights that are only on this dashboard.",
     )
+    skipped_insights = serializers.SerializerMethodField(
+        help_text="IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise."
+    )
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     class Meta:
@@ -2075,6 +2086,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             "use_template",
             "use_dashboard",
             "delete_insights",
+            "skipped_insights",
             "_create_in_folder",
         ]
         read_only_fields = [
@@ -2083,6 +2095,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             "user_access_level",
             "last_accessed_at",
         ]
+
+    @extend_schema_field(serializers.ListField(child=serializers.IntegerField()))
+    def get_skipped_insights(self, instance: Dashboard) -> list[int]:
+        return getattr(self, "_skipped_insight_ids", [])
 
     def validate_variables(self, value) -> dict:
         if not isinstance(value, dict):
@@ -2462,14 +2478,19 @@ class DashboardSerializer(DashboardMetadataSerializer):
             self._check_restored_tiles_access(
                 instance, cast(User, self.context["request"].user), self.context["view"].user_access_control
             )
-            self._undo_delete_related_tiles(instance)
+            self._undo_delete_related_tiles(instance, self._editable_insight_ids)
 
         being_deleted = not instance.deleted and validated_data.get("deleted", False)
 
         initial_data = dict(self.initial_data)
 
         if validated_data.get("deleted", False):
-            self._delete_related_tiles(instance, self.validated_data.get("delete_insights", False))
+            delete_insights = self.validated_data.get("delete_insights", False)
+            if delete_insights and scopes_caller_lacks(self.context["request"], ["insight:write"]):
+                raise InsufficientScope(
+                    ["insight:write"], "Deleting a dashboard's insights requires the insight:write scope."
+                )
+            self._delete_related_tiles(instance, delete_insights)
             from posthog.models.team import Team
 
             Team.objects.filter(
@@ -3027,21 +3048,43 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
         return None, False
 
-    @staticmethod
-    def _delete_related_tiles(instance: Dashboard, delete_related_insights: bool) -> None:
+    def _editable_insight_ids(self, insights: list[tuple[int, int, int | None]]) -> list[int]:
+        """The cascade writes each insight's `deleted` flag, so it needs what the insight endpoint needs:
+        `insight:write` on the token and editor access on each insight. Takes (id, team_id, created_by_id)."""
+        if scopes_caller_lacks(self.context["request"], ["insight:write"]):
+            denied = {str(id) for id, _, _ in insights}
+        else:
+            allowed = authorization.check(
+                [
+                    CheckRequest(
+                        resource=Resource(
+                            type=ResourceType.INSIGHT, id=str(id), project_id=team_id, created_by_id=created_by_id
+                        ),
+                        action=Action.EDIT,
+                    )
+                    for id, team_id, created_by_id in insights
+                ]
+            )
+            denied = {str(id) for (id, _, _), ok in zip(insights, allowed) if not ok}
+        self._skipped_insight_ids = sorted(int(id) for id in denied)
+        return [id for id, _, _ in insights if str(id) not in denied]
+
+    def _delete_related_tiles(self, instance: Dashboard, delete_related_insights: bool) -> None:
         if delete_related_insights:
             # Count only non-deleted tiles. Note: deleted is nullable, so we exclude deleted=True
             # rather than filtering for deleted=False (which would miss deleted=None)
-            insight_ids_to_delete = list(
-                instance.tiles.filter(insight__isnull=False)
-                .annotate(
-                    insight_tile_count=Count(
-                        "insight__dashboard_tiles",
-                        filter=~Q(insight__dashboard_tiles__deleted=True),
+            insight_ids_to_delete = self._editable_insight_ids(
+                list(
+                    instance.tiles.filter(insight__isnull=False)
+                    .annotate(
+                        insight_tile_count=Count(
+                            "insight__dashboard_tiles",
+                            filter=~Q(insight__dashboard_tiles__deleted=True),
+                        )
                     )
+                    .filter(insight_tile_count=1)
+                    .values_list("insight_id", "insight__team_id", "insight__created_by_id")
                 )
-                .filter(insight_tile_count=1)
-                .values_list("insight_id", flat=True)
             )
 
             if insight_ids_to_delete:
@@ -3084,8 +3127,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             )
 
     @staticmethod
-    def _undo_delete_related_tiles(instance: Dashboard) -> None:
-        DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).update(deleted=False)
+    def _undo_delete_related_tiles(
+        instance: Dashboard,
+        editable_insight_ids: Callable[[list[tuple[int, int, int | None]]], list[int]] | None = None,
+    ) -> None:
         # The default Insight manager excludes deleted=True, so traversing tile.insight returns None
         # for soft-deleted rows. Query the unfiltered manager directly to find the insights that
         # need to be restored alongside the dashboard.
@@ -3094,6 +3139,25 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 dashboard_tiles__dashboard_id=instance.id, deleted=True
             ).distinct()
         )
+        if editable_insight_ids is not None:
+            editable = set(
+                editable_insight_ids(
+                    [(insight.id, insight.team_id, insight.created_by_id) for insight in insights_to_undelete]
+                )
+            )
+            insights_to_undelete = [insight for insight in insights_to_undelete if insight.id in editable]
+        restored_ids = {insight.id for insight in insights_to_undelete}
+        # A tile whose insight stays deleted stays hidden, so it can't come back later without the tile checks.
+        still_deleted = {
+            insight_id
+            for insight_id in Insight.objects_including_soft_deleted.filter(
+                dashboard_tiles__dashboard_id=instance.id, deleted=True
+            ).values_list("id", flat=True)
+            if insight_id not in restored_ids
+        }
+        DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).exclude(
+            insight_id__in=still_deleted
+        ).update(deleted=False)
         for insight in insights_to_undelete:
             insight.deleted = False
         if insights_to_undelete:
@@ -3242,6 +3306,23 @@ class DashboardActivitySummarySerializer(serializers.Serializer):
     )
 
 
+def _parse_tags_filter(values: list[str]) -> list[str]:
+    # Other list endpoints take `?tags=["a","b"]`, so accept that here too. Repeated `?tags=a&tags=b`
+    # and a bare `?tags=a` stay supported for existing callers.
+    tags: list[str] = []
+    for value in values:
+        if value.lstrip().startswith("["):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, RecursionError):
+                decoded = None
+            if isinstance(decoded, list):
+                tags.extend(tag for tag in decoded if isinstance(tag, str))
+                continue
+        tags.append(value)
+    return tags
+
+
 def _sql_tile_bucket(data: Any) -> str:
     """Bucket the board's SQL-backed tile count so it can label a metric without unbounded cardinality."""
 
@@ -3272,6 +3353,14 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
 @extend_schema_view(
     list=extend_schema(
         parameters=[
+            OpenApiParameter(
+                "tags",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    'Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.'
+                ),
+            ),
             OpenApiParameter(
                 "search",
                 OpenApiTypes.STR,
@@ -3362,6 +3451,7 @@ class DashboardsViewSet(
         dashboards = {dashboard.id: dashboard for dashboard in self.get_queryset().filter(id__in=ids)}
         deleted: list[int] = []
         skipped: list[dict[str, int | str]] = []
+        skipped_insights: list[int] = []
         serializer_context = self.get_serializer_context()
         serializer_context["group_type_mapping_dashboard_ids"] = get_group_type_mapping_dashboard_ids(
             self.team.project_id
@@ -3386,6 +3476,7 @@ class DashboardsViewSet(
                 serializer.is_valid(raise_exception=True)
                 self.perform_update(serializer)
             deleted.append(dashboard_id)
+            skipped_insights.extend(getattr(serializer, "_skipped_insight_ids", []))
         report_user_action(
             request.user,
             "dashboards bulk deleted",
@@ -3398,7 +3489,11 @@ class DashboardsViewSet(
             team=self.team,
             request=request,
         )
-        return Response(DashboardBulkDeleteResponseSerializer(instance={"deleted": deleted, "skipped": skipped}).data)
+        return Response(
+            DashboardBulkDeleteResponseSerializer(
+                instance={"deleted": deleted, "skipped": skipped, "skipped_insights": skipped_insights}
+            ).data
+        )
 
     @tracer.start_as_current_span("DashboardViewSet.get_serializer_context")
     def get_serializer_context(self) -> dict[str, Any]:
@@ -3428,9 +3523,9 @@ class DashboardsViewSet(
                 )
             queryset = self._apply_search(queryset, search)
 
-        tags = self.request.query_params.getlist("tags")
+        tags = _parse_tags_filter(self.request.query_params.getlist("tags"))
         if tags:
-            queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+            queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
 
         folder = self.request.query_params.get("folder")
         if folder is not None:
@@ -4640,11 +4735,7 @@ class DashboardsViewSet(
                 widget_product_access_error(widget_type=plan.widget_type, user_access_control=user_access_control)
                 or get_widget_api_scope_error(plan.required_scopes, request)
                 or get_dashboard_widget_query_throttle_error(request, self)
-                or (
-                    get_replay_listing_throttle_error(request, self)
-                    if plan.widget_type == DashboardWidgetType.SESSION_REPLAY_LIST
-                    else None
-                )
+                or get_widget_rate_limit_error(plan.widget_type, request, self)
             )
             if error:
                 results_by_id[plan.tile_id] = _widget_run_error(plan.tile_id, plan.widget_type, error)

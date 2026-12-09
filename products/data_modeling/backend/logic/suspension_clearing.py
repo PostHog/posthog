@@ -17,6 +17,7 @@ from products.data_modeling.backend.logic.node_suspension_selection import (
     Marker,
     Selection,
     matching_suspension_markers,
+    orphaned_endpoint_saved_query_ids,
 )
 from products.data_modeling.backend.models.node import Node
 
@@ -68,10 +69,11 @@ def clear_suspension_markers(
     # Clears the markers staff reviewed, not a new match of the selection. A marker can carry a time from before
     # the preview and still commit after it, so a time cutoff would clear a suspension nobody saw.
     nodes = Node.objects.in_bulk([key.node_id for key in previewed])
+    orphaned = orphaned_endpoint_saved_query_ids(node.saved_query_id for node in nodes.values() if node.saved_query_id)
     cleared = 0
     for key in previewed:
         node = nodes.get(key.node_id)
-        if node is None:
+        if node is None or node.saved_query_id in orphaned:
             continue
         marker = Marker(node=node, engine=key.engine, at=key.at, reason="")
         # The reset and its audit entry commit together, so a failed log write cannot leave an unaudited reset.

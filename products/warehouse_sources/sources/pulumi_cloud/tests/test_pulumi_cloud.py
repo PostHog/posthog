@@ -584,3 +584,82 @@ class TestStackTags:
 
         assert result.rows == []
         assert result.saved_states[-1].completed_stack_keys == ["my-org/proj/dev", "my-org/proj/prod/eu"]
+
+
+class TestTeams:
+    @parameterized.expand(
+        [
+            (
+                "teams",
+                _json({"teams": [{"name": "platform", "kind": "pulumi"}, {"name": "sre", "kind": "github"}]}),
+                ["platform", "sre"],
+            ),
+            ("no_teams", _json({"teams": []}), []),
+        ]
+    )
+    def test_reads_the_single_team_listing(self, _name: str, response: ScriptedResponse, expected: list[str]) -> None:
+        result = _run_rows("teams", [response])
+
+        assert [r.path for r in result.requests] == ["/api/orgs/my-org/teams"]
+        assert [r["name"] for r in result.rows] == expected
+
+
+class TestPolicies:
+    @staticmethod
+    def _respond(pages: list[list[str]], with_total: bool) -> Callable[[RecordedRequest], ScriptedResponse]:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            start_row = request.json()["startRow"]
+            seen = 0
+            body: dict[str, Any] = {"policies": []}
+            for page in pages:
+                if seen == start_row:
+                    body = {"policies": [{"policyPack": "pack", "policyName": name} for name in page]}
+                    break
+                seen += len(page)
+            if with_total:
+                body["totalCount"] = sum(len(page) for page in pages)
+            return _json(body)
+
+        return respond
+
+    @parameterized.expand(
+        [
+            # Pages shorter than PAGE_SIZE with a larger totalCount model a server-side page cap.
+            ("total_count_with_short_pages", [["p1", "p2"], ["p3"]], True, [0, 2], ["p1", "p2", "p3"], [2]),
+            ("no_total_count_stops_on_short_page", [["p1", "p2"], ["p3"]], False, [0], ["p1", "p2"], []),
+            (
+                "no_total_count_follows_full_pages",
+                [[f"p{i}" for i in range(PAGE_SIZE)], ["last"]],
+                False,
+                [0, PAGE_SIZE],
+                [*[f"p{i}" for i in range(PAGE_SIZE)], "last"],
+                [PAGE_SIZE],
+            ),
+        ]
+    )
+    def test_walks_the_grid_by_row_offset(
+        self,
+        _name: str,
+        pages: list[list[str]],
+        with_total: bool,
+        expected_offsets: list[int],
+        expected_names: list[str],
+        expected_saved_offsets: list[int],
+    ) -> None:
+        result = _run_rows("policies", self._respond(pages, with_total))
+
+        assert [r.method for r in result.requests] == ["POST"] * len(expected_offsets)
+        assert {r.path for r in result.requests} == {"/api/orgs/my-org/policy/findings/policies"}
+        assert [r.json()["startRow"] for r in result.requests] == expected_offsets
+        assert [r["policyName"] for r in result.rows] == expected_names
+        assert [s.offset for s in result.saved_states] == expected_saved_offsets
+
+    def test_resume_starts_from_the_saved_offset(self) -> None:
+        result = _run_rows(
+            "policies",
+            self._respond([["p1", "p2"], ["p3"]], with_total=True),
+            resume_state=PulumiCloudResumeConfig(offset=2),
+        )
+
+        assert [r.json()["startRow"] for r in result.requests] == [2]
+        assert [r["policyName"] for r in result.rows] == ["p3"]

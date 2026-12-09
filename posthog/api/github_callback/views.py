@@ -85,8 +85,12 @@ def _finish(http_request: HttpRequest, ctx: CallbackContext) -> FinishResult:
             or ctx.entry == "oauth_redirect"
             or is_personal_github_setup_state(ctx.state_raw)
         ):
-            connect_from = ctx.authorize_state.connect_from if ctx.authorize_state else None
-            return FinishResult(redirect_kind="personal_finish", connect_from=connect_from, error=error_code)
+            return FinishResult(
+                redirect_kind="personal_finish",
+                connect_from=ctx.authorize_state.connect_from if ctx.authorize_state else None,
+                next_url=ctx.authorize_state.personal_finish_next_url if ctx.authorize_state else None,
+                error=error_code,
+            )
         team_id, next_url = state.resolve_github_setup_callback_context(user, ctx.state_raw)
         return FinishResult(
             redirect_kind="team_setup",

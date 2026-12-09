@@ -9,6 +9,7 @@ from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     ClientConfig,
     Endpoint,
+    EndpointResource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
@@ -118,6 +119,10 @@ class FulcrumPageNumberPaginator(BasePaginator):
 
     def __str__(self) -> str:
         return f"FulcrumPageNumberPaginator(page={self.page})"
+
+
+def _drop_fields(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    return {key: value for key, value in row.items() if key not in fields}
 
 
 def _client_config(api_token: str) -> ClientConfig:
@@ -236,15 +241,17 @@ def fulcrum_source(
     if config.fanout is not None:
         return _fanout_source(config, api_token, team_id, job_id, resumable_source_manager)
 
+    resource_config: EndpointResource = {
+        "name": endpoint,
+        "endpoint": _build_endpoint(config),
+    }
+    if config.drop_fields:
+        resource_config["data_map"] = lambda row: _drop_fields(row, config.drop_fields)
+
     rest_config: RESTAPIConfig = {
         "client": _client_config(api_token),
         "resource_defaults": {},
-        "resources": [
-            {
-                "name": endpoint,
-                "endpoint": _build_endpoint(config),
-            }
-        ],
+        "resources": [resource_config],
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None

@@ -202,6 +202,17 @@ describe('buildToolDomainsCompact', () => {
         expect(buildToolDomainsCompact([])).toBe('')
     })
 
+    it('renders a tool set as a line after rendering it as markdown', () => {
+        const tools = [
+            { name: 'experiment-create', category: 'Experiments' },
+            { name: 'survey-create', category: 'Surveys' },
+        ]
+        expect([buildToolDomainsBlock(tools), buildToolDomainsCompact(tools)]).toEqual([
+            '- experiment\n- survey',
+            'experiment|survey',
+        ])
+    })
+
     // A tight budget must cost sub-family precision, never whole families: the caller
     // renders this into a payload a client will hard-truncate, and a family that isn't
     // named at all is a product the agent believes has no tools.

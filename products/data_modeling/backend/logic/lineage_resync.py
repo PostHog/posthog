@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import Exists, F, OuterRef, QuerySet
 
 from posthog.hogql.database.database import Database
 
@@ -46,12 +46,16 @@ class _LineageChange:
         return ", ".join(parts) or "parent replaced under the same name"
 
 
-def teams_with_saved_query_nodes(team_ids: list[int] | None, resume_after_team_id: int | None) -> list[int]:
+def teams_with_saved_query_nodes(
+    team_ids: list[int] | None, resume_after_team_id: int | None, *, shards: int = 1, shard: int = 0
+) -> list[int]:
     teams = Team.objects.filter(Exists(Node.objects.filter(team_id=OuterRef("pk"), saved_query__isnull=False)))
     if team_ids:
         teams = teams.filter(id__in=team_ids)
     if resume_after_team_id is not None:
         teams = teams.filter(id__gt=resume_after_team_id)
+    if shards > 1:
+        teams = teams.annotate(shard_key=F("id") % shards).filter(shard_key=shard)
     return list(teams.order_by("id").values_list("id", flat=True))
 
 

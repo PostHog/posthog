@@ -8,12 +8,15 @@ import {
     ErrorCode,
     ExperimentNotStartedError,
     formatSafeRequestTarget,
+    getApiRefusalCode,
     hasTimeoutCause,
     isTimeoutError,
+    MCPToolResultError,
     parseRetryAfterSeconds,
     PostHogApiError,
     PostHogPermissionError,
     PostHogRateLimitError,
+    PostHogRefusalError,
     PostHogTransportError,
     PostHogValidationError,
     ToolInputValidationError,
@@ -108,6 +111,42 @@ const LONG_RUNNING_API_PATH =
 
 function apiRequestTimeoutMs(url: string): number {
     return LONG_RUNNING_API_PATH.test(url.split('?')[0]!) ? LONG_RUNNING_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS
+}
+
+const RELEASE_READ_PATH = /^\/api\/(?:projects|environments)\/[^/]+\/error_tracking\/releases(?:\/([^/]+))?\/?$/
+const RELEASE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
+
+async function readReleaseResponse(response: Response, isList: boolean): Promise<string> {
+    const reader = response.body?.getReader()
+    if (!reader) {
+        return ''
+    }
+
+    const decoder = new TextDecoder()
+    let bytes = 0
+    let text = ''
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) {
+                return text + decoder.decode()
+            }
+            bytes += value.byteLength
+            if (bytes > RELEASE_RESPONSE_MAX_BYTES) {
+                void reader.cancel().catch(() => undefined)
+                throw new MCPToolResultError(
+                    isList
+                        ? 'The release page is too large. Try a smaller limit, or retrieve a release by ID.'
+                        : 'This release is too large to return through MCP.',
+                    'memory_limit',
+                    'release_response_too_large'
+                )
+            }
+            text += decoder.decode(value, { stream: true })
+        }
+    } finally {
+        reader.releaseLock()
+    }
 }
 
 // Default overall timeout for an SSE stream (wall-clock cap from connect to close).
@@ -247,6 +286,23 @@ function intentHeaderValue(intent: unknown): string | undefined {
 
 type Endpoint = Record<string, any>
 
+// The scopes go into the remediation the agent is told to follow, so only text in the shape of a
+// PostHog scope name may pass. Any other server text stays in `detail`.
+const SCOPE_NAME = /^[a-z_]+:[a-z_]+$/
+
+/** The scopes a 403 says the caller lacks, from the API's `extra.missing_scopes`. */
+function parseMissingScopes(errorData: any): string[] | undefined {
+    const fromApi: unknown = errorData?.extra?.missing_scopes
+    if (Array.isArray(fromApi)) {
+        const scopes = fromApi.filter((scope): scope is string => typeof scope === 'string' && SCOPE_NAME.test(scope))
+        return scopes.length > 0 ? scopes : undefined
+    }
+    // A self-hosted PostHog from before `extra.missing_scopes` names the scope only in this detail.
+    // nosemgrep: mcp-reads-api-error-fields-not-text
+    const legacyMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData?.detail || '')
+    return legacyMatch ? [legacyMatch[1]!] : undefined
+}
+
 export class ApiClient {
     public config: ApiConfig
     public baseUrl: string
@@ -341,9 +397,9 @@ export class ApiClient {
                 'x-posthog-mcp-oauth-client-name': this.config.oauthClientName,
                 // Forward MCP session and conversation ids so backend logs and OTLP
                 // spans for downstream API hops can correlate with the same MCP context
-                // the events carry. This is attribute-based correlation only — we do
-                // not forward `traceparent` (the Worker emits no OTLP today), so the
-                // Django-rooted span is not a child of any Worker-side span.
+                // the events carry. These attributes still correlate the unsampled
+                // requests, for which the Hono runtime exports no span. The runtime's
+                // undici instrumentation adds `traceparent` to the requests it samples.
                 'x-posthog-mcp-session-id': this.config.mcpSessionId,
                 'x-posthog-mcp-conversation-id': this.config.mcpConversationId,
                 // Forward the sandbox task id so API writes are attributed to the agent's task.
@@ -653,12 +709,12 @@ export class ApiClient {
         }
 
         if (response.status === 429) {
-            return new PostHogRateLimitError({
-                body: errorText,
-                url,
-                method,
-                retryAfterSeconds: parseRetryAfterSeconds(response.headers.get('Retry-After')),
-            })
+            const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+            const refusalCode = getApiRefusalCode(response.status, errorText, retryAfterSeconds)
+            if (refusalCode) {
+                return new PostHogRefusalError({ code: refusalCode, body: errorText, url, method })
+            }
+            return new PostHogRateLimitError({ body: errorText, url, method, retryAfterSeconds })
         }
 
         let errorData: any
@@ -669,19 +725,19 @@ export class ApiClient {
         }
 
         if (response.status === 403 && errorData?.code === 'permission_denied') {
-            const scopeMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData.detail || '')
-            const missingScope = scopeMatch?.[1]
+            const missingScopes = parseMissingScopes(errorData)
             // Warn, not error: PostHogPermissionError is thrown and handled by callers,
             // and a missing scope is a user-config issue rather than a service bug.
             console.warn(
-                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScope ? ` (missing scope: ${missingScope})` : ''}`
+                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScopes ? ` (missing scope: ${missingScopes.join(', ')})` : ''}`
             )
             return new PostHogPermissionError({
                 detail: errorData.detail || 'permission denied',
-                missingScope,
+                missingScopes,
                 challengeScopes: parseInsufficientScopeChallenge(response.headers.get('WWW-Authenticate')),
                 url,
                 method,
+                reason: typeof errorData.extra?.reason === 'string' ? errorData.extra.reason : undefined,
             })
         }
 
@@ -724,6 +780,7 @@ export class ApiClient {
         let rateLimitRetries = 0
         let transportRetries = 0
         const timeoutMs = timeoutOverrideMs ?? apiRequestTimeoutMs(url)
+        const releaseRead = method === 'GET' ? RELEASE_READ_PATH.exec(new URL(url).pathname) : null
 
         for (;;) {
             if (options?.signal?.aborted) {
@@ -753,9 +810,11 @@ export class ApiClient {
                 response = await this.fetch(url, { ...options, signal })
                 // Read the body inside the same guard as the connection: a stream cut
                 // short throws here, and that failure is transport, not a bad response.
-                bodyText = await response.text()
+                bodyText = releaseRead
+                    ? await readReleaseResponse(response, releaseRead[1] === undefined)
+                    : await response.text()
             } catch (error) {
-                if (error instanceof PostHogApiError) {
+                if (error instanceof PostHogApiError || error instanceof MCPToolResultError) {
                     return { success: false, error }
                 }
                 const canRetry =
@@ -794,6 +853,16 @@ export class ApiClient {
 
             if (response.status === 429) {
                 const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+                const refusalCode = getApiRefusalCode(response.status, bodyText, retryAfterSeconds)
+                if (refusalCode) {
+                    console.warn(
+                        `[API] Refused (429, ${refusalCode}) on ${method} ${formatSafeRequestTarget(url)}; not retrying.`
+                    )
+                    return {
+                        success: false,
+                        error: new PostHogRefusalError({ code: refusalCode, body: bodyText, url, method }),
+                    }
+                }
                 const rateLimitFailure = (): Result<T> => ({
                     success: false,
                     error: new PostHogRateLimitError({
@@ -920,8 +989,18 @@ export class ApiClient {
 
     projects(): Endpoint {
         return {
-            get: async ({ projectId }: { projectId: string }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
-                return this.fetchJson<Schemas.ProjectBackwardCompat>(`${this.baseUrl}/api/projects/${projectId}/`)
+            get: async ({
+                projectId,
+                timeoutMs,
+            }: {
+                projectId: string
+                timeoutMs?: number
+            }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
+                return this.fetchJson<Schemas.ProjectBackwardCompat>(
+                    `${this.baseUrl}/api/projects/${projectId}/`,
+                    undefined,
+                    { timeoutMs }
+                )
             },
 
             propertyDefinitions: async ({

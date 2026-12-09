@@ -46,6 +46,7 @@ import { EXTEND_OBJECT_KEY } from './hog-inputs.service'
 import { serializeInvocation } from './job-queue/job-queue-kafka'
 import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { createInvocationSanitizer } from './job-queue/shared'
+import { OrganizationAdmission } from './organization-admission'
 import { SELF_LOOP_DEPTH_PROPERTY, selfLoopGuardCounter } from './self-loop-guard'
 
 // Mock before importing fetch
@@ -2258,6 +2259,70 @@ describe('Hog Executor', () => {
             )
         })
 
+        describe('functions across a fetch', () => {
+            const ARGUMENTS: Record<string, string> = {
+                sendEmail: `{'to': {'email': 'user@example.com'}, 'from': {'integrationId': 1}, 'subject': 'Hi', 'html': '<p>Hi</p>'}`,
+                sendPushNotification: `{'integrationIds': [1], 'distinctId': 'user', 'payload': {'title': 'Hi'}}`,
+            }
+            const STAGED_TYPE: Record<string, string> = {
+                sendEmail: 'email',
+                sendPushNotification: 'sendPushNotification',
+            }
+
+            const recordNaming = (name: string) => ({
+                __hogClosure__: true,
+                callable: { __hogCallable__: 'async', name, argCount: 1, upvalueCount: 0, ip: -1, chunk: 'async' },
+                upvalues: [],
+            })
+
+            const invocationOf = async (code: string, name: string): Promise<CyclotronJobInvocationHogFunction> =>
+                createExampleInvocation(createHogFunction({ bytecode: await compileHog(code) }), {
+                    inputs: { url: baseUrl, record: JSON.stringify(recordNaming(name)) },
+                })
+
+            it.each(['sendEmail', 'sendPushNotification'])('a parsed record naming %s stages nothing', async (name) => {
+                const invocation = await invocationOf(
+                    `
+                    let send := jsonParse(inputs.record)
+                    fetch(inputs.url)
+                    send(${ARGUMENTS[name]})
+                    `,
+                    name
+                )
+
+                const result = await executor.executeWithAsyncFunctions(invocation)
+
+                expect(mockRequest).toHaveBeenCalledTimes(1)
+                expect(result.finished).toBe(true)
+                expect(result.error).toBeDefined()
+                expect(result.invocation.queueParameters).toBeUndefined()
+            })
+
+            it.each(['sendEmail', 'sendPushNotification'])(
+                'a program that calls %s itself still stages its job',
+                async (name) => {
+                    const invocation = await invocationOf(`fetch(inputs.url)\n${name}(${ARGUMENTS[name]})`, name)
+
+                    const result = await executor.executeWithAsyncFunctions(invocation)
+
+                    expect(result.error).toBeUndefined()
+                    expect(result.invocation.queueParameters?.type).toBe(STAGED_TYPE[name])
+                }
+            )
+
+            it('a program that holds functions in variables can call them after a fetch', async () => {
+                const invocation = await invocationOf(
+                    `let get := fetch\nlet up := upper\nfetch(inputs.url)\nlet res := get(inputs.url)\nreturn [res.status, up('a')]`,
+                    'fetch'
+                )
+
+                const result = await executor.executeWithAsyncFunctions(invocation, { maxAsyncFunctions: 2 })
+
+                expect(result.error).toBeUndefined()
+                expect(result.execResult).toEqual([200, 'A'])
+            })
+        })
+
         describe('secret_headers_input', () => {
             const seedSecretHeadersInput = (invocation: CyclotronJobInvocationHogFunction) => {
                 invocation.hogFunction.encrypted_inputs = {
@@ -3287,6 +3352,18 @@ describe('Hog Executor', () => {
             expect(result.finished).toBe(false)
         })
 
+        it('cancels an inline send when the organization is deactivated after the run started', async () => {
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            jest.spyOn(admission, 'cancels').mockReturnValueOnce(false).mockReturnValue(true)
+            executor.organizationAdmission = admission
+            const send = jest.spyOn(executor['deps'].emailService, 'executeSendEmail')
+
+            const result = await executor.executeWithAsyncFunctions(createEmailInvocation(), { isTest: true })
+
+            expect([result.finished, result.canceled]).toEqual([true, true])
+            expect(send).not.toHaveBeenCalled()
+        })
+
         it('should send inline when isTest is set', async () => {
             const invocation = createEmailInvocation()
 
@@ -3309,7 +3386,7 @@ describe('Hog Executor', () => {
             invocation.state.vmState = { stack: [] } as any
 
             const hogExecModule = require('../utils/hog-exec')
-            jest.spyOn(hogExecModule, 'execHog').mockResolvedValue({
+            jest.spyOn(hogExecModule, 'resumeHog').mockResolvedValue({
                 execResult: {
                     finished: false,
                     asyncFunctionName: 'sendEmail',

@@ -368,6 +368,7 @@ class TestToolbox(unittest.TestCase):
         """An already-claimed pod returns is_claimed=True and the observed resourceVersion."""
         pool_labels = {
             "app.kubernetes.io/name": "posthog-toolbox-django",
+            "app.kubernetes.io/instance": "posthog-toolbox-django",
             "app.kubernetes.io/component": "app",
             "pod-template-hash": "749c5d8db",
             "posthog.com/warpstream-client": "true",
@@ -673,12 +674,13 @@ class TestToolbox(unittest.TestCase):
         self.assertNotIn("--resource-version=42", annotate_args)
 
     @patch("subprocess.run")
-    def test_claim_pod_keeps_the_warpstream_client_label(self, mock_run):
-        """The claim orphans the pod but keeps the label that lets it produce to WarpStream."""
+    def test_claim_pod_keeps_identity_and_warpstream_client_labels(self, mock_run):
+        """The claim orphans the pod but keeps its name, instance and WarpStream client labels."""
         mock_get_response = MagicMock()
         mock_get_response.stdout = json.dumps(
             {
                 "app.kubernetes.io/name": "posthog-toolbox-django",
+                "app.kubernetes.io/instance": "posthog-toolbox-django",
                 "app.kubernetes.io/component": "app",
                 "pod-template-hash": "abc123",
                 "posthog.com/warpstream-client": "true",
@@ -690,7 +692,8 @@ class TestToolbox(unittest.TestCase):
 
         strip_args = mock_run.call_args_list[1][0][0]
         self.assertEqual(strip_args[-2:], ["app.kubernetes.io/component-", "pod-template-hash-"])
-        self.assertFalse(any(arg.startswith("posthog.com/warpstream-client") for arg in strip_args))
+        for kept in ("app.kubernetes.io/name", "app.kubernetes.io/instance", "posthog.com/warpstream-client"):
+            self.assertFalse(any(arg.startswith(kept) for arg in strip_args), kept)
 
     @patch("subprocess.run")
     def test_claim_pod_raises_claim_race_error_on_conflict(self, mock_run):

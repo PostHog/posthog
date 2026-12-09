@@ -23,9 +23,8 @@ import {
 } from '@posthog/quill'
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
-import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
+import { OrganizationMembershipLevel } from 'lib/constants'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { confirmRemoveSlackBot, slackChannelOptions } from '../../scenes/settings/slackSettingsHelpers'
 import { supportSettingsLogic } from '../../scenes/settings/supportSettingsLogic'
@@ -52,8 +51,6 @@ export function QuillSlackSection(): JSX.Element {
         slackNeedsReconnect,
         currentTeamLoading,
     } = useValues(supportSettingsLogic)
-    const { featureFlags } = useValues(featureFlagLogic)
-    const memberAlertsEnabled = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_SLACK_NOTIFY_ON_MEMBERS]
     const {
         connectSlack,
         setSlackChannels,
@@ -186,71 +183,66 @@ export function QuillSlackSection(): JSX.Element {
                             />
                         </div>
 
-                        {memberAlertsEnabled && (
-                            <>
-                                <Separator />
-                                <div className="flex flex-col gap-2">
-                                    <Field>
-                                        <FieldLabel>Channel membership alerts</FieldLabel>
-                                        <FieldDescription>
-                                            Notify a channel when someone joins or leaves any channel the SupportHog bot
-                                            is in.
-                                        </FieldDescription>
-                                    </Field>
-                                    <QuillSettingsSwitchRow
-                                        label="Alert when someone joins a channel"
-                                        checked={slackNotifyOnJoin}
-                                        onCheckedChange={setSlackNotifyOnJoin}
-                                        loading={currentTeamLoading}
+                        <Separator />
+                        <div className="flex flex-col gap-2">
+                            <Field>
+                                <FieldLabel>Channel membership alerts</FieldLabel>
+                                <FieldDescription>
+                                    Notify a channel when someone joins or leaves any channel the SupportHog bot is in.
+                                </FieldDescription>
+                            </Field>
+                            <QuillSettingsSwitchRow
+                                label="Alert when someone joins a channel"
+                                checked={slackNotifyOnJoin}
+                                onCheckedChange={setSlackNotifyOnJoin}
+                                loading={currentTeamLoading}
+                            />
+                            <QuillSettingsSwitchRow
+                                label="Alert when someone leaves a channel"
+                                checked={slackNotifyOnLeave}
+                                onCheckedChange={setSlackNotifyOnLeave}
+                                loading={currentTeamLoading}
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Combobox
+                                    items={channelOptions.map((option) => option.key)}
+                                    value={slackAlertChannelId}
+                                    onValueChange={(next: string | null) => setSlackAlertChannel(next ?? null)}
+                                    itemToStringLabel={(key: string) => channelLabels.get(key) ?? key}
+                                >
+                                    <ComboboxInput
+                                        id={alertChannelId}
+                                        aria-label="Alerts channel"
+                                        className="min-w-60 flex-1"
+                                        placeholder="Select alerts channel"
+                                        disabled={currentTeamLoading}
+                                        disabledReason={
+                                            !slackNotifyOnJoin && !slackNotifyOnLeave
+                                                ? 'Turn on a join or leave alert to pick a channel'
+                                                : undefined
+                                        }
                                     />
-                                    <QuillSettingsSwitchRow
-                                        label="Alert when someone leaves a channel"
-                                        checked={slackNotifyOnLeave}
-                                        onCheckedChange={setSlackNotifyOnLeave}
-                                        loading={currentTeamLoading}
-                                    />
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <Combobox
-                                            items={channelOptions.map((option) => option.key)}
-                                            value={slackAlertChannelId}
-                                            onValueChange={(next: string | null) => setSlackAlertChannel(next ?? null)}
-                                            itemToStringLabel={(key: string) => channelLabels.get(key) ?? key}
-                                        >
-                                            <ComboboxInput
-                                                id={alertChannelId}
-                                                aria-label="Alerts channel"
-                                                className="min-w-60 flex-1"
-                                                placeholder="Select alerts channel"
-                                                disabled={currentTeamLoading}
-                                                disabledReason={
-                                                    !slackNotifyOnJoin && !slackNotifyOnLeave
-                                                        ? 'Turn on a join or leave alert to pick a channel'
-                                                        : undefined
-                                                }
-                                            />
-                                            <ComboboxContent>
-                                                <ComboboxEmpty>No matching channels</ComboboxEmpty>
-                                                <ComboboxList>
-                                                    {(key: string) => (
-                                                        <ComboboxItem key={key} value={key}>
-                                                            {channelLabels.get(key) ?? key}
-                                                        </ComboboxItem>
-                                                    )}
-                                                </ComboboxList>
-                                            </ComboboxContent>
-                                        </Combobox>
-                                        <Button
-                                            variant="outline"
-                                            onClick={loadSlackChannelsWithToken}
-                                            loading={slackChannelsLoading}
-                                            disabledReason={refreshDisabledReason}
-                                        >
-                                            Refresh
-                                        </Button>
-                                    </div>
-                                </div>
-                            </>
-                        )}
+                                    <ComboboxContent>
+                                        <ComboboxEmpty>No matching channels</ComboboxEmpty>
+                                        <ComboboxList>
+                                            {(key: string) => (
+                                                <ComboboxItem key={key} value={key}>
+                                                    {channelLabels.get(key) ?? key}
+                                                </ComboboxItem>
+                                            )}
+                                        </ComboboxList>
+                                    </ComboboxContent>
+                                </Combobox>
+                                <Button
+                                    variant="outline"
+                                    onClick={loadSlackChannelsWithToken}
+                                    loading={slackChannelsLoading}
+                                    disabledReason={refreshDisabledReason}
+                                >
+                                    Refresh
+                                </Button>
+                            </div>
+                        </div>
 
                         <Separator />
                         <Field>

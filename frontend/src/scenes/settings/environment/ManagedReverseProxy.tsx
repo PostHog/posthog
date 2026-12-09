@@ -227,6 +227,15 @@ export function ManagedReverseProxy(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-2">
+            <LemonBanner type="info">
+                Some blockers can still block a managed proxy. Each managed proxy uses a DNS record that points to a
+                PostHog domain, and blockers that check this record block the proxy too. Examples are uBlock Origin on
+                Firefox and DNS-level blockers such as AdGuard DNS. For the most reliable tracking, run a proxy on a
+                path of your own site.{' '}
+                <Link to="https://posthog.com/docs/advanced/proxy" target="_blank">
+                    Learn more
+                </Link>
+            </LemonBanner>
             {recordsWithMessages.map((r) => (
                 <LemonBanner type="warning" key={r.id}>
                     <LemonMarkdown>{`**${r.domain}**\n ${r.message}`}</LemonMarkdown>

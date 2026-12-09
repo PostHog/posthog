@@ -49,7 +49,7 @@ const {
     RUST,
     UNIVERSAL,
 } = require('./trunk-impacted-targets')
-const { importDependents } = require('./turbo-discover')
+const { importDependents } = require('./hoglint-evidence')
 
 const CONTEXT = {
     products: ['alpha', 'beta', 'gamma'],
@@ -70,7 +70,7 @@ const CONTEXT = {
     },
     importGraph: {
         graph: new Map(),
-        // Mirrors turbo-discover's dashed-name contract at the boundary.
+        // Mirrors hoglint-evidence's dashed-name contract at the boundary.
         importDependents: (changed) => (changed.includes('alpha') ? ['beta', 'gamma'] : []),
     },
 }
@@ -81,7 +81,7 @@ const EVERYTHING = allKnownTargets(CONTEXT)
 // A graph the Hoglint map walked all three products into, so their importer sets
 // are known. The base CONTEXT deliberately holds none, which covers the case
 // where a product sits outside the map and has to keep widening. Keys and
-// values are product directory names, the shape productGraphFromImportMap emits.
+// values are product directory names, the shape of the graph in `hoglint watched`.
 const MAPPED_CONTEXT = {
     ...CONTEXT,
     importGraph: {
@@ -159,6 +159,7 @@ test('a change to the lane rules themselves stays universal', () => {
         '.github/scripts/trunk-impacted-targets.test.js',
         '.github/scripts/trunk-lane-telemetry.js',
         '.github/scripts/turbo-discover.js',
+        '.github/scripts/hoglint-evidence.js',
         '.github/workflows/trunk-impacted-targets.yml',
         'turbo.json',
     ]) {
@@ -298,6 +299,10 @@ test('an undeclared proto tree or a renamed proto crate widens', () => {
 // fail here when it moves. Reads the real repo for that reason: the crate half
 // comes from the build.rs that compiles each tree, which is the same file tonic
 // reads, so a tree compiled by a second crate or by a renamed one shows up.
+// These compile only protos vendored in their own crate, so `proto/**` cannot
+// change them. Each is named, so any other script stays under the check below.
+const VENDORED_PROTO_BUILD_SCRIPTS = new Set(['rust/connector-gateway-router/build.rs'])
+
 test('every proto tree is declared, with the crate that compiles it', () => {
     const trees = fs
         .readdirSync(path.join(REPO_ROOT, 'proto'), { withFileTypes: true })
@@ -326,6 +331,9 @@ test('every proto tree is declared, with the crate that compiles it', () => {
                 // the regex above keys on. One that compiles protos some other
                 // way would read as compiling none, so it fails here rather
                 // than leaving its tree looking unclaimed by any crate.
+                if (VENDORED_PROTO_BUILD_SCRIPTS.has(path.relative(REPO_ROOT, full))) {
+                    continue
+                }
                 assert.equal(
                     text.includes('compile_protos'),
                     false,
@@ -1655,14 +1663,14 @@ test('the crate inventory holds every crate the determinator can name', () => {
 // A Hoglint run takes most of a minute, and no lane of a docs or frontend change reads its
 // answer. A field read eagerly again (a destructure, a spread, a call in buildContext) fails here.
 test('only a product backend change runs hoglint', () => {
-    const turboDiscover = require('./turbo-discover')
-    const { loadImportGraph, loadWatchedSets } = turboDiscover
+    const hoglintEvidence = require('./hoglint-evidence')
+    const { loadImportGraph, loadWatchedSets } = hoglintEvidence
     const calls = []
-    turboDiscover.loadImportGraph = () => {
+    hoglintEvidence.loadImportGraph = () => {
         calls.push('graph')
         return null
     }
-    turboDiscover.loadWatchedSets = () => {
+    hoglintEvidence.loadWatchedSets = () => {
         calls.push('watched')
         return { status: 'unavailable', digest: null, isolated: new Set(), watched: new Map() }
     }
@@ -1679,8 +1687,8 @@ test('only a product backend change runs hoglint', () => {
         computeTargets([backendFile], context)
         assert.deepEqual(calls.sort(), ['graph', 'watched'])
     } finally {
-        turboDiscover.loadImportGraph = loadImportGraph
-        turboDiscover.loadWatchedSets = loadWatchedSets
+        hoglintEvidence.loadImportGraph = loadImportGraph
+        hoglintEvidence.loadWatchedSets = loadWatchedSets
     }
 })
 
@@ -1851,7 +1859,7 @@ test('an isolated product change stays narrow and names its import dependents', 
     assert.deepEqual(computeTargets(['products/beta/backend/api.py'], CONTEXT), ['py:product:beta'])
 })
 
-// The shape turbo-discover's parseWatchedAnswer returns: every product here passes
+// The watched sets hoglint-evidence's parseWatchedAnswer returns: every product here passes
 // the Isolated level, with these watched files.
 const watchedSets = (watchedByProduct) => ({
     status: 'ok',

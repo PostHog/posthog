@@ -89,6 +89,10 @@ Don’t log sensitive information. Make sure you never log:
 - health data
 - PII (Personal Identifiable Information)
 
+Django and Temporal logging pass every log line through `scrub_log_event` in `posthog/helpers/url_scrubbing.py`.
+It replaces URL user info, credential parameters such as `token=`, and fields with credential names such as `password` with `[REDACTED]`.
+Treat it as a safety net: it only catches credentials it can recognize, so keep sensitive data out of log calls in the first place.
+
 ### Testing
 
 A test suite is a shared, permanent liability: every test runs on every PR forever, costs CI time, can flake and block unrelated work, and is code someone has to maintain as the system changes.

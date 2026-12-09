@@ -122,6 +122,7 @@ RESOURCE_INHERITANCE_MAP: dict[APIScopeObject, APIScopeObject] = {
     "account_note": "customer_analytics",
     "customer_journey": "customer_analytics",
     "customer_task": "customer_analytics",
+    "feature_request": "customer_analytics",
     "experiment_saved_metric": "experiment",
     "experiment_holdout": "experiment",
     "dashboard_template": "dashboard",
@@ -898,7 +899,11 @@ class UserAccessControl:
     # ------------------------------------------------------------
 
     def access_level_for_object(
-        self, obj: Model, resource: Optional[APIScopeObject] = None, explicit=False, specific_only=False
+        self,
+        obj: Model,
+        resource: Optional[APIScopeObject] = None,
+        explicit: bool = False,
+        specific_only: bool = False,
     ) -> Optional[AccessControlLevel]:
         """
         The user's access level for `obj`, resolved most-specific-first.
@@ -907,7 +912,7 @@ class UserAccessControl:
             obj: The model object to check access for
             resource: The resource type (auto-detected if not provided)
             explicit: If True, return None when only the system default applies
-            specific_only: If True, return a level only when a member or role rule on the object decides
+            specific_only: If True, return a level only when a rule on the object itself decides
         """
         _require_model_instance(obj, "access_level_for_ref")
 
@@ -921,9 +926,8 @@ class UserAccessControl:
         if resolved is None:
             return None
         if specific_only:
-            # Only a member or role row on the object itself is a specific rule.
-            decided_by_object_row = resolved.source == "object" and resolved.source_subject != "default"
-            return resolved.access_level if decided_by_object_row else None
+            # Any row on the object itself is a specific rule: a member, a role, or the object's own default.
+            return resolved.access_level if resolved.source == "object" else None
         if explicit and resolved.source == "system_default":
             return None
         return resolved.access_level
@@ -1127,13 +1131,13 @@ class UserAccessControl:
         return AccessSource.DEFAULT
 
     # ------------------------------------------------------------
-    # Object level (specific) - checking conditions for specific items with a member or role
+    # Object level (specific) - checking conditions set on the item itself: member, role or its own default
     # ------------------------------------------------------------
 
-    def specific_access_level_for_object(self, obj: Model, explicit=False) -> Optional[AccessControlLevel]:
+    def specific_access_level_for_object(self, obj: Model, explicit: bool = False) -> Optional[AccessControlLevel]:
         """
-        This is different than access_level_for_object, it's only looking at access levels that have
-        a role or member for the object. It will fallback to access_level_for_object if none is found.
+        This is different than access_level_for_object, it's only looking at access levels set on the
+        object itself (member, role, or the object's own default). It returns None if none decides.
         """
         return self.access_level_for_object(obj, explicit=explicit, specific_only=True)
 
@@ -1530,6 +1534,34 @@ class UserAccessControl:
             return True
         access = self._resolved_object_access(self._team)
         return bool(access and access.access_level != NO_ACCESS_LEVEL)
+
+    @cached_property
+    def read_access_fingerprint(self) -> str:
+        """Equal for two snapshots of the same user and team when every input to their access decisions matches:
+        the access control rows that apply to the user here, their membership level and role ids, and whether the
+        organization can use access control. Any rule change, including an object grant that overrides a parent's
+        denial, changes it. It does not encode the user or the team, so a caller comparing snapshots must check
+        those separately. Lets a caller tell whether something built for one snapshot is safe to hand to a holder
+        of another."""
+        membership = self._organization_membership
+        rows = sorted(
+            (
+                row.resource,
+                row.resource_id or "",
+                row.access_level,
+                str(row.organization_member_id or ""),
+                str(row.role_id or ""),
+            )
+            for row in self._cached_access_controls
+        )
+        return repr(
+            (
+                membership.level if membership is not None else None,
+                sorted(str(role_id) for role_id in self._user_role_ids),
+                self.access_controls_supported,
+                rows,
+            )
+        )
 
     @cached_property
     def blocked_resources(self) -> list[str]:

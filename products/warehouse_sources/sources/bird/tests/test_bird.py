@@ -14,7 +14,14 @@ from products.warehouse_sources.sources.bird.bird import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.bird.source import BirdSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    route,
+    scripted_network,
+)
 
 US_KEY = "bk_us1_testkey123"
 
@@ -96,6 +103,100 @@ class TestCursorListings:
         assert {request.origin for request in result.requests} == {"https://us1.platform.bird.com"}
 
 
+class TestEmailMessageEvents:
+    def test_reads_each_message_events_across_pages_and_keys_rows_by_message(self) -> None:
+        def events(ids: list[str], next_cursor: str | None) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={
+                    "data": [
+                        {"id": event_id, "type": "email.delivered", "occurred_at": "2026-11-01T10:00:00Z"}
+                        for event_id in ids
+                    ],
+                    "next_cursor": next_cursor,
+                    "prev_cursor": None,
+                    "refresh_cursor": None,
+                }
+            )
+
+        result = _driver().run(
+            "email_message_events",
+            route(
+                {
+                    "/v1/email/messages": [_page(["em_1"], "msg_cur"), _page(["em_2"], None)],
+                    "/v1/email/messages/em_1/events": [events(["ev_1"], "ev_cur"), events(["ev_2"], None)],
+                    # Event IDs are not documented as unique across messages.
+                    "/v1/email/messages/em_2/events": [events(["ev_1"], None)],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(row["message_id"], row["id"]) for row in result.rows] == [
+            ("em_1", "ev_1"),
+            ("em_1", "ev_2"),
+            ("em_2", "ev_1"),
+        ]
+        assert result.response is not None
+        assert result.response.primary_keys == ["message_id", "id"]
+        assert [request.param("starting_after") for request in result.requests if request.path.endswith("/events")] == [
+            None,
+            "ev_cur",
+            None,
+        ]
+
+    def test_resume_skips_messages_already_read(self) -> None:
+        first = _driver().run(
+            "email_message_events",
+            route(
+                {
+                    "/v1/email/messages": [_page(["em_1", "em_2"], None)],
+                    "/v1/email/messages/em_1/events": [_page(["ev_1"], None)],
+                    "/v1/email/messages/em_2/events": [_error(401, "auth_error", "E02001")],
+                }
+            ),
+        )
+        assert first.raised is not None
+        saved = first.saved_states[-1]
+
+        resumed = _driver().run(
+            "email_message_events",
+            route(
+                {
+                    "/v1/email/messages": [_page(["em_1", "em_2"], None)],
+                    "/v1/email/messages/em_2/events": [_page(["ev_9"], None)],
+                }
+            ),
+            resume_state=saved,
+        )
+
+        assert resumed.raised is None
+        assert [(row["message_id"], row["id"]) for row in resumed.rows] == [("em_2", "ev_9")]
+
+
+class TestEmailThreads:
+    def test_reads_every_folder_once_and_keeps_each_thread_in_its_own_folder(self) -> None:
+        threads_by_folder = {
+            "inbox": [{"id": "th_replied", "folder": "inbox"}],
+            # The sent folder also lists sent threads that got a reply and sit in the inbox.
+            "sent": [{"id": "th_replied", "folder": "inbox"}, {"id": "th_sent", "folder": "sent"}],
+            "trash": [{"id": "th_deleted", "folder": "trash"}],
+        }
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            rows = threads_by_folder.get(request.param("folder") or "", [])
+            return ScriptedResponse(
+                json={"data": rows, "next_cursor": None, "prev_cursor": None, "refresh_cursor": None}
+            )
+
+        result = _driver().run("email_threads", respond)
+
+        assert result.raised is None
+        assert result.params("folder") == ["inbox", "archive", "spam", "blocked", "sent", "trash"]
+        assert result.params("limit") == ["100"] * 6
+        assert sorted(row["id"] for row in result.rows) == ["th_deleted", "th_replied", "th_sent"]
+        assert all(set(row) == {"id", "folder"} for row in result.rows)
+
+
 class TestIncremental:
     @pytest.mark.parametrize(
         ("schema", "inputs", "expected"),
@@ -174,7 +275,16 @@ class TestIncremental:
             assert result.params(param) == [value]
 
 
-class TestDailyStats:
+class TestSinglePageListings:
+    def test_labels_come_in_one_page_without_paging_params(self) -> None:
+        labels = ScriptedResponse(json={"data": [{"id": "lbl_1", "name": "vip"}, {"id": "lbl_2", "name": "billing"}]})
+
+        result = _driver().run("labels", [labels])
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["lbl_1", "lbl_2"]
+        assert result.queries == [{}]
+
     @pytest.mark.parametrize("schema", ["email_daily_stats", "sms_daily_stats", "whatsapp_daily_stats"])
     def test_requests_the_last_365_days_in_one_page_without_cursor_params(self, schema: str) -> None:
         stats = ScriptedResponse(
@@ -241,6 +351,9 @@ class TestValidateCredentials:
         [
             ("sms_messages", "https://us1.platform.bird.com/v1/sms/messages?limit=1"),
             ("whatsapp_daily_stats", "https://us1.platform.bird.com/v1/whatsapp/stats/daily"),
+            # The events listing needs a message ID, so the probe reads the messages it fans out over.
+            ("email_message_events", "https://us1.platform.bird.com/v1/email/messages?limit=1"),
+            ("labels", "https://us1.platform.bird.com/v1/labels"),
         ],
     )
     def test_a_table_without_its_scope_fails_only_that_table(self, schema_name: str, url: str) -> None:

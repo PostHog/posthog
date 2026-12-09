@@ -33,6 +33,9 @@ ParseKind = Literal[
     "institutional",
     "options",
     "transcript",
+    "congress",
+    "index",
+    "index_catalog",
 ]
 
 
@@ -361,6 +364,34 @@ ALPHA_VANTAGE_ENDPOINTS: dict[str, AlphaVantageEndpointConfig] = {
         kind="economic",
         primary_keys=["date"],
         description="Quarterly US real gross domestic product per person. Full refresh.",
+        should_sync_default=False,
+    ),
+    "congress_trades": AlphaVantageEndpointConfig(
+        name="congress_trades",
+        function="CONGRESS_TRADES",
+        kind="congress",
+        # Alpha Vantage issues no trade id, and one disclosure can list identical trades. `trade_key`
+        # hashes the trade with its position among identical trades, so none of them collapse.
+        primary_keys=["symbol", "trade_key"],
+        description="Stock trades that members of the US Congress disclosed for each symbol. One row per disclosed trade. Full refresh.",
+        should_sync_default=False,
+    ),
+    "index_data": AlphaVantageEndpointConfig(
+        name="index_data",
+        function="INDEX_DATA",
+        kind="index",
+        primary_keys=["symbol", "date"],
+        partition_key="date",
+        extra_params={"interval": "daily"},
+        description="Daily open, high, low and close levels for each index in the index symbols setting. Requires a paid Alpha Vantage plan. Full refresh.",
+        should_sync_default=False,
+    ),
+    "index_catalog": AlphaVantageEndpointConfig(
+        name="index_catalog",
+        function="INDEX_CATALOG",
+        kind="index_catalog",
+        primary_keys=["symbol"],
+        description="Every index symbol that the index data table supports, with its full name. Not tied to the configured symbols. Full refresh.",
         should_sync_default=False,
     ),
 }

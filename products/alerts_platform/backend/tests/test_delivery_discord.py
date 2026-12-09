@@ -6,6 +6,9 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
+
 from products.alerts_platform.backend.delivery.discord import MAX_CONTENT_CHARS, DiscordTransport, content_for
 from products.alerts_platform.backend.delivery.transport import DeliveryError, DestinationRefused
 from products.alerts_platform.backend.facade.contracts import AlertDestinationData, MessageDetail, MessageLink
@@ -88,15 +91,19 @@ class TestDiscordTransport(SimpleTestCase):
     @parameterized.expand(
         [
             # Discord rejected the body PostHog built, which the owner cannot fix.
-            ("invalid body", 400, False),
-            ("bad token", 401, True),
-            ("deleted webhook", 404, True),
+            ("invalid body", 400, None, False),
+            ("bad token", 401, None, True),
+            ("deleted webhook", 404, None, True),
+            # Discord's host is not the owner's to change, so a missing name there is retried.
+            ("host not found", 0, SSRFBlockedError(UNRESOLVED_HOST_REASON, host_not_found=True), False),
         ]
     )
-    def test_only_a_client_error_the_owner_can_fix_is_a_refusal(self, _name: str, status: int, refused: bool) -> None:
+    def test_only_a_client_error_the_owner_can_fix_is_a_refusal(
+        self, _name: str, status: int, error: Exception | None, refused: bool
+    ) -> None:
         target = cast(AlertDestinationData, {"type": "discord", "webhook_url": "https://discord.com/api/webhooks/1/x"})
 
-        with pinned_post(status):
+        with pinned_post(status, error):
             with pytest.raises(DeliveryError) as raised:
                 DiscordTransport().deliver(team_id=2, target=target, message=alert_message())
 

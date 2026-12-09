@@ -2,6 +2,7 @@ import { ClickHouseClient, createClient as createClickHouseClient } from '@click
 import https from 'https'
 import { Counter } from 'prom-client'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
@@ -98,6 +99,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
 
         this.paginator = new RerunPaginatorService(
             this.clickhouseClient,
+            ClickHouseCredential.fromConfig(this.config, { logPrefix: '[CdpRerunWorker]' }),
             this.hogFunctionManager,
             this.hogFlowManager,
             this.invocationResultsService.invocationResultsRowsService,
@@ -119,6 +121,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             pollDelayMaxMs: this.config.CDP_CYCLOTRON_BATCH_DELAY_MAX_MS,
             boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
             releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+            releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
         })
 
         await this.worker.connect((jobs) => this.handleBatch(jobs))

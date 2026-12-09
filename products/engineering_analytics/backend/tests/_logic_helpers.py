@@ -139,7 +139,6 @@ def _header(
     merged_at: datetime | None,
     closed_at: datetime | None = None,
     is_bot: bool = False,
-    head_sha: str = "sha10",
 ) -> tuple:
     # Mirrors the SELECT column order in query_pr_lifecycle's header query.
     return (
@@ -156,7 +155,33 @@ def _header(
         is_bot,
         "PostHog",
         "posthog",
-        head_sha,
+    )
+
+
+def _run_detail(
+    run_id: int, workflow_name: str | None, run_started_at: datetime | None, updated_at: datetime | None
+) -> tuple:
+    return (
+        run_id,
+        workflow_name,
+        "sha10",
+        "feat",
+        "completed",
+        "success",
+        run_started_at,
+        updated_at,
+        None,
+        1,
+        10,
+        None,
+        "PostHog",
+        "posthog",
+        False,
+        "github_actions",
+        None,
+        None,
+        None,
+        None,
     )
 
 

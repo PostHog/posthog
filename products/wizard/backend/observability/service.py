@@ -10,7 +10,7 @@ import structlog
 from posthog.ph_client import ScopedCapture
 
 from products.wizard.backend.facade.contracts import WizardRunArtifactDTO, WizardRunDTO, WizardRunPullRequestArtifactDTO
-from products.wizard.backend.facade.enums import WizardRunStatus
+from products.wizard.backend.facade.enums import WizardRunArtifactType, WizardRunStatus
 from products.wizard.backend.logic.workers.contracts import WizardWorkerTelemetry
 from products.wizard.backend.logic.workers.wizard_error_output import WizardErrorLine
 from products.wizard.backend.observability import events, metrics
@@ -197,6 +197,15 @@ class WizardObservability:
             name="wizard_handoff_body_fallback",
             context={"team_id": team_id, "run_id": str(run_id)},
             metric=metrics.report_handoff_body_fallback,
+            level=logging.WARNING,
+        )
+
+    def artifact_skipped(
+        self, team_id: int, run_id: UUID, *, artifact_type: WizardRunArtifactType, reason: str
+    ) -> None:
+        self._observe(
+            name="wizard_artifact_skipped",
+            context={"team_id": team_id, "run_id": str(run_id), "artifact_type": artifact_type.value, "reason": reason},
             level=logging.WARNING,
         )
 

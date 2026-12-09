@@ -11,6 +11,8 @@ export const GITHUB_SETUP_ERROR_MESSAGES: Record<string, string> = {
     installation_verify_failed: 'Could not verify your access to this GitHub installation. Please try again.',
     installation_not_authorized:
         "Your GitHub account isn't authorized for this installation. Ask the org admin to grant access, or sign in with a different GitHub account.",
+    installation_owner_required:
+        'Only an owner of the GitHub organization or account can connect this installation for the first time. Ask an owner to connect it.',
     installation_fetch_failed: 'Could not fetch installation details from GitHub. Please try again.',
     installation_token_failed: 'Could not get an access token from GitHub. Please try again.',
     integration_create_failed: 'Could not save the GitHub connection. Please try again.',

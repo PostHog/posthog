@@ -323,7 +323,7 @@ describe('AfterClickingCard', () => {
             replayVision ? [FEATURE_FLAGS.WORKFLOWS_EMAIL_IMPACT_REPLAY_VISION] : [],
             { [FEATURE_FLAGS.WORKFLOWS_EMAIL_IMPACT_REPLAY_VISION]: replayVision }
         )
-        render(<EmailImpactTab workflowId={WORKFLOW_ID} alwaysSensitive={false} />)
+        render(<EmailImpactTab workflowId={WORKFLOW_ID} />)
     }
 
     async function scan(user: Pick<typeof userEvent, 'click'> = userEvent): Promise<void> {

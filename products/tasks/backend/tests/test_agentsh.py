@@ -82,11 +82,18 @@ class TestGeneratePolicyYaml(TestCase):
         for domain in domains:
             self.assertIn(domain, allow_rule["domains"])
 
-    def test_always_includes_infrastructure_domains(self):
+    @parameterized.expand(
+        [
+            ("ai_gateway", "ai-gateway.us.posthog.com", True),
+            # The compiled allowlist carries the shared set, so a profile that opts out of it stays out.
+            ("shared_wildcard", "*.posthog.com", False),
+            ("direct_provider", "api.anthropic.com", False),
+        ]
+    )
+    def test_adds_only_the_runs_own_infrastructure(self, _name: str, domain: str, admitted: bool):
         policy = yaml.safe_load(generate_policy_yaml([]))
         allow_rule = next(rule for rule in policy["network_rules"] if rule["name"] == "allow-domains")
-        for domain in INFRASTRUCTURE_DOMAINS:
-            self.assertIn(domain, allow_rule["domains"])
+        self.assertEqual(domain in allow_rule["domains"], admitted)
 
     def test_infrastructure_domains_omit_legacy_python_gateway_hosts(self):
         self.assertNotIn("gateway.us.posthog.com", INFRASTRUCTURE_DOMAINS)

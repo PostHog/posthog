@@ -479,11 +479,18 @@ class TestEngineeringAnalyticsAPI(APIBaseTest):
         assert get.call_args.kwargs["pr_number"] == 10
         assert get.call_args.kwargs["repo"] == "PostHog/posthog"
 
-    def test_pr_lifecycle_404_when_not_found(self) -> None:
-        with mock.patch(f"{_VIEWS}.get_pr_lifecycle", return_value=None):
-            response = self.client.get(self._url("pr_lifecycle"), {"pr_number": "999", "repo": "PostHog/posthog"})
+    @parameterized.expand(
+        [
+            ("pr_lifecycle", "get_pr_lifecycle", {"pr_number": "999", "repo": "PostHog/posthog"}),
+            ("workflow_run", "get_workflow_run", {"run_id": "999"}),
+        ]
+    )
+    def test_404_when_not_found(self, action: str, getter: str, params: dict[str, str]) -> None:
+        with mock.patch(f"{_VIEWS}.{getter}", side_effect=contracts.NotFoundError("Not found")):
+            response = self.client.get(self._url(action), params)
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json() == {"detail": "Not found"}
 
     def test_resolve_branch_serializes(self) -> None:
         matches = [
@@ -514,12 +521,6 @@ class TestEngineeringAnalyticsAPI(APIBaseTest):
         assert body["head_branch"] == "master"
         assert body["pr_number"] == 42
         assert get.call_args.kwargs["run_id"] == 7777
-
-    def test_workflow_run_404_when_not_found(self) -> None:
-        with mock.patch(f"{_VIEWS}.get_workflow_run", return_value=None):
-            response = self.client.get(self._url("workflow_run"), {"run_id": "999"})
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_workflow_runs_serializes(self) -> None:
         with mock.patch(f"{_VIEWS}.list_workflow_runs", return_value=[_workflow_run()]) as listing:
@@ -739,6 +740,38 @@ class TestEngineeringAnalyticsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "the maximum is 366" in response.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("workflow_health", {}),
+            ("repo_overview", {}),
+            ("repo_run_activity", {}),
+            ("master_failures", {}),
+            ("depot_ci_usage", {}),
+            ("workflow_runs", {"workflow_name": "CI", "repo": "PostHog/posthog"}),
+            ("workflow_run_activity", {"workflow_name": "CI", "repo": "PostHog/posthog"}),
+            ("workflow_runner_costs", {"workflow_name": "CI", "repo": "PostHog/posthog"}),
+            ("job_aggregates", {"workflow_name": "CI"}),
+            ("pull_requests", {}),
+            ("author_workflow_costs", {"author": "alice"}),
+            ("author_llm_spend", {"author": "alice", "repo": "PostHog/posthog"}),
+            ("llm_spend_coverage", {"repo": "PostHog/posthog"}),
+            ("flaky_tests", {}),
+            ("team_ci_health", {}),
+            ("team_ci_activity", {"owner_team": "team-devex"}),
+            ("team_merge_trend", {"owner_team": "team-devex"}),
+            ("dora", {}),
+            ("revert_outcomes", {}),
+            ("delivery_summary", {"author": "alice"}),
+            ("delivery_comparison", {"author": "alice"}),
+            ("pull_request_timelines", {"author": "alice"}),
+        ]
+    )
+    def test_400_names_an_unparseable_date(self, action: str, params: dict[str, str]) -> None:
+        response = self.client.get(self._url(action), {**params, "date_from": "banana"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["detail"].startswith("date_from must be")
 
     @parameterized.expand(
         [

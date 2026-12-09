@@ -32,15 +32,23 @@ from posthog.api.utils import action
 from posthog.event_usage import get_request_analytics_properties
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
+from posthog.permissions import credential_admits_team, request_subject, scopes_caller_lacks
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
     HogQLQueryThrottle,
     MetricSearchBurstRateThrottle,
     MetricSearchSustainedRateThrottle,
+    MetricSuggestionListBurstRateThrottle,
+    MetricSuggestionListSustainedRateThrottle,
+    MetricSuggestionRefreshRateThrottle,
     MetricWriteBurstRateThrottle,
     MetricWriteSustainedRateThrottle,
 )
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade import api
 from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
@@ -62,10 +70,13 @@ from .serializers import (
     MetricRunRequestSerializer,
     MetricRunResponseSerializer,
     MetricSerializer,
+    MetricSuggestionListSerializer,
     MetricUsageSerializer,
     PendingReviewCountsSerializer,
     RelationshipProposalSerializer,
     RelationshipRejectSerializer,
+    SuggestedMetricsPageSerializer,
+    SuggestedMetricsQuerySerializer,
     UsageSnapshotSerializer,
     UsageSnapshotSummarySerializer,
 )
@@ -88,6 +99,12 @@ def _resolve_bulk_metrics(
         [by_name[name] for name in requested if name in by_name],
         [api.MetricBulkSkip(name=name, reason=api.BULK_SKIP_NOT_FOUND) for name in requested if name not in by_name],
     )
+
+
+def _token_scopes(request: Request) -> api.TokenScopes:
+    # The usage rows name the saved charts and dashboards that ran a query. A token needs their scopes to read them.
+    lacking = scopes_caller_lacks(request, ["insight:read", "dashboard:read"])
+    return api.TokenScopes(insights="insight:read" not in lacking, dashboards="dashboard:read" not in lacking)
 
 
 def _require_usage_enabled(request: Request, team: Team) -> None:
@@ -119,11 +136,12 @@ class CatalogSearchFilter(SearchFilter):
 
 class MetricSearchFilter(CatalogSearchFilter):
     search_description = (
-        "Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely "
-        "metric name, and the spelled-out form of an acronym, separated by commas, such as "
-        "'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason "
-        "says why each one matched. Words match by stem in the name, display name, description, and "
-        "definition. Synonyms do not match unless the metric's text contains them."
+        "Word search, plus semantic search when the organization approved AI data processing. "
+        f"Send up to {api.MAX_SEARCH_PHRASINGS} key terms for the metric, separated by commas: its likely name, a "
+        "synonym, and any acronym with its spelled-out form, such as "
+        "'mrr, monthly recurring revenue, subscription revenue'. "
+        f"Results come best match first, {api.SEARCH_DEFAULT_LIMIT} by default, and match_reason says why each one "
+        "matched."
     )
 
 
@@ -409,7 +427,7 @@ class MetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def usage(self, request: Request, **kwargs) -> Response:
         """How the metric was used in the latest usage scan: direct runs and agent re-derivations."""
         _require_usage_enabled(request, self.team)
-        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control, _token_scopes(request))
         usage = api.metric_usage(self.team_id, self.get_object().id, reader)
         if usage is None:
             raise NotFound(_NO_USAGE_SCAN)
@@ -642,7 +660,7 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     scope_object = "data_catalog"
     # A plain ViewSet maps no actions to scopes by default, so API-key reads would 403 without these.
-    scope_object_read_actions = ["list", "latest"]
+    scope_object_read_actions = ["list", "latest", "suggested_metrics"]
     scope_object_write_actions = ["recompute"]
 
     def initial(self, request: Request, *args, **kwargs) -> None:
@@ -657,11 +675,32 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(detail=False, methods=["GET"], responses={200: UsageSnapshotSerializer, 404: _USAGE_404})
     def latest(self, request: Request, **kwargs) -> Response:
         """The newest finished usage scan, with its payload."""
-        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control, _token_scopes(request))
         snapshot = api.latest_usage_snapshot(self.team_id, reader)
         if snapshot is None:
             raise NotFound(_NO_USAGE_SCAN)
         return Response(UsageSnapshotSerializer(snapshot).data)
+
+    @extend_schema(
+        parameters=[SuggestedMetricsQuerySerializer],
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    @drf_action(detail=False, methods=["GET"], url_path="suggested_metrics")
+    @validated_request(
+        query_serializer=SuggestedMetricsQuerySerializer,
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    def suggested_metrics(self, request: ValidatedRequest, **kwargs) -> Response:
+        """One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
+        ranked, without the rows that the reader may not see."""
+        query = request.validated_query_data
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control, _token_scopes(request))
+        page = api.suggested_metrics_page(
+            self.team_id, reader, limit=query["limit"], offset=query["offset"], search=query["search"]
+        )
+        if page is None:
+            raise NotFound(_NO_USAGE_SCAN)
+        return Response(SuggestedMetricsPageSerializer(page).data)
 
     @action(
         detail=False,
@@ -698,6 +737,138 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
         return Response(UsageSnapshotSummarySerializer(snapshot).data, status=status.HTTP_202_ACCEPTED)
+
+
+class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    """The project's proposed metrics from the weekly run. A person can also start a run now."""
+
+    scope_object = "data_catalog"
+    # A plain ViewSet maps no actions to scopes by default, so API-key requests would 403 without these.
+    scope_object_read_actions = ["list"]
+    scope_object_write_actions = ["refresh"]
+
+    def dangerously_get_required_scopes(self, request: Request, view: APIView) -> list[str] | None:
+        # Each suggestion holds text from the project's queries, so the catalog scope alone is not enough.
+        return ["data_catalog:read", "query:read"] if getattr(view, "action", None) == "list" else None
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        if getattr(self, "action", None) == "list":
+            return [
+                *super().get_throttles(),
+                MetricSuggestionListBurstRateThrottle(),
+                MetricSuggestionListSustainedRateThrottle(),
+            ]
+        if getattr(self, "action", None) == "refresh":
+            return [*super().get_throttles(), MetricSuggestionRefreshRateThrottle()]
+        return super().get_throttles()
+
+    def _require_enabled(self, request: Request) -> None:
+        # A 404 rather than a 403, so the write endpoints stay invisible until the flag is on for the person.
+        if not api.proposed_metrics_enabled(cast(User, request.user), self.team):
+            raise NotFound()
+
+    def _may_query(self, request: Request, team_id: int | None = None) -> bool:
+        # Session users carry no scopes, and AccessControlPermission checks only the data_catalog resource, so
+        # check query RBAC here. Each suggestion comes from the project's queries and holds a query of its own.
+        return authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=team_id or self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        )
+
+    def _may_query_every_environment(self, request: Request) -> bool:
+        """The list holds drafts from the queries of every environment of the project, so the person needs query access,
+        and the token needs reach, in each of them. The permission classes checked only the environment in the URL."""
+        main_id = self.team.parent_team_id or self.team.pk
+        environment_ids = Team.objects.filter(Q(id=main_id) | Q(parent_team_id=main_id)).values_list("id", flat=True)
+        return all(
+            credential_admits_team(request, team_id, self.team.organization_id) and self._may_query(request, team_id)
+            for team_id in environment_ids
+        )
+
+    def _may_refresh_main_environment(self, request: Request) -> bool:
+        """A run replaces the suggestions of the project's main environment, so a start from another environment needs
+        the same access in the main environment. AccessControlPermission checked only the environment in the URL."""
+        main_id = self.team.parent_team_id
+        if main_id is None:
+            return True
+        # A token can be limited to some environments, and the scope check covered only the one in the URL.
+        if not credential_admits_team(request, main_id, self.team.organization_id):
+            return False
+        may_edit_catalog = authorization.check(
+            resource=Resource(type=ResourceType.DATA_CATALOG, project_id=main_id),
+            action=Action.EDIT,
+            subject=request_subject(request),
+        )
+        return may_edit_catalog and self._may_query(request, main_id)
+
+    @extend_schema(responses={200: MetricSuggestionListSerializer})
+    def list(self, request: Request, **kwargs) -> Response:
+        """The project's proposed metrics that you may see. enabled says whether proposed metrics are on for you."""
+        user = cast(User, request.user)
+        if not api.proposed_metrics_enabled(user, self.team):
+            return Response(MetricSuggestionListSerializer({"enabled": False, "results": []}).data)
+        # A person without query access sees no suggestions, so the list stays on and holds none.
+        if not self._may_query_every_environment(request):
+            return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
+        suggestions = api.metric_suggestions_for_reader(
+            self.team_id,
+            lambda: api.project_usage_reader(self.team, user, self.user_access_control, _token_scopes(request)),
+        )
+        return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
+
+    @action(
+        detail=False,
+        methods=["POST"],
+        request=None,
+        responses={
+            202: OpenApiResponse(description="The run started. The list changes when the run finishes."),
+            403: OpenApiResponse(
+                description="The user has no query access, or the project can't get proposed metrics: its "
+                "organization is not in the rollout, or has not approved AI data processing."
+            ),
+            404: OpenApiResponse(description="Proposed metrics are not on for you."),
+            409: OpenApiResponse(description="A run is already in progress for this project."),
+            429: OpenApiResponse(description="A manual run started less than an hour ago."),
+            503: OpenApiResponse(description="The rollout list could not be read, so no run started."),
+        },
+        required_scopes=["data_catalog:write", "query:read"],
+    )
+    def refresh(self, request: Request, **kwargs) -> Response:
+        """Start a run of proposed metrics for this project now. The run passes the same checks as the weekly run."""
+        self._require_enabled(request)
+        if not self._may_query(request):
+            raise PermissionDenied("You need query access to refresh suggested metrics.")
+        if not self._may_refresh_main_environment(request):
+            raise PermissionDenied(
+                "You need edit access to the data catalog and query access in this project's main environment to "
+                "refresh suggested metrics."
+            )
+        try:
+            api.start_proposed_metrics_run(self.team_id, cast(User, request.user).id)
+        except api.ProjectNotEligible:
+            raise PermissionDenied(
+                "Suggested metrics can't refresh for this project. They need AI data processing approved for "
+                "your organization, and they aren't available to every organization yet."
+            )
+        except api.ProposedMetricsRunInFlight:
+            return Response(
+                {"detail": "Suggested metrics are already refreshing for this project."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except api.ProposedMetricsCooldown:
+            return Response(
+                {
+                    "detail": "A refresh of suggested metrics started less than an hour ago for this project. Try again later."
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except api.ComputeListUnavailable:
+            return Response(
+                {"detail": "Suggested metrics can't refresh right now. Try again in a few minutes."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(status=status.HTTP_202_ACCEPTED)
 
 
 class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):

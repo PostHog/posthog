@@ -10,6 +10,7 @@ This binary is the metrics half of [`capture-logs`](../capture-logs/README.md). 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| MAX_EXPANDED_REQUEST_BYTES | 268435456 | Largest estimated row set (256 MiB) one OTLP metrics request may expand to. A larger request gets a 413. Each row copies its resource, metric name, unit, and instrumentation scope, so the body cap does not bound this. Shared with `capture-logs` |
 | REMOTE_WRITE_MAX_EXPANDED_BYTES | 167772160 | Largest estimated row set (160 MiB) one remote-write request may expand to. A larger request gets a 400. Separate from `MAX_REQUEST_BODY_SIZE_BYTES` |
 | REMOTE_WRITE_K8S_RESOURCE_ATTRIBUTE_TOKENS | (empty) | Comma-separated project tokens. Their remote-write series get `k8s.namespace.name`, `k8s.pod.name`, `k8s.node.name`, `k8s.container.name`, `k8s.deployment.name` and `k8s.daemonset.name` resource attributes copied from the matching Prometheus labels, the keys the OTel collector sets. The labels stay. This changes series fingerprints, so it is opt-in per project |
 | REDIS_URL | (none) | Redis that shares the set of recently labelled metric series between pods. Unset means local cache only |
@@ -51,7 +52,7 @@ The service finds a label key that splits one metric into many series. The `_buc
 
 A metric with `METRICS_LABEL_CARDINALITY_CANDIDATE_MIN_NEW_SERIES` new series in a gate window gets a HyperLogLog sketch of each label key, and a count of the rows that carry the key and of those that start a new series, as the gate decides across all pods. The window a pod starts in is partial and is not judged. At the end of each later window, a key is flagged when it has `METRICS_LABEL_CARDINALITY_VALUE_LIMIT` distinct values and at least `METRICS_LABEL_CARDINALITY_MIN_NEW_SHARE` of its rows start a new series. A label with a new value on most points, such as a request ID, has a share near 1. A label such as a pod name repeats each series many times in a window, so its share stays low. While a token's gate cache is full, its rows count as repeats.
 
-Each flagged key is logged at warn level once per window. Metrics start with `capture_metrics_label_cardinality_`.
+Each flagged key is logged at warn level once per window. The project's next batch carries its flags in the `flagged_labels` Kafka header, as a JSON list of `metric`, `scope`, `key` and `distinct_values`, so the consumer can report them to the team. Metrics start with `capture_metrics_label_cardinality_`.
 
 ## Classic Prometheus histograms on remote write
 

@@ -30,7 +30,7 @@ from posthog.models import Team
 
 # The shared pool's socket reads never time out, so a stalled connection would outlive the activity.
 # The margin over the query's own limit lets the server's timeout error arrive first.
-_TRANSPORT_MARGIN_SECONDS: Final = 5
+TRANSPORT_MARGIN_SECONDS: Final = 5
 
 # Reads the `service_freshness_by_hour` projection of `metrics4_samples`, one row per service-hour.
 # The sender sets point times, so a service dated ahead is capped at now rather than dropped, which
@@ -109,7 +109,7 @@ def _fetch_instant(
         modifiers=HogQLQueryModifiers(convertToProjectTimezone=False),
         settings=HogQLGlobalSettings(max_execution_time=max_execution_time, timeout_overflow_mode="throw"),
     ).generate_clickhouse_sql()
-    with _bounded_client(workload, max_execution_time + _TRANSPORT_MARGIN_SECONDS) as client:
+    with _bounded_client(workload, max_execution_time + TRANSPORT_MARGIN_SECONDS) as client:
         rows = sync_execute(sql, context.values, workload=workload, team_id=team.id, readonly=True, sync_client=client)
     if not rows or rows[0][0] is None:
         return None

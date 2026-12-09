@@ -1,7 +1,7 @@
 import uuid
 from datetime import timedelta
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -12,6 +12,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from products.conversations.backend.models import ConversationRestoreToken, Ticket
+from products.conversations.backend.models.constants import Channel
 from products.conversations.backend.models.restore_token import hash_token
 from products.conversations.backend.services.restore import RestoreService
 
@@ -74,7 +75,7 @@ class TestRestoreService(BaseTest):
         self.customer_email = "customer@example.com"
 
     def test_find_tickets_by_email(self):
-        Ticket.objects.create_with_number(
+        matching_ticket = Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=self.widget_session_id,
             distinct_id="user-1",
@@ -86,10 +87,25 @@ class TestRestoreService(BaseTest):
             distinct_id="user-2",
             anonymous_traits={"email": "other@example.com"},
         )
+        Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id="identity-session",
+            distinct_id="user-3",
+            channel_source=Channel.WIDGET,
+            anonymous_traits={"email": self.customer_email},
+            identity_verified=True,
+        )
+        attested_email_ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id="",
+            distinct_id=self.customer_email,
+            channel_source=Channel.EMAIL,
+            anonymous_traits={"email": self.customer_email},
+            identity_verified=True,
+        )
 
         tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(tickets[0].anonymous_traits["email"], self.customer_email)
+        self.assertCountEqual([ticket.id for ticket in tickets], [matching_ticket.id, attested_email_ticket.id])
 
     def test_find_tickets_by_email_case_insensitive(self):
         Ticket.objects.create_with_number(
@@ -102,55 +118,23 @@ class TestRestoreService(BaseTest):
         tickets = RestoreService.find_tickets_by_email(self.team, "customer@example.com")
         self.assertEqual(len(tickets), 1)
 
-    @patch.object(RestoreService, "_find_distinct_ids_by_person_email", return_value=["identified-user-1"])
-    def test_find_tickets_by_person_email(self, _mock):
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id=self.widget_session_id,
-            distinct_id="identified-user-1",
-            anonymous_traits={},
-        )
-
-        tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(tickets[0].distinct_id, "identified-user-1")
-
-    @patch.object(RestoreService, "_find_distinct_ids_by_person_email", return_value=["identified-user"])
-    def test_find_tickets_by_email_finds_both_anonymous_and_identified(self, _mock):
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id=self.widget_session_id,
-            distinct_id="anon-user",
-            anonymous_traits={"email": self.customer_email},
-        )
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id="other-session",
-            distinct_id="identified-user",
-            anonymous_traits={},
-        )
-
-        tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 2)
-
-    @patch.object(RestoreService, "_find_distinct_ids_by_person_email", side_effect=Exception("ClickHouse error"))
-    def test_find_tickets_by_email_falls_back_on_person_lookup_failure(self, _mock):
+    @parameterized.expand(
+        [
+            ("requested_dotless_i", "alice@gma\u0131l.com", "alice@gmail.com"),
+            ("requested_kelvin_sign", "\u212aate@example.com", "kate@example.com"),
+            ("recorded_dotless_i", "info@yildiz.com", "info@y\u0131ld\u0131z.com"),
+            ("recorded_long_s", "sam@example.com", "\u017fam@example.com"),
+        ]
+    )
+    def test_find_tickets_by_email_ignores_non_ascii_lookalike(self, _name: str, requested: str, recorded: str) -> None:
         Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=self.widget_session_id,
             distinct_id="user-1",
-            anonymous_traits={"email": self.customer_email},
-        )
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id="other-session",
-            distinct_id="identified-user",
-            anonymous_traits={},
+            anonymous_traits={"email": recorded},
         )
 
-        tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(tickets[0].anonymous_traits["email"], self.customer_email)
+        self.assertEqual(RestoreService.find_tickets_by_email(self.team, requested), [])
 
     def test_request_restore_link_no_tickets(self):
         result = RestoreService.request_restore_link(
@@ -347,6 +331,34 @@ class TestRestoreService(BaseTest):
 
         self.assertEqual(result.status, "invalid")
         self.assertEqual(result.code, "token_invalid")
+
+
+class TestRestoreIgnoresPersonProperties(ClickhouseTestMixin, BaseTest):
+    def test_redeem_leaves_ticket_linked_only_by_person_email(self) -> None:
+        customer_email = "customer@example.com"
+        own_ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id="own-session",
+            distinct_id="own-user",
+            anonymous_traits={"email": customer_email},
+        )
+        other_ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id="other-session",
+            distinct_id="other-user",
+            anonymous_traits={},
+        )
+        _create_person(team=self.team, distinct_ids=["other-user"], properties={"email": customer_email})
+        flush_persons_and_events()
+
+        raw_token = RestoreService.request_restore_link(team=self.team, email=customer_email)
+        assert raw_token is not None
+        new_session_id = str(uuid.uuid4())
+        result = RestoreService.redeem_token(team=self.team, raw_token=raw_token, widget_session_id=new_session_id)
+
+        self.assertEqual(result.migrated_ticket_ids, [str(own_ticket.id)])
+        other_ticket.refresh_from_db()
+        self.assertEqual(other_ticket.widget_session_id, "other-session")
 
 
 class TestRestoreAPI(BaseTest):

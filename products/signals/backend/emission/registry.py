@@ -3,12 +3,17 @@ from __future__ import annotations
 import enum
 import dataclasses
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from posthog.dataclasses import frozen
+
 from products.warehouse_sources.backend.facade.sources import github_split_schema_name
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
+
+from ..github_recovery import SIGNAL_BACKLOG_WINDOW
 
 
 class InternalSourceType(str, enum.Enum):
@@ -30,6 +35,7 @@ class SignalEmitterOutput:
     existing_source_only: bool = False
     source_match_signal_id: str | None = None
     source_match_report_id: str | None = None
+    observed_at: datetime | None = None
 
 
 # Type for signal emitter functions (None if the source has not enough meaningful data)
@@ -46,6 +52,16 @@ def redacted_record(record: dict[str, Any], unloggable_fields: tuple[str, ...]) 
     if not unloggable_fields:
         return record
     return {k: v for k, v in record.items() if k not in unloggable_fields}
+
+
+@frozen
+class PreviewRecordDisplay:
+    """HogQL expressions that identify a record to a person in the source filter preview."""
+
+    id: str
+    identifier: str
+    title: str
+    url: str
 
 
 class SignalSourceTableConfig(BaseModel):
@@ -71,6 +87,8 @@ class SignalSourceTableConfig(BaseModel):
     # HogQL matching only the records the emitter turns into signals. Must agree with the emitter's skip
     # rule. Only the filter preview reads it; emission relies on the emitter dropping those records.
     emittable_where: str | None = None
+    # A source has a filter preview only when every table that emits its signals sets this.
+    preview_record: PreviewRecordDisplay | None = None
     # Optional ORDER BY expression (HogQL) for the fetcher's query, so the `max_records` limit keeps the
     # most important records instead of an arbitrary subset
     order_by: str | None = None
@@ -82,7 +100,7 @@ class SignalSourceTableConfig(BaseModel):
     # Set to True when the source stores datetime values as strings (e.g. GitHub JSON fields)
     partition_field_is_datetime_string: bool = False
     # How far back to look for new records on the first sync
-    first_sync_lookback_days: int = 7
+    first_sync_lookback_days: int = SIGNAL_BACKLOG_WINDOW.days
     # LLM prompt to check if a record is actionable before emitting. If None, all records == actionable.
     actionability_prompt: str | None = None
     # `extra` keys the actionability gate needs alongside the description, for sources whose verdict
@@ -135,6 +153,10 @@ class SignalSourceTableConfig(BaseModel):
             return f"parseDateTimeBestEffort(toString({self.partition_field}))"
         return self.partition_field
 
+    @property
+    def initial_backlog_days(self) -> int:
+        return min(self.first_sync_lookback_days, SIGNAL_BACKLOG_WINDOW.days)
+
 
 # Registry mapping (source_type, schema_name) -> config
 _SIGNAL_TABLE_CONFIGS: dict[tuple[str, str], SignalSourceTableConfig] = {}
@@ -162,6 +184,14 @@ def get_signal_config(source_type: str, schema_name: str) -> SignalSourceTableCo
 
 def is_signal_emission_registered(source_type: str, schema_name: str) -> bool:
     return _registry_key(source_type, schema_name) in _SIGNAL_TABLE_CONFIGS
+
+
+def signal_configs_for(source_product: str, source_type: str) -> list[SignalSourceTableConfig]:
+    return [
+        config
+        for config in _SIGNAL_TABLE_CONFIGS.values()
+        if (config.source_product, config.source_type) == (source_product, source_type)
+    ]
 
 
 def warehouse_source_types_for(source_product: str, source_type: str) -> set[str]:

@@ -5,7 +5,6 @@ import { EventIngestionRestrictionManagerComponent } from '~/common/utils/event-
 import { TeamManager } from '~/common/utils/team-manager'
 import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-manager'
 import { EventFilterManagerComponent } from '~/ingestion/common/event-filters'
-import { CommonIngestionConsumerConfig, CommonIngestionConsumerScope } from '~/ingestion/common/ingestion-consumer'
 import { ProducerName } from '~/ingestion/common/outputs/producers'
 import { Scope, extend } from '~/ingestion/common/scopes'
 import { PromiseSchedulerComponent } from '~/ingestion/common/utils/promise-scheduler'
@@ -13,14 +12,9 @@ import { IngestionConsumerConfig, IngestionOutputsConfig } from '~/ingestion/con
 import { RedisPool } from '~/types'
 
 import { createOutputsRegistry } from './outputs/registry'
-import { createHeatmapsPipeline } from './pipeline'
 
 export type HeatmapsScopeConfig = IngestionOutputsConfig &
     Pick<IngestionConsumerConfig, 'DROP_EVENTS_BY_TOKEN_DISTINCT_ID'>
-
-export type HeatmapsConsumerConfig = CommonIngestionConsumerConfig &
-    HeatmapsScopeConfig &
-    Pick<IngestionConsumerConfig, 'TEAMS_PREFETCH_ENABLED'>
 
 export type HeatmapsSharedScope = Scope<{
     postgres: PostgresRouter
@@ -47,17 +41,5 @@ export function createHeatmapsScope(config: HeatmapsScopeConfig, sharedScope: He
                 'outputs',
                 new IngestionOutputsComponent(() => createOutputsRegistry().build(container.producerRegistry, config))
             )
-    )
-}
-
-export function createHeatmapsConsumer(config: HeatmapsConsumerConfig, sharedScope: HeatmapsSharedScope) {
-    const scope = createHeatmapsScope(config, sharedScope)
-
-    return new CommonIngestionConsumerScope('heatmaps', config, scope, ({ container }) =>
-        createHeatmapsPipeline({
-            ...container,
-            teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED,
-            concurrentBatches: 1,
-        })
     )
 }

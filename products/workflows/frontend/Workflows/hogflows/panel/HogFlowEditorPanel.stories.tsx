@@ -358,9 +358,6 @@ export const EmailHeader: StoryFn<PanelStoryProps> = (args) => {
     return <PanelStory {...args} />
 }
 EmailHeader.args = { mode: 'build', selectedNodeId: 'email', workflow: SENDER_WORKFLOW }
-EmailHeader.parameters = {
-    featureFlags: [FEATURE_FLAGS.WORKFLOWS_EMAIL_HEADER],
-}
 
 export const ConditionalBranch: StoryFn<PanelStoryProps> = Template.bind({})
 ConditionalBranch.args = { mode: 'build', selectedNodeId: 'conditional' }

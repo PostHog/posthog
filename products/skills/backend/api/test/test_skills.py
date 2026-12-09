@@ -25,7 +25,9 @@ from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.models import SignalScoutRun
+from products.signals.backend.scout_experiments import ExperimentUnit, ExperimentVaries, ScoutExperiment
 from products.signals.backend.scout_harness.trial_launch import TrialLaunch
+from products.signals.backend.scout_skill_variants import SkillVariant, SkillVariantFile
 from products.tasks.backend.models import Task, TaskRun
 
 from ...api.community_publish_services import (
@@ -49,10 +51,12 @@ from ...api.skill_services import (
     create_skill,
     create_skill_file,
     publish_skill_version,
+    rename_skill,
     resolve_skill_owners,
     set_skill_owners,
 )
 from ...marketplace.packaging import SPEC_DESCRIPTION_MAX_LENGTH, parse_skill_md
+from ...models.community_skills import CommunitySkill
 from ...models.skills import SCOUT_SKILL_CATEGORY, LLMSkill, LLMSkillFile
 
 COMMUNITY_FLAG = "products.skills.backend.api.community_skills.posthoganalytics.feature_enabled"
@@ -225,8 +229,8 @@ class TestLLMSkillAPI(APIBaseTest):
         [
             # Named by its directory under products/signals/skills/.
             ("skill_directory", "signals-scout-logs"),
-            # Named by the frontmatter of a loose entry point, which its path does not carry.
-            ("loose_entry_point", "adding-warehouse-person-properties"),
+            # Named by its directory under products/customer_analytics/skills/.
+            ("second_product_directory", "adding-warehouse-person-properties"),
         ]
     )
     def test_create_skill_rejects_a_bundled_skill_name(self, _label, skill_name):
@@ -2063,6 +2067,7 @@ class TestLLMSkillAPI(APIBaseTest):
         response = self.client.get(self._url("name/no-files/files/missing.txt"))
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["type"] == "skill_file_not_found"
 
     # --- File CRUD (create / delete / rename) ---
 
@@ -2192,6 +2197,7 @@ class TestLLMSkillAPI(APIBaseTest):
         response = self.client.delete(self._url("name/crud-delete-missing/files/nope.md"))
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["type"] == "skill_file_not_found"
 
     def test_delete_file_rejects_path_traversal(self):
         self.create_skill(name="crud-delete-traversal")
@@ -2281,6 +2287,7 @@ class TestLLMSkillAPI(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["type"] == "skill_file_not_found"
 
     def test_rename_file_returns_409_when_new_path_exists(self):
         skill = self.create_skill(name="crud-rename-conflict")
@@ -2424,6 +2431,103 @@ class TestLLMSkillAPI(APIBaseTest):
         assert kwargs["files"] == [
             {"path": "references/playbook.md", "content": "hints", "content_type": "text/markdown"}
         ]
+        # A second record of the publish inside the product, beside the analytics event.
+        activity = ActivityLog.objects.get(team_id=self.team.id, scope="LLMSkill", activity="published_to_community")
+        assert activity.user == self.user
+        assert activity.detail is not None
+        assert activity.detail["changes"][0]["after"] == "https://github.com/PostHog/community-skills/pull/7"
+
+    @parameterized.expand(
+        [
+            ("posthog-owned", "own", True, True, True),
+            ("external", "other", True, False, False),
+            # Self-hosted lists no PostHog organizations, so it marks nothing either way.
+            ("no organizations listed on self-hosted", "none", False, None, False),
+            # A Cloud region missing the list must not leave an external publish unmarked.
+            ("no organizations listed on cloud", "none", True, False, False),
+        ]
+    )
+    @patch(SKILL_ANALYTICS_REPORT)
+    @patch(COMMUNITY_FLAG, return_value=True)
+    @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
+    def test_publish_to_community_records_its_origin(
+        self,
+        _label: str,
+        internal_orgs: str,
+        cloud: bool,
+        expected_mark: bool | None,
+        expected_first_party: bool,
+        mock_publish,
+        _mock_flag,
+        mock_report,
+    ):
+        mock_publish.return_value = {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/7",
+            "pr_number": 7,
+            "branch": "community-skill/make-pr-abc123",
+        }
+        skill = self.create_skill(name="make-pr", description="Open a PR.", body="# Make PR")
+        internal_org_ids = {"own": [str(self.organization.id)], "other": [str(uuid.uuid4())], "none": []}
+
+        with (
+            self.settings(POSTHOG_INTERNAL_ORG_IDS=internal_org_ids[internal_orgs]),
+            patch("products.skills.backend.api.community_publish_services.is_cloud", return_value=cloud),
+        ):
+            response = self.client.post(
+                self._url("name/make-pr/publish-community"),
+                data={"expected_skill_id": str(skill.id), "expected_version": 1},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+        assert mock_publish.call_args.kwargs["first_party"] is expected_mark
+        published_events = [
+            call for call in mock_report.call_args_list if call.args[1] == "llma skill published to community"
+        ]
+        assert len(published_events) == 1
+        assert published_events[0].args[2]["first_party"] is expected_first_party
+        assert published_events[0].args[2]["community_branch"] == "community-skill/make-pr-abc123"
+        # Otherwise the event takes the user's selected organization, which can differ from the project's.
+        assert published_events[0].kwargs["organization"] == self.team.organization
+
+    @parameterized.expand(
+        [
+            ("reporting the event fails", "analytics"),
+            # The activity row is keyed on the skill's first version, found by name.
+            ("the skill is renamed while github is called", "rename"),
+        ]
+    )
+    @patch(SKILL_ANALYTICS_REPORT)
+    @patch(COMMUNITY_FLAG, return_value=True)
+    @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
+    def test_publish_to_community_keeps_its_activity_row_when(
+        self, _label: str, disruption: str, mock_publish, _mock_flag, mock_report
+    ):
+        skill = self.create_skill(name="make-pr", description="Open a PR.", body="# Make PR")
+        result = {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/7",
+            "pr_number": 7,
+            "branch": "community-skill/make-pr-abc123",
+        }
+
+        def publish(**_kwargs):
+            if disruption == "rename":
+                rename_skill(self.team, skill_name="make-pr", new_name="renamed-pr", acting_user=self.user)
+            return result
+
+        mock_publish.side_effect = publish
+        if disruption == "analytics":
+            mock_report.side_effect = ValueError("Invalid IPv6 URL")
+        self.client.raise_request_exception = False
+
+        self.client.post(
+            self._url("name/make-pr/publish-community"),
+            data={"expected_skill_id": str(skill.id), "expected_version": 1},
+            format="json",
+        )
+
+        activity = ActivityLog.objects.get(team_id=self.team.id, scope="LLMSkill", activity="published_to_community")
+        assert activity.item_id == str(skill.pk)
 
     @parameterized.expand(
         [
@@ -2522,7 +2626,11 @@ class TestLLMSkillAPI(APIBaseTest):
     @patch(COMMUNITY_FLAG, return_value=True)
     @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
     def test_publish_to_community_accepts_the_category_the_publisher_reviewed(self, mock_publish, _mock_flag):
-        mock_publish.return_value = {"pr_url": "https://github.com/PostHog/community-skills/pull/1", "pr_number": 1}
+        mock_publish.return_value = {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/1",
+            "pr_number": 1,
+            "branch": "b",
+        }
         skill = self.create_skill(name="make-pr")
 
         response = self.client.post(
@@ -2574,6 +2682,29 @@ class TestLLMSkillAPI(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_publish.assert_not_called()
+
+    @parameterized.expand([("listed", False), ("removed from the catalog", True)])
+    @patch(COMMUNITY_FLAG, return_value=True)
+    @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
+    def test_publish_to_community_onto_an_existing_catalog_slug(
+        self, _label: str, deleted: bool, mock_publish, _mock_flag
+    ):
+        CommunitySkill.objects.create(
+            slug="make-pr", name="Make PR", description="Open a PR.", body="# Make PR", deleted=deleted
+        )
+        skill = self.create_skill(name="make-pr")
+
+        response = self.client.post(
+            self._url("name/make-pr/publish-community"),
+            data={"expected_skill_id": str(skill.id), "expected_version": 1},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"] == (
+            "A community skill named 'make-pr' already exists. Rename your skill to publish it as a new one."
+        )
         mock_publish.assert_not_called()
 
     @patch(COMMUNITY_FLAG, return_value=False)
@@ -3402,6 +3533,152 @@ class TestScoutTrialSkillAPI(APIBaseTest):
             response = self.client.get(self._url())
         assert response.status_code == status.HTTP_403_FORBIDDEN
         storage_read.assert_not_called()
+
+
+_VARIANT_SCOUT = "signals-scout-example"
+_VARIANT_FLAG = "scout-example-skill"
+
+
+class TestScoutRunSkillVariantAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.skill = LLMSkill.objects.create(
+            team=self.team, name=_VARIANT_SCOUT, description="d", body="canonical body"
+        )
+        LLMSkillFile.objects.create(skill=self.skill, path="references/guide.md", content="canonical guide")
+        self.task = Task.objects.create(
+            team=self.team,
+            title="scout",
+            description="scout",
+            origin_product=Task.OriginProduct.SIGNALS_SCOUT,
+            created_by=self.user,
+        )
+        self.task_run = TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        self.scout_run = SignalScoutRun.objects.for_team(self.team.id).create(
+            team=self.team,
+            task_run=self.task_run,
+            skill_name=_VARIANT_SCOUT,
+            skill_version=1,
+            metadata={"skill_origin": "canonical", "experiments": {_VARIANT_FLAG: "lean"}},
+        )
+        application = OAuthApplication.objects.create(
+            name="Scout reader",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            algorithm="RS256",
+            redirect_uris="https://example.com/callback",
+            organization=self.organization,
+            user=self.user,
+        )
+        self.token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_skill_variant_test",
+            scope="llm_skill:read signal_scout_internal:write",
+            expires=timezone.now() + timedelta(hours=1),
+            scoped_teams=[self.team.id],
+            sandbox_task_id=self.task.id,
+        )
+        self.task_run.state = {"sandbox_oauth_token_ids": [str(self.token.pk)]}
+        self.task_run.save(update_fields=["state"])
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.token.token}")
+
+        experiment = ScoutExperiment(
+            flag_key=_VARIANT_FLAG,
+            variants=("control", "lean"),
+            unit=ExperimentUnit.PROJECT,
+            varies=ExperimentVaries.SKILL_BODY,
+            description="Leaner example scout",
+            scouts=frozenset({_VARIANT_SCOUT}),
+        )
+        variant = SkillVariant(
+            skill_name=_VARIANT_SCOUT,
+            flag_key=_VARIANT_FLAG,
+            variant="lean",
+            body="lean body",
+            files=(
+                SkillVariantFile.from_content(path="references/guide.md", content="lean guide"),
+                SkillVariantFile.from_content(path="references/added.md", content="added\nfile"),
+            ),
+        )
+        self.enterContext(patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)))
+        self.enterContext(patch("products.signals.backend.scout_experiments.load_skill_variant", return_value=variant))
+
+    def _read(self) -> tuple[dict, dict, dict, int]:
+        base = f"/api/environments/{self.team.id}/llm_skills/name/{_VARIANT_SCOUT}"
+        skill = self.client.get(f"{base}?version=1")
+        guide = self.client.get(f"{base}/files/references/guide.md?version=1")
+        added = self.client.get(f"{base}/files/references/added.md?version=1")
+        assert skill.status_code == guide.status_code == status.HTTP_200_OK
+        return skill.json(), {f["path"]: f for f in skill.json()["files"]}, guide.json(), added.status_code
+
+    def test_treatment_run_reads_the_variant_body_and_files(self) -> None:
+        skill, files, guide, added_status = self._read()
+
+        assert skill["body"] == "lean body"
+        assert guide["content"] == "lean guide"
+        assert added_status == status.HTTP_200_OK
+        assert files["references/added.md"]["sha256"] == hashlib.sha256(b"added\nfile").hexdigest()
+        assert (files["references/added.md"]["line_count"], files["references/guide.md"]["size"]) == (2, 10)
+        self.skill.refresh_from_db()
+        assert self.skill.body == "canonical body"
+        assert LLMSkillFile.objects.get(skill=self.skill, path="references/guide.md").content == "canonical guide"
+        assert not LLMSkillFile.objects.filter(path="references/added.md").exists()
+
+    @parameterized.expand(
+        [
+            ("control_arm",),
+            ("not_exposed",),
+            ("edited_row",),
+            ("private_trial",),
+            ("other_pinned_version",),
+            ("unregistered_token",),
+            ("token_for_another_task",),
+            ("finished_run",),
+            ("deleted_task",),
+            ("session_user",),
+        ]
+    )
+    def test_every_other_caller_reads_the_stored_row(self, caller: str) -> None:
+        metadata = dict(self.scout_run.metadata or {})
+        if caller == "control_arm":
+            metadata["experiments"] = {_VARIANT_FLAG: "control"}
+        elif caller == "not_exposed":
+            metadata.pop("experiments")
+        elif caller == "edited_row":
+            metadata["skill_origin"] = "custom"
+        elif caller == "private_trial":
+            metadata["scout_trial"] = {"version": 1, "launch_id": str(uuid.uuid4())}
+        elif caller == "other_pinned_version":
+            self.scout_run.skill_version = 2
+        elif caller == "unregistered_token":
+            self.task_run.state = {"sandbox_oauth_token_ids": [str(uuid.uuid4())]}
+            self.task_run.save(update_fields=["state"])
+        elif caller == "token_for_another_task":
+            other_task = Task.objects.create(
+                team=self.team, title="other", description="other", origin_product=Task.OriginProduct.SIGNALS_SCOUT
+            )
+            self.token.sandbox_task_id = other_task.id
+            self.token.save(update_fields=["sandbox_task_id"])
+        elif caller == "finished_run":
+            self.task_run.status = TaskRun.Status.COMPLETED
+            self.task_run.save(update_fields=["status"])
+        elif caller == "deleted_task":
+            self.task.deleted = True
+            self.task.save(update_fields=["deleted"])
+        elif caller == "session_user":
+            self.client.credentials()
+            self.client.force_login(self.user)
+        self.scout_run.metadata = metadata
+        self.scout_run.save(update_fields=["metadata", "skill_version"])
+
+        skill, files, guide, added_status = self._read()
+
+        assert skill["body"] == "canonical body"
+        assert guide["content"] == "canonical guide"
+        assert added_status == status.HTTP_404_NOT_FOUND
+        assert list(files) == ["references/guide.md"]
 
 
 class TestLLMSkillOwners(APIBaseTest):

@@ -17,6 +17,7 @@ from posthog.models.user import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.experiments.backend.facade.contracts import ExperimentResultsWidgetMetric, ExperimentResultsWidgetMetrics
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
+from products.experiments.backend.logic.access import visible_experiments
 from products.experiments.backend.metric_resolution import METRIC_BUILDERS, apply_saved_metric_overrides
 from products.experiments.backend.models.experiment import Experiment, metric_display_rank
 
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 def _visible_to(access: UserAccessControl | None, queryset: QuerySet[Experiment]) -> QuerySet[Experiment]:
-    return queryset if access is None else access.filter_queryset_by_access_level(queryset)
+    return queryset if access is None else visible_experiments(access, queryset)
 
 
 def list_widget_queryset(
@@ -53,17 +54,14 @@ def list_widget_queryset(
 
 
 def has_accessible_experiments(team: Team, access: UserAccessControl | None) -> bool:
-    return _visible_to(access, Experiment.objects.on_exact_team(team.id).deleted_is_false()).exists()
+    return _visible_to(access, Experiment.objects.on_exact_team(team.id).not_deleted()).exists()
 
 
 def accessible_experiment(team: Team, access: UserAccessControl | None, experiment_id: int) -> Experiment | None:
     # Honor object-level experiment access controls, matching the REST endpoint. A user denied
     # access to a specific experiment must not see it (or its results) through the widget.
     queryset = (
-        Experiment.objects.on_exact_team(team.id)
-        .deleted_is_false()
-        .filter(id=experiment_id)
-        .select_related("feature_flag")
+        Experiment.objects.on_exact_team(team.id).not_deleted().filter(id=experiment_id).select_related("feature_flag")
     )
     return _visible_to(access, queryset).first()
 

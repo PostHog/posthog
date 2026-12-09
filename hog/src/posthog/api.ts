@@ -6,6 +6,7 @@ import type { RuntimeFetch } from '@/core/runtime'
 import { parseOrThrow, type Schema } from '@/core/schema'
 import { VERSION } from '@/version'
 
+import type { AccessKey } from './access-key'
 import { hostUrl } from './host'
 import type { KeySession } from './key-session'
 import { challengedScopes, fewestScopes, isScopeName, stepUpCommand, workloadScopesHint } from './scope-challenge'
@@ -64,10 +65,12 @@ export async function sendRequest(fetchFn: RuntimeFetch, url: URL, request: Http
         })
         text = await response.text()
     } catch (error) {
-        throw new HogError(
-            'network_error',
-            `hog couldn't reach ${url.origin}${transportReason(error)}.`,
-            'Check the host and your network connection.'
+        const reason = transportReason(error)
+        throw new NetworkError(
+            `hog couldn't reach ${url.origin}${reason === undefined ? '' : ` (${reason})`}.`,
+            'Check the host and your network connection.',
+            reason,
+            proxyRefusal(error)
         )
     }
     // Callers check `json` against a schema of their own. A body that isn't JSON leaves it undefined.
@@ -75,15 +78,43 @@ export async function sendRequest(fetchFn: RuntimeFetch, url: URL, request: Http
     return { status: response.status, ok: response.ok, json, text, headers: response.headers }
 }
 
+const TIMED_OUT = 'timed out'
+
 // Bun's fetch message can hold a request header value, such as the whole Authorization header when
 // the token has a character a header can't carry. So the reason comes only from the error's name or
 // its code, like ENOTFOUND or CERT_HAS_EXPIRED, never from its message.
-function transportReason(error: unknown): string {
+function transportReason(error: unknown): string | undefined {
     if (error instanceof Error && error.name === 'TimeoutError') {
-        return ' (timed out)'
+        return TIMED_OUT
     }
     const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined
-    return typeof code === 'string' && /^[A-Z][A-Za-z0-9_]*$/.test(code) ? ` (${code})` : ''
+    return typeof code === 'string' && /^[A-Z][A-Za-z0-9_]*$/.test(code) ? code : undefined
+}
+
+// Bun 1.4.3 and later reject a refused CONNECT with ERR_PROXY_TUNNEL and the proxy's status, where
+// earlier versions return the proxy's answer as the response.
+function proxyRefusal(error: unknown): number | undefined {
+    const { code, status } = error instanceof Error ? (error as Error & { code?: unknown; status?: unknown }) : {}
+    return code === 'ERR_PROXY_TUNNEL' && typeof status === 'number' ? status : undefined
+}
+
+export class NetworkError extends HogError {
+    constructor(
+        message: string,
+        hint: string | undefined,
+        readonly reason: string | undefined,
+        readonly proxyStatus?: number
+    ) {
+        super('network_error', message, hint)
+    }
+
+    get timedOut(): boolean {
+        return this.reason === TIMED_OUT
+    }
+
+    protected override copy(patch: ErrorPatch): NetworkError {
+        return new NetworkError(patch.message ?? this.message, patch.hint ?? this.hint, this.reason, this.proxyStatus)
+    }
 }
 
 export interface ApiErrorOptions {
@@ -143,6 +174,17 @@ export function stepUpRequired(
         hint: `Run \`${command}\` to add the scopes to your login, then run the command again.`,
         details: { scopes: named, command },
     })
+}
+
+// A key hog keeps names the command that replaces it, so an OAuth login isn't told to check a personal
+// API key. A key from the environment or --dotenv-file is replaced where it was set, and a new login
+// wouldn't take its place.
+export function rejectedKeyHint(key: AccessKey, stored: boolean): string {
+    if (!stored) {
+        return 'Check that HOG_PERSONAL_API_KEY holds a valid personal API key.'
+    }
+    const { rejected, fix } = key.status()
+    return `${rejected} Run \`${fix}\` to get a new one.`
 }
 
 // A DRF error body. `type` is the DRF error type, such as `validation_error`.
@@ -261,8 +303,8 @@ export class PostHogApi {
     private failure(status: number, body: unknown): ApiError {
         const error = DRFErrorBody.safeParse(body).data ?? {}
         const hints: Record<number, string> = {
-            401: 'Check that the personal API key is valid.',
-            403: 'Check that the personal API key has access to this project.',
+            401: rejectedKeyHint(this.session.current, this.session.stored),
+            403: 'Check that your login or key has access to this project.',
             404: 'Check the host and the project ID.',
         }
         return new ApiError(status, error.code ?? `http_${status}`, `PostHog answered with HTTP ${status}.`, {

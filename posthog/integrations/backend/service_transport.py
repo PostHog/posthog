@@ -41,6 +41,9 @@ ServiceOp = Literal[
     "read_by_external_id",
     "write_by_external_id",
     "delete_by_external_id",
+    "mirror",
+    "mirror_purge",
+    "reconcile",
 ]
 
 # Keyed by the step of an SDK operation that one token covers. A token with no owner may hold only
@@ -64,11 +67,24 @@ _OPS: dict[str, tuple[ServiceOp, ...]] = {
     "delete": ("read", "delete"),
     "update_by_external_id": ("write_by_external_id",),
     "delete_by_external_id": ("delete_by_external_id",),
+    # The Celery task that copies Django rows to the service writes them by legacy id.
+    "mirror": ("mirror",),
+    # The rollback of the mirror deletes the copies of one kind in every team, with one cross-team token.
+    "mirror_purge": ("mirror_purge",),
+    # The reconcile job reads the digests of the mirrored rows of one kind, across every team.
+    "reconcile": ("reconcile",),
 }
 
 
 _CROSS_TEAM_OPS = frozenset(
-    {"list_across_teams", "read_by_external_id", "write_by_external_id", "delete_by_external_id"}
+    {
+        "list_across_teams",
+        "read_by_external_id",
+        "write_by_external_id",
+        "delete_by_external_id",
+        "reconcile",
+        "mirror_purge",
+    }
 )
 
 
@@ -84,9 +100,10 @@ class IntegrationServiceError(Exception):
     errors come from configuration or from a bug in the client, not from the row.
     """
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, status: int | None = None) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
+        self.status = status
 
 
 @functools.cache
@@ -111,6 +128,13 @@ class IntegrationServiceUnavailable(IntegrationServiceError):
     """The credentials service did not answer, failed, or could not reach its key service. Retry later."""
 
 
+class IntegrationKindForbidden(IntegrationNotFound):
+    """The signing key of this deployment may not read or write the kind of the row.
+
+    Callers see `IntegrationNotFound`. The shadow reads tell it apart, to count a missing policy entry.
+    """
+
+
 class _VersionMismatch(IntegrationConflict):
     """The row changed after the backend read it. A write reads the row again."""
 
@@ -124,9 +148,10 @@ def _raise_for_error(response: requests.Response) -> NoReturn:
         # A rejected token gets a bare 401, with no JSON body.
         if response.status_code == 401:
             code = "unauthorized"
-    if code in ("not_found", "forbidden_kind"):
-        # A row of a kind that the token does not name is out of the scope of the accessor.
+    if code == "not_found":
         raise IntegrationNotFound(message)
+    if code == "forbidden_kind":
+        raise IntegrationKindForbidden(message)
     if code == "version_mismatch":
         raise _VersionMismatch(message)
     if code == "conflict":
@@ -136,8 +161,8 @@ def _raise_for_error(response: requests.Response) -> NoReturn:
     if code == "unreadable_secret":
         raise UndecryptedIntegrationSecretError()
     if code == "kms_unavailable" or response.status_code >= 500:
-        raise IntegrationServiceUnavailable(code, message)
-    raise IntegrationServiceError(code, message)
+        raise IntegrationServiceUnavailable(code, message, status=response.status_code)
+    raise IntegrationServiceError(code, message, status=response.status_code)
 
 
 class ServiceTransport:
@@ -148,9 +173,17 @@ class ServiceTransport:
         *,
         session: requests.Session | None = None,
         caller: CredentialsCaller = CredentialsCaller.INTEGRATIONS,
+        timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        attempts: int = REQUEST_ATTEMPTS,
     ) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        if attempts < 1:
+            raise ValueError("attempts must be at least 1")
         self._session = session or internal_requests
         self._caller = caller
+        self._timeout_seconds = timeout_seconds
+        self._attempts = attempts
 
     def token(
         self,
@@ -209,15 +242,15 @@ class ServiceTransport:
         not_found_ok_on_retry: bool = False,
     ) -> requests.Response | None:
         url = f"{settings.CREDENTIALS_SERVICE_URL.rstrip('/')}{INTEGRATIONS_PATH}{path}"
-        for attempt in range(1, REQUEST_ATTEMPTS + 1):
+        for attempt in range(1, self._attempts + 1):
             # A new token for each attempt: the service may have used the jti of the first one.
             request_headers = {"Authorization": f"Bearer {token()}", **(headers or {})}
             try:
                 response = self._session.request(
-                    method, url, params=params, json=body, headers=request_headers, timeout=REQUEST_TIMEOUT_SECONDS
+                    method, url, params=params, json=body, headers=request_headers, timeout=self._timeout_seconds
                 )
             except requests.ConnectionError as error:
-                if attempt < REQUEST_ATTEMPTS:
+                if attempt < self._attempts:
                     continue
                 raise IntegrationServiceUnavailable(
                     "unreachable", f"{method} {path}: {type(error).__name__}"

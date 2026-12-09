@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.sdk import (
     EndpointResource,
     HttpBasicAuth,
     OffsetPaginator,
+    PageNumberPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
@@ -39,6 +40,8 @@ class LemlistResumeConfig:
     # Offset of the next page to fetch. lemlist uses limit/offset pagination, so a single integer
     # is enough to pick back up where a crashed run left off.
     offset: int = 0
+    # Next page number, for the endpoints that page by number instead of offset.
+    page: Optional[int] = None
 
 
 def _format_datetime_z(value: datetime) -> str:
@@ -80,8 +83,18 @@ def _client_config(api_key: str) -> ClientConfig:
     }
 
 
+def _paginator(config: LemlistEndpointConfig) -> OffsetPaginator | PageNumberPaginator | SinglePagePaginator:
+    if config.page_number:
+        return PageNumberPaginator(base_page=1, total_path=config.total_pages_path, maximum_page=config.max_pages)
+    if config.paginate:
+        return OffsetPaginator(limit=PAGE_SIZE, total_path=None)
+    return SinglePagePaginator()
+
+
 def _request_params(config: LemlistEndpointConfig, api_version: str) -> dict[str, Any]:
     params: dict[str, Any] = {}
+    if config.page_number:
+        params["limit"] = PAGE_SIZE
     if config.requires_version_v2 or (config.version_v2_enriches and api_version == LEMLIST_API_VERSION_V2):
         params["version"] = LEMLIST_API_VERSION_V2
     if config.request_sort_by:
@@ -91,7 +104,7 @@ def _request_params(config: LemlistEndpointConfig, api_version: str) -> dict[str
     return params
 
 
-def _campaign_fanout_source(
+def _fanout_source(
     api_key: str,
     endpoint: str,
     config: LemlistEndpointConfig,
@@ -103,11 +116,11 @@ def _campaign_fanout_source(
     parent_config = LEMLIST_ENDPOINTS[config.fanout.parent_name]
     fanout = dataclasses.replace(config.fanout, parent_params=_request_params(parent_config, api_version))
 
-    parent_endpoint_extra: Endpoint = {"paginator": OffsetPaginator(limit=PAGE_SIZE, total_path=None)}
+    parent_endpoint_extra: Endpoint = {"paginator": _paginator(parent_config)}
     if parent_config.data_selector:
         parent_endpoint_extra["data_selector"] = parent_config.data_selector
 
-    child_endpoint_extra: Endpoint = {"paginator": SinglePagePaginator()}
+    child_endpoint_extra: Endpoint = {"paginator": _paginator(config)}
     if config.data_selector:
         child_endpoint_extra["data_selector"] = config.data_selector
 
@@ -121,12 +134,13 @@ def _campaign_fanout_source(
             path_format_values={},
             team_id=team_id,
             job_id=job_id,
-            # None of the per-campaign endpoints has a server-side time filter.
+            # None of the fan-out endpoints has a server-side time filter.
             db_incremental_field_last_value=None,
-            # The parent's OffsetPaginator sends `limit`; the child endpoints take no page size.
+            # The paginators and child_params send `limit` where an endpoint takes one.
             page_size_param=None,
             parent_endpoint_extra=parent_endpoint_extra,
             child_endpoint_extra=child_endpoint_extra,
+            parent_data_map=config.parent_data_map,
         ),
     )
 
@@ -155,7 +169,7 @@ def lemlist_source(
 ) -> SourceResponse:
     config = LEMLIST_ENDPOINTS[endpoint]
     if config.fanout is not None:
-        return _campaign_fanout_source(api_key, endpoint, config, team_id, job_id, api_version)
+        return _fanout_source(api_key, endpoint, config, team_id, job_id, api_version)
 
     params = _request_params(config, api_version)
 
@@ -164,7 +178,7 @@ def lemlist_source(
     endpoint_config: dict[str, Any] = {
         "path": config.path,
         "params": params,
-        "paginator": OffsetPaginator(limit=PAGE_SIZE, total_path=None) if config.paginate else SinglePagePaginator(),
+        "paginator": _paginator(config),
     }
     if config.data_selector:
         endpoint_config["data_selector"] = config.data_selector
@@ -198,15 +212,21 @@ def lemlist_source(
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
-    if config.paginate and resumable_source_manager.can_resume():
+    if (config.paginate or config.page_number) and resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
         if resume is not None:
-            initial_paginator_state = {"offset": resume.offset}
+            if config.page_number:
+                if resume.page is not None:
+                    initial_paginator_state = {"page": resume.page}
+            else:
+                initial_paginator_state = {"offset": resume.offset}
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         # Persist only when a next page remains; save AFTER a page is yielded so a crash re-yields
         # the last page (merge dedupes) rather than skipping it.
-        if state and state.get("offset") is not None:
+        if state and state.get("page") is not None:
+            resumable_source_manager.save_state(LemlistResumeConfig(page=int(state["page"])))
+        elif state and state.get("offset") is not None:
             resumable_source_manager.save_state(LemlistResumeConfig(offset=int(state["offset"])))
 
     resource = rest_api_resource(

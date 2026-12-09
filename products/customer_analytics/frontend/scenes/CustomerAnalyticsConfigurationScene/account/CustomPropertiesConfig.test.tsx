@@ -1,10 +1,11 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useActions, useValues } from 'kea'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import type { CustomPropertyDefinitionApi } from 'products/customer_analytics/frontend/generated/api.schemas'
 
@@ -12,6 +13,7 @@ import { CustomPropertiesConfig } from './CustomPropertiesConfig'
 import { customPropertyDefinitionsLogic } from './customPropertyDefinitionsLogic'
 
 jest.mock('kea', () => ({ ...jest.requireActual('kea'), useActions: jest.fn(), useValues: jest.fn() }))
+jest.mock('lib/hooks/useFeatureFlag', () => ({ useFeatureFlag: jest.fn() }))
 jest.mock('lib/lemon-ui/LemonDialog', () => ({ LemonDialog: { open: jest.fn() } }))
 jest.mock('lib/components/RestrictedArea', () => ({
     RestrictionScope: { Project: 'project' },
@@ -22,9 +24,14 @@ jest.mock('./CustomPropertyModal', () => ({ CustomPropertyModal: () => null }))
 describe('CustomPropertiesConfig', () => {
     const open = LemonDialog.open as jest.Mock
     const deleteDefinition = jest.fn()
+    const longDescription = 'This custom property tracks the recurring revenue reported for the account. '
+        .repeat(40)
+        .trim()
+    let description: string | null
     const propertyDefinition: CustomPropertyDefinitionApi = {
         id: 'definition-1',
         name: 'ARR',
+        key: null,
         description: null,
         display_type: 'currency',
         is_big_number: false,
@@ -43,13 +50,12 @@ describe('CustomPropertiesConfig', () => {
     beforeEach(() => {
         open.mockClear()
         deleteDefinition.mockClear()
+        ;(useFeatureFlag as jest.Mock).mockReturnValue(false)
+        description = null
         ;(useValues as jest.Mock).mockImplementation((logic) => {
-            if (logic === featureFlagLogic) {
-                return { featureFlags: {} }
-            }
             if (logic === customPropertyDefinitionsLogic) {
                 return {
-                    filteredDefinitions: [propertyDefinition],
+                    filteredDefinitions: [{ ...propertyDefinition, description }],
                     definitionsLoading: false,
                     searchTerm: '',
                     targetTypeFilter: 'all',
@@ -76,11 +82,41 @@ describe('CustomPropertiesConfig', () => {
 
     afterEach(cleanup)
 
+    it.each([false, true])('shows the clamped description on hover (rail: %s)', async (railEnabled) => {
+        ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
+        description = longDescription
+        const { getByText, findByLabelText } = render(<CustomPropertiesConfig />)
+        const preview = getByText(longDescription)
+
+        expect(preview).toHaveClass('line-clamp-2', 'ph-no-capture')
+        expect(preview.closest('table')?.getAttribute('data-slot')).toBe(railEnabled ? 'table' : null)
+        await userEvent.hover(preview)
+        const popup = await findByLabelText('Full description')
+        expect(popup).toHaveClass('ph-no-capture')
+        expect(within(popup).getByText(longDescription)).toBeInTheDocument()
+        expect(popup.contains(document.activeElement)).toBe(false)
+    })
+
+    it.each([false, true])('focuses the scroll area on keyboard open (rail: %s)', async (railEnabled) => {
+        ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
+        description = longDescription
+        const { getByText, findByLabelText } = render(<CustomPropertiesConfig />)
+        const preview = getByText(longDescription)
+
+        preview.focus()
+        await userEvent.keyboard('{Enter}')
+        const popup = await findByLabelText('Full description')
+        const scrollArea = within(popup).getByLabelText('Description')
+        await waitFor(() => expect(scrollArea).toHaveFocus())
+        expect(scrollArea).toHaveClass('overflow-y-auto')
+        expect(scrollArea).toHaveTextContent(longDescription)
+
+        await userEvent.keyboard('{Escape}')
+        await waitFor(() => expect(preview).toHaveFocus())
+    })
+
     it('shows workflow as the source without exposing a redacted workflow', () => {
         ;(useValues as jest.Mock).mockImplementation((logic) => {
-            if (logic === featureFlagLogic) {
-                return { featureFlags: {} }
-            }
             if (logic === customPropertyDefinitionsLogic) {
                 return {
                     filteredDefinitions: [{ ...propertyDefinition, has_workflow_reference: true }],

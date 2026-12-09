@@ -3,6 +3,8 @@ import { loaders } from 'kea-loaders'
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
+import type { DashboardApi } from '@posthog/products-dashboards/frontend/generated/api.schemas'
+
 import api from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -237,17 +239,17 @@ export interface analyticsListLogicActions {
         value: true
     } // analyticsTagsLogic
     deleteDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     restoreDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     deleteSavedItem: (savedItem: FileSystemEntry) => {
@@ -261,6 +263,13 @@ export interface analyticsListLogicActions {
     } // projectTreeDataLogic
     folderCreated: () => {
         value: true
+    } // todayAnalyticsLogic
+    folderRenamed: (
+        oldPath: string,
+        newPath: string
+    ) => {
+        newPath: string
+        oldPath: string
     } // todayAnalyticsLogic
     updateUiConfiguration: (
         configuration: UserUIConfiguration,
@@ -466,7 +475,7 @@ export const analyticsListLogic = kea<analyticsListLogicType>([
             analyticsItemActionsLogic,
             ['itemChanged'],
             todayAnalyticsLogic,
-            ['folderCreated'],
+            ['folderCreated', 'folderRenamed'],
             projectTreeDataLogic,
             ['movesSettled', 'deleteSavedItem', 'restoredItems'],
             dashboardsModel,
@@ -986,6 +995,21 @@ export const analyticsListLogic = kea<analyticsListLogicType>([
             tagsSaved: () => actions.loadList(),
             itemChanged: () => actions.loadList(),
             folderCreated: () => actions.loadList(),
+            // A renamed folder has a new path, so a page inside it follows it there.
+            folderRenamed: ({ oldPath, newPath }) => {
+                const folder = values.filters.folder
+                if (folder && isPathUnder(folder, oldPath)) {
+                    const renamed = joinPath([
+                        ...splitPath(newPath),
+                        ...splitPath(folder).slice(splitPath(oldPath).length),
+                    ])
+                    router.actions.replace(
+                        urls.analyticsList(analyticsListUrlParams({ ...values.filters, folder: renamed }))
+                    )
+                    return
+                }
+                actions.loadList()
+            },
             // Drags and folder deletes go through the project tree, which reports here once they land.
             deleteDashboardSuccess: () => actions.loadList(),
             restoreDashboardSuccess: () => actions.loadList(),

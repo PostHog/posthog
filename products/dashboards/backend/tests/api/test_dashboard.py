@@ -11,7 +11,7 @@ from unittest.mock import ANY, MagicMock, patch
 from django.core.cache import cache
 from django.db import connection
 from django.db.models.signals import post_init
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils.timezone import now
 
 from dateutil.parser import isoparse
@@ -26,7 +26,7 @@ from posthog.api.test.dashboards import DashboardAPI
 from posthog.caching.insight_result import InsightResult
 from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import get_ip_restrictions_for_principal
-from posthog.models import Team, User
+from posthog.models import Tag, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
@@ -37,9 +37,11 @@ from posthog.models.group_type_mapping import (
     update_group_type_mapping_fields,
 )
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.quick_filter import QuickFilter
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.signals import mute_selected_signals
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.insight_queries import browser_filtered_pageview_query, default_pageview_query, insight_query
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
@@ -59,6 +61,7 @@ from products.dashboards.backend.models.dashboard_tile import ButtonTile, Dashbo
 from products.dashboards.backend.presentation.views.dashboard import (
     DashboardSerializer,
     DashboardTileErrorSerializer,
+    _parse_tags_filter,
     serialize_tile_with_context,
 )
 from products.groups.backend.facade.api import create_group_type_detail_dashboard
@@ -92,6 +95,20 @@ valid_template: dict = {
     "variables": [],
     # purposely missing tags as they are not required
 }
+
+
+class TestDashboardTagFilter(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("leading_space", [' ["tag", "tag2"]'], ["tag", "tag2"]),
+            ("leading_json_whitespace", ['\t\r\n["tag"]'], ["tag"]),
+            ("literal_tag_whitespace", [" tag"], [" tag"]),
+            ("deeply_nested_array", ["[" * 100000], ["[" * 100000]),
+            ("oversized_integer", ["[" + "1" * 5000 + "]"], ["[" + "1" * 5000 + "]"]),
+        ]
+    )
+    def test_parse_tags_filter(self, _name: str, values: list[str], expected: list[str]) -> None:
+        assert _parse_tags_filter(values) == expected
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -159,7 +176,13 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response["count"] == 1
         assert response["results"][0]["name"] == "tagged"
 
-    def test_list_filter_by_multiple_tags(self):
+    @parameterized.expand(
+        [
+            ("repeated params", ["tag", "tag2"]),
+            ("json array", json.dumps(["tag", "tag2"])),
+        ]
+    )
+    def test_list_filter_by_multiple_tags(self, _name: str, tags_param: list[str] | str):
         self.dashboard_api.create_dashboard({"name": "tagged", "tags": ["tag"]})
         self.dashboard_api.create_dashboard({"name": "also tagged", "tags": ["tag2"]})
         self.dashboard_api.create_dashboard({"name": "not tagged"})
@@ -167,7 +190,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
 
         with self.assertNumQueries(12):
             response = self.dashboard_api.list_dashboards(
-                expected_status=status.HTTP_200_OK, query_params={"tags": ["tag", "tag2"]}
+                expected_status=status.HTTP_200_OK, query_params={"tags": tags_param}
             )
 
         assert response["count"] == 2
@@ -1390,6 +1413,75 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         log = ActivityLog.objects.get(scope="Dashboard", activity="restored", item_id=str(dashboard_id))
         assert log.detail["name"] == "Activity board"  # type: ignore
 
+    @parameterized.expand([("viewer",), ("none",)])
+    def test_dashboard_delete_and_restore_skip_insights_the_member_cannot_edit(self, insight_access: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Team"})
+        locked_id, _ = self.dashboard_api.create_insight({"name": "Locked", "dashboards": [dashboard_id]})
+        open_id, _ = self.dashboard_api.create_insight({"name": "Open", "dashboards": [dashboard_id]})
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(locked_id), access_level=insight_access
+        )
+        member = self._create_user("member@example.com", level=OrganizationMembership.Level.MEMBER)
+        self.client.force_login(member)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_delete/",
+            {"ids": [dashboard_id], "delete_insights": True},
+            format="json",
+        )
+
+        assert response.json()["skipped_insights"] == [locked_id]
+        assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is False
+        assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is True
+
+        Insight.objects_including_soft_deleted.filter(id=locked_id).update(deleted=True)
+        response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": False})
+
+        assert response.json()["skipped_insights"] == [locked_id]
+        assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is True
+        assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is False
+        tiles = DashboardTile.objects_including_soft_deleted.filter(dashboard_id=dashboard_id)
+        assert tiles.get(insight_id=locked_id).deleted is True
+        assert tiles.get(insight_id=open_id).deleted is False
+
+    def test_dashboard_write_key_cannot_cascade_to_insights(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "For the key"})
+        insight_id, _ = self.dashboard_api.create_insight({"name": "Requests", "dashboards": [dashboard_id]})
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="dashboards only",
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["dashboard:write"],
+            scoped_teams=[],
+            scoped_organizations=[],
+        )
+        self.client.logout()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_delete/",
+            {"ids": [dashboard_id], "delete_insights": True},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert Insight.objects_including_soft_deleted.get(id=insight_id).deleted is False
+
+        Dashboard.objects.filter(id=dashboard_id).update(deleted=True)
+        Insight.objects_including_soft_deleted.filter(id=insight_id).update(deleted=True)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/",
+            {"deleted": False},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert Insight.objects_including_soft_deleted.get(id=insight_id).deleted is True
+
     def test_delete_does_not_delete_insights_by_default(self):
         dashboard_id, _ = self.dashboard_api.create_dashboard({"filters": {"date_from": "-14d"}})
         insight_id, _ = self.dashboard_api.create_insight(
@@ -1437,6 +1529,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json() == {
             "deleted": [first_id, second_id],
             "skipped": [{"id": other_dashboard.id, "reason": "Dashboard not found"}],
+            "skipped_insights": [],
         }
         bulk_events = [
             call for call in mock_report_user_action.call_args_list if call.args[1] == "dashboards bulk deleted"
@@ -1496,6 +1589,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json() == {
             "deleted": [editable_id],
             "skipped": [{"id": viewer_id, "reason": "You do not have permission to edit this dashboard"}],
+            "skipped_insights": [],
         }
         assert Dashboard.objects.filter(team=self.team, id=viewer_id).exists()
 
@@ -4032,6 +4126,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.status_code == 200
 
         self_user_basic_serialized = {
+            "type": self.user.type,
             "id": self.user.id,
             "uuid": str(self.user.uuid),
             "distinct_id": self.user.distinct_id,
@@ -4992,6 +5087,18 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         )
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertIn("already exists", response.json()["error"])
+
+    @parameterized.expand([("mixed_case", "Finance"), ("upper_case_with_whitespace", " FINANCE ")])
+    def test_filter_dashboards_by_tag_matches_stored_tag_names(self, _name: str, tag: str) -> None:
+        tagged = Dashboard.objects.create(team=self.team, name="Tagged Dashboard")
+        untagged = Dashboard.objects.create(team=self.team, name="Untagged Dashboard")
+        tagged.tagged_items.create(tag=Tag.objects.create(name="finance", team=self.team))
+
+        response = self.client.get(f"/api/environments/{self.team.id}/dashboards/", {"tags": tag})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [d["id"] for d in response.json()["results"]]
+        self.assertIn(tagged.id, ids)
+        self.assertNotIn(untagged.id, ids)
 
     def test_create_unlisted_dashboard_reads_dashboards_from_the_writer(self) -> None:
         # Tests configure no "replica" alias, so a Dashboard read routed to it raises instead of

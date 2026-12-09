@@ -1,10 +1,10 @@
 import { useActions, useValues } from 'kea'
 
+import { QuillDateRangeButton } from 'lib/components/DateFilter/QuillDateRangeButton'
 import { dateMapping } from 'lib/utils/dateFilters'
 
 import { DateRange } from '~/queries/schema/schema-general'
 
-import { DateRangeButton } from '../DateRangeButton'
 import { issueFiltersLogic } from './issueFiltersLogic'
 
 const ERROR_TRACKING_NAMED_CHIPS = ['Last week', 'Last month', 'This week', 'This month', 'This year']
@@ -48,7 +48,7 @@ export const DateRangeFilter = ({
     const { setDateRange } = useActions(issueFiltersLogic)
 
     return (
-        <DateRangeButton
+        <QuillDateRangeButton
             dateRange={dateRange}
             onChange={setDateRange}
             dateOptions={ERROR_TRACKING_DATE_OPTIONS}

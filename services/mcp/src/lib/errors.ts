@@ -340,6 +340,45 @@ export class PostHogRateLimitError extends PostHogApiError {
     }
 }
 
+export interface PostHogRefusalErrorOptions {
+    code: string
+    body: string
+    url: string
+    method: string
+}
+
+/** A 429 whose `code` names a limit that a retry does not clear. See `getApiRefusalCode`. */
+export class PostHogRefusalError extends PostHogApiError {
+    public readonly code: string
+
+    constructor(options: PostHogRefusalErrorOptions) {
+        super({
+            status: 429,
+            statusText: 'Too Many Requests',
+            body: options.body,
+            url: options.url,
+            method: options.method,
+            message: `PostHog refused ${options.method} ${formatSafeRequestTarget(options.url)} (429, code: ${options.code}). This is a limit on the account or project, not an API rate limit, so sending the same request again does not help. The reason below says what to change.`,
+        })
+        this.name = 'PostHogRefusalError'
+        this.code = options.code
+    }
+}
+
+// The scout run gates in `products/signals/backend/scout_harness/run_gates.py` whose limit a short wait does not clear.
+// A 429 code that is not listed here stays a rate limit, because other endpoints send a code with a limit that
+// refills, for example `agent_run_rate_limited` and `workflow_cooldown`, and a retry is correct for those.
+const REFUSAL_CODES = new Set(['scout_spend_limit_reached', 'daily_run_budget', 'daily_report_limit', 'quota_limited'])
+
+/** A refusal sends no Retry-After, because waiting does not clear a spent budget. A 429 with one stays a rate limit. */
+export function getApiRefusalCode(status: number, body: string, retryAfterSeconds: number | null): string | undefined {
+    if (status !== 429 || retryAfterSeconds !== null) {
+        return undefined
+    }
+    const { code } = parseApiErrorIdentifiers(body)
+    return code && REFUSAL_CODES.has(code) ? code : undefined
+}
+
 /** True for an error raised by a request deadline, as opposed to a cancellation or a network fault. */
 export function isTimeoutError(error: unknown): boolean {
     return error instanceof Error && error.name === 'TimeoutError'
@@ -449,10 +488,12 @@ export function parseRetryAfterSeconds(header: string | null): number | null {
 export interface PostHogPermissionErrorOptions {
     detail: string
     missingScope?: string | undefined
+    missingScopes?: string[] | undefined
     challengeScopes?: string[] | undefined
     url: string
     method: string
     remediation?: string | undefined
+    reason?: string | undefined
 }
 
 /**
@@ -462,32 +503,37 @@ export interface PostHogPermissionErrorOptions {
  */
 export class PostHogPermissionError extends Error {
     public readonly detail: string
+    /** The first of `missingScopes`. */
     public readonly missingScope: string | undefined
+    public readonly missingScopes: string[] | undefined
     /** From the API's `insufficient_scope` challenge, which it sends only for a step-up token. */
     public readonly challengeScopes: string[] | undefined
     public readonly url: string
     public readonly method: string
     public readonly remediation: string | undefined
+    public readonly reason: string | undefined
 
     constructor(options: PostHogPermissionErrorOptions) {
-        const message = options.missingScope
-            ? `Missing PostHog API scope: '${options.missingScope}'`
-            : 'PostHog API permission denied'
+        const missingScopes = options.missingScopes ?? (options.missingScope ? [options.missingScope] : undefined)
+        const missingScope = missingScopes?.[0]
+        const message = missingScope ? `Missing PostHog API scope: '${missingScope}'` : 'PostHog API permission denied'
         super(message)
         this.name = 'PostHogPermissionError'
         this.detail = options.detail
-        this.missingScope = options.missingScope
+        this.missingScope = missingScope
+        this.missingScopes = missingScopes
         this.challengeScopes = options.challengeScopes
         this.url = options.url
         this.method = options.method
         this.remediation = options.remediation
+        this.reason = options.reason
     }
 
     get requiredScopes(): string[] | undefined {
         if (this.challengeScopes?.length) {
             return this.challengeScopes
         }
-        return this.missingScope ? [this.missingScope] : undefined
+        return this.missingScopes
     }
 }
 
@@ -506,26 +552,48 @@ export function wrapError(message: string, cause: unknown): Error {
 
 const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authenticate-with-the-posthog-api'
 
+// Keyed by the reasons `BillingRoleDenied` in ee/api/billing.py sends. Another call does not change a role, so the
+// agent stops. A billing denial with no reason, such as a project filter, stays generic because a retry can succeed.
+// Only the `/api/billing/` routes send these reasons, and they read the organization of the user's current project in
+// the PostHog app, not the organization the MCP has selected. So the stop names only the tools on those routes.
+const BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS = new Map<string, string>([
+    [
+        'billing_usage_spend_access_required',
+        'Do not call billing-usage-get, billing-spend-get, or billing-overview-get again.',
+    ],
+    ['billing_access_required', 'Do not call billing-overview-get again.'],
+])
+
 export function formatPermissionErrorMessage(error: PostHogPermissionError): string {
     const callTarget =
         error.method && error.url ? `${error.method} ${formatSafeRequestTarget(error.url)}` : 'this MCP request'
     if (error.remediation) {
         return [error.message, '', error.remediation].join('\n')
     }
-    if (error.missingScope) {
+    if (error.missingScopes?.length) {
+        const scopes = error.missingScopes.map((scope) => `'${scope}'`).join(', ')
+        const noun = error.missingScopes.length === 1 ? 'scope' : 'scopes'
         return [
-            `Missing PostHog API scope: '${error.missingScope}'`,
+            `Missing PostHog API ${noun}: ${scopes}`,
             '',
-            `Your Personal API key is missing the '${error.missingScope}' scope, which is required to call ${callTarget}.`,
+            `The API key or OAuth token the MCP uses is missing the ${scopes} ${noun}, which ${error.missingScopes.length === 1 ? 'is' : 'are'} required to call ${callTarget}.`,
             '',
-            `To fix: edit the Personal API key in PostHog (User settings → Personal API keys) and add the '${error.missingScope}' scope. Alternatively, select the "MCP Server" scope preset which includes every scope the MCP needs.`,
+            `To fix: add the ${scopes} ${noun} to that credential. For a Personal API key, edit it in PostHog (User settings → Personal API keys). For an OAuth connection, reconnect the MCP and approve the ${noun}.`,
+            '',
+            'If the user wants every MCP tool to work with a Personal API key, the "MCP Server" scope preset adds every scope the MCP uses. It also gives the key write access to each of them, which is a much bigger change.',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
         ].join('\n')
     }
 
-    // The backend sends this detail when a token restricted to some projects calls an organization endpoint.
-    if (error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')) {
+    // The backend sends this reason when a token restricted to some projects calls an organization endpoint.
+    if (
+        error.reason === 'organization_access_required' ||
+        // A self-hosted PostHog from before the reason sends only this detail, so the text match stays
+        // for those servers. Delete it when the MCP stops supporting them.
+        // nosemgrep: mcp-reads-api-error-fields-not-text
+        error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')
+    ) {
         return [
             'PostHog API permission denied',
             '',
@@ -534,6 +602,19 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             'To fix: use a Personal API key or OAuth token with organization access. In PostHog, open User settings → Personal API keys and set the key access to "All access" or "Organizations" (with this organization), not "Projects".',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
+        ].join('\n')
+    }
+
+    const billingStopInstruction = error.reason ? BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS.get(error.reason) : undefined
+    if (billingStopInstruction) {
+        return [
+            'PostHog API permission denied',
+            '',
+            `The request to ${callTarget} was rejected with HTTP 403. The user's role does not give this billing access in the organization of their current project in the PostHog app. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
+            '',
+            `${billingStopInstruction} These tools read that organization, not the one the MCP has selected, so switch-organization does not change the result. Call them again only if the user says that their access changed or that they changed their current project in the PostHog app.`,
+            '',
+            'Tell the user that someone with billing access in the organization of their current project, such as an owner, can run this request or change their role.',
         ].join('\n')
     }
 
@@ -617,8 +698,8 @@ export function findRecoverableApiError(error: unknown): PostHogApiError | PostH
 }
 
 /**
- * PostHog's own reason for refusing a request: the DRF `detail`, with the field for a validation
- * error, and never a raw body. The reason can repeat values from the request, so error messages
+ * PostHog's own reason for refusing a request: the DRF `detail` or a top-level `message`, with the field
+ * for a validation error, and never a raw body. The reason can repeat values from the request, so error messages
  * leave it out. The hosted server returns it to the agent that sent the request. The CLI prints it
  * only outside CI, because CI logs are often public.
  */
@@ -675,7 +756,7 @@ export function parseApiErrorIdentifiers(body: string): ApiErrorIdentifiers {
 }
 
 export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | 'memory_limit' | undefined {
-    if (error.status === 429) {
+    if (error.status === 429 && getApiRefusalCode(error.status, error.body, error.retryAfterSeconds) === undefined) {
         return 'rate_limited'
     }
     if (error.status === 503) {
@@ -693,18 +774,41 @@ export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | '
 export function isExpectedApiError(error: unknown): boolean {
     const apiError = findRecoverableApiError(error)
     if (apiError instanceof PostHogApiError) {
-        return (apiError.status >= 400 && apiError.status < 500) || getApiLimitErrorType(apiError) !== undefined
+        return (
+            (apiError.status >= 400 && apiError.status < 500) ||
+            getApiLimitErrorType(apiError) !== undefined ||
+            isClickHouseQueryTimeout(apiError)
+        )
     }
     return apiError instanceof PostHogValidationError || findPostHogPermissionError(error) !== undefined
 }
 
+function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
+    return error.status === 504 && parseApiErrorIdentifiers(error.body).code === 'query_timeout'
+}
+
+/**
+ * The reason from a DRF `detail`, else from a top-level `message` (some endpoints answer
+ * `{"message", "code"}`). A `code` that looks like an identifier is appended. No other field is read.
+ */
 function drfDetail(body: string): string | undefined {
+    let parsed: unknown
     try {
-        const detail = (JSON.parse(body) as { detail?: unknown } | null)?.detail
-        return typeof detail === 'string' && detail ? detail : undefined
+        parsed = JSON.parse(body)
     } catch {
         return undefined
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return undefined
+    }
+    const { detail, message, code } = parsed as { detail?: unknown; message?: unknown; code?: unknown }
+    if (typeof detail === 'string' && detail) {
+        return detail
+    }
+    if (typeof message === 'string' && message) {
+        return typeof code === 'string' && API_ERROR_CODE_PATTERN.test(code) ? `${message} (code: ${code})` : message
+    }
+    return undefined
 }
 
 // The reason can quote text that someone other than the caller wrote, such as notebook content, so
@@ -786,9 +890,14 @@ export function handleToolError(
 
     const apiError = findRecoverableApiError(error)
     if (apiError && isExpectedApiError(apiError)) {
+        // A transient limit clears by rerunning the same request, so it skips the endpoint's narrow-the-query hint.
         const retryHint =
             apiError instanceof PostHogApiError
-                ? getToolRecoveryHint({ status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds })
+                ? getToolRecoveryHint(
+                      getApiLimitErrorType(apiError) === 'rate_limited'
+                          ? { status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds }
+                          : apiError
+                  )
                 : undefined
         const message = retryHint ? `${apiError.message}\n\n${retryHint}` : apiError.message
         return {

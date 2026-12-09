@@ -36,6 +36,7 @@ from products.engineering_analytics.backend.logic.queries._workflow_filters impo
     DECISIVE_FAILURE_CONCLUSIONS,
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     date_to_filter_clause,
+    default_branch_predicate,
     run_started_floor_constant,
     run_windowed_job_created_floor_constant,
 )
@@ -118,7 +119,7 @@ _MASTER_FAILURES_SELECT = f"""
     SELECT j.workflow_name, j.name, j.completed_at, j.id AS job_id, j.ci_engine AS ci_engine
     FROM __JOBS_SOURCE__ AS j
     INNER JOIN __RUNS_SOURCE__ AS r ON r.id = j.run_id AND r.ci_engine = j.ci_engine
-    WHERE r.head_branch = {{default_branch}}
+    WHERE {default_branch_predicate("{default_branch}")}
         AND NOT r.is_merge_queue
         AND r.run_started_at >= {{run_from}}
         AND j.conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})
@@ -508,21 +509,18 @@ class PullRequestTimelinesQuery:
         return pushes
 
     def _query_gate_attempts(self, pr_numbers: list[int]) -> dict[int, list[GateAttempt]]:
-        gate_from = self._date_from - GATE_RUN_LOOKBACK
+        placeholders: dict[str, ast.Expr] = {"pr_numbers": ast.Constant(value=pr_numbers)}
+        gate_attempts = gate_attempts_sql(
+            self._curated,
+            gate_from=self._date_from - GATE_RUN_LOOKBACK,
+            pull_request_filter="pr.number IN {pr_numbers}",
+            placeholders=placeholders,
+        )
         rows = self._curated.run_paged(
-            gate_attempts_sql(
-                runs_source=self._curated.run_source(started_floor=True, since=gate_from),
-                pull_requests_source=self._curated.pr_source(),
-                pull_request_filter="pr.number IN {pr_numbers}",
-                decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
-            ),
+            gate_attempts,
             page_key=(("pr_number", 0), ("attempt", 1)),
             query_type="engineering_analytics.pull_request_timelines_gate_attempts",
-            placeholders={
-                "pr_numbers": ast.Constant(value=pr_numbers),
-                "gate_from": ast.Constant(value=gate_from),
-                "run_started_floor": run_started_floor_constant(gate_from),
-            },
+            placeholders=placeholders,
         )
         gates: dict[int, list[GateAttempt]] = defaultdict(list)
         for number, attempt, started_at, completed_at, unfinished, failed, _merged_at in rows:

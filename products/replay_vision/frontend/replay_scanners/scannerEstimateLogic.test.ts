@@ -242,5 +242,30 @@ describe('scannerEstimateLogic', () => {
                 experiment_targeting: null,
             })
         })
+
+        it('still estimates a legacy-targeted scanner when the scope flag is off', async () => {
+            const estimateSpy = jest.fn(() => [200, {}])
+            useMocks({
+                get: {
+                    '/api/projects/:team/experiments/:id/': () => [200, { id: 7, name: 'Checkout redesign' }],
+                },
+                post: { '/api/projects/:team/vision/scanners/estimate/': estimateSpy },
+            })
+            // The mirror writes a scope onto a legacy-targeted scanner whatever the flag says, so
+            // reading it in the launch guard would blank the estimate this scanner used to get.
+            logic.actions.setScannerValue('experiment_targeting', { experiment_id: 7, variant: 'test' })
+            logic.actions.setScannerValue('scope', {
+                kind: 'experiment',
+                experiment_id: 7,
+                variants: ['test'],
+            })
+            // The guard only fires once the experiment is loaded and shows no start date.
+            await expectLogic(logic, () => logic.actions.setScannerExperiment(7)).toFinishAllListeners()
+            expect(logic.values.experimentContext?.experiment.start_date).toBeFalsy()
+
+            await expectLogic(estimateLogic, () => estimateLogic.actions.loadScannerEstimate()).toFinishAllListeners()
+
+            expect(estimateSpy).toHaveBeenCalled()
+        })
     })
 })

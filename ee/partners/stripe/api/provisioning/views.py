@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import re
 import math
+import uuid
 import base64
 import hashlib
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, cast
 
-from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -36,7 +36,7 @@ from rest_framework.views import APIView
 
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection
+from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -45,7 +45,10 @@ from posthog.utils import get_instance_region
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
-from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
+from ee.partners.stripe.api.provisioning.authentication import (
+    StripeBearerAuthentication,
+    StripeRevokingBearerAuthentication,
+)
 from ee.partners.stripe.api.provisioning.billing import try_activate_billing_with_spt
 from ee.partners.stripe.api.provisioning.constants import (
     ACCESS_TOKEN_EXPIRY_SECONDS,
@@ -54,6 +57,8 @@ from ee.partners.stripe.api.provisioning.constants import (
     PAY_AS_YOU_GO_SERVICE_ID,
     STRIPE_CONTRACTED_SCOPES,
     SUPPORTED_VERSIONS,
+    is_well_formed_token,
+    provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.core import (
     ProjectIdCollisionError,
@@ -70,6 +75,7 @@ from ee.partners.stripe.api.provisioning.core import (
     is_stripe_oauth_app,
     lock_application,
     lock_partner_connections_for_team,
+    login_policy_refusal_reason,
     maybe_create_provisioned_pat,
     region_to_host,
     remove_team_from_token_scopes,
@@ -251,6 +257,7 @@ class AccountRequestsView(StripeProvisioningAPIView):
                 handle_existing_user(
                     request_id,
                     existing_user,
+                    email,
                     scopes,
                     partner_account_id,
                     region,
@@ -280,6 +287,13 @@ class AccountRequestsView(StripeProvisioningAPIView):
 # ---------------------------------------------------------------------------
 
 
+def _refuse_token_for_login_policy(user: User, grant_type: str) -> None:
+    refusal_reason = login_policy_refusal_reason(user)
+    if refusal_reason is not None:
+        capture_provisioning_event("token_exchange", refusal_reason.value, grant_type=grant_type)
+        raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
+
+
 class OAuthTokenView(StripeProvisioningAPIView):
     spec_envelope = "oauth"
     region_proxy_strategy = "token_lookup"
@@ -301,9 +315,12 @@ class OAuthTokenView(StripeProvisioningAPIView):
         if not code:
             capture_provisioning_event("token_exchange", "missing_code", grant_type="authorization_code")
             raise SpecError("invalid_request", "code is required")
+        if not is_well_formed_token(code):
+            capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = cache.get(cache_key)
+        code_data = provisioning_cache.get(cache_key)
         if code_data is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
@@ -335,8 +352,11 @@ class OAuthTokenView(StripeProvisioningAPIView):
         # Consume the code before rate limiting so a leaked auth code can't be replayed
         # to burn the bucket. Auth codes are single-use by spec, so the tradeoff
         # (rate-limited client loses the code) is acceptable - clients can
-        # re-initiate the OAuth flow if rate-limited.
-        cache.delete(cache_key)
+        # re-initiate the OAuth flow if rate-limited. Two concurrent requests can both read
+        # the code, so only the one whose delete removes the key may mint tokens.
+        if not provisioning_cache.delete(cache_key):
+            capture_provisioning_event("token_exchange", "code_already_redeemed", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         enforce_stripe_rate_limit(TokenExchangesThrottle, request, self)
 
@@ -349,6 +369,8 @@ class OAuthTokenView(StripeProvisioningAPIView):
         except User.DoesNotExist:
             capture_provisioning_event("token_exchange", "user_not_found", grant_type="authorization_code")
             raise SpecError("invalid_grant", "User not found")
+        # The account may have enrolled 2FA or come under SSO while the code waited.
+        _refuse_token_for_login_policy(user, "authorization_code")
 
         try:
             oauth_app = get_oauth_app_for_code(code_data)
@@ -413,6 +435,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=access_token,
                 scoped_teams=scoped_teams,
+                token_family=uuid.uuid4(),
             )
 
         account_id = str(code_data.get("org_id", ""))
@@ -501,6 +524,8 @@ class OAuthTokenView(StripeProvisioningAPIView):
             if not user.is_active:
                 capture_provisioning_event("token_exchange", "user_inactive", grant_type="refresh_token")
                 raise SpecError("invalid_grant", "User is not active; re-authorize.")
+            # The account may have enrolled 2FA or come under SSO after it was linked.
+            _refuse_token_for_login_policy(user, "refresh_token")
 
             scoped_teams = compute_partner_scoped_teams(oauth_app, user, base_team_id)
             # Same fail-closed rule as issuance: an empty scoped_teams is unrestricted under the
@@ -553,6 +578,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=new_access,
                 scoped_teams=scoped_teams,
+                token_family=old_refresh.token_family,
             )
 
         capture_provisioning_event(
@@ -938,6 +964,8 @@ class ResourceRemoveView(StripeResourceAPIView):
     scope and clears provisioning metadata. Preserves the underlying team and
     user data so the customer can still access PostHog directly."""
 
+    authentication_classes = [StripeRevokingBearerAuthentication]
+
     @extend_schema(exclude=True)
     def post(self, request: Request, resource_id: str) -> Response:
         access_token = cast(OAuthAccessToken, request.auth)
@@ -1022,11 +1050,18 @@ class DeepLinksView(StripeResourceAPIView):
         region = get_instance_region() or "US"
         host = region_to_host(region)
 
+        token_family = oauth_connection_family(access_token)
+        if token_family is None:
+            capture_provisioning_event("deep_link_created", "connection_not_live", partner=access_token.application)
+            raise SpecError("invalid_token", "This access token no longer belongs to a live connection.", status=401)
+
         token = secrets.token_urlsafe(32)
-        cache.set(
+        provisioning_cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
+                "token_family": str(token_family),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,

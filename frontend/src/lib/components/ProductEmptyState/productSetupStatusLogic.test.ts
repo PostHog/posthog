@@ -72,6 +72,15 @@ describe('productSetupStatusLogic', () => {
         expect(remounted.values.setupAttempt).toMatchObject({ id: attemptId, initialRoute: 'manual' })
     })
 
+    it('keeps the detected status after remounting, so a return visit skips the loading frame', () => {
+        const logic = productSetupStatusLogic({ productKey: ProductKey.MCP_ANALYTICS })
+        const unmount = logic.mount()
+        logic.actions.setDetectedStatus('has-data')
+        unmount()
+
+        expect(mountLogic().values.status).toBe('has-data')
+    })
+
     it('does not attribute data from a project with the same numeric ID to the current setup attempt', () => {
         const logic = mountLogic()
         logic.actions.reportSetupShown('needs-setup')

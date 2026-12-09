@@ -21,7 +21,7 @@ import requests
 import structlog
 
 from posthog.dataclasses import frozen
-from posthog.egress.openai_auth import OPENAI_OAUTH_REVOKE_URL, OPENAI_OAUTH_TOKEN_URL, openai_auth_request
+from posthog.egress.openai_auth import openai_auth_request
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user_integration import UserIntegration
 
@@ -178,7 +178,7 @@ def refresh_codex_tokens(refresh_token: str, *, source: str) -> CodexTokens:
     try:
         response = openai_auth_request(
             "POST",
-            OPENAI_OAUTH_TOKEN_URL,
+            "/token",
             source=source,
             endpoint="oauth/token",
             timeout=OPENAI_AUTH_TIMEOUT_SECONDS,
@@ -215,7 +215,7 @@ def revoke_codex_refresh_token(refresh_token: str, *, source: str) -> None:
     try:
         response = openai_auth_request(
             "POST",
-            OPENAI_OAUTH_REVOKE_URL,
+            "/revoke",
             source=source,
             endpoint="oauth/revoke",
             timeout=OPENAI_AUTH_TIMEOUT_SECONDS,

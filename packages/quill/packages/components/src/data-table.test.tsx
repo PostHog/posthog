@@ -40,12 +40,15 @@ describe('DataTable', () => {
 
     it('activates a row from non-interactive content', () => {
         const onRowClick = jest.fn()
+        const onRowAuxClick = jest.fn()
         const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]
-        render(<DataTable columns={columns} data={data} onRowClick={onRowClick} />)
+        render(<DataTable columns={columns} data={data} onRowClick={onRowClick} onRowAuxClick={onRowAuxClick} />)
 
-        fireEvent.click(screen.getByText('Ada'))
+        fireEvent.click(screen.getByText('Ada'), { metaKey: true })
+        fireEvent(screen.getByText('Ada'), new MouseEvent('auxclick', { bubbles: true, button: 1 }))
 
-        expect(onRowClick).toHaveBeenCalledWith(data[0])
+        expect(onRowClick).toHaveBeenCalledWith(data[0], expect.objectContaining({ metaKey: true }))
+        expect(onRowAuxClick).toHaveBeenCalledWith(data[0], expect.objectContaining({ button: 1 }))
     })
 
     it('shows a selection made from a cell on the row', () => {
@@ -64,6 +67,22 @@ describe('DataTable', () => {
 
         expect(container.querySelector('tbody tr')!.getAttribute('data-state')).toBe('selected')
         expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    })
+
+    it('keeps a controlled selection on its record when the rows change order', () => {
+        const props = {
+            columns: [{ accessorKey: 'name', header: 'Name' }] as ColumnDef<TestRow>[],
+            selectable: true,
+            rowSelection: { Ada: true },
+            getRowId: (row: TestRow) => row.name,
+            rowSelectionLabel: (row: TestRow) => `Select ${row.name}`,
+        }
+        const { container, rerender } = render(<DataTable {...props} data={[{ name: 'Ada' }, { name: 'Grace' }]} />)
+        rerender(<DataTable {...props} data={[{ name: 'Grace' }, { name: 'Ada' }]} />)
+
+        const states = Array.from(container.querySelectorAll('tbody tr')).map((row) => row.getAttribute('data-state'))
+
+        expect(states).toEqual([null, 'selected'])
     })
 
     it.each([

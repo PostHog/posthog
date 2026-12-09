@@ -1,21 +1,31 @@
+import json
 import dataclasses
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 from urllib.parse import urlencode, urlsplit
 
+import structlog
+
 from products.warehouse_sources.sources.sdk import (
+    BearerTokenAuth,
     ClientConfig,
     DependentEndpointConfig,
     JSONResponseCursorPaginator,
     RESTAPIConfig,
+    RESTClient,
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
     make_tracked_session,
+    parse_datetime_or_epoch,
     rest_api_resource,
     validate_via_probe,
 )
 from products.warehouse_sources.sources.wrike.settings import WRIKE_ENDPOINTS, WrikeEndpointConfig
+
+logger = structlog.get_logger(__name__)
 
 # Wrike serves each account from a region-specific host (www.wrike.com, app-us2.wrike.com,
 # app-eu.wrike.com, ...). The user supplies their host; we only ever send the token to a
@@ -28,6 +38,15 @@ PAGE_SIZE = 1000
 NEXT_PAGE_TOKEN = "nextPageToken"
 # (connect, read) seconds, so a stalled Wrike response can't hold an import worker indefinitely.
 REQUEST_TIMEOUT = (10, 60)
+
+# `GET /comments` only accepts a createdDate range of 7 days or less, returns at most 1000 comments
+# and has no next page. The comments walk reads the account in windows and splits a full window.
+COMMENTS_WINDOW = timedelta(days=7)
+COMMENTS_LIMIT = 1000
+# Used when the account record has no registration date. Wrike launched in 2006.
+COMMENTS_EARLIEST_START = datetime(2006, 1, 1, tzinfo=UTC)
+WRIKE_DATETIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+ONE_SECOND = timedelta(seconds=1)
 
 
 @dataclasses.dataclass(frozen=False)
@@ -129,6 +148,87 @@ def _fanout_source(
     return _make_source_response(config, resource)
 
 
+def _rest_client(access_token: str, host: str) -> RESTClient:
+    return RESTClient(
+        base_url=_base_url(host),
+        headers={"Accept": "application/json"},
+        auth=BearerTokenAuth(token=access_token),
+        allowed_hosts=[],
+        request_timeout=REQUEST_TIMEOUT,
+    )
+
+
+def _get_data(client: RESTClient, path: str, params: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    pages = client.paginate(path, params=params, data_selector="data", paginator=SinglePagePaginator())
+    return [row for page in pages for row in page]
+
+
+def _comments_start(client: RESTClient, db_incremental_field_last_value: Optional[Any]) -> datetime:
+    if db_incremental_field_last_value is not None:
+        start = parse_datetime_or_epoch(db_incremental_field_last_value)
+        if start is None:
+            raise ValueError(f"Unreadable Wrike comments cursor: {db_incremental_field_last_value!r}")
+        return start.replace(microsecond=0)
+
+    accounts = _get_data(client, "/account")
+    registered = parse_datetime_or_epoch(accounts[0].get("createdDate")) if accounts else None
+    return (registered or COMMENTS_EARLIEST_START).replace(microsecond=0)
+
+
+def _comment_window_params(start: datetime, end: datetime) -> dict[str, Any]:
+    window = {"start": start.strftime(WRIKE_DATETIME_FORMAT), "end": end.strftime(WRIKE_DATETIME_FORMAT)}
+    return {"createdDate": json.dumps(window, separators=(",", ":"))}
+
+
+def _iter_comment_window(
+    client: RESTClient,
+    start: datetime,
+    end: datetime,
+    resumable_source_manager: ResumableSourceManager[WrikeResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    pending = [(start, end)]
+    while pending:
+        window_start, window_end = pending.pop()
+        rows = _get_data(client, "/comments", _comment_window_params(window_start, window_end))
+        span = int((window_end - window_start).total_seconds())
+        if len(rows) >= COMMENTS_LIMIT and span > 0:
+            # A full response may hide more comments, so read each half again. The earlier half is
+            # pushed last, so it is read first and the rows stay in createdDate order.
+            middle = window_start + timedelta(seconds=span // 2)
+            pending.append((middle + ONE_SECOND, window_end))
+            pending.append((window_start, middle))
+            resumable_source_manager.safe_point()
+            continue
+        if len(rows) >= COMMENTS_LIMIT:
+            logger.warning(
+                "wrike_comments_window_at_limit",
+                window_start=window_start.isoformat(),
+                window_end=window_end.isoformat(),
+                rows=len(rows),
+            )
+        if rows:
+            yield sorted(rows, key=lambda row: row.get("createdDate") or "")
+        else:
+            resumable_source_manager.safe_point()
+
+
+def _iter_comments(
+    access_token: str,
+    host: str,
+    resumable_source_manager: ResumableSourceManager[WrikeResumeConfig],
+    db_incremental_field_last_value: Optional[Any],
+) -> Iterator[list[dict[str, Any]]]:
+    client = _rest_client(access_token, host)
+    now = datetime.now(UTC).replace(microsecond=0)
+    window_start = _comments_start(client, db_incremental_field_last_value)
+    # The windows do not overlap, so a full refresh never reads a comment twice. An incremental run
+    # starts at the stored createdDate itself, and the merge on `id` drops the repeated rows.
+    while window_start <= now:
+        window_end = min(window_start + COMMENTS_WINDOW - ONE_SECOND, now)
+        yield from _iter_comment_window(client, window_start, window_end, resumable_source_manager)
+        window_start = window_end + ONE_SECOND
+
+
 def _make_source_response(config: WrikeEndpointConfig, resource: Any, column_hints: Any = None) -> SourceResponse:
     return SourceResponse(
         name=config.name,
@@ -161,7 +261,13 @@ def wrike_source(
     if config.fanout is not None:
         return _fanout_source(access_token, host, config, config.fanout, team_id, job_id)
 
-    params: dict[str, Any] = {"pageSize": PAGE_SIZE} if config.paginated else {}
+    if endpoint == "comments":
+        return _make_source_response(
+            config,
+            _iter_comments(access_token, host, resumable_source_manager, db_incremental_field_last_value),
+        )
+
+    params: dict[str, Any] = {**config.params, **({"pageSize": PAGE_SIZE} if config.paginated else {})}
     paginator = (
         JSONResponseCursorPaginator(cursor_path=NEXT_PAGE_TOKEN, cursor_param=NEXT_PAGE_TOKEN)
         if config.paginated

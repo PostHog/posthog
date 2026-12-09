@@ -48,6 +48,8 @@ The calls below are complete. Run `info <name>` first only for a tool whose call
 The server collects logs on a schedule, so a run that just ended can answer `logs_available: false`.
 Read a GitHub run's log with `gh` in that case, and when the thinned region does not hold the error.
 
+`curl` and `jq` read the GitHub and Depot status pages, which are public.
+
 `hogli ci:insights`, the `depot` CLI, and the `trunk` MCP server need a login or a dev environment, and an unattended task has neither.
 The commands above read the same evidence.
 
@@ -96,6 +98,12 @@ The alerted run's gate check has the workflow ID from the alert's URL in its `de
 The lane has recovered only when the newest gate check is a `SUCCESS` and is later than that one.
 With no later gate check, the next run has not finished, so the alerted failure stands.
 A run that ends with no gate verdict posts no gate check.
+
+## State outside the run
+
+A platform incident or held merges change the verdict and the next action, and either can start or end while the incident is open.
+Run the parent's "Rule out a platform outage first" and "Check whether merges are held" before the first reply.
+Run them again before you answer a follow-up about recovery or the next action, because their earlier result can be stale.
 
 ## What misleads a diagnosis here
 

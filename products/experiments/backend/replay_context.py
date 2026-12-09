@@ -28,6 +28,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentVariantPromptContext,
     SessionAttribution,
 )
+from products.experiments.backend.logic.access import visible_experiments
 from products.experiments.backend.metric_utils import get_default_metric_title
 from products.experiments.backend.models.experiment import Experiment, experiment_variants
 from products.experiments.backend.replay_linkage import (
@@ -54,7 +55,7 @@ def accessible_experiment_ids(
             return set()
         queryset = queryset.filter(id__in=experiment_ids)
     if access is not None:
-        queryset = access.filter_queryset_by_access_level(queryset)
+        queryset = visible_experiments(access, queryset)
     return set(queryset.values_list("id", flat=True))
 
 
@@ -62,7 +63,7 @@ def launched_experiment_ids(team_id: int, experiment_ids: Collection[int]) -> se
     """The ids in ``experiment_ids`` of live experiments in the team that have launched."""
     return set(
         Experiment.objects.for_team(team_id)
-        .deleted_is_false()
+        .not_deleted()
         .filter(id__in=experiment_ids, start_date__isnull=False)
         .values_list("id", flat=True)
     )
@@ -71,7 +72,7 @@ def launched_experiment_ids(team_id: int, experiment_ids: Collection[int]) -> se
 def _live_experiment(team: Team, experiment_id: int) -> Experiment | None:
     return (
         Experiment.objects.on_exact_team(team.id)
-        .deleted_is_false()
+        .not_deleted()
         .filter(id=experiment_id)
         .select_related("feature_flag")
         .first()

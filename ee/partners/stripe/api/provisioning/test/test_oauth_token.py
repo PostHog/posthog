@@ -4,8 +4,11 @@ import hashlib
 import secrets
 from urllib.parse import urlencode
 
+from unittest.mock import patch
+
 from django.utils import timezone
 
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
@@ -17,6 +20,7 @@ from posthog.models.utils import generate_random_oauth_refresh_token
 
 from products.access_control.backend.models.access_control import AccessControl
 
+from ee.api.agentic_provisioning.test.base import ConcurrentRedeemAfterRead, UnreachableCache
 from ee.partners.stripe.api.provisioning.test.base import (
     BASE_PATH,
     HMAC_SECRET,
@@ -55,6 +59,28 @@ class TestOAuthToken(StripeProvisioningTestBase):
         res = self._post_token({"grant_type": "authorization_code", "code": "code_once"})
         assert res.status_code == 400
         assert res.json()["error"] == "invalid_grant"
+
+    @parameterized.expand([("oversized", "a" * 129), ("not_url_safe", "abc$def")])
+    def test_malformed_code_is_rejected_without_a_cache_read(self, _name, code):
+        region_proxy = "ee.partners.stripe.api.provisioning.region_proxy"
+        with (
+            patch(f"{region_proxy}.get_instance_region", return_value="US"),
+            patch(f"{region_proxy}.provisioning_cache", UnreachableCache()),
+            patch(f"{region_proxy}.requests.request", side_effect=AssertionError("forwarded to the other region")),
+            patch("ee.partners.stripe.api.provisioning.views.provisioning_cache", UnreachableCache()),
+        ):
+            res = self._post_token({"grant_type": "authorization_code", "code": code})
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+
+    def test_auth_code_redeemed_by_a_concurrent_request_mints_nothing(self):
+        self._seed_auth_code("code_raced")
+        tokens_before = OAuthAccessToken.objects.count()
+        with patch("ee.partners.stripe.api.provisioning.views.provisioning_cache", ConcurrentRedeemAfterRead()):
+            res = self._post_token({"grant_type": "authorization_code", "code": "code_raced"})
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert OAuthAccessToken.objects.count() == tokens_before
 
     def test_pkce_code_redeemable_with_verifier_and_no_signature(self):
         verifier = secrets.token_urlsafe(48)
@@ -197,11 +223,24 @@ class TestOAuthToken(StripeProvisioningTestBase):
             "error_description": "Authorization code was not issued for the Stripe Projects app",
         }
 
-    def test_refresh_rejected_when_user_deactivated(self):
+    def test_code_not_exchanged_once_the_account_enrolls_2fa(self):
+        TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
+
+        res = self._request_bearer_token()
+
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert not OAuthAccessToken.objects.filter(user=self.user).exists()
+
+    @parameterized.expand([("deactivated",), ("enrolled_totp_after_linking",)])
+    def test_refresh_rejected_when_user_can_no_longer_get_a_token(self, change: str):
         first = self._request_bearer_token().json()
 
-        self.user.is_active = False
-        self.user.save()
+        if change == "deactivated":
+            self.user.is_active = False
+            self.user.save()
+        else:
+            TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
 
         res = self._post_token({"grant_type": "refresh_token", "refresh_token": first["refresh_token"]})
         assert res.status_code == 400

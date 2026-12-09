@@ -344,6 +344,7 @@ def _child_resource(
 ) -> EndpointResource:
     params: dict[str, Any] = {
         _PARENT_ID_FIELD: {"type": "resolve", "resource": _PARENT_RESOURCE, "field": _PARENT_ID_FIELD},
+        **config.params,
     }
     endpoint_config: Endpoint = {
         "path": f"/projects/{{{_PARENT_ID_FIELD}}}{config.path}",

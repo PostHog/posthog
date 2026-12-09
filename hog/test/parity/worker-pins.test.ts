@@ -5,6 +5,11 @@ import { join } from 'node:path'
 const REPOSITORY = join(import.meta.dir, '..', '..', '..')
 const EXACT = '='
 
+// posthog-cli is frozen and never gains JVM bundles, so hog-worker pins a newer posthog-symbol-data
+// than posthog-cli resolves. The container goldens in hog/worker/src/parity.rs still hold the other
+// symbol set types to posthog-cli's bytes.
+const NEWER_THAN_POSTHOG_CLI = new Set(['posthog-symbol-data'])
+
 interface Manifest {
     dependencies: Record<string, string | { version?: string }>
 }
@@ -25,13 +30,24 @@ describe('hog-worker pins the crates posthog-cli resolves', () => {
         return version?.startsWith(EXACT) ? [[name, version.slice(EXACT.length)] as const] : []
     })
 
+    const resolvedByPosthogCli = (name: string): string[] =>
+        lockfile.package.filter((entry) => entry.name === name).map((entry) => entry.version)
+
     test('some crates are pinned', () => {
         expect(pinned.length).toBeGreaterThan(0)
     })
 
-    test.each(pinned)('%s %s', (name, version) => {
-        const resolved = lockfile.package.filter((entry) => entry.name === name).map((entry) => entry.version)
-
-        expect(resolved).toContain(version)
+    test.each(pinned.filter(([name]) => !NEWER_THAN_POSTHOG_CLI.has(name)))('%s %s', (name, version) => {
+        expect(resolvedByPosthogCli(name)).toContain(version)
     })
+
+    test.each(pinned.filter(([name]) => NEWER_THAN_POSTHOG_CLI.has(name)))(
+        '%s %s is not older than posthog-cli',
+        (name, version) => {
+            const resolved = resolvedByPosthogCli(name)
+
+            expect(resolved.length).toBeGreaterThan(0)
+            expect(resolved.every((cliVersion) => Bun.semver.order(version, cliVersion) >= 0)).toBe(true)
+        }
+    )
 })

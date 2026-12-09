@@ -229,6 +229,7 @@ def build_agent_description(
     realized_context: RealizedContext | None = None,
     rescue: bool = False,
     baseline_champion_id: str | None = None,
+    refresh: bool = False,
 ) -> str:
     """Build the agent brief for the autoresearch training loop. It must read the same under every runtime adapter."""
     pop_clause = ""
@@ -254,7 +255,9 @@ def build_agent_description(
     sample_clause = _describe_training_sample(training_sample)
     unscorable_clause = _describe_unscorable_champion(unscorable_champion, rescue=rescue)
     realized_clause = _describe_realized_context(realized_context)
-    baseline_clause = _describe_baseline(baseline_champion_id)
+    baseline_clause = _describe_baseline(baseline_champion_id) + _describe_refresh(
+        baseline_champion_id, refresh=refresh
+    )
     if baseline_champion_id:
         champion_goal = (
             "Its stored `holdout_score` comes from older data, so it is not the bar for this run:\n"
@@ -972,6 +975,22 @@ def _describe_baseline(champion_id: str | None) -> str:
     )
 
 
+def _describe_refresh(champion_id: str | None, *, refresh: bool) -> str:
+    if not refresh or not champion_id:
+        return ""
+    # Indented to the brief's level, because the brief is dedented after this text goes in.
+    return textwrap.indent(
+        textwrap.dedent("""
+
+            **This is a refresh run.** The search for a better model on this pipeline is finished for
+            now, so this run only keeps the champion fresh. Record the baseline from Step 0b as your
+            only iteration and try no new hypothesis. Upload the champion's `features.sql`, `train.py`
+            and `predict.py` unchanged, then finalize. If the baseline shows that the search should
+            start again, for example because the champion's holdout AUC dropped, say so in your verdict."""),
+        " " * 8,
+    )
+
+
 def _training_sample_for_brief(pipeline: AutoresearchPipeline) -> TrainingSample | None:
     """
     The training sample, for the brief only. Materialization measures it again, so a count that
@@ -1084,6 +1103,7 @@ def run_training(
             realized_context=_realized_context_for_brief(pipeline),
             rescue=rescue,
             baseline_champion_id=str(champion.pk) if champion is not None and needs_baseline(champion) else None,
+            refresh=kickoff_reason == AutoresearchTrainingRun.KickoffReason.REFRESH,
         )
 
         title = f"[autoresearch] {pipeline.name}: learn to predict '{pipeline.target_event}'"

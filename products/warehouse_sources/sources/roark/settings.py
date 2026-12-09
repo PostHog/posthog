@@ -50,15 +50,23 @@ class RoarkEndpointConfig:
 _SKIP_MISSING_PARENT: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
 
 
-def _per_call() -> DependentEndpointConfig:
+def _per_parent(parent_name: str, parent_column: str) -> DependentEndpointConfig:
     return DependentEndpointConfig(
-        parent_name="call",
-        resolve_param="callId",
+        parent_name=parent_name,
+        resolve_param=parent_column,
         resolve_field="id",
         include_from_parent=["id"],
-        parent_field_renames={"id": "callId"},
+        parent_field_renames={"id": parent_column},
         child_response_actions=_SKIP_MISSING_PARENT,
     )
+
+
+def _per_call() -> DependentEndpointConfig:
+    return _per_parent("call", "callId")
+
+
+def _per_chat() -> DependentEndpointConfig:
+    return _per_parent("chat", "chatId")
 
 
 ROARK_ENDPOINTS: dict[str, RoarkEndpointConfig] = {
@@ -145,7 +153,7 @@ ROARK_ENDPOINTS: dict[str, RoarkEndpointConfig] = {
         pagination="cursor",
         partition_key="createdAt",
     ),
-    # The three endpoints below make one request per parent row on every sync, so they are off by
+    # The endpoints below make one request per parent row on every sync, so they are off by
     # default. None of them is paginated, and none has a server-side time filter.
     "call_metric": RoarkEndpointConfig(
         name="call_metric",
@@ -167,6 +175,34 @@ ROARK_ENDPOINTS: dict[str, RoarkEndpointConfig] = {
         primary_keys=["callId", "entryIndex"],
         should_sync_default=False,
         fanout=_per_call(),
+    ),
+    "call_sentiment_run": RoarkEndpointConfig(
+        name="call_sentiment_run",
+        path="/call/{callId}/sentiment-run",
+        pagination="none",
+        max_page_size=0,
+        # The endpoint answers with one sentiment summary object per call, not a list.
+        primary_keys=["callId"],
+        should_sync_default=False,
+        fanout=_per_call(),
+    ),
+    "chat_metric": RoarkEndpointConfig(
+        name="chat_metric",
+        path="/chat/{chatId}/metrics",
+        pagination="none",
+        max_page_size=0,
+        primary_keys=["chatId", "metricDefinitionId"],
+        should_sync_default=False,
+        fanout=_per_chat(),
+    ),
+    "chat_transcript": RoarkEndpointConfig(
+        name="chat_transcript",
+        path="/chat/{chatId}/transcript",
+        pagination="none",
+        max_page_size=0,
+        primary_keys=["chatId", "entryIndex"],
+        should_sync_default=False,
+        fanout=_per_chat(),
     ),
     "metric_collection_job_metric_value": RoarkEndpointConfig(
         name="metric_collection_job_metric_value",

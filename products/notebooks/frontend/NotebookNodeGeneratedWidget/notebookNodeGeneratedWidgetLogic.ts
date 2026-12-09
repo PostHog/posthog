@@ -25,6 +25,7 @@ import { Link } from 'lib/lemon-ui/Link'
 import {
     buildNotebookDependencyGraph,
     collectDependencyNodeIds,
+    collectNotebookDataframeNodes,
     collectNotebookFrameNodes,
 } from 'scenes/notebooks/Nodes/notebookNodeContent'
 import {
@@ -105,6 +106,10 @@ export interface notebookNodeGeneratedWidgetLogicValues {
     cancellationInFlight: boolean
     dataRefreshInFlight: boolean
     elapsedSeconds: number
+    liveFrameCount: number
+    pendingFrameNames: string[]
+    widgetDataChainNodeIds: string[]
+    updatedFrames: Record<string, number>
     frameRevision: number
     generationDraftModel: WidgetModel
     generationDraftPrompt: string
@@ -155,6 +160,8 @@ export interface notebookNodeGeneratedWidgetLogicActions
         Pick<notebookRunLogicActions, 'runFinished'> {
     syncWidgetInputs: () => { value: true }
     artifactAvailable: () => { value: true }
+    streamFrame: (active: boolean) => { active: boolean }
+    framesUpdated: (names: string[]) => { names: string[] }
     artifactRefreshReady: () => { value: true }
     artifactUnavailable: () => { value: true }
     abortChain: (reason: string | null) => { reason: string | null }
@@ -317,15 +324,7 @@ export function getWidgetDataDependencies(
         return { missingFrameNames: frameNames, nodeIds: [] }
     }
     const graph = buildNotebookDependencyGraph(content)
-    const frameNodes = collectNotebookFrameNodes(content)
-    const owners = new Map<string, string>()
-    for (const nodeType of ['sql', 'python'] as const) {
-        for (const node of frameNodes) {
-            if (node.nodeType === nodeType && node.nodeId && !owners.has(node.name)) {
-                owners.set(node.name, node.nodeId)
-            }
-        }
-    }
+    const owners = widgetFrameOwners(content)
     const connectedNodeIds = new Set<string>()
     const missingFrameNames: string[] = []
     for (const frameName of frameNames) {
@@ -348,6 +347,32 @@ export function getWidgetDataDependencies(
             )
             .map((node) => node.nodeId),
     }
+}
+
+function slotsForNodes(
+    slots: string[],
+    bindings: WidgetStatusApi['input_bindings'],
+    content: JSONContent | null,
+    nodeIds: string[]
+): string[] {
+    if (!nodeIds.length) {
+        return []
+    }
+    const owners = widgetFrameOwners(content)
+    return slots.filter((slot) => nodeIds.includes(owners.get(bindings[slot]?.source || slot) ?? ''))
+}
+
+function widgetFrameOwners(content: JSONContent | null): Map<string, string> {
+    const frameNodes = collectNotebookFrameNodes(content)
+    const owners = new Map<string, string>()
+    for (const nodeType of ['sql', 'python'] as const) {
+        for (const node of frameNodes) {
+            if (node.nodeType === nodeType && node.nodeId && !owners.has(node.name)) {
+                owners.set(node.name, node.nodeId)
+            }
+        }
+    }
+    return owners
 }
 
 export function getWidgetSourceFrameNames(
@@ -450,7 +475,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
         connect((props: NotebookNodeGeneratedWidgetLogicProps) => ({
             values: [
                 notebookNodeStalenessLogic({ shortId: props.notebookShortId }),
-                ['isChainRunning as isDataChainRunning', 'staleNodeIds'],
+                ['isChainRunning as isDataChainRunning', 'staleNodeIds', 'widgetDataChainNodeIds'],
                 notebookOperationsLogic({ shortId: props.notebookShortId }),
                 ['isBusy as notebookIsBusy'],
                 notebookRunLogic({ shortId: props.notebookShortId }),
@@ -472,6 +497,8 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
         })),
         actions({
             artifactAvailable: true,
+            streamFrame: (active: boolean) => ({ active }),
+            framesUpdated: (names: string[]) => ({ names }),
             artifactRefreshReady: true,
             syncWidgetInputs: true,
             artifactUnavailable: true,
@@ -587,6 +614,20 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                 },
             ],
             elapsedSeconds: [0, { tickElapsed: (_, { elapsedSeconds }) => elapsedSeconds }],
+            liveFrameCount: [0, { streamFrame: (count, { active }) => Math.max(0, count + (active ? 1 : -1)) }],
+            updatedFrames: [
+                {} as Record<string, number>,
+                {
+                    framesUpdated: (previous, { names }) => {
+                        return {
+                            ...previous,
+                            ...Object.fromEntries(
+                                names.map((name) => [name, (Object.hasOwn(previous, name) ? previous[name] : 0) + 1])
+                            ),
+                        }
+                    },
+                },
+            ],
             frameRevision: [
                 0,
                 {
@@ -752,6 +793,11 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
             versionsNextOffset: [null as number | null, { versionsReceived: (_, { nextOffset }) => nextOffset }],
         })),
         selectors({
+            pendingFrameNames: [
+                (s) => [s.widgetDataChainNodeIds, s.activeFrameNames, s.status, (_, props) => props.getContent],
+                (nodes, slots, status, getContent): string[] =>
+                    slotsForNodes(slots, status?.input_bindings ?? {}, getContent(), nodes),
+            ],
             activeFrameNames: [
                 (selectors) => [selectors.selectedVersion, selectors.selectedVersionId, selectors.status],
                 (selectedVersion, selectedVersionId, status): string[] =>
@@ -975,6 +1021,21 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     getWidgetSourceFrameNames(values.activeFrameNames, values.status?.input_bindings ?? {})
                 )
 
+            const notifyLiveFrames = (nodeIds: string[], content: JSONContent | null): boolean => {
+                if (!values.liveFrameCount) {
+                    return false
+                }
+                const names = slotsForNodes(
+                    values.activeFrameNames,
+                    values.status?.input_bindings ?? {},
+                    content,
+                    nodeIds
+                )
+                if (names.length) {
+                    actions.framesUpdated(names)
+                }
+                return true
+            }
             return {
                 syncWidgetInputs: () => {
                     const { nodeIds } = widgetDataDependencies(props.getContent())
@@ -982,6 +1043,14 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                 },
                 runFinished: ({ run }) => {
                     if (!values.activeFrameNames.length || !values.selectedVersionId) {
+                        return
+                    }
+                    if (
+                        notifyLiveFrames(
+                            run.cells.filter((cell) => cell.status === 'done').map((cell) => cell.node_id),
+                            props.getContent()
+                        )
+                    ) {
                         return
                     }
                     if (run.status !== 'done') {
@@ -1000,6 +1069,9 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                 },
                 dataNodesUpdated: ({ nodeIds: updatedNodeIds, content }) => {
                     if (!updatedNodeIds.length || values.notebookRunInProgress || values.dataRefreshInFlight) {
+                        return
+                    }
+                    if (notifyLiveFrames(updatedNodeIds, content ?? props.getContent())) {
                         return
                     }
                     const { nodeIds, missingFrameNames } = widgetDataDependencies(content ?? props.getContent())
@@ -1505,6 +1577,12 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                                 'The widget expects notebook data that is no longer available. Restore the missing insight, SQL, or Python cell, or update the widget source.'
                             )
                         }
+                        if (props.prepareInsightDataframes && values.liveFrameCount) {
+                            const insightIds = collectNotebookDataframeNodes(content)
+                                .filter(({ node }) => node.type === NotebookNodeType.Query)
+                                .map(({ nodeId }) => nodeId)
+                            notifyLiveFrames(insightIds, content)
+                        }
                         if (!nodeIds.length) {
                             actions.widgetDataChainFinished([])
                             return
@@ -1668,7 +1746,9 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     }
                     cache.widgetDataRefreshRequested = false
                     actions.dataRefreshFinished()
-                    actions.refreshData()
+                    if (!values.liveFrameCount) {
+                        actions.refreshData()
+                    }
                 },
             }
         }),

@@ -2,7 +2,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useActions } from 'kea'
 import { router } from 'kea-router'
 
-import { IconEllipsis, IconFolder, IconFolderOpen, IconTrash } from '@posthog/icons'
+import { IconEllipsis, IconFolder, IconFolderOpen, IconPencil, IconTrash } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
@@ -21,6 +21,8 @@ import { urls } from 'scenes/urls'
 
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 
+import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnalyticsLogic'
+
 import { AnalyticsDraggableRow } from './AnalyticsDraggableRow'
 import { AnalyticsFolderDropTarget } from './AnalyticsFolderDropTarget'
 import { AnalyticsItemCollection } from './AnalyticsItemCollection'
@@ -30,18 +32,25 @@ import { analyticsListLogic } from './analyticsListLogic'
 import type { FolderRow } from './analyticsListLogic'
 import { AnalyticsOwner } from './AnalyticsOwner'
 import { AnalyticsPinMenuItem } from './AnalyticsPinMenuItem'
+import { analyticsItemRowId } from './analyticsSelectionLogic'
 import { AnalyticsTypeIcon } from './AnalyticsTypeIcon'
 import {
     ANALYTICS_DRAG_SCOPE,
     ANALYTICS_TYPE_INFO,
     AnalyticsItem,
     analyticsOpenHref,
+    analyticsSpaceOfPath,
     isSpacePath,
 } from './analyticsUtils'
 
 export type AnalyticsListRow = { kind: 'folder'; folder: FolderRow } | { kind: 'item'; item: AnalyticsItem }
 
 export type AnalyticsListColumns = ColumnDef<AnalyticsListRow>[]
+
+/** A stable id for a row, so a selection stays on its item while pages load and the list reloads. */
+export function analyticsListRowId(row: AnalyticsListRow): string {
+    return row.kind === 'folder' ? `folder:${row.folder.path}` : analyticsItemRowId(row.item)
+}
 
 function EmptyCell(): JSX.Element {
     return (
@@ -64,6 +73,7 @@ function TimeCell({ time }: { time: string | null }): JSX.Element {
 
 function FolderMenuCell({ folder }: { folder: FolderRow }): JSX.Element | null {
     const { deleteItem } = useActions(projectTreeDataLogic)
+    const { openRenameFolder } = useActions(todayAnalyticsLogic)
     const entry = folder.entry
     if (!entry) {
         return null
@@ -95,6 +105,15 @@ function FolderMenuCell({ folder }: { folder: FolderRow }): JSX.Element | null {
                         target={{ type: 'folder', ref: folder.path, name: folder.name }}
                         dataAttr="analytics-list-folder-pin"
                     />
+                )}
+                {analyticsSpaceOfPath(folder.path) && (
+                    <DropdownMenuItem
+                        onClick={() => openRenameFolder(folder.path)}
+                        data-attr="analytics-list-folder-rename"
+                    >
+                        <IconPencil />
+                        Rename…
+                    </DropdownMenuItem>
                 )}
                 <DropdownMenuItem
                     variant="destructive"

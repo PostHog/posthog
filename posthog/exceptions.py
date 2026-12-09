@@ -28,6 +28,10 @@ class UnspecifiedCompressionFallbackParsingError(Exception):
     pass
 
 
+class ApprovedChangeNotApplied(Exception):
+    """An approved change request failed to apply. The request is marked failed and never applies again."""
+
+
 class QuotaLimitExceeded(APIException):
     status_code = status.HTTP_402_PAYMENT_REQUIRED
     default_code = "quota_limit_exceeded"
@@ -80,16 +84,40 @@ class InsufficientScope(PermissionDenied):
     carries an RFC 6750 section 3.1 `insufficient_scope` challenge, so callers never check the token type.
     `required_scopes` are the scopes the request requires. The MCP step-up flow has the client union
     them with the scopes it holds, so a check that guards one extra scope can name only that scope.
+    `missing_scopes` are the scopes the caller lacks, and default to `required_scopes`. The body always
+    carries them as `extra.missing_scopes`, so a client such as the MCP never parses `detail` for them.
     """
 
     def __init__(
-        self, required_scopes: Sequence[str], detail: str | None = None, extra: dict[str, Any] | None = None
+        self,
+        required_scopes: Sequence[str],
+        detail: str | None = None,
+        extra: dict[str, Any] | None = None,
+        missing_scopes: Sequence[str] | None = None,
     ) -> None:
         super().__init__(detail=detail or f"API key missing required scope '{required_scopes[0]}'")
         self.required_scopes = list(required_scopes)
-        # drf-exceptions-hog adds `extra` to the error body, for example the scopes a workload token misses.
-        if extra:
-            self.extra = extra
+        # drf-exceptions-hog adds `extra` to the error body. Keys in the caller's `extra`, such as the
+        # workload token's own `missing_scopes` and `policy_url`, replace the defaults.
+        self.extra = {
+            "missing_scopes": list(missing_scopes if missing_scopes is not None else required_scopes),
+            **(extra or {}),
+        }
+
+
+class OrganizationAccessRequired(PermissionDenied):
+    """A 403 for a key or token limited to some projects that calls an endpoint without a project.
+
+    It keeps `code: permission_denied` and adds `extra.reason`, so a client such as the MCP can tell
+    the user to give the key organization access without parsing `detail`. The reason value is a
+    contract with those clients: do not rename it.
+    """
+
+    default_detail = "API keys with scoped projects are only supported on project-based endpoints."
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.extra = {"reason": "organization_access_required"}
 
 
 class Conflict(APIException):
@@ -151,6 +179,7 @@ class ClickHouseBytesLimitExceeded(ValidationError):
 class ClickHouseQueryTimeOut(APIException):
     user_safe = True
     status_code = 504
+    default_code = "query_timeout"
     default_detail = "Query has hit the max execution time before completing. See our docs for how to improve your query performance. You may need to materialize."
 
 

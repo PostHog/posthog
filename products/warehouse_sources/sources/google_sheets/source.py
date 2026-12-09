@@ -109,6 +109,10 @@ class GoogleSheetsSource(SimpleSource[GoogleSheetsSourceConfig]):
             # connection, read timeout, dropped socket), so match that stable prefix rather than
             # the per-request URL or nested error detail.
             "Max retries exceeded with url",
+            # A read or TLS-handshake timeout that `requests` raises without urllib3's retry wrapper,
+            # e.g. while google-auth refreshes our service-account token (it wraps the timeout in a
+            # `TransportError`, which `_retry_on_transient_api_error` also retries).
+            "Read timed out",
             # `_retry_on_transient_api_error` also retries a `RefreshError`/`TransportError` raised
             # while refreshing our own service-account token, when its message carries Google's
             # stable "Error 5xx (...)" frontend-outage page (see `_is_transient_refresh_error`),
@@ -117,6 +121,10 @@ class GoogleSheetsSource(SimpleSource[GoogleSheetsSourceConfig]):
             "Error 502 (",
             "Error 503 (",
             "Error 504 (",
+            # `_read_worksheet_cells` reads the worksheet again when rows move during the read, and
+            # raises `GoogleSheetsRowsMovedError` only when the last attempt still sees moved rows.
+            # The move comes from an edit during the sync, so a later attempt succeeds.
+            "Rows in the worksheet moved while PostHog read it",
         }
 
     def get_schemas(

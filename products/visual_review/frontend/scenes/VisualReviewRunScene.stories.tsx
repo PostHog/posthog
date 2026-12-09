@@ -62,6 +62,8 @@ const run: RunApi = {
     gate: 'ci_job',
     search_match_type: null,
     stale_approval_count: 0,
+    stale_approval_identifiers: [],
+    stale_approvals_block_finalize: false,
 }
 
 const snapshot = (overrides: Partial<SnapshotApi>): SnapshotApi => ({
@@ -340,6 +342,55 @@ export const LedgerHeadRunWithDecisions: StoryObj = {
             get: {
                 [`/api/projects/:team_id/visual_review/runs/${RUN_ID}/`]: ledgerRun,
                 [`/api/projects/:team_id/visual_review/runs/${RUN_ID}/snapshots/`]: snapshotsMock(ledgerSnapshots),
+            },
+        }),
+    ],
+}
+
+// Another merge changed the baseline of two accepted snapshots. The banner names them and finalize waits for a new run.
+export const LedgerHeadRunWithStaleApprovals: StoryObj = {
+    parameters: {
+        pageUrl: `/visual-review/repos/PostHog/posthog/runs/${RUN_ID}#snapshot=snapshot-new`,
+        testOptions: {
+            waitForSelector: [
+                '[data-attr="visual-review-stale-approvals"]',
+                '[data-attr="visual-review-decision-line"]',
+            ],
+        },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                [`/api/projects/:team_id/visual_review/runs/${RUN_ID}/`]: {
+                    ...ledgerRun,
+                    progress: {
+                        total: 4,
+                        approved: 4,
+                        approved_on_earlier_commits: 4,
+                        approved_via_mcp: 0,
+                        rejected: 0,
+                        needs_review: 0,
+                        tolerated: 0,
+                    },
+                    stale_approval_count: 2,
+                    stale_approvals_block_finalize: true,
+                    stale_approval_identifiers: [
+                        'Components/Search--searching--dark',
+                        'Components/Search--searching--light',
+                    ],
+                },
+                [`/api/projects/:team_id/visual_review/runs/${RUN_ID}/snapshots/`]: snapshotsMock({
+                    ...ledgerSnapshots,
+                    results: ledgerSnapshots.results.map((s) =>
+                        s.review_state === 'rejected'
+                            ? {
+                                  ...s,
+                                  review_state: 'approved',
+                                  decision: { ...earlierDecision, state: 'approved', by: alice, seq: 4 },
+                              }
+                            : s
+                    ),
+                }),
             },
         }),
     ],

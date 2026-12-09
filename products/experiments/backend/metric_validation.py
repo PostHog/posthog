@@ -27,11 +27,14 @@ from posthog.schema import (
     ExperimentRetentionMetric,
 )
 
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.actions.backend.facade.api import get_actions
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.event_definitions.backend.models import EventDefinition, effective_project_id_expr
 from products.experiments.backend.facade.enums import LEGACY_METRIC_KINDS
 from products.experiments.backend.hogql_queries.base_query_utils import is_threshold_supported_math
@@ -266,13 +269,28 @@ def defined_event_names(project_id: int, event_names: Collection[str], *, seen_o
     return set(definitions.values_list("name", flat=True))
 
 
-def event_last_seen(project_id: int, event_names: Collection[str]) -> dict[str, datetime]:
-    """When ingestion last saw each of `event_names` in the project, in the scope of `defined_event_names`. A name
-    without a definition, or with one that ingestion hasn't seen, is absent."""
+@frozen
+class SeenEvent:
+    # The time ingestion created the definition. A definition that Wizard planned is older than the first event.
+    first_seen: datetime | None
+    last_seen: datetime
+
+
+def event_seen(project_id: int, event_names: Collection[str]) -> dict[str, SeenEvent]:
+    """When ingestion first and last saw each of `event_names` in the project, in the scope of `defined_event_names`.
+    A name without a definition, or with one that ingestion hasn't seen, is absent."""
     if not event_names:
         return {}
-    definitions = _event_definitions(project_id, event_names).values_list("name", "last_seen_at")
-    return {name: last_seen for name, last_seen in definitions if last_seen is not None}
+    definitions = _event_definitions(project_id, event_names).values_list("name", "created_at", "last_seen_at")
+    return {
+        name: SeenEvent(first_seen=created_at, last_seen=last_seen)
+        for name, created_at, last_seen in definitions
+        if last_seen is not None
+    }
+
+
+def event_last_seen(project_id: int, event_names: Collection[str]) -> dict[str, datetime]:
+    return {name: seen.last_seen for name, seen in event_seen(project_id, event_names).items()}
 
 
 def _event_definitions(project_id: int, event_names: Collection[str]) -> QuerySet[EventDefinition]:
@@ -325,9 +343,23 @@ def validate_metric_action_ids(
     # Synthetic principals (project secret API keys) and userless system writes bypass access control.
     if not isinstance(user, User):
         return
-    denied = UserAccessControl(user=user, team=team).denied_object_ids(
-        "action", [(str(action.id), action.team_id, action.created_by_id) for action in actions], "viewer"
+    # Each action is checked with its own team's rules, so an action from a sibling environment resolves correctly.
+    viewable = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.ACTION,
+                    id=str(action.id),
+                    project_id=action.team_id,
+                    created_by_id=action.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=Subject(user_id=user.pk),
+            )
+            for action in actions
+        ]
     )
+    denied = [str(action.id) for action, allowed in zip(actions, viewable, strict=True) if not allowed]
     if denied:
         raise PermissionDenied(
             f"You don't have viewer access to action(s) {', '.join(denied)}. "

@@ -4,6 +4,10 @@ Every pool holds only reports tied to the person: routed to them, or claimed by 
 
 The pools come in the configured order, and a report keeps the position of the first pool that holds it.
 That order is the model order: the fallback when the LLM does not rank a report.
+
+A build reads the conflict and CI state of the candidates' open pull requests from GitHub, in one batched call at
+batch priority. The read is best effort: a pull request GitHub does not answer for shows no live facts, and a failure
+never stops the build.
 """
 
 import datetime
@@ -15,7 +19,10 @@ from django.db.models import Max, QuerySet
 import structlog
 
 from posthog.dataclasses import frozen
+from posthog.egress.limiter.policies import Priority
 from posthog.models import Team, User
+from posthog.models.github_integration_base import PullRequestCiStatus, PullRequestRef
+from posthog.models.integration import GitHubIntegration
 
 from products.signals.backend.briefing_reports import (
     SUMMARY_LEAD_LIMIT,
@@ -24,9 +31,14 @@ from products.signals.backend.briefing_reports import (
     reports_for_person,
     summary_lead,
 )
-from products.signals.backend.implementation_pr import fetch_implementation_pr_state_for_reports
-from products.signals.backend.models import AutonomyPriority, SignalReport, SignalReportArtefact
+from products.signals.backend.implementation_pr import (
+    ImplementationPr,
+    fetch_implementation_prs_for_reports,
+    primary_pull_request,
+)
+from products.signals.backend.models import AutonomyPriority, SignalReport, SignalReportArtefact, SignalReportAssignment
 from products.signals.backend.personal_ranking.config import CandidatePool, PersonalRankingConfig, candidate_pools
+from products.signals.backend.pr_ci_status import any_conflicting, pr_ci_statuses_for_references, rollup_ci_status
 from products.signals.backend.ranking.access import can_view_inbox_ranking
 from products.signals.backend.ranking.report_predictions import ReportPredictions, read_report_predictions
 from products.signals.backend.ranking.staleness import EDIT_ARTEFACT_TYPES
@@ -38,6 +50,8 @@ from products.signals.backend.signal_metadata import fetch_source_products_for_r
 logger = structlog.get_logger(__name__)
 
 NeedsYouKind = Literal["suggested_reviewer", "claimed", "waiting_on_input"]
+# `read` asks GitHub, `unread` leaves the live facts out and says so, `off` has no live facts to read.
+PullRequestChecks = Literal["read", "unread", "off"]
 
 EXCLUDED_STATUSES: tuple[str, ...] = (
     SignalReport.Status.RESOLVED,
@@ -49,6 +63,7 @@ EXCLUDED_STATUSES: tuple[str, ...] = (
 # The priority order is computed here, so the `for_you` pool reads at most this many reports to sort.
 _FOR_YOU_SCAN_LIMIT = 300
 _TITLE_MAX_CHARS = 200
+_OPEN_PULL_REQUEST_STATES = frozenset({SignalReportAssignment.PrState.OPEN, SignalReportAssignment.PrState.DRAFT})
 
 
 @frozen
@@ -72,6 +87,13 @@ class Candidate:
     tags: tuple[str, ...]
     # The names of the configured pools that hold the report, in pool order.
     pools: tuple[str, ...]
+    # The stored review decision of the primary pull request, while that pull request is open or a draft.
+    review_decision: str | None = None
+    # Read from GitHub across the report's open pull requests. False when GitHub did not answer.
+    pull_request_conflict: bool = False
+    pull_request_ci_failing: bool = False
+    # False when the report has an open pull request whose live state this read does not know.
+    pull_request_checks_known: bool = True
 
 
 # Compares field by field in declaration order, so the order of the fields is the sort order.
@@ -236,11 +258,18 @@ def gather_candidates(
     """`with_sources=False` skips the ClickHouse read of each report's source, which only the prompt shows."""
     can_view_ranking = can_view_inbox_ranking(user, team)
     merged = merge_pools(_pools(team, user, config, now=now), config.max_candidates)
-    return _load_candidates(team, user, merged, can_view_ranking=can_view_ranking, with_sources=with_sources)
+    return _load_candidates(
+        team,
+        user,
+        merged,
+        can_view_ranking=can_view_ranking,
+        with_sources=with_sources,
+        pull_request_checks="read" if config.read_pull_request_checks else "off",
+    )
 
 
 def stored_candidates(team: Team, user: User, report_ids: Sequence[str]) -> list[Candidate]:
-    """The current facts of the reports a stored list considered, with no pool query and no source read.
+    """The current facts of the reports a stored list considered, with no pool query, no source read and no GitHub read.
 
     A plain read serves this list without a pool query, so it applies the pool rules here. A report that closed or
     stopped being this person's drops out, and no new report joins. `pools` is empty, because only a build reads it.
@@ -260,11 +289,44 @@ def stored_candidates(team: Team, user: User, report_ids: Sequence[str]) -> list
         {report_id: [] for report_id in ids if report_id in still_theirs},
         can_view_ranking=can_view_inbox_ranking(user, team),
         with_sources=False,
+        pull_request_checks="unread",
     )
 
 
+def _is_open(pull_request: ImplementationPr) -> bool:
+    return not pull_request.merged and pull_request.state in _OPEN_PULL_REQUEST_STATES
+
+
+def _open_references(pull_requests: Sequence[ImplementationPr]) -> list[PullRequestRef]:
+    return [
+        reference
+        for pull_request in pull_requests
+        if _is_open(pull_request)
+        if (reference := GitHubIntegration.parse_pull_request_url(pull_request.url)) is not None
+    ]
+
+
+def _read_pull_request_checks(
+    team_id: int, references: Sequence[PullRequestRef]
+) -> dict[PullRequestRef, PullRequestCiStatus]:
+    if not references:
+        return {}
+    try:
+        return pr_ci_statuses_for_references(team_id, references, priority=Priority.BATCH)
+    except Exception:
+        # The live state is context, so a GitHub failure must not stop the ranking. No retry, so it never delays it.
+        logger.exception("signals.personal_ranking.pull_request_checks_failed", team_id=team_id)
+        return {}
+
+
 def _load_candidates(
-    team: Team, user: User, merged: Mapping[str, Sequence[str]], *, can_view_ranking: bool, with_sources: bool
+    team: Team,
+    user: User,
+    merged: Mapping[str, Sequence[str]],
+    *,
+    can_view_ranking: bool,
+    with_sources: bool,
+    pull_request_checks: PullRequestChecks,
 ) -> list[Candidate]:
     if not merged:
         return []
@@ -278,7 +340,17 @@ def _load_candidates(
     reports = [by_id[report_id] for report_id in ids if report_id in by_id]
     found = [str(report.id) for report in reports]
     priorities = latest_report_priorities(team.id, found)
-    pull_requests = fetch_implementation_pr_state_for_reports(found, team_id=team.id)
+    pull_requests = fetch_implementation_prs_for_reports(found, team_id=team.id)
+    open_references = (
+        {report_id: _open_references(prs) for report_id, prs in pull_requests.items()}
+        if pull_request_checks != "off"
+        else {}
+    )
+    checks = (
+        _read_pull_request_checks(team.id, [ref for refs in open_references.values() for ref in refs])
+        if pull_request_checks == "read"
+        else {}
+    )
     predictions = load_predictions(team.id, found) if can_view_ranking else {}
     needs_you = _needs_you(team.id, user, reports)
     try:
@@ -290,7 +362,9 @@ def _load_candidates(
     candidates = []
     for index, report in enumerate(reports):
         report_id = str(report.id)
-        pull_request = pull_requests.get(report_id)
+        prs = pull_requests.get(report_id)
+        pull_request = primary_pull_request(prs) if prs else None
+        references = open_references.get(report_id, [])
         source = sources.get(report_id)
         candidates.append(
             Candidate(
@@ -311,6 +385,10 @@ def _load_candidates(
                 needs_you=needs_you.get(report_id, ()),
                 tags=tuple(report.tags or ()),
                 pools=tuple(merged[report_id]),
+                review_decision=pull_request.review_decision if pull_request and _is_open(pull_request) else None,
+                pull_request_conflict=any_conflicting(references, checks),
+                pull_request_ci_failing=rollup_ci_status(references, checks) == "failing",
+                pull_request_checks_known=all(reference in checks for reference in references),
             )
         )
     return candidates

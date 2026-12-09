@@ -145,6 +145,7 @@ from posthog.hogql.database.database import (
     Database,
     readable_product_resources,
 )
+from posthog.hogql.database.request_scope import building_alone
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
@@ -214,7 +215,12 @@ from posthog.hogql_queries.query_failure_handling import (
 from posthog.hogql_queries.query_metadata import extract_query_metadata
 from posthog.hogql_queries.utils.breakdowns import has_multi_breakdown, has_single_breakdown
 from posthog.hogql_queries.utils.entities import every_warehouse_series_reads_flag_calls, has_data_warehouse_node
-from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_TRACKING_FLAG, log_event_usage_from_query_metadata
+from posthog.hogql_queries.utils.event_usage import (
+    PROPERTY_USAGE_TRACKING_FLAG,
+    USAGE_UNTRACKED_SCENES,
+    log_event_usage_from_query_metadata,
+    resolve_usage_source,
+)
 from posthog.hogql_queries.utils.properties import has_any_property_filters
 from posthog.hogql_queries.utils.result_series import get_response_action_names
 from posthog.hogql_queries.validation.validation import (
@@ -1903,7 +1909,7 @@ def get_query_runner(
         )
 
     if kind == "RecordingsQuery":
-        from posthog.session_recordings.queries.recordings_query_runner import RecordingsQueryRunner
+        from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
 
         return RecordingsQueryRunner(
             query=query,
@@ -2216,8 +2222,9 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         if not get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED"):
             # Kill switch: build per access so query threads never share schema state. No timings
             # measure here because concurrent threads reach this path and HogQLTimings is not
-            # thread-safe.
-            return self._create_database(trigger="shared_kill_switch")
+            # thread-safe. Built outside any batch scope too, so the switch also stops a running batch from sharing.
+            with building_alone():
+                return self._create_database(trigger="shared_kill_switch")
         if self._shared_database is None:
             # Concurrent query threads (funnels compare mode) can first-touch this property at the
             # same time. The lock makes the build run once, and keeps the measure on the single
@@ -2585,6 +2592,12 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def _property_usage_tracking_enabled(self) -> bool:
         return self._team_flag_enabled_locally(PROPERTY_USAGE_TRACKING_FLAG)
 
+    def _counts_as_definition_usage(self, query_run: QueryRun) -> bool:
+        if query_run.is_warming:
+            return False
+        tags = getattr(self.query, "tags", None)
+        return getattr(tags, "scene", None) not in USAGE_UNTRACKED_SCENES
+
     def _team_flag_enabled_locally(self, flag_key: str) -> bool:
         # only_evaluate_locally keeps this flag check off the network - this runs on the query
         # hot path, so an inconclusive local evaluation must mean "off", never an HTTP call.
@@ -2788,8 +2801,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     product_key = tags.productKey
                     posthoganalytics.tag("product_key", product_key)
                     # Client-supplied: an unknown product must not fail the query.
-                    if is_known_product_tag(product_key):
-                        tag_queries(product=product_key)
+                    current_tags = get_query_tags()
+                    if is_known_product_tag(product_key) and (
+                        current_tags.product is None or current_tags.product_from_client
+                    ):
+                        tag_queries(product=product_key, product_from_client=True)
                 if tags.scene:
                     posthoganalytics.tag("scene", tags.scene)
                     tag_queries(scene=tags.scene)
@@ -3055,12 +3071,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         # which can take the field off the response.
         cached_query_scan = getattr(results, "query_scan", None)
         if isinstance(results, self.cached_response_type):
-            if not query_run.is_warming and results.query_metadata:
+            if self._counts_as_definition_usage(query_run) and results.query_metadata:
                 log_event_usage_from_query_metadata(
                     results.query_metadata,
                     team_id=self.team.id,
                     user_id=query_run.user.id if query_run.user else None,
                     log_properties=self._property_usage_tracking_enabled,
+                    source=resolve_usage_source(query_run.analytics_props, get_query_tag_value("source")),
                 )
 
             last_refresh = last_refresh_from_cached_result(results)
@@ -3245,13 +3262,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 ).model_dump()
                 fresh_response_dict["query_metadata"] = query_metadata
 
-                # Don't log usage for warming queries
-                if not query_run.is_warming:
+                if self._counts_as_definition_usage(query_run):
                     log_event_usage_from_query_metadata(
                         query_metadata,
                         team_id=self.team.id,
                         user_id=query_run.user.id if query_run.user else None,
                         log_properties=self._property_usage_tracking_enabled,
+                        source=resolve_usage_source(query_run.analytics_props, get_query_tag_value("source")),
                     )
             except Exception as e:
                 # fail silently if we can't extract query metadata

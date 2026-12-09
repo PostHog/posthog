@@ -11,6 +11,7 @@ class ShortioEndpointConfig:
 SHORTIO_ENDPOINTS: dict[str, ShortioEndpointConfig] = {
     "domains": ShortioEndpointConfig(name="domains", path="/api/domains", primary_keys=["id"]),
     "links": ShortioEndpointConfig(name="links", path="/api/links?domain_id={domain_id}", primary_keys=["idString"]),
+    "tags": ShortioEndpointConfig(name="tags", path="/tags/{domain_id}", primary_keys=["domain_id", "name"]),
     "link_clicks": ShortioEndpointConfig(
         name="link_clicks",
         path="https://statistics.short.io/statistics/domain/{domain_id}/link_clicks?ids={link_id}",

@@ -26,6 +26,7 @@ export type TraceDialogEntryPoint =
     | 'metric_exemplar'
     | 'exception_card'
     | 'ai_trace'
+    | 'ai_trace_step'
 
 export type TraceDialogCloseReason = 'dismissed' | 'back_to_log' | 'open_in_tracing' | 'navigated' | 'replaced'
 

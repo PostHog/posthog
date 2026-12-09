@@ -25,6 +25,7 @@ from posthog.credentials_service.errors import (
     SecretInRecoveryError,
     SecretMissingError,
 )
+from posthog.helpers.url_scrubbing import scrub_log_event
 from posthog.jwt import PosthogJwtAudience
 
 SERVICE_SETTINGS: dict[str, Any] = {
@@ -474,9 +475,9 @@ class TestResolveLogging(SimpleTestCase):
         # info, not debug: a value changing under a caller that did nothing differently is the
         # thing you want visible without having turned debug on first.
         log.debug.assert_not_called()
-        fields = log.info.call_args.kwargs
-        assert fields["states"] == {KEY: "rotating"}
-        assert fields["version_ids"] == {KEY: "v9"}
+        fields = scrub_log_event(None, "info", log.info.call_args.kwargs)
+        assert fields["states"] == {"rotating": [KEY]}
+        assert fields["version_ids"] == {"v9": [KEY]}
 
     @parameterized.expand(
         [

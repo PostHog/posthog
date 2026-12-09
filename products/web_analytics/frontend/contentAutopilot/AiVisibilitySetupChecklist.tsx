@@ -8,7 +8,7 @@ import { engineLabel } from './utils'
 
 type RowState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
 
-interface Row {
+export interface Row {
     key: string
     label: string
     state: RowState
@@ -32,14 +32,22 @@ const SKIP_NOTES: Record<string, string> = {
     cancelled: 'Cancelled',
 }
 
-const stepRow = (step: AEOSetupStepApi): Row => {
+const addedNote = (step: AEOSetupStepApi): string => {
+    const added = step.added ?? 0
+    const note = `Added ${added}${step.requested && added < step.requested ? ` of ${step.requested}` : ''}`
+    return step.step === 'prompts' && step.detail === 'prompt_limit'
+        ? `${note}. Some are paused because the project reached its limit of active prompts`
+        : note
+}
+
+export const stepRow = (step: AEOSetupStepApi): Row => {
     const added = step.added ?? 0
     const note =
         step.status === 'done'
             ? step.step === 'research'
                 ? `Found ${added} competitor${added === 1 ? '' : 's'}`
                 : step.step === 'prompts' || step.step === 'keywords'
-                  ? `Added ${added}${step.requested && added < step.requested ? ` of ${step.requested}` : ''}`
+                  ? addedNote(step)
                   : 'Done'
             : step.status === 'skipped'
               ? (SKIP_NOTES[step.detail ?? ''] ?? 'Skipped')

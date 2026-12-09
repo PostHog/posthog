@@ -3,6 +3,7 @@ import React, { useEffect, useMemo } from 'react'
 import { useChartHover } from '../../core/chart-context'
 import { ChartErrorBoundary } from '../../core/ChartErrorBoundary'
 import { useLatest } from '../../core/hooks/useLatest'
+import { resolveAxisLineColor } from '../../core/canvas-renderer'
 import { useResolvedChartTheme } from '../../core/theme'
 import type { BarChartConfig, ChartTheme, LineChartConfig, Series, TooltipContext, ValueDomain } from '../../core/types'
 import { BarChart } from '../BarChart/BarChart'
@@ -54,8 +55,10 @@ const BASE_CONFIG = {
 } as const
 // Reserve room for the hover highlight ring (radius + 2 = 6px) so it isn't clipped at the top/bottom edge.
 const LINE_MARGINS = { top: 6, right: 0, bottom: 6, left: 0 }
-// Bars have no hover ring — sit them flush on the baseline, with a sliver of headroom for the tallest stack.
-const BAR_MARGINS = { top: 2, right: 0, bottom: 0, left: 0 }
+// Bars have no hover ring. The bottom pixel row holds the baseline, and the top gives the tallest stack headroom.
+const BAR_MARGINS = { top: 2, right: 0, bottom: 1, left: 0 }
+// At sparkline size a full-strength axis line outweighs the bars it sits under.
+const BAR_BASELINE_SHARE = 50
 
 export function Sparkline(props: SparklineProps): React.ReactElement {
     return (
@@ -83,7 +86,17 @@ function SparklineInner({
     dataAttr,
     onError,
 }: SparklineProps): React.ReactElement {
-    const theme = useResolvedChartTheme(themeProp)
+    const resolvedTheme = useResolvedChartTheme(themeProp)
+    const theme = useMemo<ChartTheme>(() => {
+        const axisLineColor = resolveAxisLineColor(resolvedTheme)
+        if (type !== 'bar' || !axisLineColor) {
+            return resolvedTheme
+        }
+        return {
+            ...resolvedTheme,
+            axisLineColor: `color-mix(in oklab, ${axisLineColor} ${BAR_BASELINE_SHARE}%, transparent)`,
+        }
+    }, [resolvedTheme, type])
     const resolvedColor = color ?? theme.colors[0]
     const chartSeries = useMemo<Series[]>(() => {
         if (series) {
@@ -110,6 +123,7 @@ function SparklineInner({
             ? {
                   barCornerRadius: 2,
                   margins: BAR_MARGINS,
+                  showAxisLines: { x: true, y: false },
                   showCrosshair: false,
                   // Sparkline bars can be a pixel tall, or absent at a zero bucket.
                   tooltip: { hitArea: 'band' as const },

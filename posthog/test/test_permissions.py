@@ -18,6 +18,8 @@ from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
+    CONNECTION_SCOPES_HEADER,
     DelegatedPersonalAPIKeyAuthentication,
     ExportRendererAuthentication,
     IDJagAccessTokenAuthentication,
@@ -36,6 +38,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.permissions import (
     FEATURE_FLAG_REQUIRED_ERROR_CODE,
@@ -49,7 +52,7 @@ from posthog.permissions import (
     resource_for_ref,
 )
 from posthog.scopes.catalog import APIScopeObject
-from posthog.scopes.checks import scopes_not_covered
+from posthog.scopes.checks import scopes_held_by_both, scopes_not_covered
 from posthog.test.authentication_checks import covers_authentication
 
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
@@ -288,6 +291,26 @@ class TestExtractOrganizationForRef(BaseTest):
         assert extract_organization(ref, view) == ref_team.organization
 
 
+class TestScopesHeldByBoth(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("same_scope", ["insight:read"], ["insight:read"], ["insight:read"]),
+            ("write_meets_read", ["insight:write"], ["insight:read"], ["insight:read"]),
+            ("write_on_both_sides", ["insight:write"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("disjoint", ["insight:read"], ["query:read"], []),
+            ("empty_side", ["insight:read"], [], []),
+            ("legacy_task_on_first_side", ["task:write"], ["inbox:write"], ["inbox:read", "inbox:write"]),
+            ("legacy_task_on_second_side", ["inbox:write"], ["task:write"], ["inbox:read", "inbox:write"]),
+            ("wildcard_keeps_the_other_side", ["*"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("wildcard_on_second_side", ["insight:write"], ["*"], ["insight:read", "insight:write"]),
+            ("wildcard_skips_internal_scopes", ["*"], ["signal_scout_internal:write", "query:read"], ["query:read"]),
+            ("wildcard_on_both_sides", ["*"], ["*"], ["*"]),
+        ]
+    )
+    def test_scopes_held_by_both(self, _name: str, first: list[str], second: list[str], expected: list[str]):
+        assert scopes_held_by_both(first, second) == expected
+
+
 class TestProjectSecretAPIKeyAPIScopePermission(SimpleTestCase):
     def setUp(self):
         from posthog.permissions import APIScopePermission
@@ -417,6 +440,39 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             ("project_denied", {"team_id": 1}, None, [2], [], True, False),
             ("organization_denied", {"team_id": 1}, None, [], ["other"], True, False),
             ("policy_denied", {"team_id": 1}, None, [], [], False, False),
+            (
+                "service_account",
+                {"team_id": 1},
+                None,
+                [],
+                [],
+                False,
+                True,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_project_denied",
+                {"team_id": 1},
+                None,
+                [2],
+                [],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_organization_denied",
+                {"team_id": 1},
+                None,
+                [],
+                ["other"],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
             ("effective_admin", {"team_id": 1}, None, [], [], False, True, OrganizationMembership.Level.ADMIN),
             ("allowed", {"team_id": 1}, None, [1], None, True, True),
             ("current_team_denied", {}, "team_id", [2], [], True, False),
@@ -432,6 +488,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
         keys_allowed: bool,
         expected: bool,
         effective_level: OrganizationMembership.Level = OrganizationMembership.Level.MEMBER,
+        user_type: UserType = UserType.HUMAN,
     ) -> None:
         organization = Organization(
             id=uuid4(),
@@ -444,7 +501,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             scoped_teams=scoped_teams,
             scoped_organizations=scoped_organizations if scoped_organizations is not None else [str(organization.id)],
         )
-        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1))
+        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1, type=user_type))
         view = SimpleNamespace(
             scope_object="user",
             action="list",
@@ -787,6 +844,69 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 url, data or {}, format="json", headers={"authorization": f"Bearer {self.access_token.token}"}
             )
 
+    @parameterized.expand(
+        [
+            ("no_limit", "feature_flag:read", {}, "flags_get", 200),
+            (
+                "limit_keeps_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "flags_get",
+                403,
+            ),
+            ("empty_limit", "feature_flag:read", {CONNECTION_SCOPES_HEADER: ""}, "flags_get", 403),
+            ("forward_without_limit", "feature_flag:read", {CONNECTION_MARKER_HEADER: "1"}, "flags_get", 403),
+            (
+                "limit_keeps_read_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_write_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_post",
+                403,
+            ),
+            ("limit_skips_a_wildcard_token", "*", {CONNECTION_SCOPES_HEADER: "insight:read"}, "flags_get", 200),
+            (
+                "limit_keeps_internal_markers",
+                "signal_scratchpad_internal:write",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "scratchpad_forget",
+                200,
+            ),
+        ]
+    )
+    def test_connection_scopes_header_limits_the_token(
+        self, _name: str, token_scope: str, extra_headers: dict[str, str], request_kind: str, expected_status: int
+    ):
+        self.access_token.scope = token_scope
+        self.access_token.save()
+        headers = {"authorization": f"Bearer {self.access_token.token}", **extra_headers}
+        flags_url = f"/api/projects/{self.team.id}/feature_flags/"
+        if request_kind == "flags_get":
+            response = self.client.get(flags_url, headers=headers)
+        elif request_kind == "flags_post":
+            response = self.client.post(flags_url, {"key": "limited-flag"}, format="json", headers=headers)
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/signals/scout/scratchpad/forget/",
+                {"key": "noop"},
+                format="json",
+                headers=headers,
+            )
+        assert response.status_code == expected_status, response.content
+
     def test_denies_token_with_no_scopes(self):
         """OAuth tokens with empty scopes should not have access"""
         self.access_token.scope = ""
@@ -884,6 +1004,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 "persons/cohorts/?person_id=1",
                 "API key missing required scope 'person:read'",
                 'Bearer error="insufficient_scope", scope="person:read cohort:read"',
+                ["person:read", "cohort:read"],
             ),
             (
                 "no_step_up",
@@ -892,6 +1013,17 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 "persons/cohorts/?person_id=1",
                 "API key missing required scope 'person:read'",
                 None,
+                ["person:read", "cohort:read"],
+            ),
+            (
+                "no_step_up_one_scope_held",
+                False,
+                "GET",
+                "persons/cohorts/?person_id=1",
+                "API key missing required scope 'cohort:read'",
+                None,
+                ["cohort:read"],
+                "person:read",
             ),
             (
                 "step_up_internal_scope",
@@ -900,6 +1032,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 "signals/scout/scratchpad/forget/",
                 "API key missing required scope 'signal_scratchpad_internal:write'",
                 None,
+                ["signal_scratchpad_internal:write"],
             ),
             (
                 "step_up_legacy_covered_scope_outside_app_ceiling",
@@ -908,6 +1041,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 f"signals/scout/runs/{uuid4()}/emissions/reports/",
                 "API key missing required scope 'signal_scout:read'",
                 'Bearer error="insufficient_scope", scope="signal_scout:read inbox:read"',
+                ["signal_scout:read"],
                 "task:read",
                 ["task:read", "signal_scout:read"],
             ),
@@ -921,6 +1055,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
         path,
         expected_detail,
         expected_challenge,
+        expected_missing_scopes,
         token_scope="feature_flag:read",
         app_scopes=(),
     ):
@@ -934,6 +1069,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["detail"], expected_detail)
+        self.assertEqual(response.json()["extra"]["missing_scopes"], expected_missing_scopes)
         self.assertEqual(response.headers.get("WWW-Authenticate"), expected_challenge)
 
     @parameterized.expand(

@@ -44,7 +44,6 @@ from products.messaging.backend.presentation.views.code_send_fields import (
 from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_EMAIL_SEND_SCOPE,
-    require_email_from_code,
     transactional_email_authorized_by,
 )
 from products.messaging.backend.presentation.views.refusals import ExplainedRefusal, RequestBodyCapMixin, request_cap
@@ -331,7 +330,6 @@ class MessagingAttachmentsViewSet(RequestBodyCapMixin, TeamAndOrgViewSetMixin, v
     )
     @action(detail=False, methods=["POST"], required_scopes=[TRANSACTIONAL_EMAIL_SEND_SCOPE])
     def uploads(self, request: Any, *args: Any, **kwargs: Any) -> Response:
-        require_email_from_code(self.team)
         files = [AttachmentUploadRequest(**file) for file in request.validated_data["files"]]
         requested = self._requested(request.validated_data)
         try:

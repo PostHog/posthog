@@ -112,6 +112,7 @@ pub fn wrapped_event(event_name: &str, distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -137,6 +138,7 @@ pub fn malformed_wrapped_event() -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -213,6 +215,7 @@ pub fn realistic_pageview(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -252,6 +255,7 @@ pub fn realistic_identify(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -291,6 +295,7 @@ pub fn realistic_custom(distinct_id: &str, event_name: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 

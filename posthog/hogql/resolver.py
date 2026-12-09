@@ -1531,7 +1531,11 @@ class Resolver(CloningVisitor):
         """`body`, unresolved, with each `events` scan of flag calls that the swap accepts reading
         `posthog.flag_evaluations`. The swap checks the body as a query of its own."""
         # The enclosing query's CTEs are in scope in the body. The swap reads `FROM events` as the table.
-        if not self.swap_flag_calls_in_views or "events" in self.ctes or not swaps_flag_calls(body, self.context):
+        if (
+            not self.swap_flag_calls_in_views
+            or "events" in self.ctes
+            or not swaps_flag_calls(body, self.context, self.ctes)
+        ):
             return body
         # Each resolve below visits the views that this body reads. Without the cache, each of those views would rerun
         # its own swap. A chain of views would then cost twice as much at each level.
@@ -1617,6 +1621,13 @@ class Resolver(CloningVisitor):
                     if cte_table is not None:
                         break
             if cte_table:
+                if cte_table.cte_type != "subquery":
+                    # `expr AS name` aliases a value, so the database reads `FROM name` as the physical table
+                    # of that name, which the printer does not guard because it treats the name as a CTE.
+                    raise QueryError(
+                        f"Cannot use scalar CTE {cte_table.name} as a table. "
+                        f"Define it as `{cte_table.name} AS (SELECT ...)` to use it in a FROM clause."
+                    )
                 assert isinstance(cte_table.expr.type, ast.SelectQueryType | ast.SelectSetQueryType)
                 # Use CTETableType so that fields are properly qualified with the CTE name when printed
                 cte_table_type = ast.CTETableType(name=cte_table.name, select_query_type=cte_table.expr.type)
@@ -3339,9 +3350,12 @@ class Resolver(CloningVisitor):
 
     def _record_read(self, database_table: Table, table_name: str) -> None:
         if isinstance(database_table, SavedQuery):
-            self._record_saved_query_read(database_table.id, is_user_view=type(database_table) is SavedQuery)
+            if type(database_table) is SavedQuery:
+                self._record_saved_query_read(database_table.id)
+            else:
+                self.context.referenced_managed_view_ids.add(database_table.id)
         elif isinstance(database_table, S3Table) and database_table.saved_query_id is not None:
-            self._record_saved_query_read(database_table.saved_query_id, is_user_view=True)
+            self._record_saved_query_read(database_table.saved_query_id)
             self.context.materialized_saved_query_ids.add(database_table.saved_query_id)
         elif isinstance(database_table, S3Table) and database_table.table_id is not None:
             self.context.referenced_warehouse_table_ids.add(database_table.table_id)
@@ -3349,10 +3363,9 @@ class Resolver(CloningVisitor):
         else:
             self._record_direct_read(table_name)
 
-    def _record_saved_query_read(self, saved_query_id: str, *, is_user_view: bool) -> None:
+    def _record_saved_query_read(self, saved_query_id: str) -> None:
         self.context.referenced_saved_query_ids.add(saved_query_id)
-        if is_user_view:
-            self._record_direct_read(saved_query_id)
+        self._record_direct_read(saved_query_id)
 
     def _record_direct_read(self, read_id: str) -> None:
         if self.context.view_body_depth == 0:

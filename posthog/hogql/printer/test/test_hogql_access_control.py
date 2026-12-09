@@ -279,7 +279,15 @@ class TestAccessControlGuard(BaseTest):
 
         assert build_access_control_warning(set()) is None
 
-    def test_child_table_guard_filters_parent_fk_not_own_pk(self):
+    @parameterized.expand(
+        [
+            ("plain", "SELECT id FROM system.dashboard_tiles", "system__dashboard_tiles"),
+            # The alias list renames `id` to `dashboard_id`, so a guard resolved against the alias names would filter
+            # the tile id.
+            ("column_aliased", "SELECT dashboard_id FROM system.dashboard_tiles AS t(dashboard_id)", "t"),
+        ]
+    )
+    def test_child_table_guard_filters_parent_fk_not_own_pk(self, _name: str, query: str, printed_alias: str):
         # system.dashboard_tiles inherits the "dashboard" scope and sets access_control_id_field="dashboard_id".
         # Denying a dashboard must filter the tile rows on their dashboard_id FK, not the tile's own id -
         # otherwise a denied dashboard's tiles leak (the deny set holds dashboard ids, never tile ids).
@@ -307,7 +315,7 @@ class TestAccessControlGuard(BaseTest):
             enable_select_queries=True,
         )
         prepared = prepare_ast_for_printing(
-            parse_select("SELECT id FROM system.dashboard_tiles"),
+            parse_select(query),
             context=context,
             dialect="clickhouse",
         )
@@ -319,8 +327,8 @@ class TestAccessControlGuard(BaseTest):
         deny_key = deny_keys[0]
         assert context.values[deny_key] == ["dash-99"]
         # The guard targets the parent FK, never the child's own primary key.
-        assert f"notIn(toString(system__dashboard_tiles.dashboard_id), %({deny_key})s)" in sql
-        assert "notIn(toString(system__dashboard_tiles.id)" not in sql
+        assert f"notIn(toString({printed_alias}.dashboard_id), %({deny_key})s)" in sql
+        assert f"notIn(toString({printed_alias}.id)" not in sql
 
     def test_account_custom_property_values_guard_filters_account_fk(self):
         # The hidden EAV tables scope by a direct team guard, so the per-account deny set
@@ -634,6 +642,7 @@ class TestAccessControlIntegration(BaseTest):
             ("_ticket_tagged_items",),
             ("_ticket_assignments",),
             ("_ticket_assignee_roles",),
+            ("_replay_scanner_sweep_states",),
         ]
     )
     def test_query_without_user_fails_on_scoped_table(self, table: str) -> None:
@@ -1398,6 +1407,33 @@ class TestWarehouseViewAccessControl(BaseTest):
         # Service-token principals bypass warehouse access control by design (see Database.create_for).
         assert "denied_view" not in database._denied_tables
         assert "system.dashboards" in database._denied_tables
+
+    @parameterized.expand([("denied", True), ("no_rule", False)])
+    def test_query_log_saved_query_ids_hides_denied_view_ids(self, _label: str, deny: bool):
+        from posthog.hogql.parser import parse_select
+
+        if deny:
+            self._create_ac(
+                resource="warehouse_view",
+                resource_id=str(self.denied_view.id),
+                access_level="none",
+                member=self._membership(),
+            )
+
+        database = Database.create_for(team=self.team, user=self.user)
+        context = HogQLContext(
+            team_id=self.team.pk, team=self.team, user=self.user, database=database, enable_select_queries=True
+        )
+        prepared = prepare_ast_for_printing(
+            parse_select("SELECT saved_query_ids FROM query_log"), context=context, dialect="clickhouse"
+        )
+        assert prepared is not None
+        sql = print_prepared_ast(prepared, context=context, dialect="clickhouse")
+
+        printed_values = list(context.values.values())
+        assert (str(self.denied_view.id) in printed_values) is deny
+        assert str(self.allowed_view.id) not in printed_values
+        assert ("arrayFilter" in sql) is deny
 
     def _materialize(self, view):
         """Attach a same-named backing DataWarehouseTable to a saved query, mirroring materialization."""

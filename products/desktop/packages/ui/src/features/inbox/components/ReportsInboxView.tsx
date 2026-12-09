@@ -41,6 +41,8 @@ export function ReportsInboxView(): React.JSX.Element {
     scope: inboxReviewerScopeValue(inbox.scope),
     reportStateFilter: inbox.reportStateFilter,
     defaultReportStateFilter: DEFAULT_INBOX_REPORT_STATE_FILTER,
+    sortField: inbox.sortField,
+    sortDirection: inbox.sortDirection,
   });
 
   const isAgentConfigurationLoading =
