@@ -369,7 +369,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
 
         user_id = code_data["user_id"]
         team_id = code_data["team_id"]
-        scopes = code_data.get("scopes", [])
+        scopes = code_data.get("scopes") or list(STRIPE_CONTRACTED_SCOPES)
 
         try:
             user = User.objects.get(id=user_id)
@@ -395,9 +395,10 @@ class OAuthTokenView(StripeProvisioningAPIView):
             lock_oauth_connection(user_id=user.id, application_id=oauth_app.pk)
             locked_app = lock_application(oauth_app.pk) if oauth_app else None
             revocation = consume_provisioning_grant(
-                application=locked_app or oauth_app,
+                application=locked_app,
                 user_id=user.id,
                 team_id=team_id,
+                scopes=scopes,
                 code_data=code_data,
             )
             if revocation is not None:
@@ -407,7 +408,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
             # No scope ceiling in this namespace: Stripe is trusted with full
             # access, so it receives exactly the scopes it requested (falling back
             # to the default Stripe set when none were requested).
-            requested_scopes = scopes if scopes else list(STRIPE_CONTRACTED_SCOPES)
+            requested_scopes = scopes
             scope_str = " ".join(requested_scopes)
 
             token_expiry = ACCESS_TOKEN_EXPIRY_SECONDS

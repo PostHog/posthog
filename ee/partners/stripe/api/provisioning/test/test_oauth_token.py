@@ -13,7 +13,7 @@ from django_otp.plugins.otp_totp.models import TOTPDevice
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, revoke_oauth_session
+from posthog.models.oauth import OAuthAccessToken, OAuthGrant, OAuthRefreshToken, revoke_oauth_session
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
@@ -44,9 +44,10 @@ class TestOAuthToken(StripeProvisioningTestBase):
         return self.client.post(TOKEN_URL, data=body, content_type="application/x-www-form-urlencoded", headers=headers)
 
     def test_authorization_code_exchange(self):
-        self._seed_auth_code("code_happy")
+        code_data = self._seed_auth_code("code_happy")
         res = self._post_token({"grant_type": "authorization_code", "code": "code_happy"})
         assert res.status_code == 200
+        assert not OAuthGrant.objects.filter(pk=code_data["grant_id"]).exists()
         data = res.json()
         assert data["token_type"] == "bearer"
         assert data["access_token"].startswith("pha_")

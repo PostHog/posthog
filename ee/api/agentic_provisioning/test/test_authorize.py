@@ -13,7 +13,7 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Project, Team
-from posthog.models.oauth import OAuthApplication
+from posthog.models.oauth import OAuthApplication, OAuthGrant
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.organization_provisioning import OrganizationProvisioning, get_billing_lock_partner
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
@@ -156,6 +156,7 @@ class TestAgenticAuthorize(AuthorizeTestBase):
             res = self.client.get("/api/agentic/authorize?state=state_raced")
         assert res["Location"].endswith("?error=expired_or_invalid_state")
         assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+        assert not OAuthGrant.provisioning().filter(user=self.user, application=partner).exists()
 
     @parameterized.expand(
         [

@@ -502,7 +502,9 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
             ("missing_modern_grant", 60, 30, "00000000-0000-0000-0000-000000000001", 400),
         ]
     )
-    def test_redis_code_handoff(self, _name, until_offset, age, grant_id, expected):
+    def test_redis_code_handoff(
+        self, _name: str, until_offset: int, age: int, grant_id: str | None, expected: int
+    ) -> None:
         now = timezone.now()
         code, verifier = self._mint_code_with_overrides(
             issued_at=(now - timedelta(seconds=age)).isoformat(), grant_id=grant_id

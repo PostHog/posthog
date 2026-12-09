@@ -1066,8 +1066,10 @@ def create_provisioning_grant(
 
 
 def consume_provisioning_grant(
-    *, application: OAuthApplication, user_id: int, team_id: int, code_data: dict[str, Any]
+    *, application: OAuthApplication | None, user_id: int, team_id: int, scopes: list[str], code_data: dict[str, Any]
 ) -> AuthCodeRevocation | None:
+    if application is None:
+        return AuthCodeRevocation.CONNECTION
     issued_at = code_data.get("issued_at")
     try:
         issued = datetime.fromisoformat(issued_at) if issued_at else None
@@ -1092,7 +1094,14 @@ def consume_provisioning_grant(
         return AuthCodeRevocation.CONNECTION
     deleted, _ = (
         OAuthGrant.provisioning()
-        .filter(pk=grant_id, user_id=user_id, application=application, scoped_teams=[team_id], expires__gt=now)
+        .filter(
+            pk=grant_id,
+            user_id=user_id,
+            application=application,
+            scoped_teams=[team_id],
+            scope=" ".join(scopes),
+            expires__gt=now,
+        )
         .delete()
     )
     return None if deleted else AuthCodeRevocation.CONNECTION

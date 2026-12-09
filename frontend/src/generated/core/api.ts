@@ -197,7 +197,7 @@ export const getOauthConnectedAppsListUrl = () => {
 }
 
 /**
- * Returns all OAuth applications that can currently act as the requesting user, whether they hold an unexpired access token or an unrevoked refresh token.
+ * Lists apps with a pending provisioning code, an unexpired access token, or an unrevoked refresh token for the requesting user.
  * @summary List connected OAuth applications
  */
 export const oauthConnectedAppsList = async (options?: RequestInit): Promise<ConnectedAppApi[]> => {
