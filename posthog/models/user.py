@@ -1,4 +1,4 @@
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
@@ -513,11 +513,12 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         return frozenset(update_fields) - {"is_staff"}
 
     def refresh_from_db(
-        self, using: str | None = None, fields: Collection[str] | None = None, from_queryset: Any = None
+        self, using: str | None = None, fields: Iterable[str] | None = None, from_queryset: Any = None
     ) -> None:
         withheld = self._withheld_is_staff is not None
-        super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
-        if fields is not None and "is_staff" not in fields:
+        field_names = None if fields is None else list(fields)
+        super().refresh_from_db(using=using, fields=field_names, from_queryset=from_queryset)
+        if field_names is not None and "is_staff" not in field_names:
             return
         self._original_is_staff = self.is_staff
         if withheld:
