@@ -498,10 +498,18 @@ describe('emailTemplaterLogic', () => {
                         ],
                     },
                     {
+                        type: 'emailButton',
+                        attrs: { href: '{person.properties.url}' },
+                        content: [{ type: 'text', text: 'Open' }],
+                    },
+                    {
                         type: 'emailHtml',
                         attrs: {
                             html:
                                 '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">' +
+                                '<!--[if mso]><a href="{person.properties.url}">Outlook</a><![endif]-->' +
+                                '<!--[if mso]><style>td { color: red }</style><a href="{person.properties.url}">x</a><![endif]-->' +
+                                '<!-- {person.properties.url} -->' +
                                 '<a href="&#32;{person.properties.url}">Padded</a>' +
                                 '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>' +
                                 '<a title="Use href=" href="https://example.com/{person.properties.slug}">Help</a>' +
@@ -531,6 +539,16 @@ describe('emailTemplaterLogic', () => {
             expect(saved.html).toContain(`href="${checked('{person.properties.url}')}"`)
             expect(saved.html).toContain('href="https://example.com"')
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Profile</a>`)
+            expect(saved.html.match(/<!--\[if mso\]><v:roundrect [^>]*>/)?.[0]).toContain(
+                `href="${checked('{person.properties.url}')}"`
+            )
+            expect(saved.html).toContain(
+                `<!--[if mso]><a href="${checked('{person.properties.url}')}">Outlook</a><![endif]-->`
+            )
+            expect(saved.html).toContain(
+                '<!--[if mso]><style>td \\{ color: red }</style><a href="\\{person.properties.url}">x</a><![endif]-->'
+            )
+            expect(saved.html).toContain('<!-- \\{person.properties.url} -->')
             expect(saved.html).toContain(
                 `<img src="${checked('{person.properties.avatar}', '^((?:(?i:https?:)|/)[^\\x22\\x3c\\x3e]*)$')}"`
             )
@@ -573,6 +591,37 @@ describe('emailTemplaterLogic', () => {
             expect(emailDocumentFromValue(saved).document?.doc.content?.[0].content?.[1].type).toEqual('variable')
             editor.destroy()
         })
+
+        it.each(['<p>z</p></p <!--x>', '<!x <!--x>'])(
+            "keeps a destination email's Outlook block escaped when the email check read it as part of %s",
+            async (before) => {
+                const onChange = jest.fn()
+                const { editor } = await mountDocumentEditor(
+                    { html: '<p>Old</p>', text: 'Old' },
+                    onChange,
+                    'inline',
+                    'email'
+                )
+
+                editor.commands.setContent({
+                    type: 'doc',
+                    content: [
+                        {
+                            type: 'emailHtml',
+                            attrs: {
+                                html: `${before}<!--[if mso]><a href="{person.properties.url}">y</a><![endif]-->`,
+                            },
+                        },
+                    ],
+                })
+                await logic.asyncActions.flushPendingDesignEdit()
+
+                expect(onChange.mock.lastCall[0].html).toContain(
+                    '<!--[if mso]><a href="\\{person.properties.url}">y</a><![endif]-->'
+                )
+                editor.destroy()
+            }
+        )
 
         it('keeps the html when the plain text tab is edited, and keeps that text on later edits', async () => {
             const onChange = jest.fn()

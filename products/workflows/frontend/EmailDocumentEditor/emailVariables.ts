@@ -368,12 +368,32 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
     return { text, end: i }
 }
 
-/**
- * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
- * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
- * safe. Text between tags is left alone.
- */
-export function withCheckedHogUrls(html: string): string {
+// Outlook shows what `<!--[if mso]> … <![endif]-->` holds, so that part of the email is html like the rest of it.
+const CONDITIONAL_COMMENT = /^(\[if[^\]]*\]>)([\s\S]*)(<!\[endif\])$/i
+// Where these elements' content ends, and whether a `<!--` in it starts a comment, depends on the parser, so the email
+// check and the save could read a block that holds one differently.
+const PARSER_DEPENDENT_MARKUP =
+    /<!--|<!\[CDATA\[|<(?:style|script|xmp|iframe|noembed|noframes|noscript|textarea|title|plaintext)(?=[\s/>]|$)/i
+
+/** Where the comment that starts at `open` ends, read the way a browser reads it: `<!-->` and `--!>` end one too. */
+function commentEnd(html: string, open: number): { textEnd: number; end: number } {
+    const dashes = html.indexOf('-->', open + 2)
+    const bang = html.indexOf('--!>', open + 4)
+    if (dashes === -1 && bang === -1) {
+        return { textEnd: html.length, end: html.length }
+    }
+    if (bang !== -1 && (dashes === -1 || bang < dashes)) {
+        return { textEnd: bang, end: bang + 4 }
+    }
+    return { textEnd: Math.max(dashes, open + 4), end: dashes + 3 }
+}
+
+function conditionalHtml(comment: string): RegExpMatchArray | null {
+    const conditional = comment.match(CONDITIONAL_COMMENT)
+    return conditional && !PARSER_DEPENDENT_MARKUP.test(conditional[2]) ? conditional : null
+}
+
+function checkedHtml(html: string, checkedComments: string[]): string {
     let out = ''
     let i = 0
     while (i < html.length) {
@@ -384,9 +404,14 @@ export function withCheckedHogUrls(html: string): string {
         }
         out += html.slice(i, open)
         if (html.startsWith('<!--', open)) {
-            const close = html.indexOf('-->', open + 4)
-            const end = close === -1 ? html.length : close + 3
-            out += html.slice(open, end)
+            const { textEnd, end } = commentEnd(html, open)
+            const conditional = conditionalHtml(html.slice(open + 4, textEnd))
+            if (conditional) {
+                checkedComments.push(html.slice(open + 4, textEnd))
+            }
+            out += conditional
+                ? `<!--${conditional[1]}${withCheckedHogUrls(conditional[2])}${conditional[3]}${html.slice(textEnd, end)}`
+                : html.slice(open, end)
             i = end
         } else if (/[a-z]/i.test(html[open + 1] ?? '')) {
             const tag = checkedTag(html, open)
@@ -398,4 +423,23 @@ export function withCheckedHogUrls(html: string): string {
         }
     }
     return out
+}
+
+/**
+ * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
+ * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
+ * safe. Text between tags is left alone.
+ */
+export function withCheckedHogUrls(html: string): string {
+    return checkedHtml(html, [])
+}
+
+/**
+ * The text of each comment in `html` that `withCheckedHogUrls` checks as Outlook html. Every other comment is only
+ * copied, so its variables must not be sent.
+ */
+export function checkedConditionalComments(html: string): string[] {
+    const checkedComments: string[] = []
+    checkedHtml(html, checkedComments)
+    return checkedComments
 }
