@@ -224,8 +224,10 @@ export const mcpWrappedLogic = kea<mcpWrappedLogicType>([
             }
         }
         return {
-            loadWrappedSuccess: () => {
-                if (values.hasUnseenWrap && values.view === 'closed') {
+            loadWrappedSuccess: ({ wrapped }) => {
+                // After pop_up_until only the header button opens the wrap, so nobody is surprised by last year's.
+                const popUpOpen = !!wrapped && Date.now() < Date.parse(wrapped.pop_up_until)
+                if (values.hasUnseenWrap && popUpOpen && values.view === 'closed') {
                     actions.showTeaser()
                     posthog.capture('mcp wrapped shown', { year: values.wrapped?.year })
                 }

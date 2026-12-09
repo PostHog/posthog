@@ -96,6 +96,37 @@ def test_incremental_sync_filters_by_day_before_the_watermark(
     assert result.params("DateModified") == [expected]
 
 
+@pytest.mark.parametrize(
+    ("schema", "path", "archived_passes", "parent_column"),
+    [
+        ("job_notes", "notes/jobs/", [None], "Job"),
+        ("customer_contracts", "customerContracts/", ["false", "true"], "Customer"),
+        ("vendor_receipts", "vendorReceipts/", [None], "VendorOrder"),
+        ("customer_tags", "setup/tags/customers/", ["false", "true"], None),
+        ("project_tags", "setup/tags/projects/", ["false", "true"], None),
+    ],
+)
+def test_company_wide_lists_read_every_pass_in_full_with_their_parent_column(
+    schema: str, path: str, archived_passes: list[str | None], parent_column: str | None
+) -> None:
+    result = _driver().run(
+        schema,
+        [_page(1, 2) for _ in archived_passes],
+        incremental_field="DateModified",
+        should_use_incremental_field=True,
+        db_incremental_field_last_value="2024-03-10T01:00:00+10:00",
+    )
+
+    assert result.raised is None
+    assert result.paths == [f"/api/v1.0/companies/5/{path}"] * len(archived_passes)
+    assert result.params("Archived") == archived_passes
+    # These tables have no reliable DateModified, so a run requested as incremental still reads everything.
+    assert result.params("DateModified") == [None] * len(archived_passes)
+    if parent_column is not None:
+        assert all(parent_column in (columns or "").split(",") for columns in result.params("columns"))
+    assert [(row["CompanyID"], row["ID"]) for row in result.rows] == [(5, 1), (5, 2)] * len(archived_passes)
+
+
 def test_resume_continues_from_the_saved_pass_and_page() -> None:
     result = _driver().run(
         "company_customers",

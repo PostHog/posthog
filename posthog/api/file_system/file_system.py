@@ -4,12 +4,13 @@ import shlex
 import logging
 import builtins
 from collections.abc import Iterable
+from datetime import timedelta
 from functools import cached_property
 from typing import Any, Optional, cast
 from zoneinfo import ZoneInfo
 
 from django.apps import apps
-from django.db import connection, transaction
+from django.db import OperationalError, connection, models, transaction
 from django.db.models import (
     Case,
     CharField,
@@ -27,6 +28,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Concat, Lower
 from django.utils import timezone
 
+import psycopg
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied
@@ -35,6 +37,7 @@ from rest_framework.response import Response
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.file_system.access_levels import (
+    BULK_CHECKABLE_TYPES,
     FileSystemAccessLevelSerializerMixin,
     _coerce_refs_for_lookup,
     canonical_file_system_ref,
@@ -68,8 +71,11 @@ from posthog.models.file_system.file_system_home_folder import FileSystemHomeFol
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import (
+    VIEW_DAYS_KEPT,
     FileSystemViewLog,
+    MostViewedItem,
     get_recent_file_system_items,
+    most_viewed_file_system_items,
     recent_view_logs,
 )
 from posthog.models.file_system.unfiled_file_saver import save_unfiled_files
@@ -77,9 +83,14 @@ from posthog.models.tagged_item import TaggedItem
 from posthog.models.tagged_item_registry import object_column_for
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.models.utils import execute_with_timeout
 from posthog.paging import Page, PageRequest
-from posthog.permissions import get_authenticator_scoped_team_ids
-from posthog.scopes.catalog import APIScopeObject
+from posthog.permissions import (
+    get_authenticator_scoped_team_ids,
+    get_authenticator_scopes,
+    scopes_missing_after_legacy_fallback,
+)
+from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
 from posthog.settings import EE_AVAILABLE
 from posthog.utils import str_to_bool
 
@@ -112,6 +123,13 @@ MAX_META_BYTES = 1_000_000
 # Search-within-Recents scans this many of the user's most-recent views, then the text filter trims
 # them to a page. Bounds the hydration key set so the query stays cheap on heavy view-log histories.
 RECENTS_SEARCH_SCAN_LIMIT = 200
+
+# The most-viewed ranking groups every view of the project in the window. A slow ranking fails at this
+# limit, so it does not hold a database connection for as long as the request runs.
+MOST_VIEWED_TIMEOUT_MS = 30_000
+# The ranking drops the items the caller cannot view after it ranks them, so it asks for more candidates
+# until enough are left. This caps how many it asks for.
+MOST_VIEWED_CANDIDATE_CAP = 400
 
 
 def get_file_system_insight_type(query_kind: str | None, legacy_type: str | None) -> str:
@@ -224,6 +242,69 @@ class FileSystemFrequentQuerySerializer(serializers.Serializer):
     limit = serializers.IntegerField(
         default=8, min_value=1, max_value=20, help_text="Maximum number of frequently viewed items to return."
     )
+
+
+class MostViewedOrder(models.TextChoices):
+    REPEAT_VIEWERS = "repeat_viewers", "Repeat viewers"
+    VIEWERS = "viewers", "Viewers"
+
+
+class FileSystemMostViewedQuerySerializer(serializers.Serializer):
+    type = serializers.CharField(
+        required=False,
+        max_length=150,
+        help_text=(
+            "Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. "
+            "Omit it to rank items of every type together."
+        ),
+    )
+    days = serializers.IntegerField(
+        default=30,
+        min_value=1,
+        max_value=VIEW_DAYS_KEPT,
+        help_text=f"Count the people who opened each item in this many past days, at most {VIEW_DAYS_KEPT}.",
+    )
+    limit = serializers.IntegerField(
+        default=20, min_value=1, max_value=50, help_text="Maximum number of items to return."
+    )
+    order_by = serializers.ChoiceField(
+        choices=MostViewedOrder.choices,
+        default=MostViewedOrder.REPEAT_VIEWERS,
+        help_text=(
+            "`repeat_viewers` (default) ranks first the items that people opened on two or more days, which "
+            "favors the work a team returns to over a report that many people opened once. `viewers` ranks by "
+            "the number of people who opened the item."
+        ),
+    )
+
+
+class FileSystemMostViewedSerializer(serializers.Serializer):
+    id = serializers.UUIDField(
+        source="entry.id", read_only=True, help_text="Project tree entry id. Use it with file-system-move."
+    )
+    path = serializers.CharField(
+        source="entry.path", read_only=True, help_text="Path of the item in the project tree, ending with its name."
+    )
+    type = serializers.CharField(
+        source="entry.type", read_only=True, help_text="Item type, such as `dashboard`, `notebook` or `canvas`."
+    )
+    ref = serializers.CharField(
+        source="entry.ref",
+        read_only=True,
+        help_text="Id of the item: the dashboard or canvas id, or the notebook or insight short_id.",
+    )
+    href = serializers.CharField(
+        source="entry.href", read_only=True, allow_null=True, help_text="Link to the item in the app."
+    )
+    viewers = serializers.IntegerField(read_only=True, help_text="Number of people who opened the item in the window.")
+    repeat_viewers = serializers.IntegerField(
+        read_only=True, help_text="Number of people who opened the item on two or more days in the window."
+    )
+    view_days = serializers.IntegerField(
+        read_only=True,
+        help_text="Sum over those people of the days each one opened the item in the window.",
+    )
+    last_viewed_at = serializers.DateTimeField(read_only=True, help_text="When anyone last opened the item.")
 
 
 def _any_surface_q(team_id: int) -> Q:
@@ -497,6 +578,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         "retrieve",
         "search",
         "frequent",
+        "most_viewed",
         "unfiled",
         "count",
         "count_by_path",
@@ -1082,6 +1164,85 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             frequent_on=timezone.now().astimezone(ZoneInfo(self.team.timezone or "UTC")).date(),
         )
         return Response(self.get_serializer(items, many=True).data)
+
+    @validated_request(
+        query_serializer=FileSystemMostViewedQuerySerializer,
+        responses={200: FileSystemMostViewedSerializer(many=True)},
+        summary="List the items people open most often",
+        description=(
+            "Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who "
+            "opened them in the last `days` days. By default, people who came back on two or more days count "
+            "first. Lists only the items that the caller can open."
+        ),
+    )
+    @action(methods=["GET"], detail=False, pagination_class=None, filter_backends=[], url_path="most_viewed")
+    def most_viewed(self, request: Request, **kwargs: object) -> Response:
+        query = request.validated_query_data
+        # Only saved objects with an access check rank. Other rows, such as scene visits or boards, have no backing
+        # object to check, and a member can file them with any ref.
+        queryset = FileSystem.objects.filter(
+            surface_q(self.file_system_surface), team_id=self.team.id, type__in=BULK_CHECKABLE_TYPES
+        )
+        queryset = self._filter_by_access_control(queryset)
+        # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking drops
+        # every item whose backing object the caller cannot view.
+        exclude_types = [*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, *self._types_outside_token_scopes()]
+        limit = query["limit"]
+        fetch_limit = limit * 2
+        try:
+            with execute_with_timeout(MOST_VIEWED_TIMEOUT_MS):
+                while True:
+                    candidates = most_viewed_file_system_items(
+                        team_id=self.team.id,
+                        file_system_queryset=queryset,
+                        since=timezone.now() - timedelta(days=query["days"]),
+                        day_timezone=self.team.timezone or "UTC",
+                        surface=self.file_system_surface,
+                        type=query.get("type"),
+                        exclude_types=exclude_types,
+                        limit=fetch_limit,
+                        order_by=query["order_by"],
+                    )
+                    items = self._viewable_most_viewed(candidates)
+                    if len(items) >= limit or len(candidates) < fetch_limit or fetch_limit >= MOST_VIEWED_CANDIDATE_CAP:
+                        break
+                    fetch_limit = min(fetch_limit * 4, MOST_VIEWED_CANDIDATE_CAP)
+        except OperationalError as err:
+            if not isinstance(err.__cause__, psycopg.errors.QueryCanceled):
+                raise
+            return Response(
+                {"detail": "Ranking the most viewed items timed out. Use fewer days and try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(FileSystemMostViewedSerializer(items[:limit], many=True).data)
+
+    def _types_outside_token_scopes(self) -> set[str]:
+        """The item types whose read scope the caller's token lacks. A ranked item shows who opens it and
+        when, so the ranking needs the item's own read scope on top of `file_system:read`."""
+        held_scopes = get_authenticator_scopes(self.request.successful_authenticator)
+        if held_scopes is None or "*" in held_scopes:
+            return set()
+        read_scopes = [f"{scope_object}:read" for scope_object in API_SCOPE_OBJECTS]
+        missing = scopes_missing_after_legacy_fallback(self.request, self, held_scopes, read_scopes)
+        return {scope.removesuffix(":read") for scope in missing}
+
+    def _viewable_most_viewed(self, items: builtins.list[MostViewedItem]) -> builtins.list[MostViewedItem]:
+        if not self.user_access_control:
+            return items
+        denied: set[tuple[str, str, int]] = set()
+        for team_id in {item.entry.team_id for item in items}:
+            entries = [
+                (item.entry.type, item.entry.ref, team_id)
+                for item in items
+                if item.entry.ref and item.entry.team_id == team_id
+            ]
+            denied.update(
+                (entry_type, ref, team_id)
+                for entry_type, ref in entries_missing_access_level(
+                    entries, self.user_access_control, self.team.project_id, "viewer"
+                )
+            )
+        return [item for item in items if (item.entry.type, item.entry.ref, item.entry.team_id) not in denied]
 
     def _created_by_users(self, results: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
         # Collect user IDs from the "created_by" meta field so the client can render avatars

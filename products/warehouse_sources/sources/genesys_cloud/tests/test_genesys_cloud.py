@@ -335,6 +335,37 @@ def _queue_members_respond(request: RecordedRequest) -> ScriptedResponse:
     return ScriptedResponse(json={"entities": [{"id": "u3"}]})
 
 
+def _team_members_respond(request: RecordedRequest) -> ScriptedResponse:
+    if request.path == "/oauth/token":
+        return TOKEN
+    if request.path == "/api/v2/teams":
+        if request.param("after") is None:
+            return ScriptedResponse(
+                json={"entities": [{"id": "t1"}, {"id": "t2"}], "nextUri": "/api/v2/teams?pageSize=100&after=teams-2"}
+            )
+        if request.param("after") == "teams-2":
+            return ScriptedResponse(json={"entities": [{"id": "t3"}]})
+        return ScriptedResponse(status=400, json={"code": "bad.request"})
+    team_id = request.path.split("/")[4]
+    if team_id == "t1" and request.param("after") is None:
+        return ScriptedResponse(
+            json={
+                "entities": [{"id": "u1", "name": "Ada"}],
+                "nextUri": "/api/v2/teams/t1/members?pageSize=100&expand=entities&after=members-2",
+            }
+        )
+    if team_id == "t1":
+        return ScriptedResponse(json={"entities": [{"id": "u2", "name": "Bo"}]})
+    if team_id == "t2":
+        return ScriptedResponse(json={"entities": []})
+    return ScriptedResponse(json={"entities": [{"id": "u3", "name": "Cy"}]})
+
+
+def _team_members_request(request: RecordedRequest) -> tuple[str, str | None]:
+    parent = "teams" if request.path.endswith("/teams") else request.path.split("/")[4]
+    return parent, request.param("after")
+
+
 class TestFanOutEndpoints:
     @pytest.mark.parametrize(
         "resume,expected_rows,expected_requests",
@@ -389,6 +420,74 @@ class TestFanOutEndpoints:
             GenesysCloudResumeConfig(page_number=2),
             GenesysCloudResumeConfig(page_number=3),
         ]
+
+    @pytest.mark.parametrize(
+        "resume,expected_rows,expected_requests",
+        [
+            (
+                None,
+                [("t1", "u1"), ("t1", "u2"), ("t3", "u3")],
+                [
+                    ("teams", None),
+                    ("t1", None),
+                    ("t1", "members-2"),
+                    ("t2", None),
+                    ("teams", "teams-2"),
+                    ("t3", None),
+                ],
+            ),
+            (
+                GenesysCloudResumeConfig(
+                    page_number=1,
+                    parent_id="t1",
+                    next_uri="/api/v2/teams/t1/members?pageSize=100&expand=entities&after=members-2",
+                ),
+                [("t1", "u2"), ("t3", "u3")],
+                [("teams", None), ("t1", "members-2"), ("t2", None), ("teams", "teams-2"), ("t3", None)],
+            ),
+            (
+                GenesysCloudResumeConfig(page_number=2, cursor="teams-2", parent_id="t3"),
+                [("t3", "u3")],
+                [("teams", "teams-2"), ("t3", None)],
+            ),
+            (GenesysCloudResumeConfig(page_number=3), [], []),
+        ],
+    )
+    def test_team_members_walk_the_cursor_paged_teams(self, resume, expected_rows, expected_requests):
+        result = _driver().run("team_members", _team_members_respond, resume_state=resume)
+
+        assert result.raised is None
+        assert [(row["teamId"], row["id"]) for row in result.rows] == expected_rows
+        assert [_team_members_request(request) for request in result.requests[1:]] == expected_requests
+        member_requests = [request for request in result.requests[1:] if not request.path.endswith("/teams")]
+        assert all(request.param("pageNumber") is None for request in member_requests)
+        assert all(request.param("expand") == "entities" for request in member_requests)
+        assert result.final_state is None
+
+    def test_team_members_stage_the_parent_cursor(self):
+        result = _driver().run("team_members", _team_members_respond)
+
+        assert result.saved_states == [
+            GenesysCloudResumeConfig(
+                page_number=1,
+                parent_id="t1",
+                next_uri="/api/v2/teams/t1/members?pageSize=100&expand=entities&after=members-2",
+            ),
+            GenesysCloudResumeConfig(page_number=1, parent_id="t2"),
+            GenesysCloudResumeConfig(page_number=2, cursor="teams-2"),
+            GenesysCloudResumeConfig(page_number=3),
+        ]
+
+    def test_team_members_drop_an_expired_parent_cursor(self):
+        result = _driver().run(
+            "team_members",
+            _team_members_respond,
+            resume_state=GenesysCloudResumeConfig(page_number=2, cursor="expired", parent_id="t3"),
+        )
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.rows == []
+        assert result.final_state is None
 
     @pytest.mark.parametrize(
         "status,body,expected_error",

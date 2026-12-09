@@ -39,6 +39,7 @@ from products.error_tracking.backend.temporal.lifecycle.issue_created.types impo
     IssueCreatedSnapshot,
     IssueCreatedWorkflowInputs,
 )
+from products.error_tracking.backend.temporal.lifecycle.issue_created.workflow import ISSUE_TAGS_START_TO_CLOSE_TIMEOUT
 from products.ml_inference.backend.facade.contracts import (
     DecisionGatewayError,
     DecisionGatewayUnreachableError,
@@ -202,6 +203,7 @@ class TestJevTagger(SimpleTestCase):
             SEVERITY_INFERENCE_MODEL,
             "error_tracking_issue_tags",
         )
+        assert decide.call_args.kwargs["timeout_seconds"] <= ISSUE_TAGS_START_TO_CLOSE_TIMEOUT.total_seconds() / 2
         assert list(answers) == ["blocks_checkout"]
 
     def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
@@ -285,7 +287,7 @@ class TestRunIssueTaggers(BaseTest):
     def test_returns_cleanly_when_a_merge_removes_the_issue_while_jev_answers(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
 
-        def merge_then_answer(_: object) -> DecisionResult:
+        def merge_then_answer(*args: object, **kwargs: object) -> DecisionResult:
             ErrorTrackingIssue.objects.filter(id=issue.id).delete()
             return _decision({"blocks_checkout": NoulAnswer(probability=0.9)})
 
@@ -313,9 +315,11 @@ class TestTagIssueCreatedActivity(BaseTest):
     ) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
         slots = threading.BoundedSemaphore(1)
+        jev_slots = threading.BoundedSemaphore(1)
 
         with (
             patch(f"{ACTIVITIES}.ISSUE_TAG_WORKER_SLOTS", slots),
+            patch(f"{ACTIVITIES}.JEV_CALL_WORKER_SLOTS", jev_slots),
             patch(f"{ACTIVITIES}.fetch_event_properties", return_value=EVENT_PROPERTIES),
             patch(DECIDE, side_effect=decide_error),
             patch(f"{ACTIVITIES}.ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES") as outcomes,
@@ -334,6 +338,7 @@ class TestTagIssueCreatedActivity(BaseTest):
         outcomes.labels.return_value.inc.assert_called_once_with()
         assert not ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue).exists()
         assert slots.acquire(blocking=False)
+        assert jev_slots.acquire(blocking=False)
 
     @parameterized.expand(
         [

@@ -4,10 +4,17 @@ from django.contrib.auth.hashers import check_password
 from django.test import Client
 
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
 from posthog.api.scim.auth import SCIMBearerTokenAuthentication, generate_scim_token
+from posthog.api.scim.metrics import (
+    SCIM_AUTHENTICATION_DURATION_SECONDS,
+    SCIM_REQUEST_DURATION_SECONDS,
+    SCIM_REQUEST_LOG_DURATION_SECONDS,
+    SCIM_TOKEN_HASH_DURATION_SECONDS,
+)
 from posthog.api.scim.user import PostHogSCIMUser
 from posthog.api.scim.utils import (
     disable_scim_for_config,
@@ -240,6 +247,77 @@ class TestSCIMAPI(APILicensedTest):
         response = self.client.get("/scim/v2/Users")
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["totalResults"] >= 1
+
+    def test_first_request_with_stored_digest_skips_password_hash(self) -> None:
+        token = regenerate_scim_token_for_config(self.config)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        with patch("posthog.api.scim.auth.check_password", side_effect=AssertionError("Unexpected password check")):
+            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups").status_code == status.HTTP_200_OK
+            assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_200_OK
+
+    def test_rotated_token_is_rejected_on_both_routes(self) -> None:
+        original = regenerate_scim_token_for_config(self.config)
+        replacement = regenerate_scim_token_for_config(self.config)
+
+        for token, expected_status in ((original, status.HTTP_403_FORBIDDEN), (replacement, status.HTTP_200_OK)):
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups").status_code == expected_status
+            assert self.client.get("/scim/v2/Groups").status_code == expected_status
+
+    def test_deleted_idp_rejects_token_on_both_routes(self) -> None:
+        token = regenerate_scim_token_for_config(self.config)
+        slugged_url = f"/scim/v2/{self.config.scim_slug}/Groups"
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
+
+        IdentityProviderConfig.objects.only("id").get(pk=self.config.pk).delete()
+        assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
+        assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
+
+    def test_scim_timing_metrics_cover_digest_backfill_direct_verification_and_rejection(self) -> None:
+        url = f"/scim/v2/{self.config.scim_slug}/Groups"
+        observations = [
+            (
+                "posthog_scim_request_duration_seconds_count",
+                {"endpoint": "SCIMGroupsView", "method": "GET", "status": "200"},
+                2,
+            ),
+            (
+                "posthog_scim_request_duration_seconds_count",
+                {"endpoint": "SCIMGroupsView", "method": "GET", "status": "401"},
+                1,
+            ),
+            ("posthog_scim_authentication_duration_seconds_count", {}, 3),
+            ("posthog_scim_token_hash_duration_seconds_count", {}, 1),
+            ("posthog_scim_request_log_duration_seconds_count", {}, 2),
+        ]
+        before = [REGISTRY.get_sample_value(metric, labels) or 0 for metric, labels, _ in observations]
+
+        assert self.client.get(url).status_code == status.HTTP_401_UNAUTHORIZED
+        self.client.credentials(**self.scim_headers)
+        assert self.client.get(url).status_code == status.HTTP_200_OK
+        assert self.client.get(url).status_code == status.HTTP_200_OK
+
+        for (metric, labels, count), initial in zip(observations, before):
+            assert REGISTRY.get_sample_value(metric, labels) == initial + count, (metric, labels)
+
+    def test_scim_metric_write_failure_preserves_provisioning_response(self) -> None:
+        self.client.credentials(**self.scim_headers)
+        failure = OSError("metrics unavailable")
+        with (
+            patch.object(SCIM_AUTHENTICATION_DURATION_SECONDS, "observe", side_effect=failure),
+            patch.object(SCIM_TOKEN_HASH_DURATION_SECONDS, "observe", side_effect=failure),
+            patch.object(SCIM_REQUEST_LOG_DURATION_SECONDS, "observe", side_effect=failure),
+            patch.object(SCIM_REQUEST_DURATION_SECONDS, "labels", side_effect=failure),
+        ):
+            response = self.client.post(
+                f"/scim/v2/{self.config.scim_slug}/Groups",
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Provisioned group"},
+                format="json",
+            )
+        assert response.status_code == status.HTTP_201_CREATED
+        assert Role.objects.filter(organization=self.organization, pk=response.json()["id"]).exists()
 
     @parameterized.expand(["regenerate", "disable"])
     def test_digest_backfill_does_not_overwrite_concurrent_token_change(self, action: str) -> None:

@@ -9,9 +9,14 @@ from rest_framework.response import Response
 
 from posthog.api.mixins import validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.auth import SessionAuthentication
-from posthog.decorators import disallow_if_impersonated
+from posthog.auth import (
+    IDJagAccessTokenAuthentication,
+    OAuthAccessTokenAuthentication,
+    PersonalAPIKeyAuthentication,
+    SessionAuthentication,
+)
 from posthog.event_usage import report_user_action
+from posthog.helpers.impersonation import is_impersonated
 from posthog.models.user import User
 
 from products.cohorts.backend.facade.realtime_join import RealtimeCohortsJoinState, join_state, request_join
@@ -32,14 +37,24 @@ class RealtimeCohortsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "cohort"
     # A join acts on the whole project, so access to a single cohort is not enough.
     requires_resource_level_access = True
+    request_dependent_scope_actions = frozenset({"start_join"})
 
-    # DRF gives the mapped POST these scopes too. View access is enough to join from the app, because a join turns
-    # realtime on for no cohort, and a member who cannot edit cohorts cannot turn it on for one.
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
+        # The scope also sets the access level that access control requires on cohorts. A `:write` scope requires
+        # editor access, and a `:read` scope requires viewer access. A join turns realtime on for no cohort, so viewer
+        # access is enough in the app. A token needs the write scope, so that a read-only token cannot start a join,
+        # which resaves cohorts.
+        if self.action == "start_join" and not isinstance(request.successful_authenticator, SessionAuthentication):
+            return ["cohort:write"]
+        return ["cohort:read"]
+
+    # No `required_scopes` here, because DRF gives the action's arguments to the mapped POST too, and `required_scopes`
+    # takes precedence over `dangerously_get_required_scopes`. With `cohort:read` here, a read-only token could join.
     @validated_request(
         responses={200: OpenApiResponse(response=RealtimeCohortsJoinStateSerializer)},
         description="Where this project stands in joining the real-time cohorts beta.",
     )
-    @action(methods=["GET"], detail=False, required_scopes=["cohort:read"])
+    @action(methods=["GET"], detail=False)
     def join(self, request: Request, **kwargs: Any) -> Response:
         return self._join_state_response()
 
@@ -49,13 +64,19 @@ class RealtimeCohortsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "it stands. A repeated call starts nothing more.",
     )
     @join.mapping.post
-    @disallow_if_impersonated(message="Impersonated sessions cannot join the real-time cohorts beta.")
     def start_join(self, request: Request, **kwargs: Any) -> Response:
-        # The read scope also admits tokens, and a read-only token must not start the work of `enable`, which resaves
-        # the project's cohorts.
-        if not isinstance(request.successful_authenticator, SessionAuthentication):
+        if is_impersonated(request):
+            raise PermissionDenied("Impersonated sessions cannot join the real-time cohorts beta.")
+        # A background job's JWT has no scopes and passes the scope check, so only these credentials may join.
+        if not isinstance(
+            request.successful_authenticator,
+            SessionAuthentication
+            | PersonalAPIKeyAuthentication
+            | OAuthAccessTokenAuthentication
+            | IDJagAccessTokenAuthentication,
+        ):
             raise PermissionDenied(
-                "API keys and tokens cannot join the real-time cohorts beta. Join from the PostHog app."
+                "Join the real-time cohorts beta from the PostHog app, or with a personal API key or OAuth token."
             )
         user = cast(User, request.user)
         if request_join(self._root_team_id, requested_by_id=user.id):

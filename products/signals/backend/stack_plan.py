@@ -42,6 +42,7 @@ from products.signals.backend.report_generation.research import ReportLayer
 from products.signals.backend.reviewer_rules import ReviewerRules
 from products.signals.backend.task_run_artefacts import SIGNALS_PRODUCT, TASK_RUN_TYPE_IMPLEMENTATION
 from products.signals.backend.typed_report_links import has_open_or_merged_pull_request, incoming_links, outgoing_links
+from products.tasks.backend.facade.repo_selection_types import ReportResearchContext, RepoSelectionResult
 
 logger = structlog.get_logger(__name__)
 
@@ -93,6 +94,25 @@ def _inherited_judgments(
             )
         )
     return judgments
+
+
+def _layer_judgment(judgment: StatusArtefactContent, layer: ReportLayer) -> StatusArtefactContent:
+    if not isinstance(judgment, RepoSelectionResult) or judgment.discovery_scope is None:
+        return judgment
+    if "repository" not in layer.model_fields_set:
+        return judgment
+    return judgment.model_copy(
+        update={
+            "repository": layer.repository,
+            "discovery_scope": judgment.discovery_scope.model_copy(
+                update={"target_verified_by_research": bool(layer.repository)}
+            ),
+            "reason": layer.scope if layer.repository else "Research could not verify a repository for this layer.",
+            "research_context": ReportResearchContext(mode="code", repository_status="available")
+            if layer.repository
+            else None,
+        }
+    )
 
 
 @transaction.atomic
@@ -157,7 +177,7 @@ def create_layer_reports(
             SignalReportArtefact._create(
                 team_id=team_id,
                 report_id=child_id,
-                content=judgment,
+                content=_layer_judgment(judgment, layer),
                 attribution=attribution,
                 implementation_authorization=authorization,
             )

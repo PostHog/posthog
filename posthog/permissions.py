@@ -30,7 +30,13 @@ from posthog.auth import (
 )
 from posthog.cloud_utils import is_cloud
 from posthog.constants import AvailableFeature
-from posthog.exceptions import Conflict, EnterpriseFeatureException, InsufficientScope, PaidFeatureException
+from posthog.exceptions import (
+    Conflict,
+    EnterpriseFeatureException,
+    InsufficientScope,
+    OrganizationAccessRequired,
+    PaidFeatureException,
+)
 from posthog.helpers.two_factor_session import enforce_two_factor
 from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR, is_enforcement_disable_request
 from posthog.models import Organization, OrganizationDomain, OrganizationMembership, Project, Team, User
@@ -622,8 +628,7 @@ class SharingTokenPermission(BasePermission):
     """
 
     def has_object_permission(self, request, view, object) -> bool:
-        # A sharing configuration grants access to specific model instances, so it never covers a
-        # contract-backed object.
+        # A view whose records are bare access references shares none of them through a link.
         if isinstance(object, ObjectAccessRef):
             return False
         if not isinstance(
@@ -632,7 +637,19 @@ class SharingTokenPermission(BasePermission):
             raise ValueError(
                 "SharingTokenPermission only works if SharingAccessTokenAuthentication or SharingPasswordProtectedAuthentication succeeded"
             )
-        return request.successful_authenticator.sharing_configuration.can_access_object(object)
+        sharing_configuration = request.successful_authenticator.sharing_configuration
+        if not isinstance(object, Model):
+            # A view that reads through a facade names its record by the reference access control checks.
+            object_access_ref = getattr(view, "object_access_ref", None)
+            if object_access_ref is None:
+                return False
+            try:
+                ref = object_access_ref(object)
+            except NotImplementedError:
+                # The routing mixin's default raises for a view that never named its records.
+                return False
+            return sharing_configuration.can_access_ref(ref)
+        return sharing_configuration.can_access_object(object)
 
     def has_permission(self, request, view) -> bool:
         assert hasattr(view, "sharing_enabled_actions"), (
@@ -1167,7 +1184,11 @@ class APIScopePermission(ScopeBasePermission):
             insufficient_scope_error = getattr(type(authenticator), "insufficient_scope_error", None)
             if insufficient_scope_error is not None:
                 raise insufficient_scope_error(authenticator, view, required_scopes, missing_scopes)
-            raise InsufficientScope(required_scopes, detail=f"API key missing required scope '{missing_scopes[0]}'")
+            raise InsufficientScope(
+                required_scopes,
+                detail=f"API key missing required scope '{missing_scopes[0]}'",
+                missing_scopes=missing_scopes,
+            )
 
         return True
 
@@ -1258,7 +1279,7 @@ class APIScopePermission(ScopeBasePermission):
                 if team.id not in scoped_teams:
                     raise PermissionDenied(f"API key does not have access to the requested project: ID {team.id}.")
             except (KeyError, AttributeError):
-                raise PermissionDenied("API keys with scoped projects are only supported on project-based endpoints.")
+                raise OrganizationAccessRequired()
 
         if scoped_organizations and not skip_team_and_org:
             # The flag also opts out of org enforcement — INTERNAL views aren't

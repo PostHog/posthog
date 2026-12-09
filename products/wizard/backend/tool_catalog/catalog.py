@@ -57,9 +57,8 @@ def build_catalog_document() -> dict[str, Any]:
             "label": tool.label,
             "warehouse_source_type": str(tool.warehouse_source_type) if tool.warehouse_source_type else None,
             "warehouse_destination_type": tool.warehouse_destination_type,
-            "wizard_setup_mode": None
-            if tool.setup_requires_ui is None
-            else ("deep-link" if tool.setup_requires_ui else "in-cli"),
+            # Released wizards obey this field: every source is set up in the app, so never emit in-cli.
+            "wizard_setup_mode": None if tool.setup_requires_ui is None else "deep-link",
             "alternative_to": [product.value for product in tool.detection.alternative_to],
             "superseded_by": list(tool.detection.superseded_by),
             "signals": {

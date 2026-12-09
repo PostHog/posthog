@@ -1,4 +1,7 @@
+from typing import Optional
+
 from posthog.hogql import ast
+from posthog.hogql.base import Expr
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import (
     DateTimeDatabaseField,
@@ -7,6 +10,7 @@ from posthog.hogql.database.models import (
     LazyTableToAdd,
     StringDatabaseField,
 )
+from posthog.hogql.database.schema.app_metrics2 import AppMetrics2Table
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property_access_types import RestrictedProperty
@@ -59,13 +63,6 @@ _PROPERTY_USAGE_SELECT = f"""
 """
 
 
-def _usage_rows(select: str, context: HogQLContext) -> ast.SelectQuery:
-    timezone = context.database.get_timezone() if context.database else "UTC"
-    rows = parse_select(select, placeholders={"timezone": ast.Constant(value=timezone)})
-    assert isinstance(rows, ast.SelectQuery)
-    return rows
-
-
 _QUERIES_FIELD_DESCRIPTION = (
     "Number of query runs this row covers. Add rows up with `sum(queries)`: `count()` counts rows, not query runs."
 )
@@ -81,6 +78,26 @@ _SOURCE_FIELD_DESCRIPTION = (
 _USER_ID_FIELD_DESCRIPTION = (
     "User who ran the queries; NULL when no user ran them. Count people with `uniq(user_id)`, which skips NULL."
 )
+
+
+class _UsageRowsTable(AppMetrics2Table):
+    """`app_metrics` with the usage rows that `AppMetrics2Table` leaves out, for the selects of this module only.
+
+    The Database does not register this table, so no query can name it. The two usage tables are its only readers,
+    and they apply the access rules of the definitions.
+    """
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        return []
+
+
+def _usage_rows(select: str, context: HogQLContext) -> ast.SelectQuery:
+    timezone = context.database.get_timezone() if context.database else "UTC"
+    rows = parse_select(select, placeholders={"timezone": ast.Constant(value=timezone)})
+    assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.where is not None
+    # The resolver reads the table from here and does not look `app_metrics` up in the Database.
+    rows.select_from.table_schema = _UsageRowsTable()
+    return rows
 
 
 class _EventDefinitionUsageTable(ScopedLazyTable):

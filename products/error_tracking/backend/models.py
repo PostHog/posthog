@@ -668,9 +668,9 @@ class ErrorTrackingIssueTagRule(TeamScopedRootMixin, UUIDModel):
     color = models.CharField(max_length=16, null=True, blank=True)
     kind = models.CharField(max_length=32, choices=Kind, default=Kind.PROPERTY, db_default=Kind.PROPERTY)
     question = models.TextField(blank=True, default="", db_default="")
-    # A decision model rule stores an empty filter group and `[]` as bytecode. An empty filter group matches every
-    # event, so code that runs a rule's filters or bytecode must select property rules only. The rule tagger disables
-    # a rule whose bytecode is `[]`, so a decision model rule that reaches it labels no issue.
+    # A decision model rule stores filters that read the properties the decision model reads and that match no
+    # event, with their bytecode. They are for a release without rule kinds, which reads every rule as a property
+    # rule. Code that runs a rule's filters or bytecode must select property rules only.
     filters = models.JSONField(null=False, blank=False)
     bytecode = models.JSONField(null=False, blank=False)
     # Stored on each answer as question_version, so an edit can tell old answers from new ones.

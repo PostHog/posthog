@@ -6,7 +6,8 @@ run history, the promotion reasons of its models, and the validation history. Th
 agent-recorded value it depends on is which iteration was kept and scored, through the
 promotion that selection decided.
 
-The record goes into the run summary under ``research_evidence``. Nothing acts on it yet.
+The record goes into the run summary under ``research_evidence``, and ``research_mode.py`` checks
+a verdict against it before it applies the verdict to the pipeline.
 """
 
 from datetime import date
@@ -71,12 +72,14 @@ def compute_research_evidence(
         and run.kickoff_reason != AutoresearchTrainingRun.KickoffReason.RESCUE
         and (last_gain_at is None or run.created_at > last_gain_at)
     )
-    validated_dates = _validated_dates(champion) if champion is not None else 0
+    champion_validated_dates = validated_dates(champion) if champion is not None else 0
     return ResearchEvidence(
         research_runs_since_gain=research_runs_since_gain,
-        champion_validated_dates=validated_dates,
+        champion_validated_dates=champion_validated_dates,
         first_outcome_due=(
-            _first_outcome_due(champion, today=today) if champion is not None and validated_dates == 0 else None
+            _first_outcome_due(champion, today=today)
+            if champion is not None and champion_validated_dates == 0
+            else None
         ),
         consecutive_failed_runs=trailing_failed_research_runs(
             run for run in runs if run.created_at < training_run.created_at
@@ -84,7 +87,8 @@ def compute_research_evidence(
     )
 
 
-def _validated_dates(champion: AutoresearchModel) -> int:
+def validated_dates(champion: AutoresearchModel) -> int:
+    """The prediction dates with a realized result for the champion, at most ``EVIDENCE_VALIDATION_GROUPS``."""
     model_key = str(champion.pk)
     runs = latest_validation_runs(champion.team_id, champion.pipeline, limit=EVIDENCE_VALIDATION_GROUPS)
     return len({run.metrics["prediction_date"] for run in runs if model_key in (run.metrics.get("per_model") or {})})

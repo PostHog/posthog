@@ -3,13 +3,49 @@
 
 import os
 import sys
+import json
+import shutil
+import hashlib
+import tempfile
 from pathlib import Path
 
 CACHE_DIR = Path(os.environ.get("POSTHOG_SENTIMENT_MODEL_CACHE", "/tmp/posthog-sentiment-onnx-cache"))
-REQUIRED_FILES = ("model.onnx", "tokenizer.json", "config.json")
+# The worker refuses to load the model without this manifest (posthog/onnx_model_integrity.py),
+# so a cache from before the manifest existed is exported again.
+MANIFEST_FILE = "sha256-manifest.json"
+REQUIRED_FILES = ("model.onnx", "tokenizer.json", "config.json", MANIFEST_FILE)
 
 MODEL_NAME = "cardiffnlp/twitter-roberta-base-sentiment-latest"
 MODEL_REVISION = "3216a57f2a0d9c45a2e6c20157c20c49fb4bf9c7"
+
+# The same pins as the BAKE_MODEL steps in Dockerfile.aeo and Dockerfile.llm-analytics. The manifest vouches for the
+# exported files, so the export must start from files checked against these pins, and keep them in step with the
+# Dockerfiles.
+SOURCE_HASHES = {
+    "config.json": "d2fba19997da698157196ba16f5fcb30a97a7551cef6845a0f3d743ee19c6129",
+    "merges.txt": "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5",
+    "pytorch_model.bin": "4d24a3e32a88ed1c4e5b789fc6644e2e767500554e954b27dccf52a8e762cbae",
+    "special_tokens_map.json": "378eb3bf733eb16e65792d7e3fda5b8a4631387ca04d2015199c4d4f22ae554d",
+    "vocab.json": "06b4d46c8e752d410213d9548eb27a54db70fda0319b6271fb8d59dead5e1cab",
+}
+EXPECTED_HASHES = {
+    "config.json": "6f9c837680f529dd63871255651ca177bc259fd7c7f64cd5a4d6fcf0c36b8863",
+    "tokenizer.json": "727009a8214ddfa5af1deedf1006d4d06e8e51e54aa5f03566263d4e19bfcdce",
+}
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        while chunk := file.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _check(path: Path, expected_sha: str) -> None:
+    actual_sha = _sha256(path)
+    if actual_sha != expected_sha:
+        sys.exit(f"HASH MISMATCH for {path}: expected {expected_sha}, got {actual_sha}")
 
 
 def main() -> None:
@@ -19,14 +55,27 @@ def main() -> None:
 
     print(f"Downloading and exporting sentiment ONNX model to {CACHE_DIR}...")
 
+    from huggingface_hub import hf_hub_download
+
+    source_dir = Path(tempfile.mkdtemp(prefix="sentiment-model-source-"))
+    try:
+        print(f"Downloading {MODEL_NAME} (revision {MODEL_REVISION[:12]})")
+        # Downloads only the pinned files and checks each one before anything parses it.
+        for filename, expected_sha in SOURCE_HASHES.items():
+            path = hf_hub_download(MODEL_NAME, filename, revision=MODEL_REVISION, local_dir=source_dir)
+            _check(Path(path), expected_sha)
+        _export(source_dir)
+    finally:
+        shutil.rmtree(source_dir, ignore_errors=True)
+
+
+def _export(source_dir: Path) -> None:
     import torch
     from optimum.onnxruntime import ORTModelForSequenceClassification
     from transformers import AutoTokenizer, pipeline
 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-    print(f"Downloading {MODEL_NAME} (revision {MODEL_REVISION[:12]})")
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
+    tokenizer = AutoTokenizer.from_pretrained(source_dir, local_files_only=True)
 
     # PyTorch 2.9+ defaults torch.onnx.export to dynamo=True which breaks optimum
     original_export = torch.onnx.export
@@ -38,11 +87,13 @@ def main() -> None:
     torch.onnx.export = export_with_dynamo_disabled
 
     print("Exporting to ONNX...")
-    model = ORTModelForSequenceClassification.from_pretrained(MODEL_NAME, revision=MODEL_REVISION, export=True)
+    model = ORTModelForSequenceClassification.from_pretrained(source_dir, export=True, local_files_only=True)
     torch.onnx.export = original_export
 
     model.save_pretrained(CACHE_DIR)
     tokenizer.save_pretrained(CACHE_DIR)
+    for filename, expected_sha in EXPECTED_HASHES.items():
+        _check(CACHE_DIR / filename, expected_sha)
 
     print("Running smoke test...")
     pipe = pipeline(
@@ -52,6 +103,13 @@ def main() -> None:
     labels = {r["label"]: r["score"] for r in result}
     assert labels.get("positive", 0) > 0.5, f"Smoke test failed: expected positive > 0.5, got {labels}"
     print(f"Smoke test passed: positive={labels['positive']:.4f}")
+
+    manifest = {
+        path.relative_to(CACHE_DIR).as_posix(): _sha256(path)
+        for path in CACHE_DIR.rglob("*")
+        if path.is_file() and path.name != MANIFEST_FILE
+    }
+    (CACHE_DIR / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2, sort_keys=True))
     print(f"Model saved to {CACHE_DIR}")
 
 

@@ -550,7 +550,7 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 const currentStep = editor?.values.step ?? 'configure'
                 // The overview step sits outside the manual wizard's step list, so its submit must
                 // persist rather than resolve to the list's first step and navigate there.
-                const nextStep = nextScannerEditorStep(currentStep, editor?.values.steps ?? scannerEditorSteps(false))
+                const nextStep = nextScannerEditorStep(currentStep, editor?.values.steps ?? scannerEditorSteps())
                 if (nextStep) {
                     router.actions.push(scannerStepUrlWithParams(nextStep, props.id, router.values.searchParams))
                     return
@@ -849,12 +849,11 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 }
                 const editor = scannerEditorSceneLogic.findMounted()
                 const currentStep = editor?.values.step
-                const recordingsFirst = editor?.values.recordingsFirst ?? false
-                const steps = scannerEditorSteps(recordingsFirst)
+                const steps = scannerEditorSteps()
                 const errors = { ...values.scannerValidationErrors, duration: values.durationValidationError }
                 // Enter submits the whole form, so leaving a step whose own fields are clean must behave like
                 // its Next button: move on, rather than red-flag fields the user has not reached yet.
-                if (currentStep && advancesWithoutSubmit(currentStep, recordingsFirst, errors)) {
+                if (currentStep && advancesWithoutSubmit(currentStep, errors)) {
                     const next = nextScannerEditorStep(currentStep, steps)
                     if (next) {
                         router.actions.push(scannerStepUrlWithParams(next, props.id, router.values.searchParams))
@@ -1013,6 +1012,10 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     if (values.scanner?.scope) {
                         actions.setScannerValue('scope', null)
                     }
+                }
+                // Left behind, it keeps the scan pinned after the card says it is detached.
+                if (values.scanner?.scope) {
+                    actions.setScannerValue('scope', null)
                 }
             },
 
@@ -1197,7 +1200,7 @@ export function leaveScannerEditor(scannerId: string, destination: string): void
 /** The step URLs of a scanner's editor wizard. */
 function scannerEditorPaths(scannerId: string): string[] {
     return [
-        ...scannerEditorSteps(false).map((step) => scannerStepUrl(step, scannerId)),
+        ...scannerEditorSteps().map((step) => scannerStepUrl(step, scannerId)),
         // The goal flow's overview step is editor territory too, though it sits outside the manual stepper.
         scannerStepUrl('overview', scannerId),
     ]

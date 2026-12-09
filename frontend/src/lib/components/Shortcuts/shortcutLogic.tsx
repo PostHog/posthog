@@ -317,6 +317,7 @@ export const shortcutLogic = kea<shortcutLogicType>([
                             const sequenceKeys = getSequenceKeys(keybind)
                             return (
                                 typed.length >= sequenceKeys.length &&
+                                // oxlint-disable-next-line react-doctor/js-length-check-first
                                 typed.slice(-sequenceKeys.length).every((k, i) => k === sequenceKeys[i])
                             )
                         })
@@ -366,6 +367,7 @@ export const shortcutLogic = kea<shortcutLogicType>([
                         const sequenceKeys = getSequenceKeys(keybind)
                         return (
                             cache.sequenceKeys.length < sequenceKeys.length &&
+                            // oxlint-disable-next-line react-doctor/js-length-check-first
                             [...cache.sequenceKeys, key].every((k: string, i: number) => k === sequenceKeys[i])
                         )
                     })
@@ -401,6 +403,7 @@ export const shortcutLogic = kea<shortcutLogicType>([
                     if (cache.sequenceKeys.length > sequenceKeys.length) {
                         return false
                     }
+                    // oxlint-disable-next-line react-doctor/js-length-check-first
                     return sequenceKeys
                         .slice(0, cache.sequenceKeys.length)
                         .every((k: string, i: number) => k === cache.sequenceKeys[i])

@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 
 from django.db import OperationalError
 
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
+
 from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME
 from products.tasks.backend.exceptions import (
     OAuthTokenError,
@@ -638,12 +640,27 @@ async def test_await_agent_server_ready_relaunches_on_activity_retries(mocker, a
 @pytest.mark.parametrize("boot_path", ["classic", "combined", "overlap"])
 @pytest.mark.parametrize(
     "retryability",
-    ["requires_action", "transient", "unknown", "other_run", "claude_credential", "codex_credential", None],
+    [
+        "requires_action",
+        "image_requires_action",
+        "transient",
+        "unknown",
+        "other_run",
+        "claude_credential",
+        "codex_credential",
+        "gateway_credential",
+        None,
+    ],
 )
 async def test_startup_failure_controls_readiness_retries(mocker, task_run_state, boot_path, retryability) -> None:
-    context = _context()
-    credential = retryability in {"claude_credential", "codex_credential"}
-    requires_action = retryability == "requires_action" or credential
+    credential = retryability in {"claude_credential", "codex_credential", "gateway_credential"}
+    context = _context(
+        state={"runtime_adapter": "codex"} if retryability == "codex_credential" else None,
+        claude_model_access="own-subscription" if retryability == "claude_credential" else "posthog-gateway",
+        codex_model_access="own-subscription" if retryability == "codex_credential" else "posthog-gateway",
+    )
+    requires_action = retryability in {"requires_action", "image_requires_action"} or credential
+    reported = retryability in {"image_requires_action", "gateway_credential", "codex_credential"}
     task_run_state.return_value = {
         "startup_failure": {
             "provider": "claude",
@@ -659,8 +676,14 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
             AgentStartupFailure(
                 provider="codex" if retryability == "codex_credential" else "claude",
                 phase="sdk_initialization",
-                reason="credential_unavailable" if credential else "proxy_invalid",
-                retryability="requires_action" if retryability == "other_run" or credential else retryability,
+                reason="credential_unavailable"
+                if credential
+                else "sandbox_required_unavailable"
+                if retryability == "requires_action"
+                else "proxy_invalid",
+                retryability="requires_action"
+                if retryability in {"other_run", "image_requires_action"} or credential
+                else retryability,
             ),
             "another-run" if retryability == "other_run" else context.run_id,
             sandbox.id,
@@ -691,12 +714,17 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
         )
 
     assert error.value.non_retryable is requires_action
+    assert is_expected_activity_failure(error.value) is (requires_action and not reported)
     if credential:
         assert "Settings > Harness" in str(error.value)
-        assert ("credential_request" in str(error.value)) is (retryability == "claude_credential")
+        assert ("credential_request" in str(error.value)) is (retryability != "codex_credential")
+    elif retryability == "requires_action":
+        assert "Remove the sandbox requirement from the repository settings" in str(error.value)
     elif requires_action:
         assert "Check the sandbox proxy URL, then retry." in str(error.value)
-    if not requires_action:
+    if requires_action:
+        assert error.value.type == "ProcessTaskFatalError"
+    else:
         assert error.value is failure
 
 
@@ -788,7 +816,7 @@ def test_prepare_launch_retries_task_read_and_keeps_db_drop_identity(mocker) -> 
     ]
 
     with pytest.raises(OperationalError):
-        _prepare_launch(_context(), mocker.Mock(), "sandbox-id")
+        _prepare_launch(_context(), mocker.Mock(), "sandbox-id", mocker.Mock())
 
     assert task_get.call_count == 2
 
@@ -815,7 +843,7 @@ def test_prepare_launch_relabels_only_non_transient_token_errors(mocker, raised,
     )
 
     with pytest.raises(expected):
-        _prepare_launch(_context(), mocker.Mock(), "sandbox-id")
+        _prepare_launch(_context(), mocker.Mock(), "sandbox-id", mocker.Mock())
 
 
 @pytest.mark.parametrize(
@@ -895,7 +923,7 @@ def test_prepare_launch_releases_boot_milestone_claims(mocker) -> None:
     )
     release = mocker.patch(f"{prefix}.release_task_run_milestone_claims")
 
-    _prepare_launch(_context(), "read_only", "sandbox-id")
+    _prepare_launch(_context(), "read_only", "sandbox-id", mocker.Mock())
 
     release.assert_called_once_with("run-id", True)
 
@@ -919,13 +947,14 @@ def test_prepare_launch_resolves_the_run_policy_from_the_task_and_its_run(
         stored_profile=None,
         runtime="claude",
         origin_product=origin_product,
+        signal_report_source_id=None,
         mcp_builtin_agent_key=None,
         mcp_credential_owner_id=None,
         mcp_gateway_server_allowlist=None,
     )
     mocker.patch(f"{prefix}.TaskRun.objects.filter").return_value.first.return_value = mocker.Mock(state=run_state)
 
-    params = _prepare_launch(_context(), "read_only", "sandbox-id")
+    params = _prepare_launch(_context(), "read_only", "sandbox-id", mocker.Mock())
 
     policy = json.loads(params.run_policy)
     assert (policy["finish_tool"], policy["finish_report_required"], policy["billing_product"]) == expected
@@ -980,7 +1009,7 @@ def test_prepare_launch_resolves_protected_base_branch_alongside_preparation(
         threading.Timer(1.0, release.set).start()
     context = _context(github_integration_id=42, repository="PostHog/posthog", branch="posthog-code/fix")
 
-    params = _prepare_launch(context, "read_only", "sandbox-id")
+    params = _prepare_launch(context, "read_only", "sandbox-id", mocker.Mock())
     for thread in threading.enumerate():
         if thread.name.startswith("protected-base-branch-"):
             thread.join(5)

@@ -39,6 +39,7 @@ export interface TestSenderEmail {
     variables: string[]
     surface: EmailTestContext['surface']
     messageCategoryType?: 'transactional'
+    messageTemplateId?: string
     blockedReason?: () => string | null | Promise<string | null>
 }
 
@@ -50,6 +51,7 @@ export async function sendFromTestSender({
     variables,
     surface,
     messageCategoryType,
+    messageTemplateId,
     blockedReason,
 }: TestSenderEmail): Promise<HogflowTestResult> {
     const teamId = ApiConfig.getCurrentTeamId()
@@ -84,6 +86,7 @@ export async function sendFromTestSender({
         },
         mock_async_functions: false,
         current_action_id: TEST_EMAIL_ACTION_ID,
+        ...(messageTemplateId ? { message_template_id: messageTemplateId } : {}),
     }
     // The generated hogFlowsInvocationsCreate returns void because the endpoint has no response schema.
     const result = await apiMutator<HogflowTestResult>(getHogFlowsInvocationsCreateUrl(String(teamId), 'new'), {

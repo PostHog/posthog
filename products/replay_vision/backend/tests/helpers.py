@@ -17,7 +17,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade import testing as experiments_testing
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION, ANCHORS, HighlightCategory
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION, ANCHORS, HighlightCategory
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,

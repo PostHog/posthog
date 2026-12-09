@@ -358,7 +358,7 @@ export class CyclotronV2Manager {
     }
 
     constructor(config: CyclotronV2ManagerConfig) {
-        this.pool = createCyclotronPool(config.pool.poolName ?? 'manager', {
+        this.pool = createCyclotronPool('manager', {
             connectionString: config.pool.dbUrl,
             max: config.pool.maxConnections ?? 10,
             idleTimeoutMillis: config.pool.idleTimeoutMs ?? 30000,

@@ -1,0 +1,40 @@
+rules:
+    - id: ui-click-handler-needs-a-button
+      message: |
+          `onClick` on a `<div>` or `<span>`. Keyboard and screen reader users cannot use it.
+
+          Fix: use `LemonButton` or a quill `Button` for an action, and `Link` for navigation.
+          For a clickable table row, put a `Link` in the row's name cell. `onRow` on `LemonTable`
+          only adds a mouse target, so it cannot be the only way to open the row.
+
+          Exceptions: a larger mouse target for something the keyboard already reaches another way,
+          or a backdrop that Escape and a close button also close. Suppress with
+          `{/* nosemgrep: ui-click-handler-needs-a-button -- <reason> */}` on the line above,
+          and name it in the PR description.
+          Anything else: ask in #team-platform-ux. Do not edit this rule to pass a PR.
+          Why, fixes and escalation: .agents/skills/designing-ui/references/ci-rules.md
+      severity: WARNING
+      metadata:
+          category: accessibility
+          owner: platform-ux
+          references:
+              - .agents/skills/designing-ui/references/ci-rules.md#ui-click-handler-needs-a-button
+      languages: [typescript]
+      paths:
+          include:
+              - /frontend/src
+              - /products/*/frontend
+          exclude:
+              - '*.stories.tsx'
+              - '*.test.tsx'
+      patterns:
+          - pattern-either:
+                - pattern: <div onClick={$HANDLER} />
+                - pattern: <span onClick={$HANDLER} />
+          # A wrapper that only stops a click from reaching its parent is not a control.
+          - pattern-not: <$EL onClick={($E) => $E.stopPropagation()} />
+          - pattern-not: <$EL onClick={($E) => { $E.stopPropagation() }} />
+          # An element with a role and a tab stop was made a control on purpose. A reviewer checks its keys.
+          - pattern-not: <$EL role=$ROLE tabIndex=$TAB />
+          # Report the handler line only, so a later edit to the element's children does not re-report it.
+          - focus-metavariable: $HANDLER

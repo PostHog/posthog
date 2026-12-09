@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Protocol
 
 from posthog.dataclasses import frozen
@@ -6,6 +7,13 @@ from posthog.models.user import User
 
 from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
 from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueTag
+
+# A tagger enters this around each model call. It raises ModelCallBusyError when the call may not start now.
+ModelCallSlot = Callable[[], AbstractContextManager[None]]
+
+
+class ModelCallBusyError(Exception):
+    """The tagger made no model call, because its model call slot was not free."""
 
 
 @frozen
@@ -25,6 +33,7 @@ class TagAnswer:
 class TagContext:
     issue: ErrorTrackingIssue
     event_properties: dict[str, object]
+    model_call_slot: ModelCallSlot = nullcontext
 
 
 class Tagger(Protocol):

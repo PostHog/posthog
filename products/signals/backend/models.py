@@ -261,6 +261,7 @@ class SignalTeamConfig(ModelActivityMixin, UUIDModel):
     # while the team reviews and opens PRs manually.
     autostart_enabled = models.BooleanField(null=True, blank=True)
     onboarding = models.JSONField(null=True, blank=True)
+    github_disconnect_id = models.UUIDField(null=True, blank=True)
     default_autostart_priority = models.CharField(max_length=2, choices=AutonomyPriority, default=AutonomyPriority.P4)
     default_slack_notification_channel = models.CharField(max_length=255, null=True, blank=True)
     default_slack_notification_min_priority = models.CharField(
@@ -492,6 +493,9 @@ class SignalReport(UUIDModel):
     # LLM-generated during signal matching
     title = models.TextField(null=True, blank=True)
     summary = models.TextField(null=True, blank=True)
+    # One plain line between the title and the summary, written by a scout (see report_brief.py). Null
+    # on every report the pipeline or a project member authors.
+    brief = models.TextField(null=True, blank=True)
     error = models.TextField(null=True, blank=True)
     startup_failure = models.JSONField(null=True, blank=True)
     # The charts this report currently shows, each a `ReportChart` (see report_charts.py). Part of
@@ -531,6 +535,8 @@ class SignalReport(UUIDModel):
     # recount it against SignalTeamConfig.max_reports_per_day. Null for reports that predate the
     # field or never surfaced.
     first_visible_at = models.DateTimeField(null=True, blank=True)
+    research_blocked_reason = models.CharField(max_length=64, null=True, blank=True)
+    research_blocked_at = models.DateTimeField(null=True, blank=True)
     # When the report's inbox notification was dispatched. A report notifies once, ever: research
     # settles every time a new signal carries the report to its next bucket, and each settle starts
     # the notification workflow again, so without this a report re-notified per research pass. Set
@@ -600,6 +606,11 @@ class SignalReport(UUIDModel):
     class Meta:
         indexes = [
             models.Index(fields=["team", "status", "promoted_at"]),
+            models.Index(
+                fields=["team", "research_blocked_at"],
+                condition=models.Q(status="candidate", research_blocked_reason__isnull=False),
+                name="signals_report_github_blocked",
+            ),
             models.Index(fields=["team", "created_at"]),
             models.Index(fields=["team", "priority_sort_rank"], name="signals_rpt_team_priority"),
             models.Index(
@@ -920,6 +931,10 @@ class SignalReport(UUIDModel):
             self.first_visible_at = timezone.now()
             updated_fields.add("first_visible_at")
 
+        if new_status in (S.READY, S.PENDING_INPUT, S.FAILED, S.POTENTIAL):
+            self.research_blocked_reason = None
+            self.research_blocked_at = None
+            updated_fields.update(("research_blocked_reason", "research_blocked_at"))
         self.status = new_status
         if new_status in (S.POTENTIAL, S.READY) and self.monitoring_started_at is not None:
             self.monitoring_started_at = None
@@ -2422,7 +2437,7 @@ class SignalReportArtefact(UUIDModel):
         """Close the plan when a step joins it after the step itself closed.
 
         The roll-up otherwise runs from the step's status change, and a `part_of` row written on a
-        report that is already resolved or archived announces no change. Only a closed source is
+        report that is already resolved, closed or archived announces no change. Only a closed source is
         worth the walk, because an open step leaves its plan open anyway. Scheduled on commit so
         the new row is visible, best-effort so it never breaks the write, and imported lazily to
         avoid a models <-> plan_rollup import cycle.
@@ -2442,6 +2457,7 @@ class SignalReportArtefact(UUIDModel):
                 )
                 if report is None or report.effective_status not in (
                     SignalReport.Status.RESOLVED,
+                    SignalReport.Status.CLOSED,
                     SignalReport.Status.SUPPRESSED,
                 ):
                     return
@@ -2594,6 +2610,21 @@ class SignalReportSuggestedReviewer(TeamScopedRootMixin, UUIDModel):
         ]
         verbose_name = "Signal report suggested reviewer"
         verbose_name_plural = "Signal report suggested reviewers"
+
+    @classmethod
+    def counts_by_report(cls, report_ids: list[str], *, team_id: int) -> dict[str, int]:
+        """How many reviewers each report suggests, in one grouped query over the page.
+
+        Reports that suggest nobody are omitted.
+        """
+        if not report_ids:
+            return {}
+        rows = (
+            cls.all_teams.filter(team_id=team_id, report_id__in=report_ids)
+            .values("report_id")
+            .annotate(reviewer_count=models.Count("*"))
+        )
+        return {str(row["report_id"]): row["reviewer_count"] for row in rows}
 
 
 class SignalReportTask(UUIDModel):
@@ -3499,6 +3530,9 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
     # Gated in the config API like the routes, because it widens how often the scout interrupts people.
     max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
+    # Whether a run's messages to the same Slack channel or member go out as one post. Null uses the
+    # default, which is on. The cap above still counts messages, not posts.
+    combine_messages = models.BooleanField(null=True, blank=True)
     # Optional cap on what this scout spends in a rolling window, in USD. Soft: it is checked before a
     # run starts and never during one, so a scout can go over by the cost of one run. Set together
     # with `spend_limit_window` or not at all, which the config API enforces. Read through
@@ -4109,6 +4143,9 @@ class SignalScoutMessageDelivery(TeamScopedRootMixin, UUIDModel):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     slack_ts = models.CharField(max_length=64, null=True, blank=True)
     error_code = models.CharField(max_length=64, null=True, blank=True)
+    # Shared by the deliveries of one run that reach one recipient as one combined post, and null for
+    # a message posted alone. The delivery task posts the whole group, and a failure fails every row in it.
+    post_group = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

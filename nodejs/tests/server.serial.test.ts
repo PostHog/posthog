@@ -1,4 +1,5 @@
 // Serial: resets the shared test database and starts a server with shared Kafka/ClickHouse dependencies.
+import { randomBytes } from 'crypto'
 import Redis from 'ioredis'
 import path from 'path'
 import { Pool } from 'pg'
@@ -9,7 +10,6 @@ import { SES_GLOBAL_BUCKET_KEY } from '../src/cdp/services/job-queue/job-queue-r
 import { CYCLOTRON_QUEUE_ROLES, EMAIL_QUEUES } from '../src/cdp/types'
 import { defaultConfig } from '../src/common/config/config'
 import { StallingValkeyProxy } from '../src/common/redis/_tests/stalling-valkey-proxy'
-import { parseJSON } from '../src/common/utils/json-parse'
 import { PluginServer } from '../src/server'
 import { PluginServerMode } from '../src/types'
 import { assertTestDatabaseName } from './helpers/database-guard'
@@ -18,6 +18,28 @@ import { ServiceProcess, getFreePort } from './helpers/service-process'
 import { resetTestDatabase } from './helpers/sql'
 
 jest.setTimeout(20000) // 20 sec timeout - longer indicates an issue
+
+function serviceEnv(mode: PluginServerMode, httpPort: number): NodeJS.ProcessEnv {
+    const env = { ...process.env }
+    delete env.NODE_OPTIONS
+    return {
+        ...env,
+        NODE_ENV: 'dev',
+        LOG_LEVEL: 'warn',
+        REDIS_POOL_MIN_SIZE: '1',
+        DATABASE_URL: defaultConfig.DATABASE_URL,
+        PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
+        PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
+        BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
+        CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
+        PLUGIN_SERVER_MODE: mode,
+        HTTP_SERVER_PORT: String(httpPort),
+        PERSONHOG_ENABLED: 'true',
+        PERSONHOG_ADDR: 'localhost:50052',
+        OTEL_SDK_DISABLED: 'true',
+        INTERNAL_API_SECRET: randomBytes(16).toString('hex'),
+    }
+}
 
 describe('server', () => {
     jest.retryTimes(3, { logErrorsBeforeRetry: true }) // Flakey due to reliance on kafka/clickhouse
@@ -162,25 +184,10 @@ describe('server', () => {
 
         const httpPort = await getFreePort()
         const health = `http://127.0.0.1:${httpPort}/_health`
-        const env = { ...process.env }
-        delete env.NODE_OPTIONS
         const worker = new ServiceProcess('sandbox-worker', 'pnpm', ['exec', 'tsx', 'src/index.ts'], {
             cwd: path.resolve(__dirname, '..'),
             env: {
-                ...env,
-                NODE_ENV: 'dev',
-                LOG_LEVEL: 'warn',
-                REDIS_POOL_MIN_SIZE: '1',
-                DATABASE_URL: defaultConfig.DATABASE_URL,
-                PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
-                PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
-                BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
-                CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
-                PLUGIN_SERVER_MODE: PluginServerMode.cdp_cyclotron_worker_email_sandbox,
-                HTTP_SERVER_PORT: String(httpPort),
-                PERSONHOG_ENABLED: 'true',
-                PERSONHOG_ADDR: 'localhost:50052',
-                OTEL_SDK_DISABLED: 'true',
+                ...serviceEnv(PluginServerMode.cdp_cyclotron_worker_email_sandbox, httpPort),
                 CDP_FREQUENCY_CAP_VALKEY_HOST: '127.0.0.1',
                 CDP_FREQUENCY_CAP_VALKEY_PORT: String(frequencyCapPort),
             },
@@ -200,122 +207,39 @@ describe('server', () => {
         }
     }, 180_000)
 
-    it('exits non-zero with diagnostics when cdp-api-transactional starts with invalid parity config', async () => {
+    it('starts cdp-api healthy in production mode while Node refuses code generation from strings', async () => {
+        const mode = PluginServerMode.cdp_api
         const httpPort = await getFreePort()
-        const env = { ...process.env }
-        delete env.NODE_OPTIONS
-        const proc = new ServiceProcess('cdp-api-transactional-bad-config', 'pnpm', ['exec', 'tsx', 'src/index.ts'], {
-            cwd: path.resolve(__dirname, '..'),
-            env: {
-                ...env,
-                NODE_ENV: 'dev',
-                LOG_LEVEL: 'warn',
-                REDIS_POOL_MIN_SIZE: '1',
-                DATABASE_URL: defaultConfig.DATABASE_URL,
-                PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
-                PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
-                BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
-                CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
-                PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
-                HTTP_SERVER_PORT: String(httpPort),
-                PERSONHOG_ENABLED: 'true',
-                PERSONHOG_ADDR: 'localhost:50052',
-                OTEL_SDK_DISABLED: 'true',
-                SES_REGION: '',
-                CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: '25s',
-            },
-        })
+        const service = new ServiceProcess(
+            mode,
+            process.execPath,
+            ['--disallow-code-generation-from-strings', '--import', 'tsx', 'src/index.ts'],
+            {
+                cwd: path.resolve(__dirname, '..'),
+                env: {
+                    ...serviceEnv(mode, httpPort),
+                    NODE_ENV: 'production',
+                    DEBUG: '0',
+                    ENCRYPTION_SALT_KEYS: defaultConfig.ENCRYPTION_SALT_KEYS,
+                    CDP_VALKEY_HOST: defaultConfig.CDP_VALKEY_HOST,
+                    CDP_VALKEY_PORT: String(defaultConfig.CDP_VALKEY_PORT),
+                },
+            }
+        )
         try {
-            const exit = await proc.waitForExit(60_000)
-            expect(exit.exitCode).toBe(1)
-            expect(exit.output).toContain('SES_REGION must be set')
-            expect(exit.output).toContain('CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS')
-        } finally {
-            await proc.stop()
-        }
-    }, 90_000)
+            await service.waitForHttpOk(`http://127.0.0.1:${httpPort}/_health`, 120_000)
+            expect(service.getOutput()).not.toContain('Code generation from strings disallowed')
 
-    it('boots cdp-api-transactional with narrow routes, transactional_writer pool metric, and clean SIGTERM exit', async () => {
-        const httpPort = await getFreePort()
-        const baseUrl = `http://127.0.0.1:${httpPort}`
-        const env = { ...process.env }
-        delete env.NODE_OPTIONS
-        const proc = new ServiceProcess('cdp-api-transactional', 'pnpm', ['exec', 'tsx', 'src/index.ts'], {
-            cwd: path.resolve(__dirname, '..'),
-            env: {
-                ...env,
-                NODE_ENV: 'dev',
-                LOG_LEVEL: 'warn',
-                REDIS_POOL_MIN_SIZE: '1',
-                DATABASE_URL: defaultConfig.DATABASE_URL,
-                PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
-                PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
-                BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
-                CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
-                PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
-                HTTP_SERVER_PORT: String(httpPort),
-                HTTP_SERVER_DRAIN_TIMEOUT_MS: '2000',
-                PERSONHOG_ENABLED: 'true',
-                PERSONHOG_ADDR: 'localhost:50052',
-                OTEL_SDK_DISABLED: 'true',
-                SES_ENDPOINT: '',
-                CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
-            },
-        })
-        try {
-            await proc.waitForHttpOk(`${baseUrl}/_ready`, 60_000)
-
-            const ready = await proc.request(`${baseUrl}/_ready`, { method: 'GET' })
-            expect(ready.statusCode).toBe(200)
-            expect(parseJSON(ready.body).checks['cdp-api-transactional']).toBe('ok')
-
-            const health = await proc.request(`${baseUrl}/_health`, { method: 'GET' })
-            expect(health.statusCode).toBe(200)
-
-            const metrics = await proc.request(`${baseUrl}/_metrics`, { method: 'GET' })
-            expect(metrics.statusCode).toBe(200)
-            const transactionalPoolLine = metrics.body
-                .split('\n')
-                .find(
-                    (line) =>
-                        line.startsWith('cdp_cyclotron_v2_pg_pool_clients{') &&
-                        line.includes('pool="transactional_writer"') &&
-                        line.includes('state="total"')
-                )
-            expect(transactionalPoolLine).toBeDefined()
-            expect(Number(transactionalPoolLine!.split(/\s+/).at(-1))).toBeGreaterThanOrEqual(1)
-
-            const templates = await proc.request(`${baseUrl}/api/hog_function_templates`, {
-                method: 'GET',
-                headers: { 'X-Internal-Api-Secret': defaultConfig.INTERNAL_API_SECRET },
-            })
-            expect(templates.statusCode).toBe(404)
-
-            const webhook = await proc.request(`${baseUrl}/public/webhooks/hook-1`, {
+            const unauthenticatedCommand = await service.request(`http://127.0.0.1:${httpPort}/api/commands`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: '{}',
+                body: JSON.stringify({ command: 'server-serial-unauthenticated', message: {} }),
             })
-            expect(webhook.statusCode).toBe(404)
-
-            for (const route of [
-                '/api/projects/1/hog_flows/flow-1/transactional_email',
-                '/api/projects/1/hog_flows/flow-1/transactional_email/send',
-            ]) {
-                const response = await proc.request(`${baseUrl}${route}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: '{}',
-                })
-                expect(response.statusCode).toBe(401)
-            }
-
-            await proc.stop()
-            expect(proc.exitInfo()?.exitCode).toBe(0)
+            expect(unauthenticatedCommand.statusCode).toBe(401)
         } finally {
-            await proc.stop()
+            await service.stop()
         }
-    }, 120_000)
+    }, 180_000)
 
     // Replay modes are handled by IngestionSessionReplayServer (see ingestion-session-replay-server.test.ts)
     it('should error on startup with replay mode', async () => {
@@ -347,4 +271,32 @@ describe('server', () => {
         await server.start()
         expect(process.exit).toHaveBeenCalledWith(1)
     })
+})
+
+describe('entry point', () => {
+    it('exits nonzero and logs the error when a mode fails to load, whatever the unhandled-rejection policy', async () => {
+        const mode = PluginServerMode.ingestion_logs
+        const service = new ServiceProcess(
+            mode,
+            process.execPath,
+            [
+                '--unhandled-rejections=none',
+                '--disallow-code-generation-from-strings',
+                '--import',
+                'tsx',
+                'src/index.ts',
+            ],
+            {
+                cwd: path.resolve(__dirname, '..'),
+                env: { ...serviceEnv(mode, await getFreePort()), NODE_ENV: 'production', DEBUG: '0' },
+            }
+        )
+        try {
+            const exit = await service.waitForExit(60_000)
+            expect(exit.exitCode).toBe(1)
+            expect(exit.output).toContain('Code generation from strings disallowed')
+        } finally {
+            await service.stop()
+        }
+    }, 90_000)
 })

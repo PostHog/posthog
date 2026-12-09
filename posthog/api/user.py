@@ -177,6 +177,7 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.api import find_dashboard_team_id
 from products.notifications.backend.facade.api import NotificationType
+from products.workflows.backend.facade import api as workflows_api
 
 REDIRECT_TO_SITE_COUNTER = Counter("posthog_redirect_to_site", "Redirect to site")
 REDIRECT_TO_SITE_FAILED_COUNTER = Counter("posthog_redirect_to_site_failed", "Redirect to site failed")
@@ -661,8 +662,22 @@ class UserSerializer(serializers.ModelSerializer):
         return membership.invited_by_id is None
 
     @extend_schema_field({"type": "array", "items": {"type": "string"}})
-    def get_active_realtime_notification_types(self, _: User) -> list[str]:
+    def get_active_realtime_notification_types(self, instance: User) -> list[str]:
         return [t.value for t in NotificationType]
+
+    @staticmethod
+    def _filter_active_realtime_notification_types(data: dict[str, object], shown_team: Team | None) -> None:
+        raw_types = data.get("active_realtime_notification_types")
+        if not isinstance(raw_types, list):
+            return
+        if shown_team is None or not workflows_api.messaging_failure_notices_enabled(
+            shown_team, only_evaluate_locally=True
+        ):
+            data["active_realtime_notification_types"] = [
+                notification_type
+                for notification_type in raw_types
+                if notification_type != NotificationType.MESSAGING_WORKFLOW_FAILING.value
+            ]
 
     @extend_schema_field(OrganizationNotificationLockSerializer(many=True))
     def get_notification_locks(self, instance: User) -> list[dict]:
@@ -751,7 +766,9 @@ class UserSerializer(serializers.ModelSerializer):
         raise serializers.ValidationError(f"Object with id={value} does not exist.", code="does_not_exist")
 
     def validate_notification_settings(self, notification_settings: Notifications) -> Notifications:
-        return validate_notification_settings(cast(User, self.instance), notification_settings)
+        return validate_notification_settings(
+            cast(User, self.instance), notification_settings, self.context.get("request")
+        )
 
     def validate_ui_configuration(self, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
         if value is None:
@@ -892,7 +909,7 @@ class UserSerializer(serializers.ModelSerializer):
             email_verification_code_verifier.send_code(instance, target_email=new_email)
             report_user_email_change_requested(cast(User, instance), verification_required=True)
 
-        if validated_data.get("notification_settings"):
+        if "notification_settings" in validated_data:
             validated_data["partial_notification_settings"] = validated_data.pop("notification_settings")
 
         # Update password
@@ -903,12 +920,14 @@ class UserSerializer(serializers.ModelSerializer):
 
         old_passkeys_enabled_for_2fa = instance.passkeys_enabled_for_2fa
         updated_attrs = list(validated_data.keys())
-        instance = cast(User, super().update(instance, validated_data))
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=updated_attrs)
 
         if password:
             # nosemgrep: python.django.security.audit.unvalidated-password.unvalidated-password (validated in validate_password_change above)
             instance.set_password(password)
-            instance.save()
+            instance.save(update_fields=["password"])
             update_session_auth_hash(self.context["request"], instance)
             updated_attrs.append("password")
             send_password_changed_email.delay(instance.id)
@@ -967,6 +986,7 @@ class UserSerializer(serializers.ModelSerializer):
         # Clients such as the setup agent take `team` as the project to work in. A credential that reaches
         # one project names that project without doubt. With several, any pick could send a client's
         # writes to a project the user did not choose, so `team` stays null.
+        shown_team: Team | None = instance.team if data.get("team") is not None else None
         if (
             current_team_outside_reach
             and request is not None
@@ -974,6 +994,8 @@ class UserSerializer(serializers.ModelSerializer):
         ):
             data["team"] = TeamBasicSerializer(sole_team, context=self.context).data
             data["organization"] = OrganizationSerializer(sole_team.organization, context=self.context).data
+            shown_team = sole_team
+        self._filter_active_realtime_notification_types(data, shown_team)
         scoped_teams = get_authenticator_scoped_team_ids(getattr(request, "successful_authenticator", None))
         if scoped_teams and (organization := data.get("organization")) is not None:
             organization["teams"] = [team for team in organization.get("teams") or [] if team["id"] in scoped_teams]
@@ -1700,13 +1722,13 @@ class UserViewSet(
             OAuthAccessTokenAuthentication,
         ],
     )
-    def hedgehog_config(self, request, **kwargs):
+    def hedgehog_config(self, request: Request, **kwargs: object) -> Response:
         instance = self.get_object()
         if request.method == "GET":
             return Response(instance.hedgehog_config or {})
         else:
             instance.hedgehog_config = request.data
-            instance.save()
+            instance.save(update_fields=["hedgehog_config"])
             return Response(instance.hedgehog_config)
 
     # Deprecated - use two_factor_start_setup instead

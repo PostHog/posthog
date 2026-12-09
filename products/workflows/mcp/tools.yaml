@@ -781,9 +781,10 @@ tools:
             includes nextActionId. To verify a path end to end, chain calls: start at the trigger (omit
             current_action_id), then pass the returned nextActionId as current_action_id on the next call, and repeat.
             To test a specific branch, set current_action_id to that node. Skip delay nodes by jumping to the action
-            after them, since delays are not simulated. Pass test data via globals (typically {event, person, groups}),
-            shaped like what the trigger really receives: for event triggers, an event matching the trigger filters; for
-            internal-event triggers, the event MUST be named in the trigger's filters.events (the Slack trigger fires on
+            after them, since delays are not simulated. Pass test data via globals ({event, person, groups});
+            globals.event is required for every trigger type, so a call without it is refused. Shape globals like what
+            the trigger really receives: for event triggers, an event matching the trigger filters; for internal-event
+            triggers, the event MUST be named in the trigger's filters.events (the Slack trigger fires on
             $slack_message_received with Slack properties like channel, channel_type, user, bot_id, app_id, subtype,
             text, ts, thread_ts) and carry no person; copy a real payload from workflows-get-invocation when a past run
             exists. The trigger step evaluates event, internal-event, and warehouse-row trigger filters against globals

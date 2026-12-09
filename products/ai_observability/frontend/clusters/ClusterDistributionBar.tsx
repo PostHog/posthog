@@ -49,6 +49,7 @@ export function ClusterDistributionBar({ clusters, runId }: ClusterDistributionB
                                 </div>
                             }
                         >
+                            {/* oxlint-disable-next-line react-doctor/no-transition-all */}
                             <div
                                 className="h-full transition-all hover:opacity-80 cursor-pointer"
                                 // eslint-disable-next-line react/forbid-dom-props

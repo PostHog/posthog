@@ -55,6 +55,8 @@ def _read(head: str, age_days: int, **overrides: Any) -> AgeRead:
         "delta": 0.0,
         "interval_low": -0.01,
         "interval_high": 0.01,
+        "bar_interval_low": -0.01,
+        "bar_interval_high": 0.01,
         "challenger_ece": 0.05,
         "served_ece": 0.05,
         **overrides,
@@ -64,7 +66,7 @@ def _read(head: str, age_days: int, **overrides: Any) -> AgeRead:
 
 def _reads(overrides: dict[tuple[str, int], dict[str, Any]]) -> dict[str, dict[int, AgeRead]]:
     # Every head flat at every age, and `open` winning at its 3-day read age.
-    base = {("open", 3): {"delta": WIN_MIN_DELTA, "interval_low": 0.001}}
+    base = {("open", 3): {"delta": WIN_MIN_DELTA, "bar_interval_low": 0.001}}
     merged = {key: {**base.get(key, {}), **overrides.get(key, {})} for key in {*base, *overrides}}
     return {
         head.name: {age: _read(head.name, age, **merged.get((head.name, age), {})) for age in head_ages(head)}
@@ -80,9 +82,12 @@ _THIN = {"birth_days": MIN_BIRTH_DAYS - 1}
     [
         ({}, True, True, None, 7),
         ({("open", 3): {"delta": WIN_MIN_DELTA - 0.0001}}, True, False, "no head wins", 7),
-        ({("open", 3): {"interval_low": 0.0}}, True, False, "no head wins", 7),
+        ({("open", 3): {"bar_interval_low": 0.0}}, True, False, "no head wins", 7),
+        # The win and flat rules read the 80% interval; the 95% one is only recorded.
+        ({("open", 3): {"interval_low": -0.002, "bar_interval_low": 0.001}}, True, True, None, 7),
+        ({("fixed", 7): {"interval_low": -0.05, "bar_interval_low": -0.03}}, True, True, None, 7),
         ({("action", 7): {"delta": -0.0101}}, True, False, "action: delta", 7),
-        ({("fixed", 7): {"interval_low": -0.0301}}, True, False, "fixed: interval low", 7),
+        ({("fixed", 7): {"bar_interval_low": -0.0301}}, True, False, "fixed: interval low", 7),
         ({("action", 7): {"challenger_ece": 0.0701}}, True, False, "action: calibration", 7),
         ({("action", 7): {"challenger_ece": 0.069}}, True, True, None, 7),
         # A head below its read age is judged on its 3-day read, for flatness and calibration.
@@ -90,14 +95,18 @@ _THIN = {"birth_days": MIN_BIRTH_DAYS - 1}
         ({("action", 7): _THIN, ("action", 3): {"delta": -0.02}}, True, False, "action: delta -0.02", 3),
         # ... but it cannot win on that early read.
         (
-            {("open", 3): {"delta": 0.0}, ("action", 7): _THIN, ("action", 3): {"delta": 0.05, "interval_low": 0.01}},
+            {
+                ("open", 3): {"delta": 0.0},
+                ("action", 7): _THIN,
+                ("action", 3): {"delta": 0.05, "bar_interval_low": 0.01},
+            },
             True,
             False,
             "no head wins",
             3,
         ),
         # Only the read age decides: a later age is recorded and not judged.
-        ({("action", 14): {"delta": -0.5, "interval_low": -0.6}}, True, True, None, 7),
+        ({("action", 14): {"delta": -0.5, "bar_interval_low": -0.6}}, True, True, None, 7),
         ({("action", 7): _THIN, ("action", 3): _THIN}, False, False, "action: below the floors", None),
         (
             {
@@ -245,7 +254,8 @@ def test_the_paired_cohort_reads_each_birth_at_the_same_outcome_age():
     assert (read.birth_days, read.rows, read.positives, read.graded_teams) == (1, 4, 2, 2)
     assert (read.challenger_auc, read.served_auc, read.delta) == (0.5, 1.0, -0.5)
     assert read.interval_low is not None and read.interval_high is not None
-    assert read.interval_low <= -0.5 <= read.interval_high
+    assert read.bar_interval_low is not None and read.bar_interval_high is not None
+    assert read.interval_low <= read.bar_interval_low <= -0.5 <= read.bar_interval_high <= read.interval_high
     # These labels carry no `action` column, which must not grade every report a negative.
     action_scores = {D0: _paired_scores(D0).assign(head="action")}
     assert graded_window(action_scores, labels_by_day, HEADS_BY_NAME["action"], 1).empty
@@ -339,7 +349,8 @@ def test_the_gate_records_not_enough_evidence_and_a_rerun_writes_the_same_record
         read for read in by_name[CHALLENGER]["reads"] if (read["head"], read["age_days"]) == ("open", 1)
     )
     assert (open_one_day["rows"], open_one_day["delta"]) == (4, -0.5)
-    assert open_one_day["interval_low"] is not None
+    assert open_one_day["interval_low"] <= open_one_day["bar_interval_low"]
+    assert (record["bar"]["bar_interval_percentiles"], record["bar"]["min_positives"]) == ([10.0, 90.0], 300)
     assert by_name[LATE_CHALLENGER]["first_scoring_day"] is None
     assert {read["rows"] for read in by_name[LATE_CHALLENGER]["reads"]} == {0}
 
@@ -350,3 +361,4 @@ def test_the_gate_records_not_enough_evidence_and_a_rerun_writes_the_same_record
     ] + 2 * [(LATE_CHALLENGER, "not_enough_evidence")]
     evaluated = [call["properties"] for call in capture.calls if call["event"] == "inbox_ranking_online_gate_evaluated"]
     assert len(evaluated) == 2 * 2 * sum(len(head_ages(head)) for head in HEADS)
+    assert all({"interval_low", "bar_interval_low"} <= row.keys() for row in evaluated)

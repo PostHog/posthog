@@ -73,4 +73,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "composerRepository": "Composer repository the advisory applies to.",
         },
     },
+    "dependents": {
+        "description": "One row per package that requires a configured package, from the Packagist "
+        "package dependents API.",
+        "docs_url": "https://packagist.org/apidoc#list-dependents",
+        "columns": {
+            "package": "Full name (vendor/package) of the configured package that is required.",
+            "name": "Full name (vendor/package) of the dependent package.",
+            "id": "Packagist's internal identifier of the dependent package.",
+            "description": "Short description of the dependent package.",
+            "type": "Composer package type of the dependent, e.g. library or symfony-bundle.",
+            "language": "Primary language of the dependent's repository.",
+            "require": "Version constraint the dependent declares on the configured package.",
+            "abandoned": "Whether the dependent package is marked abandoned (1) or not (0).",
+            "replacementPackage": "Package suggested as a replacement when the dependent is abandoned.",
+            "downloads": "Download count of the dependent package.",
+            "favers": "Number of favers of the dependent package.",
+        },
+    },
 }
