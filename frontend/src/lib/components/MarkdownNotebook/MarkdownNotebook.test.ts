@@ -5635,6 +5635,27 @@ Second after row`),
         expect(component.classList.contains('MarkdownNotebook__component-shell--selected')).toBe(false)
     })
 
+    it('selects the table cell text with Cmd+A, then the notebook on a second press', () => {
+        const { container } = render(
+            createElement(MarkdownNotebook, {
+                value: withNotebookTitle('| Name | Status |\n| --- | --- |\n| Signup form | Done |'),
+            })
+        )
+        const canvas = container.querySelector('.MarkdownNotebook__canvas') as HTMLElement
+        const cell = Array.from(container.querySelectorAll('.MarkdownNotebook__table-cell-content')).find(
+            (element) => element.textContent === 'Signup form'
+        ) as HTMLElement
+
+        selectTextInElement(cell, 3, 3)
+        fireSelectAllShortcut(canvas)
+
+        expect(window.getSelection()?.toString()).toEqual('Signup form')
+
+        fireSelectAllShortcut(canvas)
+
+        expect(window.getSelection()?.toString()).toContain(TEST_NOTEBOOK_TITLE)
+    })
+
     it('selects only code block text with Cmd+A inside code blocks', () => {
         const { container } = render(
             createElement(MarkdownNotebook, {
