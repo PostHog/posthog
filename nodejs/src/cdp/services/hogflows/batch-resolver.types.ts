@@ -22,6 +22,7 @@ export const BatchResolverFailureReasonSchema = z.enum([
     'audience_snapshot_timeout',
     'audience_query_failed',
     'fetch_failure',
+    'organization_deactivated',
 ])
 
 export type BatchResolverFailureReason = z.infer<typeof BatchResolverFailureReasonSchema>

@@ -226,8 +226,14 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             const queueLogs = jest.fn()
             const cancel = jest.fn()
             const reschedule = jest.fn()
-            const canceledAsDeactivated = (): boolean =>
-                cancel.mock.calls.length > 0 &&
+            const endedAsDeactivated = (): boolean =>
+                cancel.mock.calls.length === 0 &&
+                reschedule.mock.calls.some(([{ state: next }]) => {
+                    const terminal = next && deserializeResolverState(next)
+                    return (
+                        terminal?.pendingTerminal === 'failed' && terminal.terminalReason === 'organization_deactivated'
+                    )
+                }) &&
                 queueLogs.mock.calls
                     .flatMap(([logs]) => logs.map((log: any) => log.message))
                     .includes(DEACTIVATED_RUN_CANCELED)
@@ -255,6 +261,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                     bulkCreateAndCheckIn,
                     reschedule,
                     cancel,
+                    ack: jest.fn().mockResolvedValue(undefined),
                 })
             }
 
@@ -319,11 +326,10 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 expect({
                     fetched: getAudienceSnapshotPage.mock.calls.length > 0,
                     masked: filterByMasking.mock.calls.length > 0,
-                    canceled: cancel.mock.calls.length > 0,
+                    canceled: endedAsDeactivated(),
                     counted: (await deactivatedWorkCount()) - countBefore,
                 }).toEqual(expected)
                 expect(bulkCreateAndCheckIn.mock.calls.length > 0).toBe(!expected.canceled)
-                expect(canceledAsDeactivated()).toBe(expected.canceled)
             })
 
             it.each<[string, Partial<BatchResolverState>]>([
@@ -346,12 +352,39 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                     await runResolverJob(admission, { ...state, ...waiting })
 
                     expect({
-                        canceled: canceledAsDeactivated(),
+                        canceled: endedAsDeactivated(),
                         rescheduled: reschedule.mock.calls.length,
                         audienceRequested: requestAudienceSnapshot.mock.calls.length,
-                    }).toEqual({ canceled: true, rescheduled: 0, audienceRequested: 0 })
+                    }).toEqual({ canceled: true, rescheduled: 1, audienceRequested: 0 })
                 }
             )
+
+            it('writes the ended run to Django as failed and counts it as canceled, so it pages nobody', async () => {
+                const admission = admissionDeactivating('enforce', [team.id])
+                await admission.refreshSnapshot()
+                await runResolverJob(admission)
+                const [[{ state: terminalState }]] = reschedule.mock.calls
+                const fetch = jest.fn().mockResolvedValue({ fetchResponse: { status: 200 } })
+                Object.assign(consumer, { internalFetchService: { fetch } })
+                const outcomes = async (): Promise<Record<string, number>> =>
+                    Object.fromEntries(
+                        ((await register.getSingleMetric('cdp_batch_hog_flow_resolver_jobs')?.get())?.values ?? []).map(
+                            (v) => [`${v.labels.outcome}:${v.labels.reason}`, v.value]
+                        )
+                    )
+                const before = await outcomes()
+
+                await runResolverJob(admission, deserializeResolverState(terminalState))
+
+                const after = await outcomes()
+                expect({
+                    status: parseJSON(fetch.mock.calls[0][0].fetchParams.body).status,
+                    canceled: (after['canceled:'] ?? 0) - (before['canceled:'] ?? 0),
+                    failed: Object.keys(after)
+                        .filter((key) => key.startsWith('failed:'))
+                        .reduce((sum, key) => sum + after[key] - (before[key] ?? 0), 0),
+                }).toEqual({ status: 'failed', canceled: 1, failed: 0 })
+            })
 
             // Each recipient's masking program waits for the VM, the only wait between two recipients.
             it.each<
@@ -447,7 +480,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                         claimed,
                         stillHeld: [...counters.values()].reduce((sum, value) => sum + value, 0),
                         queued: bulkCreateAndCheckIn.mock.calls.length,
-                        canceled: canceledAsDeactivated(),
+                        canceled: endedAsDeactivated(),
                     }).toEqual({ ...expected, stillHeld: 0, queued: 0, canceled: true })
                 }
             )

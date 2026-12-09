@@ -223,7 +223,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             }
 
             // Before any wait is rescheduled or the audience is requested, so a deactivated organization's job ends.
-            if (await this.canceledForDeactivatedOrganization(job, state.teamId)) {
+            if (await this.canceledForDeactivatedOrganization(job, state)) {
                 return
             }
 
@@ -388,12 +388,11 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
      * Terminate a cancel-flagged resolver job: no further pages, and no terminal status
      * PUT — Django flips the batch job's status itself as part of the cancel request, and
      * the internal status endpoint absorbs terminal states, so a racing completion still
-     * resolves consistently. A resolver of a deactivated organization ends here too, with
-     * no status PUT. The log lands on the batch run's log stream so the stop is
+     * resolves consistently. The log lands on the batch run's log stream so the stop is
      * visible next to its runs. Flushes monitoring itself because the cancel paths return
      * before processResolverJob's finally-flush.
      */
-    private async cancelResolverJob(job: CyclotronV2DequeuedJob, message = BATCH_RUN_CANCELED): Promise<void> {
+    private async cancelResolverJob(job: CyclotronV2DequeuedJob): Promise<void> {
         counterBatchHogFlowResolverJobs.labels({ outcome: 'canceled', reason: '' }).inc()
         this.hogFunctionMonitoringService.queueLogs(
             [
@@ -402,7 +401,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                     log_source: 'hog_flow',
                     log_source_id: job.parentRunId ?? job.functionId ?? '',
                     instance_id: job.parentRunId ?? job.id,
-                    ...logEntry('info', message),
+                    ...logEntry('info', BATCH_RUN_CANCELED),
                 },
             ],
             'hog_flow'
@@ -558,7 +557,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
 
         // An organization can be deactivated while the audience page loads, so it is checked again before
         // masking runs the workflow's trigger_masking bytecode.
-        if (await this.canceledForDeactivatedOrganization(job, team.id)) {
+        if (await this.canceledForDeactivatedOrganization(job, state)) {
             return
         }
 
@@ -597,7 +596,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         // with a masking TTL re-enrolls the same audience on every scheduled run.
         const masking = await this.maskUnlessDeactivated(team.id, builtInvocations)
         if (!masking) {
-            await this.cancelResolverJob(job, DEACTIVATED_RUN_CANCELED)
+            await this.endDeactivatedRun(job, state)
             return
         }
         const { masked, notMasked, release } = masking
@@ -735,12 +734,39 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         return masking
     }
 
-    private async canceledForDeactivatedOrganization(job: CyclotronV2DequeuedJob, teamId: number): Promise<boolean> {
-        if (!this.organizationAdmission.cancels(teamId, ADMISSION_STAGE)) {
+    private async canceledForDeactivatedOrganization(
+        job: CyclotronV2DequeuedJob,
+        state: BatchResolverState
+    ): Promise<boolean> {
+        if (!this.organizationAdmission.cancels(state.teamId, ADMISSION_STAGE)) {
             return false
         }
-        await this.cancelResolverJob(job, DEACTIVATED_RUN_CANCELED)
+        await this.endDeactivatedRun(job, state)
         return true
+    }
+
+    // Nobody cancels this run in Django, so it ends through the terminal write: Django then stops
+    // showing it as sending and drops its audience rows.
+    private async endDeactivatedRun(job: CyclotronV2DequeuedJob, state: BatchResolverState): Promise<void> {
+        this.hogFunctionMonitoringService.queueLogs(
+            [
+                {
+                    team_id: state.teamId,
+                    log_source: 'hog_flow',
+                    log_source_id: state.batchJobId,
+                    instance_id: state.batchJobId,
+                    ...logEntry('info', DEACTIVATED_RUN_CANCELED),
+                },
+            ],
+            'hog_flow'
+        )
+        const newState: BatchResolverState = {
+            ...state,
+            pendingTerminal: 'failed',
+            terminalReason: 'organization_deactivated',
+            attempts: 0,
+        }
+        await job.reschedule({ scheduledAt: new Date(), state: serializeResolverState(newState) })
     }
 
     private recordTruncatedRunAfterCommit(state: BatchResolverState): void {
@@ -889,11 +915,16 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             return
         }
 
+        // A deactivated organization's run is written as failed, which Django can store, but counts as
+        // canceled: we stopped it on purpose, and the failure alert must not page for it.
+        const outcome =
+            state.pendingTerminal === 'completed'
+                ? 'completed'
+                : state.terminalReason === 'organization_deactivated'
+                  ? 'canceled'
+                  : 'failed'
         counterBatchHogFlowResolverJobs
-            .labels({
-                outcome: state.pendingTerminal === 'completed' ? 'completed' : 'failed',
-                reason: state.pendingTerminal === 'completed' ? '' : (state.terminalReason ?? ''),
-            })
+            .labels({ outcome, reason: outcome === 'failed' ? (state.terminalReason ?? '') : '' })
             .inc()
 
         // Monitoring flush happens in processResolverJob's finally block so every
