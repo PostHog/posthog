@@ -684,11 +684,12 @@ class TestDataQualityNotifications(BaseTest):
         referenced_subjects: list[dict[str, str]],
         run_status: CheckRunStatus = CheckRunStatus.FAILED,
         run_severity: CheckSeverity = CheckSeverity.ERROR,
+        job_id: str | None = None,
     ) -> str:
         assert check.saved_query_id is not None
-        job_id = str(uuid4())
-        suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
-            team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION, data_modeling_job_id=job_id
+        job_id = job_id or str(uuid4())
+        suite_run, _ = DataQualitySuiteRun.objects.for_team(self.team.id).get_or_create(
+            team=self.team, data_modeling_job_id=job_id, defaults={"trigger": SuiteRunTrigger.MATERIALIZATION}
         )
         DataQualityCheckRun.objects.for_team(self.team.id).create(
             team=self.team,
@@ -728,7 +729,7 @@ class TestDataQualityNotifications(BaseTest):
         if edit:
             DataQualityCheck.objects.for_team(self.team.id).filter(pk=check.pk).update(**edit)
 
-        assert _blocking_reads(self.team.id, job_id) == _BlockingReads(
+        assert _blocking_reads(self.team.id, job_id, 1) == _BlockingReads(
             references=[self._orders_reference()], names=["orders"]
         )
 
@@ -743,41 +744,42 @@ class TestDataQualityNotifications(BaseTest):
         self, _name, run_status: CheckRunStatus, run_severity: CheckSeverity, gates: bool
     ) -> None:
         _customers, job_id, _check = self._blocking_relationships_check(run_status, run_severity)
+        self._record_blocking_run(self._check(), referenced_subjects=[], job_id=job_id)
 
         expected = (
             _BlockingReads(references=[self._orders_reference()], names=["orders"])
             if gates
             else _BlockingReads(references=[], names=[])
         )
-        assert _blocking_reads(self.team.id, job_id) == expected
+        assert _blocking_reads(self.team.id, job_id, 1) == expected
 
     def test_a_failure_from_another_job_does_not_gate_this_blocks_recipients(self) -> None:
         # The counterpart: binding to the blocking suite must also stay narrow. A check that failed
         # under some earlier job never fed this count, so its referenced subjects must not
         # permanently drop members denied them from every later notice for the view.
-        customers, _job_id, _check = self._blocking_relationships_check()
-        later_job_id = str(uuid4())
-        DataQualitySuiteRun.objects.for_team(self.team.id).create(
-            team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION, data_modeling_job_id=later_job_id
-        )
+        self._blocking_relationships_check()
+        later_job_id = self._record_blocking_run(self._check(), referenced_subjects=[])
 
-        assert _blocking_reads(self.team.id, later_job_id) == _BlockingReads(references=[], names=[])
+        assert _blocking_reads(self.team.id, later_job_id, 1) == _BlockingReads(references=[], names=[])
 
     @parameterized.expand(
         [
             ("no_suite_left", None),
             ("run_predating_pinned_references", "referenced_subjects"),
             ("run_predating_config_snapshots", "check_config"),
+            ("runs_removed_after_the_block", "runs"),
         ]
     )
     def test_a_block_whose_reads_were_not_recorded_treats_them_as_unknown(self, _name, unrecorded: str | None) -> None:
         _customers, job_id, _check = self._blocking_relationships_check()
         if unrecorded is None:
             job_id = str(uuid4())
+        elif unrecorded == "runs":
+            DataQualityCheckRun.objects.for_team(self.team.id).delete()
         else:
             DataQualityCheckRun.objects.for_team(self.team.id).update(**{unrecorded: None})
 
-        assert _blocking_reads(self.team.id, job_id) is None
+        assert _blocking_reads(self.team.id, job_id, 1) is None
 
     def test_a_member_denied_a_system_table_a_blocking_check_read_does_not_get_the_notice(self) -> None:
         self._enable_access_controls()
