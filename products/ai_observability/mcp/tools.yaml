@@ -107,7 +107,9 @@ tools:
             List all clustering job configurations for the current team (max 10 per team). Each job defines an analysis
             level (trace or generation) and event filters that scope which items are included in clustering runs. To
             inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events with
-            execute-sql.
+            execute-sql. Cluster results stay on `events`, but the prompts and outputs of their traces live in
+            `posthog.ai_events` for the project's AI events retention (30 days by default). Older clusters keep their
+            metrics with no content to read.
     llma-clustering-job-update:
         operation: llm_analytics_clustering_jobs_partial_update
         enabled: true
@@ -505,11 +507,12 @@ tools:
             Count how many units a backfill of an evaluation would evaluate over a time window, without starting
             anything. Always call this before llma-evaluation-backfill-create and confirm the count with the user.
             total_units is what the backfill would evaluate. already_evaluated_units already have a result and are left
-            out unless rerun_existing is true. The window is clamped to the last 30 days and held back by the
+            out unless rerun_existing is true. The window is clamped to the project's AI events retention (30 days by
+            default), because older generations no longer have their prompts and outputs, and held back by the
             evaluation's settle time, so report the returned window_start and window_end, not the requested ones. A
             trace or session evaluation only backfills units older than its settle time: the settle window under
             fixed_window, or the max age under inactivity (up to 2 hours for traces, 7 days for sessions). A window that
-            lies entirely inside the settle time, entirely before the last 30 days, or beyond the project's
+            lies entirely inside the settle time, entirely before that retention window, or beyond the project's
             drop-events-older-than setting is rejected rather than clamped; the error says which limit applied.
             Conditions default to the evaluation's own. A backfill needs at least one condition set, and every property
             filter needs a value, so pass conditions when the evaluation has none or is still a draft.
@@ -891,8 +894,10 @@ tools:
             evaluation on one specific trace or session, use llma-evaluation-backfill-estimate and then
             llma-evaluation-backfill-create with a condition on $ai_trace_id (or $ai_session_id), a window that contains
             it, and rerun_existing true. Enqueues a Temporal workflow that asynchronously executes the evaluation and
-            stores the result as a '$ai_evaluation' event. Returns a workflow_id and status "started". Pair with
-            execute-sql to query results: SELECT * FROM events WHERE event = '$ai_evaluation'.
+            stores the result as a '$ai_evaluation' event. Returns a workflow_id and status "started". The generation
+            must still be inside the project's AI events retention (30 days by default): an older one returns a
+            not-found error that says it is past the retention window. Results stay on `events` for the project's
+            normal retention, so query them with execute-sql: SELECT * FROM events WHERE event = '$ai_evaluation'.
         param_overrides:
             evaluation_id:
                 aliases:
@@ -1920,7 +1925,9 @@ tools:
             summarizes one trace at a time. To understand many traces, do not call it in a loop: use trace clustering
             (`llma-clustering-job-list` and the `exploring-llm-clusters` skill), which summarizes and groups traces in
             the background. The server already retries a rate-limited call for you. If the call still fails with HTTP
-            429, do not resubmit it: tell the user they hit the limit and when they can try again.
+            429, do not resubmit it: tell the user they hit the limit and when they can try again. A trace older than
+            the project's AI events retention (30 days by default) has no prompts or outputs left, so the call fails
+            with content_expired: tell the user it aged out.
         requires_ai_consent: true
     llma-trace-review-create:
         operation: llm_analytics_trace_reviews_create
