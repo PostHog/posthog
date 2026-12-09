@@ -9334,25 +9334,24 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("written", {}, {"state": {ENDED_BY_STALE_SWEEP_STATE_KEY: "heartbeat"}}, None),
-            (
-                "removed",
-                {ENDED_BY_STALE_SWEEP_STATE_KEY: "heartbeat"},
-                {"state": {}, "state_remove_keys": [ENDED_BY_STALE_SWEEP_STATE_KEY]},
-                "heartbeat",
-            ),
+            ("stale_sweep_mark_written", ENDED_BY_STALE_SWEEP_STATE_KEY, None, "heartbeat"),
+            ("stale_sweep_mark_removed", ENDED_BY_STALE_SWEEP_STATE_KEY, "heartbeat", None),
+            ("hidden_mcp_tools_written", "mcp_exclude_tools", ["query-run"], []),
+            ("hidden_mcp_tools_removed", "mcp_exclude_tools", ["query-run"], None),
         ]
     )
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
-    def test_patch_cannot_change_the_stale_sweep_mark(self, _name, state, body, kept, _mock_publish):
+    def test_patch_cannot_change_server_owned_state(self, _name, key, stored, written, _mock_publish):
         task = self.create_task()
+        state = {} if stored is None else {key: stored}
         run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state=state)
+        body = {"state": {}, "state_remove_keys": [key]} if written is None else {"state": {key: written}}
 
         response = self.client.patch(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/", body, format="json")
 
         run.refresh_from_db()
         assert response.status_code == status.HTTP_200_OK
-        assert run.state.get(ENDED_BY_STALE_SWEEP_STATE_KEY) == kept
+        assert run.state.get(key) == stored
 
     @parameterized.expand(
         [
