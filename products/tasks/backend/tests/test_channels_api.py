@@ -963,10 +963,17 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         allowed = self.peer_client.delete(f"{self._thread_url()}{message_id}/")
         self.assertEqual(allowed.status_code, status.HTTP_204_NO_CONTENT)
 
-    def test_send_to_agent_is_task_author_only(self):
+    @parameterized.expand([("teammate", {}), ("author_from_a_sandbox", {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"})])
+    @patch("products.tasks.backend.temporal.client.signal_task_followup_message")
+    def test_send_to_agent_is_for_the_task_author_in_person(self, caller, headers, _mock_signal):
+        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
-        response = self.peer_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
+        client = self.peer_client if caller == "teammate" else self.author_client
+
+        response = client.post(f"{self._thread_url()}{message_id}/send_to_agent/", **headers)
+
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIsNone(TaskThreadMessage.objects.unscoped().get(id=message_id).forwarded_to_agent_at)
 
     def test_send_to_agent_requires_live_run(self):
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]

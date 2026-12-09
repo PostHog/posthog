@@ -143,12 +143,12 @@ A sandbox can create a canvas only in its task's space.
 
 Base path: `/api/projects/{id}/tasks/{task_id}/thread_messages/`.
 
-| Request                     | Result                                                                   |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `GET /`                     | List messages by creation time, oldest first, with pagination.           |
-| `POST / {content}`          | Add a message. Anyone with task access can post.                         |
-| `DELETE /{id}/`             | Delete a message. Only its author can delete it.                         |
-| `POST /{id}/send_to_agent/` | Forward a message to the latest run. Only the task owner can forward it. |
+| Request                     | Result                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /`                     | List messages by creation time, oldest first, with pagination.                                   |
+| `POST / {content}`          | Add a message. Anyone with task access can post.                                                 |
+| `DELETE /{id}/`             | Delete a message. Only its author can delete it.                                                 |
+| `POST /{id}/send_to_agent/` | Forward a message to the latest run. Only the task owner can forward it. A sandbox token cannot. |
 
 Forwarding uses `signal_task_run_user_message` with `[Thread comment from <author>] <content>`.
 It records `forwarded_to_agent_at`, `forwarded_by`, and `forwarded_run`.

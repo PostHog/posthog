@@ -16,7 +16,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.models import OrganizationMembership
 from posthog.models.user import User
-from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request
+from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request, is_sandbox_origin_request
 from posthog.permissions import APIScopePermission
 
 from products.tasks.backend.facade import api as tasks_facade
@@ -869,6 +869,10 @@ class TaskThreadMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["post"], url_path="send_to_agent", required_scopes=["task:write"])
     def send_to_agent(self, request, pk=None, **kwargs):
+        if is_sandbox_origin_request(request):
+            raise PermissionDenied(
+                "Task sandboxes cannot send thread messages to the agent. The task author must send it."
+            )
         try:
             kind, message = tasks_facade.forward_thread_message(pk, self._task_id(), self.team_id, self._user_id())
         except ComputeBillingLimitExceeded as error:
