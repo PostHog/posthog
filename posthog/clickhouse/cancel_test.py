@@ -91,11 +91,27 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
             assert params == {"query_id_prefixes": ["42_requested_"]}
 
 
+_THREE_QUERIES_ON_TWO_HOSTS = [
+    ["first.example.com", "42_a_x1"],
+    ["second.example.com", "42_b_x2"],
+    ["first.example.com", "42_c_x3"],
+]
+
+
 @pytest.mark.parametrize(
-    "running,expected_kills",
+    "running,failing_host,expected_kills",
     [
         (
-            [["first.example.com", "42_a_x1"], ["second.example.com", "42_b_x2"], ["first.example.com", "42_c_x3"]],
+            _THREE_QUERIES_ON_TWO_HOSTS,
+            None,
+            [
+                ("first.example.com", "KILL QUERY", {"query_ids": ("42_a_x1", "42_c_x3")}),
+                ("second.example.com", "KILL QUERY", {"query_ids": ("42_b_x2",)}),
+            ],
+        ),
+        (
+            _THREE_QUERIES_ON_TWO_HOSTS,
+            "first.example.com",
             [
                 ("first.example.com", "KILL QUERY", {"query_ids": ("42_a_x1", "42_c_x3")}),
                 ("second.example.com", "KILL QUERY", {"query_ids": ("42_b_x2",)}),
@@ -103,6 +119,7 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
         ),
         (
             [["first.example.com", "42_a_x1"]],
+            None,
             [
                 ("first.example.com", "KILL QUERY", {"query_ids": ("42_a_x1",)}),
                 ("legacy.example.com", "KILL QUERY ON CLUSTER 'legacy'", {"query_id_prefixes": ["42_b_", "42_c_"]}),
@@ -113,6 +130,7 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
 def test_cancellation_kills_all_matched_queries_with_one_lookup(
     monkeypatch: pytest.MonkeyPatch,
     running: list[list[str]],
+    failing_host: str | None,
     expected_kills: list[tuple[str, str, dict[str, object]]],
 ) -> None:
     monkeypatch.setattr(settings, "CLICKHOUSE_HOST", "legacy.example.com")
@@ -132,11 +150,14 @@ def test_cancellation_kills_all_matched_queries_with_one_lookup(
             lookups.append(params["query_id_prefixes"])
             return running
         kills.append((sync_client, query, params))
+        if sync_client == failing_host:
+            raise ConnectionError("Initiator unavailable")
         return []
 
     with (
         patch("posthog.clickhouse.cancel.default_client", side_effect=connect),
         patch("posthog.clickhouse.cancel.sync_execute", side_effect=execute),
+        pytest.raises(ConnectionError) if failing_host else nullcontext(),
     ):
         cancel_queries_on_cluster(42, ["c", "a", "b", "a", None])
 
