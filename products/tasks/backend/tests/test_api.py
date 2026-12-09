@@ -17173,6 +17173,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ("command", "other_sandbox", False, status.HTTP_200_OK),
             ("command", "person", True, status.HTTP_200_OK),
             ("update", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
+            ("update", "sibling_sandbox", True, status.HTTP_403_FORBIDDEN),
             ("update", "own_sandbox", True, status.HTTP_200_OK),
         ]
     )
@@ -17186,10 +17187,13 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         if waiting:
             run.state = {**run.state, "await_user_message": True}
             run.save(update_fields=["state", "updated_at"])
+        if caller == "sibling_sandbox":
+            TaskRun.objects.filter(id=run.id).update(created_at=django_timezone.now() - timedelta(hours=1))
+            TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
         if caller == "person":
             client = self.client
         else:
-            client = self._sandbox_oauth_client(task.id if caller == "own_sandbox" else self.create_task().id)
+            client = self._sandbox_oauth_client(self.create_task().id if caller == "other_sandbox" else task.id)
 
         if endpoint == "command":
             response = client.post(self._command_url(task, run), self._make_user_message(), format="json")

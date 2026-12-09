@@ -2555,7 +2555,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             not is_read_only
             and run_id is not None
             and is_sandbox_origin_request(self.request)
-            and not self._is_sandbox_agent_request(task_id)
+            and not self._sent_by_run_sandbox
             and tasks_facade.task_run_awaits_first_message(run_id, task_id, self.team_id)
         ):
             raise PermissionDenied(_SANDBOX_RUN_DISABLED_MESSAGE)
