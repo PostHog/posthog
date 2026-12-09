@@ -645,6 +645,22 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
             assert len(response["results"]) == 1
             assert response["results"][0]["name"] == "both filters"
 
+    def test_property_values_with_property_filters_keep_numeric_stored_form(self):
+        PropertyDefinition.objects.create(
+            team=self.team, name="step", property_type="Numeric", type=PropertyDefinition.Type.EVENT
+        )
+        with time_machine.travel("2020-01-20 20:00:00", tick=False):
+            for i, step in enumerate([1, 2.5]):
+                _create_event(
+                    distinct_id=f"u{i}", event="myEvent", team=self.team, properties={"step": step, "plan": "free"}
+                )
+
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/events/values/?key=step&event_name=myEvent&properties_plan=free"
+            ).json()
+
+        assert {r["name"] for r in response["results"]} == {"1", "2.5"}
+
     def test_property_values_with_property_filters_error_handling(self):
         with time_machine.travel("2020-01-20 20:00:00", tick=False):
             _create_event(

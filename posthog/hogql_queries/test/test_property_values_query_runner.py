@@ -25,11 +25,13 @@ from posthog.hogql_queries.property_values_query_runner import (
     PropertyValueItem,
     PropertyValuesQuery,
     PropertyValuesQueryRunner,
+    whole_float_to_int,
 )
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Organization, Team
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.event_definitions.backend.models.property_definition import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
@@ -115,6 +117,27 @@ class TestPropertyValuesQueryRunner(ClickhouseTestMixin, APIBaseTest):
             assert isinstance(result.name, str)
             names.add(result.name.replace(" ", ""))
         assert names == {'{"first_name":"Mary","last_name":"Smith"}', "plain"}
+
+    @parameterized.expand(
+        [
+            ("legacy_events_table", False),
+            ("new_events_schema", True),
+        ]
+    )
+    def test_numeric_event_property_values_keep_their_stored_form(self, _name, use_new_events_schema):
+        # A Numeric definition makes HogQL wrap the property in toFloat(), so ClickHouse returns 1.0 for a stored 1.
+        # The suggestion must show 1, the form a property filter's toString() comparison sees.
+        PropertyDefinition.objects.create(
+            team=self.team, name="step", property_type="Numeric", type=PropertyDefinition.Type.EVENT
+        )
+        with override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=use_new_events_schema):
+            for i, step in enumerate([1, 2, 2.5]):
+                _create_event(event="myEvent", distinct_id=f"u{i}", team=self.team, properties={"step": step})
+            flush_persons_and_events()
+
+            results = self._run(PropertyValuesQuery(property_type=PropertyType.EVENT, property_key="step"))
+
+        assert {r.name for r in results} == {"1", "2", "2.5"}
 
     def test_event_property_values_excludes_null(self):
         _create_event(event="$pageview", distinct_id="u1", team=self.team, properties={"browser": "Chrome"})
@@ -640,3 +663,21 @@ class TestPropertyValuesQueryRunnerAggregatedTable(ClickhouseTestMixin, APIBaseT
         ):
             results = self._run(PropertyValuesQuery(property_type=PropertyType.EVENT, property_key="browser"))
         assert results == []
+
+
+@parameterized.expand(
+    [
+        ("whole_float", 1.0, 1),
+        ("negative_whole_float", -3.0, -3),
+        ("fraction_stays_float", 2.5, 2.5),
+        ("int_unchanged", 7, 7),
+        ("bool_unchanged", True, True),
+        ("string_unchanged", "1.0", "1.0"),
+        ("largest_exact_float", float(2**53), 2**53),
+        ("beyond_exact_range_stays_float", 1e20, 1e20),
+    ]
+)
+def test_whole_float_to_int(_name, value, expected):
+    result = whole_float_to_int(value)
+    assert result == expected
+    assert type(result) is type(expected)
