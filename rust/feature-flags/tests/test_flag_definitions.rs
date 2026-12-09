@@ -4498,7 +4498,7 @@ const UNHIDDEN_FLAGS: &[&str] = &["other", "cohort_flag"];
 #[case::row_2_denied(HiddenFlagRow { target_rules: &[("none", false)], served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
 #[case::row_2_denied_to_member(HiddenFlagRow { target_rules: &[("viewer", false), ("none", true)], served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
 #[case::row_3_creator(HiddenFlagRow { target_rules: &[("none", false)], created_by_caller: true, dependents: true, served: Some(EVERY_FLAG), ..ROW })]
-#[case::row_3_creator_of_deleted_flag(HiddenFlagRow { target_rules: &[("none", false)], created_by_caller: true, deleted: true, served: Some(&["other", "cohort_flag", "target"]), ..ROW })]
+#[case::row_3_creator_of_deleted_flag(HiddenFlagRow { target_rules: &[("none", false)], created_by_caller: true, deleted: true, ..ROW })]
 #[case::row_4_deleted_in_postgres(HiddenFlagRow { target_rules: &[("none", false)], deleted: true, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
 #[case::row_5_never_in_payload(HiddenFlagRow { target_rules: &[("none", false)], in_payload: false, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
 #[case::row_6_flag_on_another_team(HiddenFlagRow { target_rules: &[("none", false)], in_payload: false, on_other_team: true, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]

@@ -5,7 +5,9 @@
 //! port does too.
 
 use crate::{
-    api::errors::FlagError, database::get_connection_with_metrics, router::State,
+    api::errors::FlagError,
+    database::{get_connection_with_metrics, TrackedConnection},
+    router::State,
     team::team_models::Team,
 };
 use sqlx::FromRow;
@@ -161,6 +163,14 @@ impl FlagAccess {
         }
     }
 
+    /// The ids of the flags whose own rules leave the user below viewer, in ascending order.
+    fn denied_flag_ids(&self) -> Vec<i32> {
+        match self {
+            Self::Rules(rules) => rules.denied_flag_ids(),
+            Self::NoMembership | Self::Unrestricted => Vec::new(),
+        }
+    }
+
     /// `endpoint` names the caller in the connection metric and the warnings.
     pub async fn load(
         state: &State,
@@ -168,14 +178,7 @@ impl FlagAccess {
         user_id: i32,
         endpoint: &'static str,
     ) -> Result<Self, FlagError> {
-        let client: common_database::PostgresReader =
-            state.database_pools.non_persons_reader.clone();
-        let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
-            .await
-            .map_err(|e| {
-                warn!("{endpoint}: failed to get db connection: {e}");
-                FlagError::DatabaseUnavailable
-            })?;
+        let mut conn = non_persons_conn(state, endpoint).await?;
 
         let membership: Option<MembershipRow> = sqlx::query_as(
             r#"SELECT
@@ -342,6 +345,19 @@ impl AccessRules {
     }
 }
 
+async fn non_persons_conn(
+    state: &State,
+    endpoint: &'static str,
+) -> Result<TrackedConnection, FlagError> {
+    let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
+    get_connection_with_metrics(&client, "non_persons_reader", endpoint)
+        .await
+        .map_err(|e| {
+            warn!("{endpoint}: failed to get db connection: {e}");
+            FlagError::DatabaseUnavailable
+        })
+}
+
 /// The flags among `ids` that the user created in the team. A soft-deleted flag counts, because
 /// a cached payload can still hold it.
 async fn authored_flag_ids(
@@ -351,13 +367,7 @@ async fn authored_flag_ids(
     ids: &[i32],
     endpoint: &'static str,
 ) -> Result<Vec<i32>, FlagError> {
-    let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
-    let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
-        .await
-        .map_err(|e| {
-            warn!("{endpoint}: failed to get db connection: {e}");
-            FlagError::DatabaseUnavailable
-        })?;
+    let mut conn = non_persons_conn(state, endpoint).await?;
     sqlx::query_scalar(
         "SELECT id FROM posthog_featureflag
          WHERE team_id = $1 AND id = ANY($2) AND created_by_id = $3",
@@ -385,13 +395,7 @@ pub(crate) async fn project_id_for_team(
     if let Some(project_id) = team.project_id {
         return Ok(Some(project_id));
     }
-    let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
-    let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
-        .await
-        .map_err(|e| {
-            warn!("{endpoint}: failed to get db connection: {e}");
-            FlagError::DatabaseUnavailable
-        })?;
+    let mut conn = non_persons_conn(state, endpoint).await?;
     let row: Option<(i64,)> =
         sqlx::query_as("SELECT project_id::bigint FROM posthog_team WHERE id = $1")
             .bind(team.id)
@@ -449,10 +453,7 @@ impl FlagDefinitionsAccessCache {
                 if !access.allows_all_flags() {
                     return Ok::<_, FlagError>(DefinitionsAccess::Denied);
                 }
-                let mut hidden = match &access {
-                    FlagAccess::Rules(rules) => rules.denied_flag_ids(),
-                    FlagAccess::NoMembership | FlagAccess::Unrestricted => Vec::new(),
-                };
+                let mut hidden = access.denied_flag_ids();
                 if !hidden.is_empty() {
                     let authored =
                         authored_flag_ids(state, team.id, user_id, &hidden, ENDPOINT).await?;
