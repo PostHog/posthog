@@ -14,7 +14,6 @@ from posthog.paging import Page, PageRequest
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.authorization.backend.facade.contracts import ObjectIds, Subject
-from products.session_replay.backend import data_retention
 from products.session_replay.backend.facade.contracts import (
     GROUP_KEY_RESOLUTION_MAX_SECONDS,
     BumpStuckCounterInput,
@@ -36,11 +35,18 @@ from products.session_replay.backend.facade.contracts import (
     ReplayBlocksToken,
     ReplayMetadata,
     ReplaySummarySeed,
+    ResolvedRecordingsQuery,
     SavedFilterViews,
     SessionEventsPage,
 )
-from products.session_replay.backend.logic import external_references, playlists, recordings, replay_summaries
-from products.session_replay.backend.recording_deletion_form import (
+from products.session_replay.backend.logic import (
+    data_retention,
+    external_references,
+    playlists,
+    recordings,
+    replay_summaries,
+)
+from products.session_replay.backend.logic.recording_deletion_form import (
     RECENT_RUNS,
     describe_query,
     normalize_date_filter,
@@ -67,7 +73,6 @@ __all__ = [
     "RECENT_RUNS",
     "batch_session_exists",
     "bump_stuck_counter",
-    "collection_session_ids",
     "commented_session_ids",
     "compute_params_fingerprint",
     "console_logs",
@@ -88,7 +93,6 @@ __all__ = [
     "navigation_from_export_context",
     "normalize_date_filter",
     "parse_feature_to_entitlement",
-    "parse_recordings_query",
     "rasterization_input_from_context",
     "read_stuck_session_ids",
     "recording_access_ref",
@@ -107,13 +111,12 @@ __all__ = [
     "recordings_metadata",
     "recordings_query_from_filters",
     "recordings_query_from_params",
-    "recordings_query_has_event_filters",
     "recordings_viewed_count",
     "replay_blocks_token",
     "replay_proxy_token",
+    "resolve_recordings_query",
     "retention_period_in_days",
     "retention_violates_entitlement",
-    "saved_filter_recordings_query",
     "saved_filter_view_counts",
     "session_id_lower_bound",
     "session_ids_from_csv",
@@ -163,14 +166,26 @@ def store_pinned_recording_metadata(team: Team, session_ids: list[str]) -> None:
     recordings.store_pinned_recording_metadata(team, session_ids)
 
 
-def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
-    """The recordings query a saved filter holds, or None when the user can't view it."""
-    return recordings.saved_filter_recordings_query(team, short_id, user)
+def resolve_recordings_query(
+    team: Team,
+    user: User | None,
+    *,
+    params: Mapping[str, JsonValue],
+    saved_filter_id: str | None = None,
+    collection_id: str | None = None,
+) -> ResolvedRecordingsQuery:
+    """The recordings query a list asks for: a saved filter's query when one is set and viewable, else the
+    one `params` describe, scoped to a viewable collection's newest pinned recordings (capped) when one is set.
 
-
-def collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
-    """The newest pinned session ids of a collection, or None when the user can't view it."""
-    return recordings.collection_session_ids(team, short_id, user, limit=limit)
+    `params` always supplies the sort and page size.
+    """
+    return recordings.resolve_recordings_query(
+        team,
+        user,
+        params=params,
+        saved_filter_id=saved_filter_id,
+        collection_id=collection_id,
+    )
 
 
 def validate_retention_period(retention_period: str | None) -> bool:
@@ -211,7 +226,7 @@ def soon_to_expire_session_counts(*, team_id_start: int, team_id_end: int, ttl_t
 
 
 def recording_status_month_to_date() -> RecordingsSystemStatus:
-    from products.session_replay.backend.system_status_queries import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+    from products.session_replay.backend.queries.system_status import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         get_recording_status_month_to_date,
     )
 
@@ -242,7 +257,7 @@ def retention_period_in_days(retention_period: str | None) -> int:
 
 def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQuery:
     """The recordings query that universal recording filters describe."""
-    from products.session_replay.backend.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+    from products.session_replay.backend.logic.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         convert_filters_to_recordings_query,
     )
 
@@ -250,19 +265,12 @@ def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQu
 
 
 def recordings_query_from_params(params: Mapping[str, JsonValue]) -> RecordingsQuery:
-    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+    """The recordings query that query params describe, each value parsed as JSON where it parses."""
+    from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         filter_from_params_to_query,
     )
 
     return filter_from_params_to_query(dict(params))
-
-
-def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
-    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
-        recordings_query_has_event_filters as has_event_filters,
-    )
-
-    return has_event_filters(query)
 
 
 def ensure_recording(team_id: int, session_id: str) -> None:
@@ -454,22 +462,11 @@ def commented_session_ids(*, team: Team, query: RecordingsQuery) -> list[str] | 
     return recording_listing.commented_session_ids(team, query)
 
 
-def parse_recordings_query(params: Mapping[str, JsonValue]) -> RecordingsQuery:
-    """The recordings query that query params describe, each value parsed as JSON where it parses.
-
-    Raises pydantic's ValidationError for params that describe no query.
-    """
-    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
-        query_as_params_to_dict,
-    )
-
-    return RecordingsQuery.model_validate(query_as_params_to_dict(dict(params)))
-
-
 def matching_events(*, team: Team, query: RecordingsQuery) -> MatchedEvents:
     """The events in the query's one session that match its event filters.
 
-    Raises ClickHouseAtCapacity when ClickHouse fails in a way a retry can fix.
+    Raises MatchingEventsQueryRejectedError when the query names no single session or holds no event
+    filter, and ClickHouseAtCapacity when ClickHouse fails in a way a retry can fix.
     """
     from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         matching_events as matching,

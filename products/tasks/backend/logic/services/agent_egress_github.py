@@ -358,3 +358,22 @@ class AgentEgressGitHubGrants:
                 )
                 .update(github_api_read_grant=None, github_api_read_grant_version=uuid4())
             )
+
+
+def github_api_read_grant_ready(run: TaskRun, *, execution_id: UUID, region: str) -> bool:
+    access = github_api_read_access(run)
+    if not access.repositories:
+        return False
+    grants = AgentEgressGitHubGrants(region=region)
+    return all(
+        grants.lookup(
+            team_id=run.team_id,
+            run_id=run.id,
+            execution_id=execution_id,
+            repository=scope.repository,
+            operation=operation,
+        )
+        is not None
+        for scope in access.repositories
+        for operation in scope.operations
+    )

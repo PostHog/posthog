@@ -17,6 +17,8 @@ export type ClickhouseConfig = {
     CLICKHOUSE_DATABASE: string
     CLICKHOUSE_USER: string
     CLICKHOUSE_PASSWORD: string | undefined
+    // The ch-podauth token file. A ClickHouseCredential reads it for each query, because the token rotates.
+    CLICKHOUSE_PASSWORD_FILE: string
     CLICKHOUSE_SECURE: boolean
 }
 
@@ -29,6 +31,7 @@ export function getDefaultClickhouseConfig(): ClickhouseConfig {
         CLICKHOUSE_DATABASE: isTestEnv() ? 'posthog_test' : 'default',
         CLICKHOUSE_USER: 'default',
         CLICKHOUSE_PASSWORD: undefined,
+        CLICKHOUSE_PASSWORD_FILE: '',
         CLICKHOUSE_SECURE: false,
     }
 }

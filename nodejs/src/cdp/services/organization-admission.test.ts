@@ -6,9 +6,14 @@ import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
-import { Hub } from '../../types'
+import { Hub, Team } from '../../types'
 import { startPostgresProxy } from '../_tests/postgres-proxy'
-import { OrganizationAdmission, createOrganizationAdmission, parseLookupTimeoutMs } from './organization-admission'
+import {
+    OrganizationAdmission,
+    SNAPSHOT_MAX_AGE_MS,
+    createOrganizationAdmission,
+    parseLookupTimeoutMs,
+} from './organization-admission'
 
 describe('OrganizationAdmission', () => {
     let hub: Hub
@@ -123,5 +128,174 @@ describe('OrganizationAdmission', () => {
         expect(settledWhileStalled).toBe(true)
         expect(countWhileStalled).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
+    })
+
+    describe('in enforce mode', () => {
+        const STAGE = 'hog_flow_trigger'
+        let admission: OrganizationAdmission
+
+        const uncheckedCount = async (): Promise<number> => {
+            const values = (await register.getSingleMetric('cdp_deactivated_organization_count_skipped_total')?.get())
+                ?.values
+            return values?.find((v) => v.labels.stage === STAGE)?.value ?? 0
+        }
+
+        const setOrganizationActive = async (team: Team, isActive: boolean | null): Promise<void> => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                [isActive, team.organization_id],
+                'setOrganizationActive'
+            )
+        }
+
+        const teamWithOrganization = async (isActive: boolean | null): Promise<Team> => {
+            const { team } = await createTestTeamFixture(hub.postgres)
+            await setOrganizationActive(team, isActive)
+            return team
+        }
+
+        const deactivated = (teams: Pick<Team, 'id'>[]): number[] => [
+            ...admission.deactivatedTeams(
+                teams.map((team) => team.id),
+                STAGE
+            ),
+        ]
+
+        const slowQueries = (ms: number): jest.SpyInstance => {
+            const query = admission['query'].bind(admission)
+            return jest.spyOn(admission as any, 'query').mockImplementation(async (...args: any[]) => {
+                await new Promise((resolve) => realSetTimeout(resolve, ms))
+                return await (query as any)(...args)
+            })
+        }
+
+        beforeEach(() => {
+            admission = createOrganizationAdmission('enforce', hub.postgres)
+        })
+
+        afterEach(async () => {
+            await admission.stop()
+        })
+
+        it('skips teams of deactivated organizations and admits active, NULL and unknown teams', async () => {
+            const teams = [
+                await teamWithOrganization(false),
+                await teamWithOrganization(true),
+                await teamWithOrganization(null),
+            ]
+            await admission.start()
+
+            expect(deactivated([...teams, { id: 999_999 }])).toEqual([teams[0].id])
+        })
+
+        it('reads the snapshot from the primary database', async () => {
+            const connect = jest.spyOn(PostgresRouter.prototype, 'connect')
+
+            await admission.start()
+
+            expect(connect.mock.calls.map(([use]) => use)).toEqual([PostgresUse.COMMON_WRITE])
+        })
+
+        it('never admits a deactivated team over repeated batches while each refresh takes 300 ms', async () => {
+            const team = await teamWithOrganization(false)
+            await admission.start()
+            const query = slowQueries(300)
+            const uncheckedBefore = await uncheckedCount()
+
+            const seen: number[][] = []
+            const until = performance.now() + 3_000
+            while (performance.now() < until) {
+                seen.push(deactivated([team]))
+                await new Promise((resolve) => realSetTimeout(resolve, 50))
+            }
+
+            expect(query.mock.calls.length).toBeGreaterThan(0)
+            expect(seen.filter((ids) => ids[0] !== team.id)).toEqual([])
+            expect((await uncheckedCount()) - uncheckedBefore).toEqual(0)
+        })
+
+        it('runs one refresh at a time', async () => {
+            await admission.start()
+            const query = slowQueries(100)
+
+            await Promise.all([admission.refreshSnapshot(), admission.refreshSnapshot(), admission.refreshSnapshot()])
+
+            expect(query).toHaveBeenCalledTimes(1)
+        })
+
+        it.each([true, null])(
+            'admits a team on the next refresh once its organization has is_active %s',
+            async (isActive) => {
+                const team = await teamWithOrganization(false)
+                await admission.start()
+                const before = deactivated([team])
+
+                await setOrganizationActive(team, isActive)
+                await admission.refreshSnapshot()
+
+                expect(before).toEqual([team.id])
+                expect(deactivated([team])).toEqual([])
+            }
+        )
+
+        it('fails open and counts every check once the snapshot is older than its age limit', async () => {
+            let clock = 0
+            jest.spyOn(performance, 'now').mockImplementation(() => clock)
+            const teams = [await teamWithOrganization(false), await teamWithOrganization(false)]
+            await admission.start()
+            const query = jest.spyOn(admission as any, 'query').mockRejectedValue(new Error('primary unavailable'))
+            const uncheckedBefore = await uncheckedCount()
+
+            clock = SNAPSHOT_MAX_AGE_MS
+            const atLimit = deactivated(teams)
+            await admission.refreshSnapshot()
+            clock = SNAPSHOT_MAX_AGE_MS + 1
+            const pastLimit = deactivated([...teams, teams[0]])
+            const uncheckedPastLimit = (await uncheckedCount()) - uncheckedBefore
+            query.mockRestore()
+            await admission.refreshSnapshot()
+
+            expect(atLimit).toEqual(teams.map((team) => team.id))
+            expect(pastLimit).toEqual([])
+            expect(uncheckedPastLimit).toEqual(3)
+            expect(deactivated(teams)).toEqual(teams.map((team) => team.id))
+        })
+
+        it('refreshes only on its timer, never from a check', async () => {
+            let clock = 0
+            jest.spyOn(performance, 'now').mockImplementation(() => clock)
+            const team = await teamWithOrganization(false)
+            await admission.start()
+            const query = jest.spyOn(admission as any, 'query')
+
+            clock = SNAPSHOT_MAX_AGE_MS - 1
+            const checked = deactivated([team])
+
+            expect(checked).toEqual([team.id])
+            expect(query).not.toHaveBeenCalled()
+        })
+
+        it('runs no shadow lookup', async () => {
+            const team = await teamWithOrganization(false)
+            await admission.start()
+            const query = jest.spyOn(admission as any, 'query')
+
+            admission.count([team], (item) => item.id, STAGE)
+            await admission.settled()
+
+            expect(query).not.toHaveBeenCalled()
+        })
+
+        it('fails open and counts every check before the first snapshot loads', async () => {
+            const team = await teamWithOrganization(false)
+            jest.spyOn(admission as any, 'query').mockRejectedValue(new Error('primary unavailable'))
+            const uncheckedBefore = await uncheckedCount()
+
+            await admission.start()
+
+            expect(deactivated([team])).toEqual([])
+            expect((await uncheckedCount()) - uncheckedBefore).toEqual(1)
+        })
     })
 })

@@ -27,7 +27,8 @@ from products.warehouse_sources.sources.sdk import (
 
 _MANAGEMENT_KEY_REQUIRED = (
     "Requires an OpenRouter management API key. This key is a regular inference key, which can read only "
-    "the models, model endpoints, providers, task classifications, session costs, and batches tables."
+    "the models, model endpoints, providers, task classifications, session costs, benchmarks, app rankings, "
+    "daily model rankings, and batches tables."
 )
 
 _INFERENCE_KEY_REQUIRED = (
@@ -70,7 +71,7 @@ class OpenRouterSource(ResumableSource[OpenRouterSourceConfig, OpenRouterResumeC
             releaseStatus=ReleaseStatus.GA,
             caption="""Enter your OpenRouter API key to pull your OpenRouter usage and account data into the PostHog Data warehouse.
 
-Use a **management API key** (create one under [Settings -> Management Keys](https://openrouter.ai/settings/keys)) so the activity, API keys, credits, end users, organization members, workspaces, and workspace members tables can sync. A regular inference key can read only the models, model endpoints, providers, task classifications, session costs, and batches tables.
+Use a **management API key** (create one under [Settings -> Management Keys](https://openrouter.ai/settings/keys)) so the activity, API keys, credits, end users, organization members, workspaces, and workspace members tables can sync. A regular inference key can read only the models, model endpoints, providers, task classifications, session costs, benchmarks, app rankings, daily model rankings, and batches tables.
 
 A management key can't read batches. To sync them, connect a second OpenRouter source with a regular API key.""",
             iconPath="/static/services/openrouter.svg",
@@ -132,6 +133,12 @@ A management key can't read batches. To sync them, connect a second OpenRouter s
                 )
             if endpoint == "session_costs":
                 return "Median cost per session by agent harness and model, across every OpenRouter account, refreshed weekly"
+            if endpoint == "benchmarks":
+                return "Model benchmark scores from Artificial Analysis, Design Arena, and OpenRouter's own evals"
+            if endpoint == "app_rankings":
+                return "Top 200 public apps on OpenRouter by token usage over the last 30 days"
+            if endpoint == "daily_model_rankings":
+                return "Daily token totals for the top 50 models across all OpenRouter traffic, since January 1, 2025"
             return None
 
         def _build_schema(endpoint: str) -> SourceSchema:
@@ -139,9 +146,9 @@ A management key can't read batches. To sync them, connect a second OpenRouter s
             return SourceSchema(
                 name=endpoint,
                 supports_incremental=has_incremental,
-                # /activity re-fetches the (possibly partial) watermark day each run, so it relies on
-                # merge to dedupe — append would materialize duplicates. Every other table is small
-                # and full-refresh only.
+                # /activity and daily_model_rankings re-fetch the (possibly partial) watermark day each
+                # run, so they rely on merge to dedupe — append would materialize duplicates. Every other
+                # table is small and full-refresh only.
                 supports_append=False,
                 incremental_fields=INCREMENTAL_FIELDS.get(endpoint, []),
                 should_sync_default=OPENROUTER_ENDPOINTS[endpoint].should_sync_default,

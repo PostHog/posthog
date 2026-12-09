@@ -134,23 +134,37 @@ class TestPagination:
         assert [row["id"] for row in result.rows] == ["1"]
         assert len(result.requests) == 1
 
+    @pytest.mark.parametrize(
+        "endpoint, filter_param",
+        [
+            ("calls", "dateCreated"),
+            # The audit log nests the same filter under `filters.`; a bare `dateCreated.start` would be
+            # ignored and every run would re-read the whole log.
+            ("audit_logs", "filters.dateCreated"),
+        ],
+    )
     @mock.patch("products.warehouse_sources.sources.babelforce.babelforce.time")
-    def test_incremental_run_windows_the_query(self, mock_time: mock.MagicMock) -> None:
+    def test_incremental_run_windows_the_query(
+        self, mock_time: mock.MagicMock, endpoint: str, filter_param: str
+    ) -> None:
         mock_time.time.return_value = 1700000100
         result = _driver().run(
-            "calls",
+            endpoint,
             [_page([{"id": "1"}], current=1, pages=1)],
             should_use_incremental_field=True,
             db_incremental_field_last_value="2023-11-14T22:13:20.000Z",
         )
 
         assert result.raised is None
-        assert result.params("dateCreated.start") == ["1700000000"]
-        assert result.params("dateCreated.end") == ["1700000100"]
+        assert result.params(f"{filter_param}.start") == ["1700000000"]
+        assert result.params(f"{filter_param}.end") == ["1700000100"]
+        other_param = "filters.dateCreated" if filter_param == "dateCreated" else "dateCreated"
+        assert result.params(f"{other_param}.start") == [None]
 
-    def test_incremental_run_drops_rows_before_the_window(self) -> None:
+    @pytest.mark.parametrize("endpoint", ["inbound_call_reports", "audit_logs"])
+    def test_incremental_run_drops_rows_before_the_window(self, endpoint: str) -> None:
         result = _driver().run(
-            "inbound_call_reports",
+            endpoint,
             [
                 _page(
                     [
@@ -196,6 +210,7 @@ FANOUT_CASES = [
     ("conversation_events", "/conversations/p1/events", "conversationId"),
     ("outbound_leads", "/outbound/lists/p1/leads", "listId"),
     ("outbound_campaign_statistics", "/outbound/campaigns/p1/statistics", "campaignId"),
+    ("queue_selections", "/queues/p1/selections", "queueId"),
 ]
 
 
@@ -225,6 +240,28 @@ class TestFanout:
         assert result.queries == [{}, {}]
         assert len(result.requests) == 2
         assert [row["id"] for row in result.rows] == ["d1"]
+
+    def test_paginated_fan_out_pages_parent_and_child(self) -> None:
+        result = _driver().run(
+            "queue_selections",
+            [
+                _page([{"id": "q1"}], current=1, pages=2),
+                _page([{"id": "s1"}], current=1, pages=2),
+                _page([{"id": "s2"}], current=2, pages=2),
+                _page([{"id": "q2"}], current=2, pages=2),
+                _page([{"id": "s3"}], current=1, pages=1),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v2/queues",
+            "/api/v2/queues/q1/selections",
+            "/api/v2/queues/q1/selections",
+            "/api/v2/queues",
+            "/api/v2/queues/q2/selections",
+        ]
+        assert [(row["queueId"], row["id"]) for row in result.rows] == [("q1", "s1"), ("q1", "s2"), ("q2", "s3")]
 
     def test_fan_out_checkpoints_each_parent(self) -> None:
         result = _driver().run(

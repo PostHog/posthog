@@ -4,7 +4,7 @@ from parameterized import parameterized
 
 from posthog.schema import FilterLogicalOperator, RecordingPropertyFilter
 
-from products.session_replay.backend.playlist_filters import convert_filters_to_recordings_query
+from products.session_replay.backend.logic.playlist_filters import convert_filters_to_recordings_query
 
 
 def _visited_page(value: str) -> dict:

@@ -1,0 +1,1 @@
+["_H",1,32,"record",32,"inputs",1,2,2,"jsonParse",1,32,"url",32,"inputs",1,2,2,"fetch",1,35,32,"to",32,"email",32,"user@example.com",42,1,32,"from",32,"integrationId",33,1,42,1,32,"subject",32,"Hi",32,"html",32,"<p>Hi</p>",42,4,36,0,54,1,35,35]

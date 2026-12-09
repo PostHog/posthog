@@ -1,7 +1,7 @@
 # Web app specific settings/middleware/apps setup
 import os
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -230,7 +230,7 @@ MIDDLEWARE = [
     # resolution so the /api/environments → /api/projects rewrite is in place before the
     # request is routed and authenticated.
     "posthog.middleware.EnvironmentsRewriteMiddleware",
-    "posthog.middleware.CsrfOrKeyViewMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
     "posthog.middleware.QueryTimeCountingMiddleware",
     "posthog.middleware.AuthenticationMiddleware",
     # Must run immediately after AuthenticationMiddleware so downstream middleware
@@ -410,6 +410,7 @@ SESSION_FRESH_REAUTH_AGE = get_from_env("SESSION_FRESH_REAUTH_AGE", 60 * 5, type
 
 SESSION_COOKIE_NAME = get_from_env("SESSION_COOKIE_NAME", "sessionid")
 CSRF_COOKIE_NAME = "posthog_csrftoken"
+CSRF_FAILURE_VIEW = "posthog.csrf_failure.csrf_failure"
 CSRF_COOKIE_AGE = get_from_env("CSRF_COOKIE_AGE", SESSION_COOKIE_AGE, type_cast=int)
 
 # The total time allowed for an impersonated session
@@ -1111,6 +1112,16 @@ REMOTE_CONFIG_CDN_PURGE_DOMAINS = get_list(os.getenv("REMOTE_CONFIG_CDN_PURGE_DO
 HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED = get_from_env(
     "HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED", False, type_cast=str_to_bool
 )
+HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT: datetime | None = get_from_env(
+    "HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT", optional=True, type_cast=datetime.fromisoformat
+)
+if (
+    HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT is not None
+    and HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT.tzinfo is None
+):
+    raise ValueError(
+        "HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT must include a UTC offset, such as 2026-12-10T00:00:00+00:00"
+    )
 
 # Versioned posthog-js S3 bucket — enables versioned JS content serving when set
 POSTHOG_JS_S3_BUCKET = get_from_env("POSTHOG_JS_S3_BUCKET", "")
