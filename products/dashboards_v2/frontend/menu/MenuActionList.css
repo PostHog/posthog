@@ -17,6 +17,13 @@
     color: var(--muted-foreground);
 }
 
+.MenuActionList__section-reason {
+    padding: 0 0.5rem 0.25rem;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}
+
 .MenuActionList__swatches {
     display: flex;
     flex-wrap: wrap;

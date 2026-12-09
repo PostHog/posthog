@@ -1,5 +1,6 @@
 import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
 
+import { limitTaxonomyLoadProperties } from 'lib/components/TaxonomicFilter/taxonomyLoadUrlRedaction'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
 import { redactDashboardV2Urls } from 'lib/utils/dashboardV2UrlRedaction'
@@ -176,6 +177,7 @@ export function loadPostHogJS(): void {
                 redactDashboardV2Urls,
                 redactDestinationSecretsInReplay,
                 redactSensitiveUrls,
+                limitTaxonomyLoadProperties,
                 suppressPassiveTelemetryLastSeen,
                 // A page in a frame counts its own pageviews, so its events say so and analysis can filter them.
                 // `register` would persist the property in storage the main window shares, so it is stamped per event.

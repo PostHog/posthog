@@ -191,4 +191,29 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "last_scan_date": "When the site was last scanned for issues.",
         },
     },
+    "content_optimize_scanned_urls": {
+        "description": "Every page URL that the content optimization crawler has scanned on the tracked site, with its last scan time.",
+        "docs_url": "https://docs.writesonic.com/reference/content_optimize_scanned_urls_get",
+        "columns": {
+            "url": "URL of the scanned page.",
+            "title": "Title of the scanned page, if any.",
+            "last_scanned_at": "When the page was last scanned.",
+        },
+    },
+    "seo_audit_issues": {
+        "description": "Issues found by the latest SEO Auditor audit of the tracked site, one row per issue on a page. Only Critical and Warning issues are exported.",
+        "docs_url": "https://docs.writesonic.com/reference/get_issues",
+        "columns": {
+            "issue_key": "Hash of the issue class, category, page URL, and properties that identifies one issue on a page.",
+            "audit_id": "Unique identifier of the audit that found the issue.",
+            "issue_class": "Class of the issue (e.g. content_issues, meta_issues, link_issues).",
+            "issue_category": "Category of the issue (e.g. missing_h1_tag, duplicate_title).",
+            "title": "Human-readable title of the issue category.",
+            "description": "What the issue category means.",
+            "severity": "Severity of the issue category: Critical, Warning, or Info.",
+            "table_headers": "Names of the properties that describe each issue of the category.",
+            "page_url": "URL of the page where the issue was found.",
+            "properties": "Properties specific to the issue type (e.g. the duplicate title).",
+        },
+    },
 }

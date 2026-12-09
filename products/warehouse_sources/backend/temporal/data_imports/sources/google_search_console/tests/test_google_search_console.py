@@ -575,6 +575,13 @@ def _raising_session(error: Exception) -> mock.MagicMock:
     [
         (lambda: _raising_session(requests.ConnectionError("Connection aborted.")), requests.ConnectionError),
         (lambda: _raising_session(requests.ReadTimeout("Read timed out.")), requests.ReadTimeout),
+        # The real shape: no `stream=True` is passed, so `requests` reads the whole chunked body
+        # inside `session.post` itself, and a connection dropped mid-body raises here rather than
+        # from `response.json()` afterwards (which `_truncated_body_session` below exercises).
+        (
+            lambda: _raising_session(requests.exceptions.ChunkedEncodingError("Response ended prematurely")),
+            requests.exceptions.ChunkedEncodingError,
+        ),
         (_truncated_body_session, requests.exceptions.ChunkedEncodingError),
         (lambda: _raising_session(TransportError("Unable to connect to proxy")), TransportError),
         (lambda: _raising_session(RefreshError(_HTML_502_BODY)), RefreshError),
@@ -602,6 +609,32 @@ def test_query_network_error_marks_retryable_after_max_retries(monkeypatch, make
     ]
     assert exhausted_messages and "timing out" in exhausted_messages[0]
     assert "example.com" not in exhausted_messages[0]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError("Connection aborted."),
+        requests.ReadTimeout("Read timed out."),
+        # post() reads the whole body, so a chunked response cut short raises from post() itself.
+        requests.exceptions.ChunkedEncodingError("Response ended prematurely"),
+        requests.exceptions.ChunkedEncodingError("Connection broken: IncompleteRead(0 bytes read)"),
+    ],
+)
+def test_query_retries_network_error_from_post_then_succeeds(monkeypatch, error):
+    monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
+
+    session = mock.MagicMock()
+    session.post.side_effect = [
+        error,
+        _fake_response(200, {"rows": [{"keys": ["2026-04-15"], "clicks": 1}]}),
+    ]
+
+    rows = _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
+
+    assert rows == [{"keys": ["2026-04-15"], "clicks": 1}]
+    assert session.post.call_count == 2
 
 
 def test_query_retries_transient_token_refresh_error_then_succeeds(monkeypatch):

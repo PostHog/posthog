@@ -143,9 +143,9 @@ from products.tasks.backend.feature_flags import (
     get_model_access_error,
     gitlab_tasks_enabled,
     own_subscription_cloud_enabled as own_subscription_cloud_enabled,
-    pi_cloud_runtime_enabled,
     run_stream_presence_gated,
 )
+from products.tasks.backend.github_api_resume import GitHubApiResumeUnavailable as GitHubApiResumeUnavailable
 from products.tasks.backend.github_repository_access import (
     inaccessible_repositories_via_integration as _inaccessible_repositories_via_integration,
 )
@@ -167,7 +167,11 @@ from products.tasks.backend.logic.model_access import InvalidModelAccess, resolv
 from products.tasks.backend.logic.services import storage_deletion
 from products.tasks.backend.logic.services.agent_command import send_set_config_option
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
-from products.tasks.backend.logic.services.gateway_model_pin import GATEWAY_PRODUCT_STATE_KEY, pinned_run_allows_model
+from products.tasks.backend.logic.services.gateway_model_pin import (
+    GATEWAY_FAMILY_MODELS_STATE_KEY,
+    GATEWAY_PRODUCT_STATE_KEY,
+    pinned_run_allows_model,
+)
 from products.tasks.backend.logic.services.gateway_usage import refresh_task_run_cost
 from products.tasks.backend.logic.services.image_builder import (
     ensure_image_builder_task,
@@ -227,6 +231,7 @@ from products.tasks.backend.models import (
     TaskClient,
     TaskClientProvenance,
     TaskCommentActivity,
+    TaskGitHubApiResumeError as TaskGitHubApiResumeError,
     TaskOwnershipChangedError,
     TaskPin,
     TaskRun,
@@ -366,7 +371,9 @@ __all__ = [
     "TaskRuntime",
     "TaskStatus",
     "TaskDoneError",
+    "TaskGitHubApiResumeError",
     "TaskRunAlreadyLiveError",
+    "GitHubApiResumeUnavailable",
     "check_wake",
     "check_wake_by_task_id",
     "close_task",
@@ -493,7 +500,6 @@ __all__ = [
     "list_task_runs",
     "list_tasks",
     "list_workflow_last_runs",
-    "pi_cloud_runtime_enabled",
     "gitlab_repository_error",
     "gitlab_tasks_enabled",
     "prepare_task_run_artifact_uploads",
@@ -3382,7 +3388,7 @@ def build_sandbox_custom_image(
     log_sandbox_custom_image_update(image, after, user_id)
 
     observe_custom_image_build("started")
-    execute_build_sandbox_image_workflow(str(image.id), team_id)
+    execute_build_sandbox_image_workflow(str(image.id), team_id, started_by_user_id=user_id)
     return _reload_image_dto(image.pk)
 
 
@@ -3484,6 +3490,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "agent_parent_run_id",
         "agent_started_run_count",
         "resume_from_run_id",
+        "pending_artifact_retention",
         # Once another member drove the sandbox, nothing inside it may unlock the creator's memory.
         "agent_memory_locked",
         ENDED_BY_STALE_SWEEP_STATE_KEY,
@@ -3536,6 +3543,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "sandbox_jwt_kid",
         "agent_egress_probe",
         "agent_egress_git_reads",
+        "github_api_read_access",
         DEV_STACK_PREVIEW_STATE_KEY,
         "sandbox_cpu_cores",
         "sandbox_memory_gb",
@@ -3610,6 +3618,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "billing_product",
         # A removed stamp lets a model change leave the token's pin, and the gateway denies every turn.
         GATEWAY_PRODUCT_STATE_KEY,
+        GATEWAY_FAMILY_MODELS_STATE_KEY,
         # Names the agent (scout, custom agent, workflow) the run executes, lifted onto its
         # $ai_generation events. A PATCHable value would bill a caller's spend to another agent.
         "ai_agent_name",
@@ -3694,6 +3703,7 @@ TASK_RUN_FAILURE_ERROR_TYPES = (
     "turn_ended_without_response",
     "subscription_usage_limit",
     "task_spend_limit",
+    "gateway_usage_limit",
     "agent_error",
     "ActiveSessionCapError",
 )
@@ -7893,7 +7903,7 @@ def get_conversation_task_dtos(
 
 
 def task_analysis_enabled(team: Team, user: User) -> bool:
-    """Rollout gate for the PostHog-funded analysis endpoint, fail-closed like the Pi gates."""
+    """Rollout gate for the PostHog-funded analysis endpoint; fail-closed when evaluation fails."""
     distinct_id = user.distinct_id or f"user_{user.id}"
     organization_id = str(team.organization_id)
     try:
@@ -10006,7 +10016,6 @@ def _attach_staged_artifacts_to_run(
         storage_path = str(staged_artifact["storage_path"])
         if _find_artifact_manifest_entry(manifest, str(staged_artifact.get("id")), storage_path):
             continue
-        # Scheduled attachments are tagged before the run-creation transaction takes its locks.
         if run.scheduled_at is None:
             tag_task_artifact(storage_path, ttl_days=RUN_ARTIFACT_TTL_DAYS, team_id=task.team_id)
         manifest.append(dict(staged_artifact))
@@ -10711,6 +10720,7 @@ def warm_task_resume_sandbox(
         TaskOwnershipChangedError,
         TaskDoneError,
         TaskRunAlreadyLiveError,
+        TaskGitHubApiResumeError,
     ):
         # TaskOwnershipChangedError guards a handoff that lands after the check above but before the
         # locked create_run, keeping this best-effort endpoint from returning a server error.
@@ -10719,6 +10729,13 @@ def warm_task_resume_sandbox(
 
 
 # --- Task run (the ``run`` action) ---
+
+
+def _attach_pi_resume_session(task_run: TaskRun, source: TaskRun) -> None:
+    task_run.active_task_session_id = source.active_task_session_id
+    task_run.save(update_fields=["active_task_session", "updated_at"])
+    if not task_run.supports_github_api_resume():
+        raise TaskGitHubApiResumeError()
 
 
 def _branches_worked_on(run: TaskRun) -> set[str]:
@@ -10776,11 +10793,10 @@ def run_task(
         is_report_implementation_task,
     )
     from products.tasks.backend.logic.services.staged_artifacts import (  # noqa: PLC0415
-        RUN_ARTIFACT_TTL_DAYS,
         get_task_run_artifacts_by_id,
         get_task_staged_artifacts,
+        prepare_scheduled_artifacts,
         staged_artifacts_expire_by,
-        tag_task_artifact,
     )
     from products.tasks.backend.temporal.oauth import dispatched_run_scopes
     from products.tasks.backend.temporal.process_task.utils import (  # noqa: PLC0415 — keep temporalio off the api import path
@@ -10871,6 +10887,16 @@ def run_task(
             return contracts.TaskRunResult(
                 error=contracts.TaskValidationError(
                     kind="detail", detail="A resumed run must use its previous base branch. Omit branch to resume."
+                )
+            )
+
+        if not previous_run.supports_github_api_resume(reserve_successor=scheduled_at is not None):
+            return contracts.TaskRunResult(
+                error=contracts.TaskValidationError(
+                    kind="validation_error",
+                    code="invalid_input",
+                    detail=str(TaskGitHubApiResumeError()),
+                    attr="resume_from_run_id",
                 )
             )
 
@@ -11352,14 +11378,8 @@ def run_task(
         )
 
     logger.info("Creating task run for task %s with mode=%s, branch=%s", task.id, mode, branch)
-    if scheduled_at is not None:
-        for staged_artifact in staged_artifacts:
-            tag_task_artifact(
-                str(staged_artifact["storage_path"]),
-                ttl_days=RUN_ARTIFACT_TTL_DAYS,
-                team_id=task.team_id,
-                raise_on_error=True,
-            )
+    if scheduled_at is not None and staged_artifacts:
+        extra_state["pending_artifact_retention"] = True
     extra_state["pending_dispatch"] = {
         "user_id": user_id,
         "create_pr": True,
@@ -11392,13 +11412,12 @@ def run_task(
                 scheduled_at=scheduled_at,
                 _trial_admission=trial_admission,
             )
+            if is_pi_task and resume_from_run_id:
+                assert previous_run is not None
+                _attach_pi_resume_session(task_run, previous_run)
             if report_id_for_slot_check is not None:
                 enforce_report_implementation_rerun_cap(
                     team_id=team_id, report_id=report_id_for_slot_check, task_id=str(task.id)
-                )
-            if scheduled_at is not None and pending_user_artifact_ids:
-                _attach_staged_artifacts_to_run(
-                    task_run, task, staged_artifacts=staged_artifacts, artifact_ids=pending_user_artifact_ids
                 )
     except InvalidTaskOriginError as error:
         return contracts.TaskRunResult(
@@ -11418,13 +11437,16 @@ def run_task(
                 kind="validation_error", code="run_in_progress", detail=str(error), attr="status"
             )
         )
+    except TaskGitHubApiResumeError as error:
+        return contracts.TaskRunResult(
+            error=contracts.TaskValidationError(
+                kind="validation_error", code="invalid_input", detail=str(error), attr="resume_from_run_id"
+            )
+        )
     except TaskOwnershipChangedError:
         return None
-    if is_pi_task and resume_from_run_id:
-        assert previous_run is not None
-        task_run.active_task_session = previous_run.active_task_session
-        task_run.save(update_fields=["active_task_session", "updated_at"])
-
+    if scheduled_at is not None and staged_artifacts:
+        prepare_scheduled_artifacts(task_run, staged_artifacts, pending_user_artifact_ids)
     if imported_mcp_servers or relayed_mcp_servers:
         update_fields = ["updated_at"]
         if imported_mcp_servers:

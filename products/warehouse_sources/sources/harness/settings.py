@@ -10,8 +10,13 @@ REGIONS = {
 }
 
 AUTH_ERROR = "Harness rejected your API key. Create a new token and reconnect."
-PERMISSION_ERROR = "Your Harness token needs view permission for this table in the selected project."
+PERMISSION_ERROR = (
+    "Your Harness token needs view permission for this table. Grant it in the selected project, "
+    "or in your account for the organizations, projects, and license usage tables."
+)
+LICENSE_USAGE_ERROR = "Harness returned no Continuous Delivery license usage. Check that your account has a CD license."
 REGION_ERROR = "Select a supported Harness region."
+LICENSE_USAGE_MODULE = "CD"
 
 
 @frozen
@@ -41,6 +46,8 @@ class HarnessEndpoint:
     parent: HarnessParent | None = None
     # Drops rows whose field is empty, for endpoints that answer every parent with one object.
     require_field: str | None = None
+    # Harness answers one `CDLicenseType` per request, so the table makes one request for each value.
+    license_types: tuple[str, ...] = ()
 
 
 EXECUTION_PARENT = HarnessParent(name="executions", column="planExecutionId", field="planExecutionId")
@@ -95,6 +102,14 @@ ENDPOINTS = {
             field="planExecutionId",
             extra=(("pipelineIdentifier", "pipelineIdentifier"),),
         ),
+    ),
+    "license_usage": HarnessEndpoint(
+        path=f"/ng/api/usage/{LICENSE_USAGE_MODULE}",
+        primary_keys=("module", "cdLicenseType"),
+        scope="account",
+        paginated=False,
+        data_selector="data",
+        license_types=("SERVICES", "SERVICE_INSTANCES"),
     ),
     "organizations": HarnessEndpoint(
         path="/ng/api/organizations",

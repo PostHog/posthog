@@ -1,3 +1,4 @@
+import { assertEmailBodiesNotStrippedWhereSent } from '~/cdp/services/hogflows/hogflow-manager.service'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
 import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
@@ -21,7 +22,6 @@ import { logger } from '~/common/utils/logger'
 import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
 
-import { startEvaluationScheduler } from './ai-observability/evaluation-scheduler/evaluation-scheduler'
 import { getPluginServerCapabilities } from './capabilities'
 import { CdpApi } from './cdp/cdp-api'
 import { CdpConsumerBaseDeps } from './cdp/consumers/cdp-base.consumer'
@@ -77,6 +77,8 @@ import { PluginServerService, PluginsServerConfig, RedisPool } from './types'
  * PluginServer handles CDP, logs, evaluation scheduler, and local-dev combined modes.
  * Ingestion is handled by IngestionGeneralServer, recordings by IngestionSessionRerunServer — see index.ts.
  */
+export const loadEvaluationScheduler = () => import('./ai-observability/evaluation-scheduler/evaluation-scheduler.js')
+
 export class PluginServer implements NodeServer {
     readonly lifecycle: ServerLifecycle
     private config: PluginsServerConfig
@@ -110,6 +112,7 @@ export class PluginServer implements NodeServer {
         initializePrometheusLabels()
 
         const capabilities = getPluginServerCapabilities(this.config)
+        assertEmailBodiesNotStrippedWhereSent(this.config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES, capabilities)
 
         const needsCdp = !!(
             capabilities.cdpProcessedEvents ||
@@ -193,12 +196,13 @@ export class PluginServer implements NodeServer {
         const serviceLoaders: (() => Promise<PluginServerService>)[] = []
 
         if (capabilities.evaluationScheduler) {
-            serviceLoaders.push(() =>
-                startEvaluationScheduler(this.config, {
+            serviceLoaders.push(async () => {
+                const { startEvaluationScheduler } = await loadEvaluationScheduler()
+                return startEvaluationScheduler(this.config, {
                     postgres: this.postgres!,
                     pubSub: this.pubsub!,
                 })
-            )
+            })
         }
 
         // Create shared job queue backends — each consumer gets the one(s) it needs
@@ -613,8 +617,8 @@ export class PluginServer implements NodeServer {
         this.pubsub = new PubSub(this.redisPool)
         await this.pubsub.start()
 
-        // The CDP consumers fail the batch on a retriable lookup error, so an un-absorbed blip
-        // restarts the pod. The hog function and hog flow managers already retry in place.
+        // The CDP consumers hold the batch on a retriable lookup error, so an un-absorbed blip
+        // stalls the batch. The hog function and hog flow managers already retry in place.
         const teamManager = new TeamManager(this.postgres, { loaderRetry: DEFAULT_LOADER_RETRY })
 
         return { teamManager }

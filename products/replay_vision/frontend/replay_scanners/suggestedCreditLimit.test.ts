@@ -2,7 +2,7 @@ import { type SuggestedCreditLimitInput, suggestedCreditLimit } from './suggeste
 
 const scanner = (overrides: Partial<SuggestedCreditLimitInput>): SuggestedCreditLimitInput => ({
     credit_limit: null,
-    credits_this_month: 0,
+    credits_this_period: 0,
     credits_used_against_limit: 0,
     limit_from_free_credits: false,
     credits_per_observation: 20,
@@ -15,12 +15,12 @@ describe('suggestedCreditLimit', () => {
         ['a scanner at its own limit', { credit_limit: 800, credits_used_against_limit: 800 }, 1200],
         [
             'a free-only scanner that spent the free credits, from its own spend',
-            { limit_from_free_credits: true, credits_this_month: 1800, credits_used_against_limit: 2500 },
+            { limit_from_free_credits: true, credits_this_period: 1800, credits_used_against_limit: 2500 },
             2700,
         ],
         [
             'a limit already below the spend',
-            { credit_limit: 500, credits_this_month: 1800, credits_used_against_limit: 1800 },
+            { credit_limit: 500, credits_this_period: 1800, credits_used_against_limit: 1800 },
             2700,
         ],
         [

@@ -1078,6 +1078,32 @@ class HogFunctionInvocationSerializer(serializers.Serializer):
     )
 
 
+# The worker's test path runs only these types. Any other type reaches the worker as "Missing event" or
+# "Invalid function type", which doesn't tell the caller that the type itself can't be tested.
+TYPES_THAT_CAN_BE_TEST_INVOKED = (
+    HogFunctionType.DESTINATION,
+    HogFunctionType.INTERNAL_DESTINATION,
+    HogFunctionType.TRANSFORMATION,
+    HogFunctionType.TRANSFORMATION_LOG,
+)
+
+
+def _require_testable_function_type(function_type: str | None) -> None:
+    if function_type in TYPES_THAT_CAN_BE_TEST_INVOKED:
+        return
+    if function_type in (HogFunctionType.SOURCE_WEBHOOK, HogFunctionType.WAREHOUSE_SOURCE_WEBHOOK):
+        message = (
+            "A source webhook runs on an incoming HTTP request, so it can't be test-invoked. A request to its "
+            "webhook URL runs the function for real and ingests what it sends, so it isn't a test."
+        )
+    else:
+        message = (
+            f"A {(function_type or 'function').replace('_', ' ')} can't be test-invoked. Only server-side "
+            "destinations and transformations can."
+        )
+    raise exceptions.ValidationError({"configuration": message})
+
+
 class HogFunctionRevisionBasicSerializer(serializers.ModelSerializer):
     # allow_null: the first tracked write bootstraps a snapshot of the pre-existing live config,
     # which has no author.
@@ -1623,6 +1649,7 @@ class HogFunctionViewSet(
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
         configuration.pop("team")
+        _require_testable_function_type(configuration.get("type"))
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
         # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.

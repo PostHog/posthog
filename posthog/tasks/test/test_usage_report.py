@@ -47,8 +47,9 @@ from posthog.clickhouse.query_tagging import tag_queries
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.hogql_queries.events_query_runner import EventsQueryRunner
 from posthog.models import Organization, Project, Team
+from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
-from posthog.models.event.util import create_event
+from posthog.models.event.util import bulk_create_events, create_event
 from posthog.models.group.util import create_group
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.usage_ingestion.billing_usage_records import SHARDED_BILLING_USAGE_RECORDS_TABLE
@@ -4484,27 +4485,26 @@ class TestAIEventsUsageReport(ClickhouseDestroyTablesMixin, TestCase, Clickhouse
 
         period = get_previous_day(at=now() + relativedelta(days=1))
 
-        # Create a trace with only search tools with kind='docs'
-        _create_event(
-            event="$ai_trace",
-            team=analytics_team,
-            distinct_id="user_1",
-            timestamp=period.start + relativedelta(hours=1),
-            properties={
-                "$ai_trace_id": "trace_free",
-                "$ai_output_state": {
-                    "messages": [
-                        {
-                            "tool_calls": [
-                                {"name": "search", "args": {"kind": "docs"}},
-                                {"name": "search", "args": {"kind": "docs"}},
-                            ]
-                        }
+        # Ingestion keeps $ai_output_state on ai_events only, so the events copy is stored without it.
+        trace_properties = {"$ai_trace_id": "trace_free", "$group_1": "https://us.posthog.com"}
+        trace = {
+            "event": "$ai_trace",
+            "team": analytics_team,
+            "distinct_id": "user_1",
+            "timestamp": period.start + relativedelta(hours=1),
+        }
+        output_state = {
+            "messages": [
+                {
+                    "tool_calls": [
+                        {"name": "search", "args": {"kind": "docs"}},
+                        {"name": "search", "args": {"kind": "docs"}},
                     ]
-                },
-                "$group_1": "https://us.posthog.com",
-            },
-        )
+                }
+            ]
+        }
+        bulk_create_events([{**trace, "properties": trace_properties}])
+        bulk_create_ai_events([{**trace, "properties": {**trace_properties, "$ai_output_state": output_state}}])
 
         # Create generation for this trace (should NOT be billed)
         _create_event(

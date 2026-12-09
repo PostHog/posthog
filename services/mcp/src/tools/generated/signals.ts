@@ -1094,6 +1094,7 @@ const inboxReportsList = (): ToolBase<
                     'monitoring_summary.lead_check.next_measurement_at',
                     'monitoring_summary.checks',
                     'monitoring_outcome',
+                    'relationship_summary',
                     'created_at',
                     'updated_at',
                 ])
@@ -1256,9 +1257,10 @@ const inboxReportsPlanStepsRemove = (): ToolBase<
 
 const InboxReportsRetrieveSchema = () => {
     const SignalsReportsRetrieveParams = orvalSchemas.SignalsReportsRetrieveParams()
+    const SignalsReportsRetrieveQueryParams = orvalSchemas.SignalsReportsRetrieveQueryParams()
     return z.preprocess(
         normalizeParamAliases({ id: ['report_id'] }),
-        SignalsReportsRetrieveParams.omit({ project_id: true })
+        SignalsReportsRetrieveParams.omit({ project_id: true }).extend(SignalsReportsRetrieveQueryParams.shape)
     )
 }
 
@@ -1273,6 +1275,10 @@ const inboxReportsRetrieve = (): ToolBase<
         const result = await context.api.request<Schemas.SignalReport>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/`,
+            query: {
+                relationships_limit: params.relationships_limit,
+                relationships_offset: params.relationships_offset,
+            },
         })
         return withAgentNote(
             await withPostHogUrl(context, result, `/inbox/${result.id}`),
@@ -2341,6 +2347,9 @@ const scoutEditReport = (): ToolBase<ReturnType<typeof ScoutEditReportSchema>, S
         if (params.summary !== undefined) {
             body['summary'] = params.summary
         }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
+        }
         if (params.append_note !== undefined) {
             body['append_note'] = params.append_note
         }
@@ -2468,6 +2477,9 @@ const scoutEmitReport = (): ToolBase<ReturnType<typeof ScoutEmitReportSchema>, S
         }
         if (params.idempotency_key !== undefined) {
             body['idempotency_key'] = params.idempotency_key
+        }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
         }
         const result = await context.api.request<Schemas.EmitReportResponse>({
             method: 'POST',
@@ -4133,6 +4145,9 @@ const signalsScoutEditReport = (): ToolBase<
         if (params.summary !== undefined) {
             body['summary'] = params.summary
         }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
+        }
         if (params.append_note !== undefined) {
             body['append_note'] = params.append_note
         }
@@ -4263,6 +4278,9 @@ const signalsScoutEmitReport = (): ToolBase<
         }
         if (params.idempotency_key !== undefined) {
             body['idempotency_key'] = params.idempotency_key
+        }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
         }
         const result = await context.api.request<Schemas.EmitReportResponse>({
             method: 'POST',

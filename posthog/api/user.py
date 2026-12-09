@@ -909,7 +909,7 @@ class UserSerializer(serializers.ModelSerializer):
             email_verification_code_verifier.send_code(instance, target_email=new_email)
             report_user_email_change_requested(cast(User, instance), verification_required=True)
 
-        if validated_data.get("notification_settings"):
+        if "notification_settings" in validated_data:
             validated_data["partial_notification_settings"] = validated_data.pop("notification_settings")
 
         # Update password
@@ -920,12 +920,14 @@ class UserSerializer(serializers.ModelSerializer):
 
         old_passkeys_enabled_for_2fa = instance.passkeys_enabled_for_2fa
         updated_attrs = list(validated_data.keys())
-        instance = cast(User, super().update(instance, validated_data))
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=updated_attrs)
 
         if password:
             # nosemgrep: python.django.security.audit.unvalidated-password.unvalidated-password (validated in validate_password_change above)
             instance.set_password(password)
-            instance.save()
+            instance.save(update_fields=["password"])
             update_session_auth_hash(self.context["request"], instance)
             updated_attrs.append("password")
             send_password_changed_email.delay(instance.id)
@@ -1720,13 +1722,13 @@ class UserViewSet(
             OAuthAccessTokenAuthentication,
         ],
     )
-    def hedgehog_config(self, request, **kwargs):
+    def hedgehog_config(self, request: Request, **kwargs: object) -> Response:
         instance = self.get_object()
         if request.method == "GET":
             return Response(instance.hedgehog_config or {})
         else:
             instance.hedgehog_config = request.data
-            instance.save()
+            instance.save(update_fields=["hedgehog_config"])
             return Response(instance.hedgehog_config)
 
     # Deprecated - use two_factor_start_setup instead

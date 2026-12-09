@@ -1,6 +1,7 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.access_control.backend.property_access_control import PropertyAccessLevel
 from products.event_definitions.backend.models import PropertyDefinition
+from products.mcp_analytics.backend.facade import api
 from products.mcp_analytics.backend.facade.contracts import MCP_ANALYTICS_WRAPPED_FEATURE_FLAG
 from products.mcp_analytics.backend.models import MCPAnalyticsWrapped
 from products.mcp_analytics.backend.wrapped.cards import SCHEMA_VERSION
@@ -34,6 +36,8 @@ CARDS: dict[str, Any] = {
 }
 
 
+# The 2026 wrap shows until January 15, 2027, so the clock stays inside that window for every test.
+@time_machine.travel(datetime(2026, 12, 8, 12, tzinfo=UTC), tick=False)
 class TestWrappedAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -80,10 +84,27 @@ class TestWrappedAPI(APIBaseTest):
         wrapped = response.json()["wrapped"]
         assert wrapped["year"] == 2026
         assert wrapped["cards"] == CARDS
+        assert wrapped["pop_up_until"] == "2027-01-01T00:00:00Z"
+        assert wrapped["expires_at"] == "2027-01-15T00:00:00Z"
 
     @parameterized.expand(
         [
-            ("older_than_the_window", MCPAnalyticsWrapped.Status.READY, 15, SCHEMA_VERSION),
+            ("last_day_of_the_pop_up", datetime(2026, 12, 31, 23, tzinfo=UTC), True),
+            ("button_only_in_january", datetime(2027, 1, 14, 23, tzinfo=UTC), True),
+            ("after_the_button_goes", datetime(2027, 1, 15, tzinfo=UTC), False),
+        ]
+    )
+    def test_the_wrap_shows_until_mid_january(self, _name: str, now: datetime, wrap_shown: bool) -> None:
+        self._store(MCPAnalyticsWrapped.Status.READY, days_ago=1)
+
+        # Read through the facade, because a jump of weeks expires the test client's login session.
+        with time_machine.travel(now, tick=False):
+            wrapped = api.get_fresh_wrapped(self.team, self.user)
+
+        assert (wrapped is not None) == wrap_shown
+
+    @parameterized.expand(
+        [
             ("ineligible", MCPAnalyticsWrapped.Status.INELIGIBLE, 1, SCHEMA_VERSION),
             ("failed", MCPAnalyticsWrapped.Status.FAILED, 1, SCHEMA_VERSION),
             ("an_older_card_shape", MCPAnalyticsWrapped.Status.READY, 1, SCHEMA_VERSION - 1),

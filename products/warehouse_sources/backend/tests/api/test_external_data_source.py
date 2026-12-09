@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, PropertyMock, call, create_autospec, patch
 
 from django.conf import settings
 from django.db import OperationalError, connection
@@ -39,9 +39,14 @@ from products.cdp.backend.facade.models import HogFunction
 from products.data_modeling.backend.facade.api import set_declared_target
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.join import DataWarehouseJoin
-from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, DIRECT_TRINO_URL_PATTERN
+from products.data_warehouse.backend.facade.api import (
+    DIRECT_POSTGRES_URL_PATTERN,
+    DIRECT_TRINO_URL_PATTERN,
+    get_webhook_url,
+)
 from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
 from products.revenue_analytics.backend.joins import get_customer_revenue_view_name
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.contracts import (
     CONNECTION_FIELDS_STRIPPED_KEY,
     CREDENTIALS_REFERENCE_INPUT_KEY,
@@ -105,6 +110,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
 from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
 from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    NEW_SOURCE_TYPE_PAUSED_MESSAGE,
     SOURCE_TYPE_PAUSED_MESSAGE,
     WAREHOUSE_SOURCES_PAUSED_FLAG,
 )
@@ -200,6 +206,9 @@ def _test_team_not_allowlisted_for_internal_hosts() -> contextlib.ExitStack:
         )
     )
     return stack
+
+
+EXECUTOR_SOURCE_REGISTRY = "products.warehouse_sources.backend.connector_gateway.executor.SourceRegistry"
 
 
 def _mock_source_without_oauth_fields(mock_get_source) -> None:
@@ -2343,7 +2352,7 @@ class TestExternalDataSource(APIBaseTest):
         baseline_savepoint_depth = len(connection.savepoint_ids)
         discovery_calls: list[tuple[list[str], int]] = []
 
-        def discover(_config, _team_id, names=None, api_version=None):
+        def discover(_config, _team_id, names=None, force_refresh=False, api_version=None):
             discovery_calls.append((sorted(names or []), len(connection.savepoint_ids)))
             return [
                 _SourceSchema(
@@ -4465,6 +4474,7 @@ class TestExternalDataSource(APIBaseTest):
                     "masked_columns": None,
                     "row_filters": None,
                     "row_filter_columns": None,
+                    "resync_history_limit_days": None,
                     "available_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,
@@ -4657,15 +4667,15 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("refresh_schemas", None),
-            ("database_schema", "Stripe"),
-            ("database_schema_with_another_spelling", "stripe"),
+            ("refresh_schemas", None, SOURCE_TYPE_PAUSED_MESSAGE),
+            ("database_schema", "Stripe", NEW_SOURCE_TYPE_PAUSED_MESSAGE),
+            ("database_schema_with_another_spelling", "stripe", NEW_SOURCE_TYPE_PAUSED_MESSAGE),
         ]
     )
     @patch.object(StripeSource, "get_schemas")
     @patch.object(StripeSource, "validate_credentials")
     def test_a_paused_source_type_is_refused_before_the_source_is_reached(
-        self, _name, submitted_type, mock_validate_credentials, mock_get_schemas
+        self, _name, submitted_type, expected_message, mock_validate_credentials, mock_get_schemas
     ):
         source = self._create_external_data_source()
         if submitted_type is None:
@@ -4684,7 +4694,7 @@ class TestExternalDataSource(APIBaseTest):
             response = self.client.post(url, data=data, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["detail"] == SOURCE_TYPE_PAUSED_MESSAGE
+        assert response.json()["detail"] == expected_message
         mock_validate_credentials.assert_not_called()
         mock_get_schemas.assert_not_called()
 
@@ -5016,6 +5026,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_returns_400_when_get_schemas_raises(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_non_retryable_errors.return_value = {"Connection failed": None}
@@ -5051,6 +5062,7 @@ class TestExternalDataSource(APIBaseTest):
     def test_refresh_schemas_returns_specific_message_without_capture_for_expected_source_error(
         self, mock_source_registry, mock_capture_exception
     ):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_non_retryable_errors.return_value = {"timeout": None}
@@ -5071,6 +5083,7 @@ class TestExternalDataSource(APIBaseTest):
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.capture_exception")
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_captures_unexpected_source_error(self, mock_source_registry, mock_capture_exception):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         error = RuntimeError("schema parser exploded")
         mock_source_registry.get_source.return_value.parse_config.return_value = None
@@ -5148,6 +5161,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_soft_deletes_live_tables_for_deleted_schemas(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_schemas.return_value = []
@@ -5189,6 +5203,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_keeps_disabled_schema_table_deleted(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_schemas.return_value = [
@@ -5241,6 +5256,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_new_schema_is_opt_in(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_schemas.return_value = [
@@ -5275,6 +5291,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_preserves_disabled_schema_when_it_reappears(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
@@ -5326,6 +5343,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_preserves_enabled_schema_when_it_reappears(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
@@ -5401,6 +5419,7 @@ class TestExternalDataSource(APIBaseTest):
     def test_refresh_schemas_direct_postgres_updates_connection_metadata(
         self, _name, access_method, expected_metadata, mock_source_registry
     ):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
@@ -5969,7 +5988,7 @@ class TestExternalDataSource(APIBaseTest):
         # The adapter reads the publication name from config itself, so the call is just
         # (source, schema, table). The first arg is the source model.
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args[1:] == ("analytics", "events")
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @parameterized.expand(
         [
@@ -6181,7 +6200,7 @@ class TestExternalDataSource(APIBaseTest):
         # Only the enabled table is added to the replication publication. The adapter reads the
         # publication name from config itself, so the call is just (source, schema, table).
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args[1:] == ("analytics", "events")
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @parameterized.expand(
         [
@@ -6823,6 +6842,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_renames_legacy_direct_query_rows(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         # Direct-query mode opts in to eager renaming: the live `DataWarehouseTable` is rebuilt
         # from `schema_metadata` on every `refresh_schemas`, so renaming the row never orphans
@@ -7368,7 +7388,9 @@ class TestExternalDataSource(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, 200)
-        mock_source.get_schemas.assert_called_once_with(parsed_config, self.team.pk)
+        mock_source.get_schemas.assert_called_once_with(
+            parsed_config, self.team.pk, names=None, force_refresh=False, api_version=None
+        )
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.get_postgres_schemas",
@@ -8193,44 +8215,112 @@ class TestExternalDataSource(APIBaseTest):
         assert SourceInputsStore.load(source)["password"] == "new_password"
         mock_validate_credentials.assert_called_once()
 
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
-        return_value=(True, None),
+    @parameterized.expand(
+        [
+            (
+                "postgres_host",
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource",
+                "Postgres",
+                {
+                    "host": "db.example.com",
+                    "port": "5432",
+                    "database": "mydb",
+                    "user": "dbuser",
+                    "password": "original_password",
+                    "schema": "public",
+                },
+                {"host": "new-host.example.com"},
+            ),
+            (
+                "postgres_port",
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource",
+                "Postgres",
+                {
+                    "host": "db.example.com",
+                    "port": "5432",
+                    "database": "mydb",
+                    "user": "dbuser",
+                    "password": "original_password",
+                    "schema": "public",
+                },
+                {"port": 6543},
+            ),
+            (
+                "woocommerce_store_url",
+                "products.warehouse_sources.sources.woocommerce.source.WooCommerceSource",
+                "WooCommerce",
+                {
+                    "store_url": "https://shop.example.com",
+                    "consumer_key": "ck_stored",
+                    "consumer_secret": "cs_stored",
+                },
+                {"store_url": "https://attacker.example.net"},
+            ),
+            (
+                "pganalyze_api_url",
+                "products.warehouse_sources.sources.pganalyze.source.PgAnalyzeSource",
+                "PgAnalyze",
+                {
+                    "api_key": "stored_api_key",
+                    "organization_slug": "acme",
+                    "api_url": "https://app.pganalyze.com/graphql",
+                },
+                {"api_url": "https://attacker.example.net/graphql"},
+            ),
+            (
+                "zendesk_subdomain",
+                "products.warehouse_sources.sources.zendesk.source.ZendeskSource",
+                "Zendesk",
+                {"subdomain": "acme", "api_key": "stored_api_key", "email_address": "admin@example.com"},
+                {"subdomain": "other-tenant"},
+            ),
+            (
+                "zendesk_sunshine_subdomain",
+                "products.warehouse_sources.sources.zendesk_sunshine.source.ZendeskSunshineSource",
+                "ZendeskSunshine",
+                {"subdomain": "acme", "api_key": "stored_api_key", "email_address": "admin@example.com"},
+                {"subdomain": "other-tenant"},
+            ),
+            (
+                "gorgias_domain",
+                "products.warehouse_sources.sources.gorgias.source.GorgiasSource",
+                "Gorgias",
+                {"gorgias_domain": "acme", "email": "admin@example.com", "api_key": "stored_api_key"},
+                {"gorgias_domain": "other-tenant"},
+            ),
+        ]
     )
-    def test_update_with_host_change_without_credentials_is_rejected(self, mock_validate_credentials):
+    def test_update_with_connection_target_change_without_credentials_is_rejected(
+        self,
+        _name: str,
+        source_class_path: str,
+        source_type: str,
+        stored_job_inputs: dict[str, Any],
+        incoming_job_inputs: dict[str, Any],
+    ) -> None:
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
             connection_id=str(uuid.uuid4()),
             destination_id=str(uuid.uuid4()),
-            source_type="Postgres",
+            source_type=source_type,
             created_by=self.user,
-            prefix="test_host_only",
-            job_inputs={
-                "source_type": "Postgres",
-                "host": "db.example.com",
-                "port": "5432",
-                "database": "mydb",
-                "user": "dbuser",
-                "password": "original_password",
-                "schema": "public",
-            },
+            prefix="test_target_only",
+            job_inputs={"source_type": source_type, **stored_job_inputs},
         )
 
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "host": "new-host.example.com",
-                },
-            },
-        )
+        with patch(f"{source_class_path}.validate_credentials", return_value=(True, None)) as mock_validate:
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+                data={"job_inputs": incoming_job_inputs},
+            )
 
-        assert response.status_code == 400
+        assert response.status_code == 400, response.json()
         assert "re-entering your credentials" in str(response.json())
         source.refresh_from_db()
-        assert source.job_inputs["host"] == "db.example.com"
-        mock_validate_credentials.assert_not_called()
+        for key in incoming_job_inputs:
+            assert SourceInputsStore.load(source)[key] == stored_job_inputs[key]
+        mock_validate.assert_not_called()
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
@@ -10773,6 +10863,48 @@ class TestCreateWebhook(APIBaseTest):
             category=[],
         )
 
+    def test_create_and_update_webhook_inputs_go_through_the_executor(self):
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.discover_schemas.return_value = [
+            SourceSchema(
+                name=STRIPE_CUSTOMER_RESOURCE_NAME,
+                supports_incremental=False,
+                supports_append=False,
+                supports_webhooks=True,
+            )
+        ]
+        executor.webhook_create.return_value = self._webhook_result()
+        executor.webhook_inputs_updated.return_value = (True, None)
+        self._create_hog_function_template()
+        source = self._create_stripe_source()
+        self._create_webhook_schema(source, STRIPE_CUSTOMER_RESOURCE_NAME)
+
+        with patch(f"{_VIEWS}.webhook_setup.get_executor", return_value=executor):
+            created = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/create_webhook/"
+            )
+            updated = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/update_webhook_inputs/",
+                data={"inputs": {"signing_secret": "whsec_example"}},
+                format="json",
+            )
+
+        assert created.status_code == status.HTTP_200_OK, created.content
+        assert created.json()["success"] is True
+        assert updated.status_code == status.HTTP_200_OK, updated.content
+        executor.discover_schemas.assert_called_once_with("Stripe", ANY, self.team.pk, api_version=ANY)
+        executor.webhook_create.assert_called_once_with(
+            "Stripe", ANY, self.team.pk, created.json()["webhook_url"], api_version=ANY
+        )
+        executor.webhook_inputs_updated.assert_called_once_with(
+            "Stripe",
+            ANY,
+            self.team.pk,
+            created.json()["webhook_url"],
+            {"signing_secret": "whsec_example"},
+            api_version=ANY,
+        )
+
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.create_webhook")
     def test_create_webhook_success(self, mock_create_webhook):
         mock_create_webhook.return_value = self._webhook_result()
@@ -11574,6 +11706,30 @@ class TestWebhookInfo(APIBaseTest):
         assert data["supports_webhooks"] is True
         assert data["exists"] is False
 
+    def test_webhook_info_reads_external_status_through_the_executor(self):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import ExternalWebhookInfo
+
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.webhook_get_info.return_value = ExternalWebhookInfo(exists=True, status="enabled")
+        source = self._create_stripe_source()
+        hog_function = self._create_hog_function(source)
+
+        with patch(f"{_VIEWS}.webhook_setup.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.get(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/webhook_info/"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["external_status"]["status"] == "enabled"
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.webhook_get_info.assert_called_once_with(
+            "Stripe",
+            ANY,
+            self.team.pk,
+            get_webhook_url(str(hog_function.id)),
+            api_version=ANY,
+        )
+
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.get_external_webhook_info"
     )
@@ -11850,6 +12006,26 @@ class TestDeleteWebhook(APIBaseTest):
             source=source,
             sync_type="full_refresh",
             should_sync=True,
+        )
+
+    def test_delete_webhook_goes_through_the_executor(self):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookDeletionResult
+
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.webhook_delete.return_value = WebhookDeletionResult(success=True)
+        source = self._create_stripe_source()
+        hog_function = self._create_hog_function(source)
+
+        with patch(f"{_VIEWS}.webhook_setup.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/delete_webhook/"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["external_deleted"] is True
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.webhook_delete.assert_called_once_with(
+            "Stripe", ANY, self.team.pk, get_webhook_url(str(hog_function.id)), api_version=ANY
         )
 
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.delete_webhook")
@@ -12334,9 +12510,10 @@ class TestCheckCDCPrerequisitesForSource(APIBaseTest):
         )
         assert response.status_code == 200, response.content
         assert response.json() == {"valid": True, "errors": []}
-        # The adapter was handed the stored source model — not a client-supplied config dict.
-        called_source = mock_validate.call_args.args[0]
-        assert called_source.pk == source.pk
+        # The adapter was handed the stored source's connection config, not a client-supplied one.
+        called_target = mock_validate.call_args.args[0]
+        assert called_target.source_id == str(source.pk)
+        assert called_target.config.password == "pass"
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.PostgresCDCAdapter.validate_prerequisites",
@@ -13026,7 +13203,9 @@ class TestEnableCDC(APIBaseTest):
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.drop_publication")
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.create_slot")
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.create_publication")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_pg_connection")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_target_connection"
+    )
     def test_enable_cdc_posthog_rolls_back_partial_slot_on_failure(
         self,
         mock_cdc_pg_connection,
@@ -13090,7 +13269,9 @@ class TestEnableCDC(APIBaseTest):
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.publication_exists",
         return_value=True,
     )
-    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_pg_connection")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_target_connection"
+    )
     def test_enable_cdc_self_managed_rolls_back_slot_only_on_failure(
         self,
         mock_cdc_pg_connection,
@@ -13612,10 +13793,10 @@ class TestDisableCDC(APIBaseTest):
         )
         assert response.status_code == 200, response.content
 
-        # Helper called with the source model (drops schedule + slot + publication).
+        # Helper called with the source's resolved target (drops slot + publication).
         mock_cleanup.assert_called_once()
         called_with = mock_cleanup.call_args.args[0]
-        assert called_with.pk == source.pk
+        assert called_with.source_id == str(source.pk)
 
 
 BROKEN_MARKER = {"reason": "slot_missing", "at": "2026-06-29T10:40:00+00:00"}
@@ -14225,8 +14406,8 @@ class TestCDCStatus(APIBaseTest):
         assert body["publication_exists"] is True
         assert body["lag_bytes"] == 2048
         assert body["schedule_paused"] is False
-        # Read against the stored source model, not a client payload.
-        assert mock_get_status.call_args.args[0].pk == source.pk
+        # Read against the stored source, not a client payload.
+        assert mock_get_status.call_args.args[0].source_id == str(source.pk)
 
     @patch(
         "products.warehouse_sources.backend.presentation.views.external_data_source.base.is_cdc_extraction_schedule_paused",
@@ -14355,7 +14536,7 @@ class TestResumeCDC(APIBaseTest):
         mock_sync.assert_called_once()
         assert mock_sync.call_args.args[0].pk == source.pk
         mock_unpause.assert_called_once_with(str(source.pk))
-        assert mock_get_status.call_args.args[0].pk == source.pk
+        assert mock_get_status.call_args.args[0].source_id == str(source.pk)
         schema.refresh_from_db()
         assert "cdc_extraction_paused" not in schema.sync_type_config
         assert schema.sync_halted is False
@@ -15727,6 +15908,9 @@ class TestGetOAuthIntegrationKinds(SimpleTestCase):
         assert get_oauth_integration_kinds(cast(list, fields)) == set()
 
 
+_VIEWS = "products.warehouse_sources.backend.presentation.views.external_data_source"
+
+
 class TestOAuthAccountsEndpoint(APIBaseTest):
     _GSC_MODULE = "products.warehouse_sources.backend.temporal.data_imports.sources.google_search_console.source"
 
@@ -15758,6 +15942,23 @@ class TestOAuthAccountsEndpoint(APIBaseTest):
         response = requests.Response()
         response.status_code = status_code
         return requests.HTTPError(f"{status_code} Client Error", response=response)
+
+    def test_lists_accounts_through_the_executor(self):
+        integration = self._gsc_integration()
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.list_accounts.return_value = [
+            IntegrationAccount(value="sc-domain:example.com", display_name="example.com")
+        ]
+
+        with patch(f"{_VIEWS}.oauth_accounts.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.get(self._url("GoogleSearchConsole", integration.id))
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [account["value"] for account in response.json()["accounts"]] == ["sc-domain:example.com"]
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.list_accounts.assert_called_once_with(
+            "GoogleSearchConsole", self.team.pk, kind="oauth", integration_id=integration.id, search=None
+        )
 
     def test_regular_member_is_forbidden(self):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -16102,6 +16303,24 @@ class TestCredentialAccountsEndpoint(APIBaseTest):
         assert [account["value"] for account in response.json()["accounts"]] == ["1111111", "2222222"]
         assert mock_accounts.call_args.args[0].client_id == "client-example"
 
+    def test_lists_accounts_through_the_executor(self):
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.list_accounts.return_value = [IntegrationAccount(value="1111111", display_name="Example")]
+
+        with (
+            patch.object(SourceRegistry, "get_source", return_value=_CredentialPickerSource()),
+            patch(f"{_VIEWS}.oauth_accounts.get_executor", return_value=executor) as mock_get_executor,
+        ):
+            response = self._post(self._CREDENTIALS)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [account["value"] for account in response.json()["accounts"]] == ["1111111"]
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.list_accounts.assert_called_once_with(
+            ExternalDataSourceType.TRINO, self.team.pk, kind="credential", config=ANY, api_version=None
+        )
+        assert executor.list_accounts.call_args.kwargs["config"].client_id == "client-example"
+
     def test_a_credential_field_the_source_did_not_declare_is_rejected(self):
         # The allowlist is the only thing standing between this endpoint and an arbitrary-config
         # proxy: everything in `credentials` is handed to the source's own `parse_config`.
@@ -16182,6 +16401,26 @@ class TestExternalDataSourcePreviewAndCustomPayload(APIBaseTest):
         assert body["error"] is None
         assert mock_preview.call_args.args[2] == "users"
         assert mock_preview.call_args.args[3] == PREVIEW_DEFAULT_ROWS
+
+    def test_preview_resource_goes_through_the_executor(self):
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.preview_resource.return_value = PreviewResult(rows=[], row_count=0, columns=[], error=None)
+
+        with patch(f"{_VIEWS}.source_setup.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.post(
+                self._url("preview_resource"),
+                data={
+                    "source_type": "Custom",
+                    "payload": {"manifest_json": json.dumps(_PREVIEW_MANIFEST)},
+                    "resource_name": "users",
+                },
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.preview_resource.assert_called_once_with(
+            "Custom", ANY, self.team.pk, "users", PREVIEW_DEFAULT_ROWS, owner_user_id=self.user.pk
+        )
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.preview_resource"

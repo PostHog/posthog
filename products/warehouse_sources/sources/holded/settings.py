@@ -87,6 +87,9 @@ HOLDED_ENDPOINTS: dict[str, HoldedEndpointConfig] = {
         ),
     ),
     "payment_methods": HoldedEndpointConfig(path="/payment-methods"),
+    # Lookups of the expense and revenue categories that purchase and sales lines carry.
+    "expenses_accounts": HoldedEndpointConfig(path="/expenses-accounts", page_size=None),
+    "sales_channels": HoldedEndpointConfig(path="/sales-channels", page_size=None),
     # CRM
     "funnels": HoldedEndpointConfig(path="/funnels", page_size=SMALL_PAGE_SIZE, partition_key="created_at"),
     "leads": HoldedEndpointConfig(path="/leads", page_size=SMALL_PAGE_SIZE, partition_key="created_at"),
@@ -104,6 +107,9 @@ HOLDED_ENDPOINTS: dict[str, HoldedEndpointConfig] = {
         partition_key="start_date",
         params={"start_date_from": FULL_RANGE_START_DATE, "start_date_to": FULL_RANGE_END_DATE},
     ),
+    # Payroll. `date` is the accrual date.
+    "salary_records": HoldedEndpointConfig(path="/salary-records", page_size=SMALL_PAGE_SIZE, partition_key="date"),
+    "payslips": HoldedEndpointConfig(path="/payslips", partition_key="date"),
 }
 
 ENDPOINTS = tuple(HOLDED_ENDPOINTS)

@@ -37,6 +37,7 @@ from products.managed_warehouse.backend.facade.feature_flags import (
     DATA_IMPORTS_TRINO_REGISTRATION_FLAG,
     DUCKLAKE_TRINO_REGISTRATION_FLAG,
     GIGAHOG_DATA_IMPORTS_FLAG,
+    GIGAHOG_DATA_IMPORTS_SHADOW_FLAG,
     HOGLAKE_BACKFILL_REGISTRATION_FLAG,
 )
 from products.managed_warehouse.backend.trino_connection import TRINO_SOURCE_IMPORT, connect_managed_warehouse_trino
@@ -111,13 +112,14 @@ def data_imports_through_trino(organization_id: str) -> bool:
     return _organization_flag_enabled(DATA_IMPORTS_TRINO_REGISTRATION_FLAG, organization_id)
 
 
-def _organization_flag_or_none(flag: str, organization_id: str) -> bool | None:
+def _organization_flag_or_none(flag: str, organization_id: str, *, only_evaluate_locally: bool = False) -> bool | None:
     """Return None when the flags client gives no answer: the lookup failed, or the flag is not defined."""
     value = get_feature_flag_or_none(
         flag,
         organization_id,
         groups={"organization": organization_id},
         group_properties={"organization": {"id": organization_id}},
+        only_evaluate_locally=only_evaluate_locally,
         send_feature_flag_events=False,
     )
     return None if value is None else value is True
@@ -129,6 +131,12 @@ def data_imports_trino_flag(organization_id: str) -> bool | None:
 
 def data_imports_gigahog_flag(organization_id: str) -> bool | None:
     return _organization_flag_or_none(GIGAHOG_DATA_IMPORTS_FLAG, organization_id)
+
+
+def data_imports_gigahog_shadow_flag(organization_id: str, *, only_evaluate_locally: bool = False) -> bool | None:
+    return _organization_flag_or_none(
+        GIGAHOG_DATA_IMPORTS_SHADOW_FLAG, organization_id, only_evaluate_locally=only_evaluate_locally
+    )
 
 
 # The monotonic time each cached backend expires at, with the backend.

@@ -29,18 +29,19 @@ from posthog.hogql.visitor import CloningVisitor, TraversingVisitor
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models import Team, User
 
+from products.session_replay.backend.facade.contracts import (
+    GROUP_KEY_RESOLUTION_MAX_SECONDS,
+    GROUP_KEY_RESOLUTION_QUERY_TYPE,
+)
+
 logger = structlog.get_logger(__name__)
 
-GROUP_KEY_RESOLUTION_QUERY_TYPE = "GroupKeyResolutionQuery"
 
 # Group membership changes on a human timescale, while a scanner sweeps every few minutes.
 GROUP_KEY_CACHE_TTL_SECONDS = 3600
 
 # Past this the key list stops being cheaper than the join, and it starts crowding `max_query_size`.
 MAX_RESOLVED_GROUP_KEYS = 10_000
-
-# The key queries run before the listing query, so all of one listing's lookups share this much time.
-GROUP_KEY_RESOLUTION_MAX_SECONDS = 5
 # A listing with more uncached group filters than this keeps the join for the rest.
 MAX_GROUP_KEY_LOOKUPS = 5
 # A failed resolution is remembered for a while, so a slow groups table is not queried again on every listing.

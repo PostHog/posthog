@@ -14,12 +14,13 @@ import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
 import { HogFlowAction } from '../types'
 import { abTestArmLabel } from '../workflowBranches'
 import { ConversionGoalEditor } from './components/ConversionGoalEditor'
+import { ABTestDraftConfig } from './types'
 
-type ABTestAction = Extract<HogFlowAction, { type: 'ab_test' }>
+export type ABTestDraftAction = Extract<HogFlowAction, { type: 'ab_test' }> & { config: ABTestDraftConfig }
 
 const SPLIT_PRESETS = [50, 80, 90]
 
-export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }): JSX.Element {
+export function StepABTestConfiguration({ node }: { node: Node<ABTestDraftAction> }): JSX.Element {
     const action = node.data
     const [control, challenger] = action.config.arms
     const { workflow, actionValidationErrorsById } = useValues(workflowLogic)
@@ -39,7 +40,7 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
         return workflow.actions.find((a) => a.id === edge?.to)?.name ?? 'No step yet'
     }
 
-    const setConfig = (config: Partial<ABTestAction['config']>): void => {
+    const setConfig = (config: Partial<ABTestDraftConfig>): void => {
         setWorkflowAction(action.id, { ...action, config: { ...action.config, ...config } })
     }
 

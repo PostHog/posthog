@@ -10,11 +10,16 @@ from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.data_warehouse.backend.facade.contracts import WebhookHogFunctionCreateResult
 from products.data_warehouse.backend.logic.external_data_source.webhooks import (
     create_and_register_webhook,
+    delete_webhook_and_hog_function,
     get_or_create_webhook_hog_function,
     reconcile_webhook_events,
 )
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
-from products.warehouse_sources.backend.facade.source_management import WebhookCreationResult, WebhookSyncResult
+from products.warehouse_sources.backend.facade.source_management import (
+    WebhookCreationResult,
+    WebhookDeletionResult,
+    WebhookSyncResult,
+)
 
 pytestmark = [
     pytest.mark.django_db,
@@ -378,6 +383,54 @@ class TestCreateAndRegisterWebhook:
         result = create_and_register_webhook(webhook_source, config, hog_fn_result, team.id)
 
         assert result.pending_inputs == []
+
+
+class TestDeleteWebhookAndHogFunction:
+    @pytest.mark.parametrize(
+        "external_result, expected_external_deleted, expected_error",
+        [
+            ((True, None), True, None),
+            ((False, "Permission denied"), False, "Permission denied"),
+        ],
+    )
+    def test_delete_external_replaces_the_source_call(self, external_result, expected_external_deleted, expected_error):
+        _, team = _create_org_and_team()
+        _create_hog_function_template()
+        webhook_source = _make_webhook_source()
+        ext_source = _create_external_data_source(team)
+        schemas = _create_schemas(team, ext_source, ["Customers"])
+        hog_fn_result = get_or_create_webhook_hog_function(team, webhook_source, "source-123", schemas)
+        delete_external = MagicMock(return_value=external_result)
+
+        result = delete_webhook_and_hog_function(
+            team, webhook_source, MagicMock(), "source-123", api_version="2024-01-01", delete_external=delete_external
+        )
+
+        assert result.success is True
+        assert result.external_deleted is expected_external_deleted
+        assert result.error == expected_error
+        delete_external.assert_called_once_with(hog_fn_result.webhook_url)
+        webhook_source.delete_webhook.assert_not_called()
+        hog_function = _hog_function(hog_fn_result)
+        assert hog_function.deleted is True
+        assert hog_function.enabled is False
+
+    def test_without_delete_external_the_source_is_called(self):
+        _, team = _create_org_and_team()
+        _create_hog_function_template()
+        webhook_source = _make_webhook_source()
+        ext_source = _create_external_data_source(team)
+        schemas = _create_schemas(team, ext_source, ["Customers"])
+        hog_fn_result = get_or_create_webhook_hog_function(team, webhook_source, "source-123", schemas)
+        webhook_source.delete_webhook.return_value = WebhookDeletionResult(success=True)
+
+        config = MagicMock()
+        result = delete_webhook_and_hog_function(team, webhook_source, config, "source-123", api_version="v1")
+
+        assert result.external_deleted is True
+        webhook_source.delete_webhook.assert_called_once_with(
+            config, hog_fn_result.webhook_url, team.pk, api_version="v1"
+        )
 
 
 class TestReconcileWebhookEvents:

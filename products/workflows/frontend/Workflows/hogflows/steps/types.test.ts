@@ -269,4 +269,15 @@ describe('HogFlowActionSchema', () => {
             expect.arrayContaining(expected)
         )
     })
+
+    it('accepts a published a/b test, which keeps only its experiment id', () => {
+        const result = HogFlowActionSchema.safeParse({
+            id: 'ab_node',
+            name: 'A/B test',
+            type: 'ab_test',
+            description: '',
+            config: { experiment_id: 7 },
+        })
+        expect(result.success).toBe(true)
+    })
 })

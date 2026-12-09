@@ -183,7 +183,7 @@ def support_slack_oauth_callback(request: HttpRequest) -> HttpResponse:
     try:
         response = slack_request(
             "POST",
-            "https://slack.com/api/oauth.v2.access",
+            "/oauth.v2.access",
             source="conversations_oauth",
             endpoint="oauth.v2.access",
             app_id="support",

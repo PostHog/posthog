@@ -38,6 +38,10 @@ function decodeBase64Urlsafe(secret: string): Buffer {
     return Buffer.from(secret, 'base64url')
 }
 
+export function generatePayloadEncoder(): void {
+    temporal.api.common.v1.Payload.encode({}).finish()
+}
+
 /**
  * Fernet-compatible encryption codec that matches PostHog's Python EncryptionCodec.
  *

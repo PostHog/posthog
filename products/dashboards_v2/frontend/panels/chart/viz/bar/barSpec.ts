@@ -30,6 +30,7 @@ export const barSpec: VizSpec<BarOptions> = {
     section: 'Time series',
     icon: 'bar',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
+    drawsAnnotations: true,
     optionsSchema: barOptionsSchema,
     // Horizontal bars draw one bar per category: no time axis, no series to name, and a value beside each bar.
     unusedOptions: (options) =>

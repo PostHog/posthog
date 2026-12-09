@@ -28,6 +28,7 @@ import {
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { PersonsManagerService } from '../managers/persons-manager.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from '../organization-admission'
 import { MessageAssetsService } from './message-assets.service'
 import {
     NormalizedPushError,
@@ -252,8 +253,20 @@ export class PushNotificationService {
         private valkey: RedisV2,
         private personsManager: PersonsManagerService,
         private workflowsActivationReporter: Pick<WorkflowsActivationReporter, 'reportPushSent'>,
-        private messageAssetsService?: MessageAssetsService
+        private messageAssetsService?: MessageAssetsService,
+        private organizationAdmission?: OrganizationAdmission
     ) {}
+
+    private canceledMidSend(result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>): boolean {
+        if (
+            !result.canceled &&
+            this.organizationAdmission?.cancels(result.invocation.teamId, 'hog_function_dispatch')
+        ) {
+            result.canceled = true
+            result.logs.push({ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED })
+        }
+        return !!result.canceled
+    }
 
     // Both Valkey calls for the APNs token are failOpen, so an outage turns every send into a fresh mint —
     // the exact pattern Apple answers with 429 TooManyProviderTokenUpdates. This per-pod copy bounds that
@@ -421,6 +434,48 @@ export class PushNotificationService {
             }
         }
 
+        const recordDelivered = (): void => {
+            pushMetric('push_sent', successCount)
+            if (successCount > 0 && !isTest && 'hogFlow' in invocation) {
+                void this.workflowsActivationReporter.reportPushSent(invocation.teamId, invocation.functionId)
+            }
+            // Billing reads this rather than the metrics above, which a test send suppresses.
+            result.deliveredToRecipient = successCount > 0
+
+            // Captured at the terminal outcome for the same reason the business metrics are: a rescheduled
+            // attempt returns earlier, so a retried notification produces one asset rather than one per try.
+            // Only a delivered notification is captured, matching email: an asset is a snapshot of what a
+            // recipient received, and a skip has no recipient. Skips stay visible as `push_skipped` plus the
+            // per-channel run log explaining why.
+            // Skipped for a test send for the same reason the metrics are: the Assets tab should show
+            // what real recipients were sent, not what an editor preview produced.
+            if (this.messageAssetsService && recipient && successCount > 0 && !isTest) {
+                // Best-effort: the notification is already delivered by this point, so a capture failure
+                // must not fail the invocation. Throwing here would send the whole batch back for a retry
+                // and deliver every notification in it a second time. Losing an Assets row is the cheaper
+                // outcome, and it is the same trade the flush path already makes on a Kafka failure.
+                try {
+                    const assetRow = this.messageAssetsService.buildRowForPush(
+                        invocation,
+                        params,
+                        [...deliveredPlatforms],
+                        { distinctId: recipient.distinctId, personId: recipient.personId }
+                    )
+                    if (assetRow) {
+                        result.messageAssets.push(assetRow)
+                    }
+                } catch (err) {
+                    addLog('warn', 'The notification was delivered but could not be captured for the Assets tab.')
+                    logger.warn('⚠️', `failed to capture a sent push notification: ${err}`, { error: String(err) })
+                }
+            }
+        }
+
+        if (result.canceled) {
+            recordDelivered()
+            return result
+        }
+
         // Most recipients have a device on one platform only, so a skip next to a delivery is expected.
         const skipLogLevel = successCount > 0 ? 'info' : 'warn'
         for (const message of skipMessages) {
@@ -474,43 +529,10 @@ export class PushNotificationService {
 
         // Terminal outcome: emit the per-notification business metrics once, and label the ops failure
         // metric by platform + reason for every channel that failed for good.
-        pushMetric('push_sent', successCount)
-        if (successCount > 0 && !isTest && 'hogFlow' in invocation) {
-            void this.workflowsActivationReporter.reportPushSent(invocation.teamId, invocation.functionId)
-        }
+        recordDelivered()
         pushMetric('push_skipped', skippedCount)
         pushMetric('push_failed', errorCount)
 
-        // Billing reads this rather than the metrics above, which a test send suppresses.
-        result.deliveredToRecipient = successCount > 0
-
-        // Captured at the terminal outcome for the same reason the business metrics are: a rescheduled
-        // attempt returns earlier, so a retried notification produces one asset rather than one per try.
-        // Only a delivered notification is captured, matching email: an asset is a snapshot of what a
-        // recipient received, and a skip has no recipient. Skips stay visible as `push_skipped` plus the
-        // per-channel run log explaining why.
-        // Skipped for a test send for the same reason the metrics are: the Assets tab should show
-        // what real recipients were sent, not what an editor preview produced.
-        if (this.messageAssetsService && recipient && successCount > 0 && !isTest) {
-            // Best-effort: the notification is already delivered by this point, so a capture failure
-            // must not fail the invocation. Throwing here would send the whole batch back for a retry
-            // and deliver every notification in it a second time. Losing an Assets row is the cheaper
-            // outcome, and it is the same trade the flush path already makes on a Kafka failure.
-            try {
-                const assetRow = this.messageAssetsService.buildRowForPush(
-                    invocation,
-                    params,
-                    [...deliveredPlatforms],
-                    { distinctId: recipient.distinctId, personId: recipient.personId }
-                )
-                if (assetRow) {
-                    result.messageAssets.push(assetRow)
-                }
-            } catch (err) {
-                addLog('warn', 'The notification was delivered but could not be captured for the Assets tab.')
-                logger.warn('⚠️', `failed to capture a sent push notification: ${err}`, { error: String(err) })
-            }
-        }
         for (const error of errors) {
             pushNotificationFailedCounter.labels({ platform: error.platform, reason: error.reason }).inc()
         }
@@ -601,6 +623,9 @@ export class PushNotificationService {
         const failures: PushSendError[] = []
 
         for (const subscription of subscriptions) {
+            if (this.canceledMidSend(result)) {
+                break
+            }
             const outcome = await this.sendOneFcm(result, params, subscription, url, accessToken, templateId, addLog)
             if (outcome.sent) {
                 delivered++
@@ -744,6 +769,9 @@ export class PushNotificationService {
         let tokenRefreshed = false
 
         for (const subscription of subscriptions) {
+            if (this.canceledMidSend(result)) {
+                break
+            }
             let outcome = await this.sendOneApns(
                 result,
                 params,
@@ -758,6 +786,9 @@ export class PushNotificationService {
                 tokenRefreshed = true
                 if (refreshed) {
                     jwt = refreshed
+                }
+                if (this.canceledMidSend(result)) {
+                    break
                 }
                 addLog(
                     'warn',

@@ -1,3 +1,4 @@
+import type { App } from '@modelcontextprotocol/ext-apps'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 
 import type { ShellAccess } from '../../lib/client-detection'
@@ -11,6 +12,7 @@ export interface GetStartedCardData {
     issued_at: string
     shell_access: ShellAccess
     hog_prompt: string
+    hog_setup_message?: string
     github_connect_url: string | null
     snippet: string
     conversation_id: string | null
@@ -18,7 +20,7 @@ export interface GetStartedCardData {
     analytics_groups: Record<string, string>
 }
 
-export type CardAction = 'copy_hog_prompt' | 'connect_github' | 'copy_snippet'
+export type CardAction = 'run_hog_setup' | 'copy_hog_prompt' | 'connect_github' | 'copy_snippet'
 
 export type CheckStopReason = 'time_limit' | 'unsupported' | 'errors' | 'other_project'
 
@@ -35,11 +37,25 @@ const FIRST_EVENT_CHECK_INTERVAL_MS = 60_000
 export const FIRST_EVENT_CHECK_LIMIT_MS = 30 * 60_000
 const MAX_FAILED_CHECKS = 3
 
-export function cardActions(card: Pick<GetStartedCardData, 'shell_access' | 'github_connect_url'>): CardAction[] {
+// The server reports `maybe` for Cowork and also for Claude chats without a shell, so only `yes` asks the agent to run
+// a command.
+export function cardActions(
+    card: Pick<GetStartedCardData, 'shell_access' | 'github_connect_url' | 'hog_setup_message'>,
+    { canSendMessages }: { canSendMessages: boolean }
+): CardAction[] {
+    if (card.shell_access === 'yes') {
+        return [canSendMessages && card.hog_setup_message ? 'run_hog_setup' : 'copy_hog_prompt', 'copy_snippet']
+    }
     const github: CardAction[] = card.github_connect_url ? ['connect_github'] : []
-    return card.shell_access === 'no'
-        ? [...github, 'copy_snippet', 'copy_hog_prompt']
-        : ['copy_hog_prompt', ...github, 'copy_snippet']
+    if (card.shell_access === 'no') {
+        return [...github, 'copy_snippet', 'copy_hog_prompt']
+    }
+    return ['copy_hog_prompt', ...github, 'copy_snippet']
+}
+
+export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: string): Promise<boolean> {
+    const result = await app?.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => undefined)
+    return result !== undefined && !result.isError
 }
 
 // The window runs from when the server built the card, so a card that a reopened chat shows again does not restart it.
@@ -82,6 +98,7 @@ interface FirstEventWatchHost {
     check: () => Promise<CheckAnswer>
     isHidden: () => boolean
     onFirstEvent: (afterWaiting: boolean) => void
+    onBackOnProject: () => void
     onStop: (reason: CheckStopReason) => void
 }
 
@@ -101,6 +118,7 @@ export class FirstEventWatch {
     private timer: ReturnType<typeof setTimeout> | undefined
     private calling = false
     private sawNoEvents = false
+    private awayFromProject = false
     private disposed = false
 
     constructor(
@@ -211,6 +229,10 @@ export class FirstEventWatch {
         }
         if (step.state === 'checking' && step.failures === 0) {
             this.sawNoEvents = true
+            if (this.awayFromProject) {
+                this.awayFromProject = false
+                this.host.onBackOnProject()
+            }
         }
         // A check after the card stopped can only turn it green.
         if (status.state !== 'checking') {
@@ -228,6 +250,9 @@ export class FirstEventWatch {
     private stop(reason: CheckStopReason): void {
         clearTimeout(this.timer)
         this.status = { state: 'stopped', reason }
+        if (reason === 'other_project') {
+            this.awayFromProject = true
+        }
         this.host.onStop(reason)
     }
 }

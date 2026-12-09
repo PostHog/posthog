@@ -15,7 +15,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.event_definitions.backend.models import EventDefinition
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.facade.testing import create_recording_row
 
 
 class TestObjectMediaPreviewAPI(APIBaseTest):
@@ -145,7 +145,7 @@ class TestObjectMediaPreviewAPI(APIBaseTest):
         other_team = Team.objects.create(organization=self.organization, name="Other project")
 
         def add_screenshot(team: Team, session_id: str, event: EventDefinition) -> None:
-            SessionRecording.objects.create(team=team, session_id=session_id, distinct_id="user")
+            create_recording_row(team_id=team.id, session_id=session_id, distinct_id="user")
             asset = ExportedAsset.objects.create(
                 team=team, export_format="image/png", export_context={"session_recording_id": session_id}
             )

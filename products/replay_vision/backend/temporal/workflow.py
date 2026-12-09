@@ -255,11 +255,12 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
             retry_policy=_CREATE_OBSERVATION_RETRY,
         )
-        if not create_result.was_created or create_result.observation_id is None:
-            return  # Either an existing observation owns this (scanner, session_id), or the org's monthly quota is exhausted.
+        if create_result.observation_id is None or create_result.attempt_created_at is None:
+            return  # This run owns no row; see `CreateObservationOutput.attempt_created_at`.
 
         observation_id = create_result.observation_id
         scanner_type = create_result.scanner_type
+        attempt = create_result.attempt_created_at
         # None means the create activity's recorded output predates this field, so this run started
         # gated on the scanner type. Keep gating it that way rather than changing a run mid-flight.
         watches_experiment = (
@@ -282,6 +283,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                     # same answer. Gated on the scope, so a scan whose scanner is narrowed only
                     # by the `scope` column still gets its variant attributed.
                     resolve_experiment=watches_experiment,
+                    attempt_created_at=attempt,
                 ),
                 start_to_close_timeout=dt.timedelta(minutes=2),
                 schedule_to_close_timeout=dt.timedelta(minutes=5),
@@ -334,6 +336,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                     session_id=inputs.session_id,
                     scanner_id=inputs.scanner_id,
                     observation_id=observation_id,
+                    attempt_created_at=attempt,
                     scanner_type=scanner_type,
                     exported_asset_id=asset_result.asset_id,
                     call_output=call_output,
@@ -350,14 +353,16 @@ class ApplyScannerWorkflow(PostHogWorkflow):
         except Exception as e:
             ineligible_kind = _extract_kind_for_type(e, INELIGIBLE_SESSION_ERROR_TYPE)
             if ineligible_kind is not None:
-                await self._mark_ineligible(observation_id, scanner_type, ineligible_kind, _root_cause_message(e))
+                await self._mark_ineligible(
+                    observation_id, scanner_type, ineligible_kind, _root_cause_message(e), attempt
+                )
             else:
                 failure_kind = (
                     _extract_kind_for_type(e, SCANNER_FAILURE_ERROR_TYPE)
                     or _activity_timeout_kind(e)
                     or FailureKind.INTERNAL_ERROR
                 )
-                await self._mark_failed(observation_id, scanner_type, failure_kind, _root_cause_message(e))
+                await self._mark_failed(observation_id, scanner_type, failure_kind, _root_cause_message(e), attempt)
             raise
         finally:
             if uploaded is not None:
@@ -411,7 +416,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # drops the volatile cause so error tracking groups the outage by the stable message alone
                 # instead of minting a fresh issue per errno and pod address.
                 # Interpolate the code and detail into the message text, not `extra={...}`: the worker's
-                # stdlib formatter chain has no `ExtraAdder`, so record attributes never reach the rendered
+                # stdlib formatter chain keeps only allow-listed `extra=` fields, so these never reach the rendered
                 # line, and the promised on-call copy would carry neither field.
                 wf.logger.warning(
                     "replay_vision.rasterizer_infra_transient code=%s detail=%s",
@@ -478,26 +483,42 @@ class ApplyScannerWorkflow(PostHogWorkflow):
         except Exception:
             wf.logger.exception("Media rendering could not be started for observation %s", observation_id)
 
-    async def _mark_failed(self, observation_id: UUID, scanner_type: ScannerType, kind: str, message: str) -> None:
+    async def _mark_failed(
+        self,
+        observation_id: UUID,
+        scanner_type: ScannerType,
+        kind: str,
+        message: str,
+        attempt_created_at: dt.datetime | None,
+    ) -> None:
         await wf.execute_activity(
             mark_observation_failed_activity,
             MarkObservationFailedInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
                 error_reason=encode_error_reason(kind, message),
+                attempt_created_at=attempt_created_at,
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
             retry_policy=STATE_ACTIVITY_RETRY,
         )
 
-    async def _mark_ineligible(self, observation_id: UUID, scanner_type: ScannerType, kind: str, message: str) -> None:
+    async def _mark_ineligible(
+        self,
+        observation_id: UUID,
+        scanner_type: ScannerType,
+        kind: str,
+        message: str,
+        attempt_created_at: dt.datetime | None,
+    ) -> None:
         await wf.execute_activity(
             mark_observation_ineligible_activity,
             MarkObservationIneligibleInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
                 error_reason=encode_error_reason(kind, message),
+                attempt_created_at=attempt_created_at,
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,

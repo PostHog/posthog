@@ -6,6 +6,7 @@ one concern, so this module only says the order. See `pipelines/README.md` for t
 
 import socket
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import Any
 
 from django.db import close_old_connections
@@ -62,6 +63,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import ReplaceScopeRun
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild import TableRebuildRun
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import scoped_job_context
 from products.warehouse_sources.backend.temporal.data_imports.workload_report import report_phase, workload_reporting
 from products.warehouse_sources_queue.backend.core.batch_consumer import CoalescingDeclined, OwnershipLostError
 
@@ -130,17 +132,21 @@ def _load_reported(
     # The consumer is where v3 merges — the memory-heavy phase — actually run, so it must self-report
     # like the import activity does. Its own span key: extract (activity) and load (here) run
     # concurrently for the same job and must not clobber each other's reports.
-    with workload_reporting(
-        team_id=export_signal.team_id,
-        schema_id=str(export_signal.schema_id),
-        run_id=f"{export_signal.job_id}:load",
-        host=socket.gethostname(),
-        initial_phase="load",
+    # The job scope also covers the failure handling below, so a customer line written there still reaches the sync's log.
+    with (
+        workload_reporting(
+            team_id=export_signal.team_id,
+            schema_id=str(export_signal.schema_id),
+            run_id=f"{export_signal.job_id}:load",
+            host=socket.gethostname(),
+            initial_phase="load",
+        ),
+        ExitStack() as job_scope,
     ):
         # Reconnect stale app-DB connections up front so the ORM queries below don't burn all batch attempts.
         close_old_connections()
         try:
-            _load_batches(batches, progress_callback, verify_ownership, attempt)
+            _load_batches(batches, progress_callback, verify_ownership, attempt, job_scope)
         except OwnershipLostError:
             # Benign fencing abandon: the engine re-raises this without writing a
             # failure status, so it must not count as a load failure in analytics either.
@@ -172,6 +178,7 @@ def _load_batches(
     progress_callback: Callable[[], None] | None,
     verify_ownership: Callable[[], None] | None,
     attempt: int,
+    job_scope: ExitStack,
 ) -> None:
     """The steps of one write, in order. The batch's rows stay in the one local `pa_table`.
 
@@ -198,6 +205,18 @@ def _load_batches(
     schema = job.schema
     if schema is None:
         raise ValueError(f"ExternalDataJob {export_signal.job_id} has no schema")
+    # Customer log lines written during the load go to this job's sync log. The caller's stack ends the scope.
+    # Every field comes from the loaded job, so the sync log's team and schema always match the run it shows.
+    job_scope.enter_context(
+        scoped_job_context(
+            team_id=job.team_id,
+            source_type=schema.source.source_type,
+            external_data_source_id=schema.source_id,
+            external_data_schema_id=schema.id,
+            external_data_job_id=str(job.id),
+            workflow_run_id=job.workflow_run_id,
+        )
+    )
 
     batch = BatchContext(
         batches=batches,

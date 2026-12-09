@@ -681,7 +681,7 @@ def remove_cohort_members(cohort: Cohort, persons: list[Person]) -> None:
 
 
 def tombstone_person(team_id: int, uuid: uuid.UUID) -> PersonTombstone:
-    """Tombstone a live person in the personhog fake, with its ClickHouse publish still queued."""
+    """Tombstone a live person in the personhog fake."""
     from posthog.personhog_client.fake_client import get_active_fake  # noqa: PLC0415
 
     return _to_tombstone(get_active_fake().tombstone_stored_person(team_id, str(uuid)))

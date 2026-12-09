@@ -145,7 +145,7 @@ class FeedWindow:
 
 def feed_window(team_id: int, start: datetime, end: datetime, as_of: datetime, preset_days: int | None) -> FeedWindow:
     """The feed's window from `start` to `end`. A preset window reads the team's stored build."""
-    generation = stored_generation(team_id, taxonomy.ANCHOR_VERSION, as_of) if preset_days is not None else None
+    generation = stored_generation(team_id, as_of) if preset_days is not None else None
     if generation is None:
         return FeedWindow(start=start, end=end, as_of=as_of, window_days=None, generation=None)
     return FeedWindow(start=start, end=end, as_of=as_of, window_days=preset_days, generation=generation)

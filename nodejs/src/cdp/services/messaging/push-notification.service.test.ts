@@ -14,6 +14,7 @@ import { Team } from '~/types'
 
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { OrganizationAdmission } from '../organization-admission'
 import { MessageAssetsService } from './message-assets.service'
 import { PushNotificationFetchUtils, PushNotificationService } from './push-notification.service'
 
@@ -189,6 +190,38 @@ describe('PushNotificationService', () => {
                 templateId: 'unknown',
                 teamId: invocation.teamId,
             })
+        })
+
+        it('stops sending to the next device once the organization is deactivated, and keeps the delivery already made', async () => {
+            const admission = { cancels: jest.fn().mockReturnValueOnce(false).mockReturnValue(true) }
+            service = new PushNotificationService(
+                integrationManager,
+                encryptedFields,
+                fetchUtils,
+                mockValkey,
+                personsManager as any,
+                workflowsActivationReporter,
+                new MessageAssetsService({ produce: jest.fn() } as any),
+                admission as unknown as OrganizationAdmission
+            )
+            const invocation = createSendPushNotificationInvocation({
+                '$device_push_subscription_test-project:a': encryptedFields.encrypt('device-token-a'),
+                '$device_push_subscription_test-project:b': encryptedFields.encrypt('device-token-b'),
+            })
+            invocation.state.actionId = 'action_push_1'
+            mockTrackedFetch.mockResolvedValue({
+                fetchError: null,
+                fetchResponse: { status: 200, text: () => Promise.resolve('{}'), dump: () => Promise.resolve() },
+                fetchDuration: 10,
+            })
+
+            const result = await service.executeSendPushNotification(invocation)
+
+            expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
+            expect([result.finished, result.canceled, result.deliveredToRecipient]).toEqual([true, true, true])
+            expect(result.metrics).toEqual([expect.objectContaining({ metric_name: 'push_sent', count: 1 })])
+            expect(result.messageAssets).toEqual([expect.objectContaining({ kind: 'push', status: 'sent' })])
+            expect(result.logs.map((log) => log.message)).toContain('Run canceled: the organization is deactivated')
         })
 
         it('returns result with metric push_sent on success', async () => {
@@ -1506,6 +1539,23 @@ describe('PushNotificationService', () => {
                     expect(`bearer ${valkeyStore.get(jwtCacheKey)}`).toEqual(retried)
                 }
             )
+
+            it('does not retry after a token refresh once the organization is deactivated', async () => {
+                service['organizationAdmission'] = {
+                    cancels: jest.fn().mockReturnValueOnce(false).mockReturnValue(true),
+                } as unknown as OrganizationAdmission
+                mockTrackedFetch
+                    .mockResolvedValueOnce(apnsResponse(403, 'InvalidProviderToken'))
+                    .mockResolvedValueOnce(apnsResponse(200))
+
+                const result = await send()
+
+                expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
+                expect([result.finished, result.canceled, result.deliveredToRecipient]).toEqual([true, true, false])
+                expect(result.logs.map((log: any) => log.message)).toContain(
+                    'Run canceled: the organization is deactivated'
+                )
+            })
 
             it('signs at most one new token per refresh window for a key', async () => {
                 mockTrackedFetch.mockResolvedValue(apnsResponse(403, 'InvalidProviderToken'))

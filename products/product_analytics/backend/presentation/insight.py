@@ -2561,7 +2561,7 @@ class InsightViewSet(
             .order_by("-view_count", "-last_modified_at", "-id")
         )
 
-        queryset = self._filter_queryset_by_access_level(queryset)
+        queryset = self._filter_collection_by_access_level(queryset)
         # Fetch one extra row to know if a next page exists without a separate count query.
         queryset = queryset[offset : offset + limit + 1]
         queryset = queryset.annotate(last_viewed_at=Max("insightviewed__last_viewed_at"))

@@ -74,6 +74,7 @@ class CheckFrequency(LabeledStrEnum):
 
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
+AEO_DATAFORSEO_ENGINES_FLAG = "aeo-dataforseo-engines"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
 # A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
 # carry this much of each answer, stored when the check is written.
@@ -1044,6 +1045,7 @@ class PromptSetRankings:
     topic: str | None
     answers: int
     competitors_confirmed: bool
+    competitors_total: int
     brands: tuple[RankedBrand, ...]
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]
