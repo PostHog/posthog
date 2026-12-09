@@ -219,7 +219,9 @@ def _get_node(team_id: int, node_id: UUID | str) -> Node:
 
 
 @tracer.start_as_current_span("data_modeling.assert_user_can_run_nodes")
-def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> dict[str, str]:
+def _assert_user_can_run_nodes(
+    node: Node, node_ids: set[str], user: User, missing_scopes: frozenset[str] = frozenset()
+) -> dict[str, str]:
     """Refuse the run unless the user may edit every view in it and read every source those views read.
 
     Returns the compile error of each view whose query does not resolve, keyed by node id. Such a view
@@ -246,7 +248,9 @@ def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> di
                 databases[connection_id] = Database.create_for(
                     team_id=node.team_id, user=user, connection_id=connection_id, trigger="node_run_access_check"
                 )
-            assert_user_can_read_saved_query(saved_query, user, database=databases[connection_id])
+            assert_user_can_read_saved_query(
+                saved_query, user, database=databases[connection_id], missing_scopes=missing_scopes
+            )
         except exceptions.ValidationError as error:
             # Resolution stops at the first error, so the sources after it stay unchecked. A denial can
             # also look like a compile error, because a saved expression the user is denied is left out
@@ -310,6 +314,7 @@ def _related_node_ids(
     direction: MaterializationRunDirection | str,
     user: User,
     hidden_types: frozenset[str],
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> tuple[set[str], list[SkippedRunNode]]:
     graph = Graph(team_id=node.team_id, dag_id=node.dag_id, hidden_types=hidden_types)
     if direction == MaterializationRunDirection.UPSTREAM:
@@ -328,7 +333,7 @@ def _related_node_ids(
     node_ids = managed_view_node_ids if node.belongs_to_managed_viewset else node_ids - managed_view_node_ids
     node_ids.add(str(node.id))
 
-    unresolved = _assert_user_can_run_nodes(node, node_ids, user)
+    unresolved = _assert_user_can_run_nodes(node, node_ids, user, missing_scopes)
     _raise_if_picked_node_does_not_resolve(node, unresolved)
     return _leave_out_unresolved_nodes(node.team_id, graph, node_ids, unresolved)
 
@@ -341,10 +346,13 @@ def run_related_node_materializations(
     user: User,
     from_browser_session: bool,
     hidden_types: frozenset[str] = frozenset(),
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> StartedNodeRun:
     requested_at = timezone.now()
     node = _get_node(team_id, node_id)
-    node_ids, skipped = _related_node_ids(node, direction=direction, user=user, hidden_types=hidden_types)
+    node_ids, skipped = _related_node_ids(
+        node, direction=direction, user=user, hidden_types=hidden_types, missing_scopes=missing_scopes
+    )
     built_saved_query_ids = set(
         Node.objects.filter(team_id=team_id, id__in=node_ids, type__in=DAG_BUILT_NODE_TYPES)
         .exclude(saved_query__deleted=True)

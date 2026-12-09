@@ -223,6 +223,7 @@ def accept_suggestion(
     subject_kinds: SubjectKinds,
     surface: WarehouseSuggestionSurface | None = None,
     bulk: bool = False,
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> Suggestion:
     row, access = _actionable_suggestion(team.pk, user_access_control, suggestion_id, subject_kinds)
     if _writes_the_catalog(options):
@@ -230,7 +231,13 @@ def accept_suggestion(
     outcome = accept.accept(
         team.pk,
         row.id,
-        accept.AcceptRequest(team=team, user=user, options=options, was_impersonated=was_impersonated),
+        accept.AcceptRequest(
+            team=team,
+            user=user,
+            options=options,
+            was_impersonated=was_impersonated,
+            missing_scopes=missing_scopes,
+        ),
     )
     if outcome.newly_accepted:
         report_outcomes(

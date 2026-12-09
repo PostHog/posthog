@@ -79,6 +79,7 @@ def enable_saved_query_materialization(
     was_impersonated: bool,
     incremental_config: IncrementalConfigUpdate = KEEP_INCREMENTAL_CONFIG,
     trigger: Trigger | None = None,
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> None:
     """Materialize a saved query at the given cadence and start its first run."""
     saved_query = _live_saved_query(team_id, saved_query_id)
@@ -90,6 +91,7 @@ def enable_saved_query_materialization(
         was_impersonated=was_impersonated,
         incremental_config=incremental_config,
         trigger=trigger,
+        missing_scopes=missing_scopes,
     )
 
 
@@ -167,13 +169,14 @@ def _enable_materialization(
     was_impersonated: bool,
     incremental_config: IncrementalConfigUpdate,
     trigger: Trigger | None,
+    missing_scopes: frozenset[str],
 ) -> None:
     if saved_query.managed_viewset_id is not None:
         raise MaterializationRefusedError(MANAGED_VIEWSET_REFUSAL)
     _refuse_endpoint_view(saved_query)
 
     _require_edit_access(saved_query, user)
-    assert_user_can_read_saved_query(saved_query, user)
+    assert_user_can_read_saved_query(saved_query, user, missing_scopes=missing_scopes)
 
     if frequency_target is not None:
         # Ask before writing, so the ordinary refusal never has to be undone below. Names only

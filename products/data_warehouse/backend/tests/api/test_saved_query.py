@@ -421,6 +421,16 @@ class TestSavedQuery(APIBaseTest):
             ("allowed_with_the_raw_flag_sent_as_a_string", True, None, 200, str, {"sendRawQuery": "true"}),
             ("connection_does_not_allow_builds", False, None, 400, str),
             ("viewer_of_the_connection", True, "viewer", 403, str),
+            (
+                "api_key_with_source_write",
+                True,
+                None,
+                200,
+                str,
+                None,
+                ["warehouse_view:write", "external_data_source:write"],
+            ),
+            ("api_key_without_source_write", True, None, 403, str, None, ["warehouse_view:write"]),
         ]
     )
     def test_a_hogql_view_on_a_direct_connection_saves_and_materializes_with_the_connection_models_flag(
@@ -431,6 +441,7 @@ class TestSavedQuery(APIBaseTest):
         expected_status: int,
         spell_connection_id: Callable[[uuid.UUID], str],
         query_fields: dict[str, Any] | None = None,
+        api_key_scopes: list[str] | None = None,
     ) -> None:
         source = self._direct_postgres_source_with_orders(view_materialization_enabled=view_materialization_enabled)
         if source_access_level is not None:
@@ -451,6 +462,9 @@ class TestSavedQuery(APIBaseTest):
                 connection_id=spell_connection_id(source.pk),
                 query_fields=query_fields,
             )
+            if api_key_scopes is not None:
+                api_key = self.create_personal_api_key_with_scopes(api_key_scopes)
+                self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {api_key}")
             materialized = self.client.post(
                 f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/materialize"
             )
@@ -580,6 +594,52 @@ class TestSavedQuery(APIBaseTest):
 
         self.assertEqual(response.status_code, 403, response.content)
         self.assertFalse(schedule_materialization.called)
+
+    @parameterized.expand(
+        [
+            ("create", "create", True, 403),
+            ("update", "update", True, 403),
+            ("delete", "delete", True, 403),
+            ("create_on_a_connection_without_builds", "create", False, 201),
+        ]
+    )
+    def test_a_source_viewer_cannot_change_expressions_on_a_connection_that_builds_views(
+        self, _name: str, action: str, view_materialization_enabled: bool, expected_status: int
+    ) -> None:
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=view_materialization_enabled)
+        with team_scope(self.team.id):
+            expression = DataWarehouseExpression.objects.create(
+                team=self.team,
+                table_name="orders",
+                field_name="doubled",
+                expression="amount * 2",
+                connection_id=source.pk,
+            )
+        log_in_with_access_to_source(self, source, "viewer")
+        expressions_url = f"/api/environments/{self.team.id}/warehouse_expressions/"
+        requests = {
+            "create": lambda: self.client.post(
+                expressions_url,
+                {
+                    "table_name": "orders",
+                    "field_name": "tripled",
+                    "expression": "amount * 3",
+                    "connection_id": source.pk,
+                },
+            ),
+            "update": lambda: self.client.patch(f"{expressions_url}{expression.id}/", {"expression": "amount * 3"}),
+            "delete": lambda: self.client.delete(f"{expressions_url}{expression.id}/"),
+        }
+
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+        ):
+            response = requests[action]()
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        expression.refresh_from_db()
+        self.assertEqual((expression.expression, expression.deleted), ("amount * 2", False))
 
     @parameterized.expand(
         [

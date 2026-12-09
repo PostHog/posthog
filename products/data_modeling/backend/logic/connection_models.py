@@ -16,7 +16,7 @@ import structlog
 from psycopg import sql
 
 from posthog.hogql import ast
-from posthog.hogql.direct_connection import get_direct_connection_source_none_or_raise
+from posthog.hogql.direct_connection import get_direct_connection_source, get_direct_connection_source_none_or_raise
 from posthog.hogql.direct_sql.compile import DirectCompilation, compile_for_connection
 from posthog.hogql.direct_sql.pgwire import postgres_oid_to_clickhouse_type
 from posthog.hogql.direct_sql.postgres_adapter import PostgresAdapter
@@ -33,6 +33,7 @@ from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.data_modeling.backend.facade.contracts import (
+    CONNECTION_BUILD_SCOPE,
     CONNECTION_MODELS_SCHEMA,
     IncrementalConfig,
     MaterializationForbiddenError,
@@ -96,6 +97,12 @@ UNTRACKABLE_WATERMARK_ERROR = (
 BUILD_CANCELLED_ERROR = "The build was cancelled."
 NOT_MATERIALIZED_ERROR = "Materialize this view before you run it on its connection."
 SOURCE_EDIT_ACCESS_REFUSAL = "You need edit access to the source this view runs on to materialize it."
+EXPRESSION_SOURCE_EDIT_ACCESS_REFUSAL = (
+    "You need edit access to this source to change its expressions, because PostHog builds views in it."
+)
+BUILD_SCOPE_REFUSAL = (
+    f"Your API key needs the {CONNECTION_BUILD_SCOPE} scope to change what PostHog builds in this source."
+)
 DENIED_COLUMNS_REFUSAL = (
     "This view would build columns you don't have access to. Select the columns you need by name instead of using *."
 )
@@ -225,8 +232,10 @@ def _stored_column(clickhouse_type: str) -> dict[str, Any]:
     return {"hogql": hogql_type_name_for_clickhouse_type(clickhouse_type), "clickhouse": clickhouse_type, "valid": True}
 
 
-def assert_user_can_build_on_connection(saved_query: DataWarehouseSavedQuery, user: "User") -> None:
-    source = _connection_source_the_user_can_edit(saved_query, user)
+def assert_user_can_build_on_connection(
+    saved_query: DataWarehouseSavedQuery, user: "User", *, missing_scopes: frozenset[str] = frozenset()
+) -> None:
+    source = _connection_source_the_user_can_edit(saved_query, user, missing_scopes)
     if source is not None and not source.view_materialization_enabled:
         raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
 
@@ -240,12 +249,18 @@ def assert_user_can_read_connection_build(
 
 
 def assert_user_can_change_connection_build(
-    team_id: int, saved_query_id: "UUID", user: "User", *, hogql: str | None = None, connection_id: str | None = None
+    team_id: int,
+    saved_query_id: "UUID",
+    user: "User",
+    *,
+    hogql: str | None = None,
+    connection_id: str | None = None,
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> None:
     saved_query = DataWarehouseSavedQuery.objects.select_related("team").get(team_id=team_id, id=saved_query_id)
     if not _feeds_a_connection_build(saved_query):
         return
-    _connection_source_the_user_can_edit(saved_query, user)
+    _connection_source_the_user_can_edit(saved_query, user, missing_scopes)
     if hogql is not None and connection_id is not None:
         assert_user_can_read_connection_build(saved_query.team, hogql, connection_id, user)
 
@@ -263,18 +278,34 @@ def _feeds_a_connection_build(saved_query: DataWarehouseSavedQuery) -> bool:
     )
 
 
+def assert_user_can_change_connection_expressions(
+    team: "Team", connection_id: "UUID", user: "User", *, missing_scopes: frozenset[str] = frozenset()
+) -> None:
+    source = get_direct_connection_source(team, str(connection_id))
+    if source is not None and source.view_materialization_enabled:
+        _assert_user_can_edit_source(source, user, missing_scopes, EXPRESSION_SOURCE_EDIT_ACCESS_REFUSAL)
+
+
 def _connection_source_the_user_can_edit(
-    saved_query: DataWarehouseSavedQuery, user: "User"
+    saved_query: DataWarehouseSavedQuery, user: "User", missing_scopes: frozenset[str]
 ) -> "ExternalDataSource | None":
     engine = saved_query.engine
     if not engine.is_connection_model or engine.connection_id is None:
         return None
     source = _postgres_connection(saved_query.team, engine.connection_id)
+    _assert_user_can_edit_source(source, user, missing_scopes, SOURCE_EDIT_ACCESS_REFUSAL)
+    return source
+
+
+def _assert_user_can_edit_source(
+    source: "ExternalDataSource", user: "User", missing_scopes: frozenset[str], refusal: str
+) -> None:
+    if CONNECTION_BUILD_SCOPE in missing_scopes:
+        raise MaterializationForbiddenError(BUILD_SCOPE_REFUSAL)
     if not authorization.check(
         resource=resource_for_object(source), action=Action.EDIT, subject=Subject(user_id=user.pk)
     ):
-        raise MaterializationForbiddenError(SOURCE_EDIT_ACCESS_REFUSAL)
-    return source
+        raise MaterializationForbiddenError(refusal)
 
 
 def materialize_on_connection(

@@ -14,6 +14,7 @@ from clickhouse_driver.errors import Error as ClickHouseDriverError
 from drf_spectacular.utils import extend_schema_field
 from opentelemetry import trace
 from rest_framework import exceptions, serializers
+from rest_framework.request import Request
 
 from posthog.schema import ExecutionTarget, HogQLQuery
 
@@ -44,12 +45,13 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
+from posthog.permissions import scopes_caller_lacks
 from posthog.rate_limit import ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.data_modeling.backend.facade import api as modeling_api
 from products.data_modeling.backend.facade.api import has_incremental_history
-from products.data_modeling.backend.facade.contracts import ENDPOINT_VIEW_REFUSAL
+from products.data_modeling.backend.facade.contracts import CONNECTION_BUILD_SCOPE, ENDPOINT_VIEW_REFUSAL
 from products.data_modeling.backend.facade.modeling import ResolutionCycleError, get_parents_from_model_query
 from products.data_modeling.backend.facade.models import (
     CONNECTION_SAVE_REASON,
@@ -112,6 +114,10 @@ class BreakingColumnChangeError(serializers.ValidationError):
             "affected_view_count": change["visible_affected_view_count"],
             "has_hidden_affected_views": change["has_hidden_affected_views"],
         }
+
+
+def missing_connection_build_scopes(request: Request) -> frozenset[str]:
+    return frozenset(scopes_caller_lacks(request, [CONNECTION_BUILD_SCOPE]))
 
 
 def _lineage_sync_error_detail(error: Exception) -> str:
@@ -511,13 +517,15 @@ class DataWarehouseSavedQuerySerializer(
         return _columns_from_client_types(client_types)
 
     def _require_connection_build_access(self, view: DataWarehouseSavedQuery, query: dict[str, Any]) -> None:
+        request = self.context["request"]
         try:
             modeling_api.assert_user_can_change_connection_build(
                 view.team_id,
                 view.id,
-                cast(User, self.context["request"].user),
+                cast(User, request.user),
                 hogql=query["query"],
                 connection_id=ViewEngine.from_query(query).connection_id,
+                missing_scopes=missing_connection_build_scopes(request),
             )
         except modeling_api.MaterializationForbiddenError as e:
             raise exceptions.PermissionDenied(str(e))
@@ -534,6 +542,7 @@ class DataWarehouseSavedQuerySerializer(
                     bounds, self.user_access_control, team_id=view.team_id
                 ),
                 was_impersonated=is_impersonated(request),
+                missing_scopes=missing_connection_build_scopes(request),
             )
         except modeling_api.MaterializationForbiddenError as e:
             raise exceptions.PermissionDenied(str(e))
@@ -778,8 +787,12 @@ class DataWarehouseSavedQuerySerializer(
             # The frequency writes through to the DAG node's freshness target, which only a view with lineage has.
             if sync_frequency is not None and engine.has_lineage.available:
                 if sync_frequency != "never":
+                    request = self.context["request"]
                     modeling_api.assert_user_can_read_saved_query(
-                        view, cast(User, self.context["request"].user), database=self.context.get("database")
+                        view,
+                        cast(User, request.user),
+                        database=self.context.get("database"),
+                        missing_scopes=missing_connection_build_scopes(request),
                     )
                 _apply_frequency_target(view, sync_frequency, self.user_access_control)
 
@@ -825,8 +838,12 @@ class DataWarehouseSavedQuerySerializer(
 
         if sync_frequency and sync_frequency != "never":
             # Scheduling a view is the same grant as materializing it directly.
+            request = self.context["request"]
             modeling_api.assert_user_can_read_saved_query(
-                instance, cast(User, self.context["request"].user), database=self.context.get("database")
+                instance,
+                cast(User, request.user),
+                database=self.context.get("database"),
+                missing_scopes=missing_connection_build_scopes(request),
             )
 
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view

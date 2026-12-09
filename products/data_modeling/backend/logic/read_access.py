@@ -14,7 +14,11 @@ from .connection_models import assert_user_can_build_on_connection, assert_user_
 
 
 def assert_user_can_read_saved_query(
-    saved_query: DataWarehouseSavedQuery, user: User, *, database: Database | None = None
+    saved_query: DataWarehouseSavedQuery,
+    user: User,
+    *,
+    database: Database | None = None,
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> None:
     """Raise PermissionDenied unless `user` can read everything the saved query selects from.
 
@@ -27,7 +31,7 @@ def assert_user_can_read_saved_query(
     engine = saved_query.engine
     if engine.is_connection_model and engine.connection_id is not None:
         _assert_user_can_read_on_connection(saved_query, engine.connection_id, user, database)
-        _assert_user_can_build_on_connection(saved_query, user)
+        _assert_user_can_build_on_connection(saved_query, user, missing_scopes)
         return
     assert_user_can_read_sql(saved_query.sql, saved_query.team_id, user, database=database)
 
@@ -43,9 +47,11 @@ def _assert_user_can_read_on_connection(
         raise exceptions.ValidationError(str(err))
 
 
-def _assert_user_can_build_on_connection(saved_query: DataWarehouseSavedQuery, user: User) -> None:
+def _assert_user_can_build_on_connection(
+    saved_query: DataWarehouseSavedQuery, user: User, missing_scopes: frozenset[str]
+) -> None:
     try:
-        assert_user_can_build_on_connection(saved_query, user)
+        assert_user_can_build_on_connection(saved_query, user, missing_scopes=missing_scopes)
     except MaterializationForbiddenError as err:
         raise exceptions.PermissionDenied(str(err))
     except MaterializationRefusedError as err:

@@ -20,9 +20,16 @@ from posthog.api.utils import action
 from posthog.exceptions import Conflict
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
-from posthog.permissions import APIScopePermission, TeamMemberAccessPermission, get_authenticator_scopes
+from posthog.permissions import (
+    APIScopePermission,
+    TeamMemberAccessPermission,
+    get_authenticator_scopes,
+    scopes_caller_lacks,
+)
 from posthog.scopes.checks import scopes_not_covered
 from posthog.utils import UUID_REGEX
+
+from products.data_modeling.backend.facade.contracts import CONNECTION_BUILD_SCOPE
 
 from ..facade import api
 from ..facade.api import is_warehouse_suggestions_enabled
@@ -252,6 +259,7 @@ class WarehouseSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
                 subject_kinds=self._subject_kinds,
                 surface=_surface(request),
                 bulk=_bulk(request),
+                missing_scopes=frozenset(scopes_caller_lacks(request, [CONNECTION_BUILD_SCOPE])),
             )
         )
 

@@ -1,10 +1,11 @@
 import hashlib
 from typing import TYPE_CHECKING, Any, Optional, cast
+from uuid import UUID
 
 from django.core.validators import RegexValidator
 from django.db import IntegrityError, connection, transaction
 
-from rest_framework import filters, response, serializers, viewsets
+from rest_framework import exceptions, filters, response, serializers, viewsets
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLDialect
@@ -20,8 +21,11 @@ from posthog.hogql.transforms.flag_calls_from_flag_evaluations import expression
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.models.user import User
+from posthog.permissions import scopes_caller_lacks
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.data_modeling.backend.facade import api as modeling_api
+from products.data_modeling.backend.facade.contracts import CONNECTION_BUILD_SCOPE
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseExpression
 
@@ -330,5 +334,29 @@ class DataWarehouseExpressionViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         serializer = self.get_serializer(queryset, many=True)
         return response.Response(serializer.data)
 
+    def perform_create(self, serializer: serializers.BaseSerializer) -> None:
+        self._require_connection_build_access({serializer.validated_data.get("connection_id")})
+        serializer.save()
+
+    def perform_update(self, serializer: serializers.BaseSerializer) -> None:
+        instance = cast(DataWarehouseExpression, serializer.instance)
+        connection_ids = {
+            instance.connection_id,
+            serializer.validated_data.get("connection_id", instance.connection_id),
+        }
+        self._require_connection_build_access(connection_ids)
+        serializer.save()
+
     def perform_destroy(self, instance: DataWarehouseExpression) -> None:
+        self._require_connection_build_access({instance.connection_id})
         instance.soft_delete()
+
+    def _require_connection_build_access(self, connection_ids: set[UUID | None]) -> None:
+        missing_scopes = frozenset(scopes_caller_lacks(self.request, [CONNECTION_BUILD_SCOPE]))
+        for connection_id in connection_ids - {None}:
+            try:
+                modeling_api.assert_user_can_change_connection_expressions(
+                    self.team, connection_id, cast(User, self.request.user), missing_scopes=missing_scopes
+                )
+            except modeling_api.MaterializationForbiddenError as e:
+                raise exceptions.PermissionDenied(str(e))

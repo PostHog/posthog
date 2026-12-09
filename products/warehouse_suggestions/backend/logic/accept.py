@@ -83,6 +83,7 @@ class AcceptRequest:
     user: "User"
     options: AcceptOptions
     was_impersonated: bool
+    missing_scopes: frozenset[str] = frozenset()
 
 
 class Acceptor(ABC):
@@ -376,6 +377,7 @@ class MaterializeAcceptor(Acceptor):
                 was_impersonated=request.was_impersonated,
                 incremental_config=incremental_config,
                 trigger=suggestion_trigger(suggestion),
+                missing_scopes=request.missing_scopes,
             )
         except SavedQueryNotFoundError:
             raise SuggestionSubjectGoneError(WarehouseSuggestionSubjectKind.SAVED_QUERY)

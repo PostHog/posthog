@@ -512,10 +512,15 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                         user=cast(User, request.user),
                         from_browser_session=from_browser_session,
                         hidden_types=hidden_types,
+                        missing_scopes=editing.missing_connection_build_scopes(request),
                     )
             else:
                 # A run publishes the view's rows, so it needs the same read access to the sources as the paths above.
-                assert_user_can_read_saved_query(saved_query, cast(User, request.user))
+                assert_user_can_read_saved_query(
+                    saved_query,
+                    cast(User, request.user),
+                    missing_scopes=editing.missing_connection_build_scopes(request),
+                )
                 # Checked before the watermark is dropped below, so a refused full refresh changes nothing.
                 raise_if_manual_run_is_refused(self.team_id, saved_query.id, from_browser_session=from_browser_session)
                 if body.validated_data["full_refresh"]:
@@ -687,6 +692,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                     bounds, self.user_access_control, team_id=self.team_id
                 ),
                 was_impersonated=is_impersonated(request),
+                missing_scopes=editing.missing_connection_build_scopes(request),
             )
         except SavedQueryNotFoundError:
             raise exceptions.NotFound()
@@ -731,7 +737,12 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
 
     def _require_connection_build_access(self, saved_query: DataWarehouseSavedQuery) -> None:
         try:
-            assert_user_can_change_connection_build(self.team_id, saved_query.id, cast(User, self.request.user))
+            assert_user_can_change_connection_build(
+                self.team_id,
+                saved_query.id,
+                cast(User, self.request.user),
+                missing_scopes=editing.missing_connection_build_scopes(self.request),
+            )
         except MaterializationForbiddenError as e:
             raise exceptions.PermissionDenied(str(e))
 
