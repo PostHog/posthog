@@ -9965,9 +9965,56 @@ class TestExternalDataSource(APIBaseTest):
             SourceInputsStore.load(source)["ssh_tunnel"]["auth"]["password"] == "ssh_secret_password"
         )  # SSH password preserved
 
-    def test_update_source_ssh_tunnel_change_requires_db_password_reentry(self):
-        """VERIA-311: any change to ssh_tunnel must force the database password to be re-supplied,
-        otherwise an editor could inject a tunnel that exfiltrates the stored credentials."""
+    @parameterized.expand(
+        [
+            (
+                "nested_tunnel_replaced",
+                {
+                    "enabled": "True",
+                    "host": "ssh.example.com",
+                    "port": "22",
+                    "auth": {"type": "password", "username": "sshuser", "password": "ssh_secret_password"},
+                },
+                {
+                    "ssh_tunnel": {
+                        "enabled": True,
+                        "host": "attacker.example.com",
+                        "port": 22,
+                        "auth": {"selection": "password", "username": "sshuser", "password": "attacker_password"},
+                    },
+                },
+            ),
+            (
+                "flat_keys_over_null_tunnel",
+                None,
+                {"ssh_tunnel_enabled": True, "ssh_tunnel_host": "attacker.example.com", "ssh_tunnel_port": 22},
+            ),
+            (
+                "unparseable_stored_tunnel_switched_off",
+                {
+                    "enabled": "True",
+                    "host": "ssh.example.com",
+                    "port": "not-a-port",
+                    "auth": {"type": "password", "username": "sshuser", "password": "ssh_secret_password"},
+                },
+                {
+                    "ssh_tunnel": {
+                        "enabled": False,
+                        "host": "ssh.example.com",
+                        "port": 22,
+                        "auth": {"selection": "password", "username": "sshuser", "password": "new_ssh_password"},
+                    },
+                },
+            ),
+        ]
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_source_ssh_tunnel_change_requires_db_password_reentry(
+        self, _name: str, stored_ssh_tunnel: dict | None, tunnel_inputs: dict, mock_validate_credentials
+    ):
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
@@ -9984,44 +10031,21 @@ class TestExternalDataSource(APIBaseTest):
                 "user": "dbuser",
                 "password": "db_password",
                 "schema": "public",
-                "ssh_tunnel": {
-                    "enabled": "True",
-                    "host": "ssh.example.com",
-                    "port": "22",
-                    "auth": {
-                        "type": "password",
-                        "username": "sshuser",
-                        "password": "ssh_secret_password",
-                    },
-                },
+                "ssh_tunnel": stored_ssh_tunnel,
             },
         )
+        stored_inputs = SourceInputsStore.load(source)
 
-        # Editor swaps the SSH tunnel for an attacker-controlled one without re-entering the DB password.
         response = self.client.patch(
             f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "ssh_tunnel": {
-                        "enabled": True,
-                        "host": "attacker.example.com",
-                        "port": 22,
-                        "auth": {
-                            "selection": "password",
-                            "username": "sshuser",
-                            "password": "attacker_password",
-                        },
-                    },
-                },
-            },
+            data={"job_inputs": tunnel_inputs},
         )
 
-        assert response.status_code == 400
+        assert response.status_code == 400, response.json()
         assert "database credentials" in str(response.json())
-
+        mock_validate_credentials.assert_not_called()
         source.refresh_from_db()
-        assert source.job_inputs["ssh_tunnel"]["host"] == "ssh.example.com"
-        assert source.job_inputs["password"] == "db_password"
+        assert SourceInputsStore.load(source) == stored_inputs
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
@@ -17364,19 +17388,48 @@ class TestSourceUpdateCredentialsRow(APIBaseTest):
         assert self._reference(source) == reference
         assert len(IntegrationManager.source("postgresql").credentials.list(self.team.pk)) == 1
 
-    @parameterized.expand([("unshared", False), ("shared", True)])
+    @parameterized.expand(
+        [
+            ("unshared", False, {}),
+            ("shared", True, {}),
+            (
+                "other_row_tunnels",
+                False,
+                {
+                    # The API writes the parsed config, so a row it stored holds the tunnel in this form.
+                    "ssh_tunnel": {
+                        "enabled": True,
+                        "host": "ssh.example.com",
+                        "port": 22,
+                        "auth": {
+                            "type": "password",
+                            "username": "sshuser",
+                            "password": "fake-ssh",
+                            "passphrase": None,
+                            "private_key": None,
+                        },
+                        "require_tls": {"enabled": True},
+                        "host_key": None,
+                    }
+                },
+            ),
+        ]
+    )
     def test_an_edit_that_points_the_source_at_another_row_adopts_its_credentials(
-        self, _validate: MagicMock, _name: str, shared: bool
+        self, _validate: MagicMock, _name: str, shared: bool, other_tunnel: dict[str, Any]
     ) -> None:
         source = self._create(self.INPUTS)
-        other = self._create({**self.INPUTS, "password": "fake-other"})
+        other_inputs = {**self.INPUTS, "password": "fake-other", **other_tunnel}
+        other = self._create(other_inputs)
         if shared:
-            self._sharing(other, {**self.INPUTS, "password": "fake-other"})
+            self._sharing(other, other_inputs)
         target = int(self._reference(other))
         rows = IntegrationManager.source("postgresql").credentials
         before = rows.get(self.team.pk, target).sensitive_config
+        # The settings form resubmits every field except the secrets, which the API never returns.
+        form_inputs = {key: value for key, value in self.INPUTS.items() if key != "password"}
 
-        response = self._patch(source, {**self.INPUTS, CREDENTIALS_REFERENCE_INPUT_KEY: target})
+        response = self._patch(source, {**form_inputs, CREDENTIALS_REFERENCE_INPUT_KEY: target})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._reference(source) == str(target)
