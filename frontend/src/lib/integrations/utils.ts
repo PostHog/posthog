@@ -3,6 +3,7 @@ import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { IntegrationKind, IntegrationType } from '~/types'
 
 import IconApple from 'public/services/apple_search_ads.png'
+import IconAwsKinesis from 'public/services/aws-kinesis.png'
 import IconAwsS3 from 'public/services/aws-s3.png'
 import IconAws from 'public/services/aws.png'
 import IconAzureBlob from 'public/services/azure-blob-storage.png'
@@ -148,6 +149,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     'aws-s3': IconAwsS3,
     'aws-warehouse-sources': IconAws,
     'aws-redshift': IconRedshift,
+    'aws-kinesis': IconAwsKinesis,
     's3-compatible': IconS3Compatible,
     snowflake: IconSnowflake,
     motherduck: IconMotherDuck,
@@ -220,6 +222,8 @@ export const getIntegrationNameFromKind = (kind: string): string => {
             return 'PostgreSQL'
         case 'aws-s3':
             return 'AWS S3'
+        case 'aws-kinesis':
+            return 'AWS Kinesis'
         case 'aws-warehouse-sources':
             return 'AWS role'
         // Named after the batch export destination users already see, not the `aws-` kind prefix.

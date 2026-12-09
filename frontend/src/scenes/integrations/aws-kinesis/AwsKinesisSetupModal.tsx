@@ -4,6 +4,7 @@ import { Form } from 'kea-forms'
 import { LemonBanner, LemonButton, LemonInput, LemonModal, LemonTabs } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { AwsRoleRequirements } from 'scenes/integrations/components/AwsRoleRequirements'
 
 import { AwsKinesisSetupModalLogicProps, awsKinesisSetupModalLogic } from './awsKinesisSetupModalLogic'
@@ -12,6 +13,9 @@ export const AwsKinesisSetupModal = (props: AwsKinesisSetupModalLogicProps): JSX
     const logic = awsKinesisSetupModalLogic(props)
     const { authMode, isAwsKinesisIntegrationSubmitting } = useValues(logic)
     const { setAuthMode, submitAwsKinesisIntegration } = useActions(logic)
+    // The CDP role comes from the instance setting, so the role shown here is always the role that PostHog
+    // validates the customer's role against.
+    const { preflight } = useValues(preflightLogic)
 
     return (
         <LemonModal
@@ -66,7 +70,8 @@ export const AwsKinesisSetupModal = (props: AwsKinesisSetupModalLogicProps): JSX
                             />
                         </LemonField>
                         <AwsRoleRequirements
-                            posthogRole="cdp-destinations"
+                            posthogRoleArn={preflight?.cdp_aws_external_role_arn ?? null}
+                            jobs="deliveries"
                             permissions={
                                 <>
                                     Grant the role <code>kinesis:PutRecord</code> and <code>kinesis:PutRecords</code> on

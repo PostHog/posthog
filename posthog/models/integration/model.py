@@ -194,6 +194,7 @@ class Integration(models.Model):
         ANTHROPIC = "anthropic"
         APPLE_ADS = "apple-ads"
         APPLE_PUSH = "apns"
+        AWS_KINESIS = "aws-kinesis"
         AWS_REDSHIFT = "aws-redshift"
         AWS_S3 = "aws-s3"
         AWS_WAREHOUSE_SOURCES = "aws-warehouse-sources"
@@ -340,7 +341,7 @@ class Integration(models.Model):
             return self.integration_id or "unknown ID"
         if self.kind == Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES:
             return f"{self.integration_id or 'unknown ID'} (AWS role '{self.config.get('aws_role_arn')}')"
-        if self.kind == Integration.IntegrationKind.AWS_S3:
+        if self.kind in (Integration.IntegrationKind.AWS_S3, Integration.IntegrationKind.AWS_KINESIS):
             name = self.integration_id or "unknown ID"
 
             account_id = self.config.get("aws_account_id")

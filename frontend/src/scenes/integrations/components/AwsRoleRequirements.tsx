@@ -17,22 +17,33 @@ const BATCH_EXPORTS_ROLE_ARN_BY_REGION: AwsRoleArnByRegion = {
 /**
  * The trust-policy checklist shown on the "assume IAM role" tab of an AWS integration setup modal.
  * The first two steps are the same for every AWS service, so callers only supply the permissions
- * their service needs.
+ * their service needs, and the PostHog role that their integration assumes from.
  */
 export function AwsRoleRequirements({
     permissions,
     posthogRoleArnByRegion = BATCH_EXPORTS_ROLE_ARN_BY_REGION,
+    posthogRoleArn: posthogRoleArnOverride,
     jobs = 'exports',
 }: {
     permissions: JSX.Element
     posthogRoleArnByRegion?: AwsRoleArnByRegion
+    /**
+     * PostHog's role when it comes from an instance setting rather than a fixed regional ARN.
+     * `null` means the instance has no role configured, so no regional fallback is shown.
+     */
+    posthogRoleArn?: string | null
     /** What fails without the external ID condition, e.g. "exports" or "syncs". */
     jobs?: string
 }): JSX.Element {
     const { currentOrganization } = useValues(organizationLogic)
     const { preflight } = useValues(preflightLogic)
 
-    const posthogRoleArn = preflight?.region ? posthogRoleArnByRegion[preflight.region] : undefined
+    const posthogRoleArn =
+        posthogRoleArnOverride !== undefined
+            ? posthogRoleArnOverride
+            : preflight?.region
+              ? posthogRoleArnByRegion[preflight.region]
+              : undefined
 
     const steps: JSX.Element[] = [
         posthogRoleArn ? (
