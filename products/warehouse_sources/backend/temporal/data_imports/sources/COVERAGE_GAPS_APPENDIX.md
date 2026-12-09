@@ -9385,10 +9385,10 @@ Note: The source ships an api_inventory.md documenting the 10 implemented paths;
 
 Re-audited 2026-11-19 against: <https://developers.mailerlite.com/llms.txt>
 
-- [ ] `Product variants (GET /api/ecommerce/shops/{shop_id}/products/{product_id}/variants)` — variant level catalog that order line items reference, fan-out over shops and products (medium)
-- [ ] `Category products (GET /api/ecommerce/shops/{shop_id}/categories/{category_id}/products)` — product to category join table for category revenue breakdowns (medium)
-- [ ] `Campaign e-commerce orders (GET /api/campaigns/{campaign_id}/reports/ecommerce/orders)` — orders and revenue attributed to each sent campaign (medium)
-- [ ] `Automation order activity (GET /api/automations/{automation_id}/order-activity)` — orders attributed to automation emails; needs a time_frame parameter (medium)
+- [x] `Product variants (GET /api/ecommerce/shops/{shop_id}/products/{product_id}/variants)` — variant level catalog that order line items reference, fan-out over shops and products (medium)
+- [x] `Category products (GET /api/ecommerce/shops/{shop_id}/categories/{category_id}/products)` — product to category join table for category revenue breakdowns (medium)
+- [ ] `Campaign e-commerce orders (GET /api/campaigns/{campaign_id}/reports/ecommerce/orders)` — orders and revenue attributed to each sent campaign (medium). Skipped: rows have no order id, and ecommerce_orders already carries each order's attribution (email_id, type).
+- [ ] `Automation order activity (GET /api/automations/{automation_id}/order-activity)` — orders attributed to automation emails; needs a time_frame parameter (medium). Skipped: rows have no order id, and ecommerce_orders already carries each order's attribution (email_id, type).
 - [ ] `Automation step run counts (GET /api/automations/{automation_id}/steps/run-counts)` — how many subscribers ran through each automation step (low)
 - [ ] `Files (GET /api/files)` — media library listing of images, PDFs and EPUBs (low)
 
