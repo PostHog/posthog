@@ -854,6 +854,10 @@ def _flag_reference_not_an_id_error(reference: JsonValue) -> serializers.Validat
     )
 
 
+def _stored_flag_references(stored_filters: Mapping[str, JsonValue] | None) -> set[str]:
+    return {str(reference) for reference in flag_dependency_references(stored_filters or {}) if reference}
+
+
 def _reject_non_id_flag_references(filters: Mapping[str, JsonValue] | None) -> None:
     for reference in flag_dependency_references(filters):
         if parse_flag_reference(reference) is None:
@@ -3805,12 +3809,8 @@ class FeatureFlagSerializer(
                 if property_type is None or prop.get("type") == property_type:
                     yield prop
 
-    def _stored_flag_references(self) -> set[str]:
-        stored_filters = (self.instance.filters if self.instance is not None else None) or {}
-        return {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
-
     def _reject_added_non_id_flag_references(self, filters: Mapping[str, JsonValue]) -> None:
-        stored_references = self._stored_flag_references()
+        stored_references = _stored_flag_references(self.instance.filters if self.instance is not None else None)
         for reference in flag_dependency_references(filters):
             if reference and parse_flag_reference(reference) is None and str(reference) not in stored_references:
                 raise _flag_reference_not_an_id_error(reference)
@@ -3869,7 +3869,7 @@ class FeatureFlagSerializer(
             )
 
         flag_dependencies = self._extract_flag_dependencies(
-            filters, added_ids=added_ids, stored_references=self._stored_flag_references()
+            filters, added_ids=added_ids, stored_references=_stored_flag_references(stored_filters)
         )
         hidden_dependencies = unchecked_dependency_keys(filters, flag_dependencies)
         if not flag_dependencies and not hidden_dependencies:
