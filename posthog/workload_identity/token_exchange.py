@@ -70,6 +70,7 @@ from posthog.workload_identity.providers import (
     WorkloadProviderKey,
     get_supported_workload_providers,
     get_workload_provider_by_issuer,
+    key_published_for_signing,
     normalize_issuer,
     workload_site_url,
 )
@@ -363,10 +364,7 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't an RSA or EC key."
         )
-    # PyJWT reads neither field, so a key the issuer marked for encryption would otherwise verify signatures.
-    jwk_data = key._jwk_data
-    key_ops = jwk_data.get("key_ops", ["verify"])
-    if jwk_data.get("use", "sig") != "sig" or not isinstance(key_ops, list) or "verify" not in key_ops:
+    if not key_published_for_signing(key._jwk_data):
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't published for signing."
         )
