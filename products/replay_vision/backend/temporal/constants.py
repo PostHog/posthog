@@ -240,3 +240,5 @@ HIGHLIGHT_REBUILD_ACTIVITY_TIMEOUT = dt.timedelta(minutes=8)
 HIGHLIGHT_REBUILD_HEARTBEAT_TIMEOUT = dt.timedelta(minutes=5)
 # The activity starts no team after this, which leaves a slow last build room inside the activity timeout.
 HIGHLIGHT_REBUILD_CLAIM_BUDGET = dt.timedelta(minutes=3)
+# One sweep building teams back to back used most of every peak hour, so a run starts this many in parallel.
+HIGHLIGHT_REBUILD_CONCURRENCY = 3

@@ -1,5 +1,6 @@
 """Rebuilds the stored highlight feeds of teams whose ranks changed."""
 
+import asyncio
 import datetime as dt
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,7 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 from products.replay_vision.backend.temporal.constants import (
     HIGHLIGHT_REBUILD_ACTIVITY_TIMEOUT,
+    HIGHLIGHT_REBUILD_CONCURRENCY,
     HIGHLIGHT_REBUILD_EXECUTION_TIMEOUT,
     HIGHLIGHT_REBUILD_HEARTBEAT_TIMEOUT,
     HIGHLIGHT_REBUILD_INTERVAL,
@@ -31,6 +33,8 @@ with workflow.unsafe.imports_passed_through():
         rebuild_highlight_feeds_activity,
     )
 
+HIGHLIGHT_REBUILD_CONCURRENT_PATCH = "replay-vision-highlight-rebuild-concurrent-2026-12"
+
 
 @workflow.defn(name=HIGHLIGHT_REBUILD_WORKFLOW_NAME)
 class RebuildHighlightFeedsWorkflow(PostHogWorkflow):
@@ -39,13 +43,20 @@ class RebuildHighlightFeedsWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: RebuildHighlightFeedsInputs) -> RebuildHighlightFeedsResult:
-        # No retry: the schedule starts the next run a minute later, and it picks up whatever this one left.
-        return await workflow.execute_activity(
-            rebuild_highlight_feeds_activity,
-            start_to_close_timeout=HIGHLIGHT_REBUILD_ACTIVITY_TIMEOUT,
-            heartbeat_timeout=HIGHLIGHT_REBUILD_HEARTBEAT_TIMEOUT,
-            retry_policy=RetryPolicy(maximum_attempts=1),
+        sweeps = HIGHLIGHT_REBUILD_CONCURRENCY if workflow.patched(HIGHLIGHT_REBUILD_CONCURRENT_PATCH) else 1
+        results = await asyncio.gather(
+            *(
+                # No retry: the schedule starts the next run a minute later, and it picks up whatever this one left.
+                workflow.execute_activity(
+                    rebuild_highlight_feeds_activity,
+                    start_to_close_timeout=HIGHLIGHT_REBUILD_ACTIVITY_TIMEOUT,
+                    heartbeat_timeout=HIGHLIGHT_REBUILD_HEARTBEAT_TIMEOUT,
+                    retry_policy=RetryPolicy(maximum_attempts=1),
+                )
+                for _ in range(sweeps)
+            )
         )
+        return RebuildHighlightFeedsResult(built=sum(result.built for result in results))
 
 
 async def create_replay_vision_highlight_rebuild_schedule(client: "Client") -> None:

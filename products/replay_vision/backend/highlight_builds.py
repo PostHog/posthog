@@ -245,16 +245,19 @@ def rebuild_changed_feeds(anchor_version: int, *, on_team: Callable[[], bool] | 
         )
     )
     changed = Q(changes__gt=F("built_changes"))
-    due = list(
-        # Every team's state, since the sweep picks which teams to build.
-        states.filter(changed | (Q(built_at__lt=now - STALE_AFTER) & has_entries))
-        .filter(Q(built_at__isnull=True) | Q(built_at__lt=now - REBUILD_DEBOUNCE))
-        .filter(Q(attempted_at__isnull=True) | Q(attempted_at__lt=now - REBUILD_DEBOUNCE))
-        # Least recently tried first, so neither a run of changed teams nor a run of stale ones starves the other.
-        .order_by(F("attempted_at").asc(nulls_first=True))
-        .values_list("team_id", flat=True)[:REBUILDS_PER_SWEEP]
-    )
-    states.filter(team_id__in=due).update(attempted_at=now)
+    # Several sweeps run at once, and skipping rows another sweep is claiming keeps them from building the same teams.
+    with transaction.atomic():
+        due = list(
+            # Every team's state, since the sweep picks which teams to build.
+            states.filter(changed | (Q(built_at__lt=now - STALE_AFTER) & has_entries))
+            .filter(Q(built_at__isnull=True) | Q(built_at__lt=now - REBUILD_DEBOUNCE))
+            .filter(Q(attempted_at__isnull=True) | Q(attempted_at__lt=now - REBUILD_DEBOUNCE))
+            # Least recently tried first, so neither a run of changed teams nor a run of stale ones starves the other.
+            .order_by(F("attempted_at").asc(nulls_first=True))
+            .select_for_update(skip_locked=True)
+            .values_list("team_id", flat=True)[:REBUILDS_PER_SWEEP]
+        )
+        states.filter(team_id__in=due).update(attempted_at=now)
     built = 0
     for team_id in due:
         if on_team is not None and not on_team():
