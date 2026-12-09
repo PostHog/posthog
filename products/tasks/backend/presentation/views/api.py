@@ -2490,6 +2490,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "artifacts_preview",
     )
     _VISIBILITY_ONLY_ACTIONS = ("analyze",)
+    _AGENT_DRIVING_ACTIONS = ("command", "connection_token")
 
     def _one_shot_analysis_response(self, task_id: str) -> Response | None:
         """Refuse to add runs to a server-created analysis task; see the facade reader."""
@@ -2556,9 +2557,12 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             and run_id is not None
             and is_sandbox_origin_request(self.request)
             and not self._sent_by_run_sandbox
-            and tasks_facade.task_run_awaits_first_message(run_id, task_id, self.team_id)
+            and (
+                self.action in self._AGENT_DRIVING_ACTIONS
+                or tasks_facade.task_run_awaits_first_message(run_id, task_id, self.team_id)
+            )
         ):
-            raise PermissionDenied(_SANDBOX_RUN_DISABLED_MESSAGE)
+            raise PermissionDenied("Task sandboxes cannot message or change this run")
         return task_id
 
     def _log_context_viewer(self) -> tasks_contracts.TaskRunContextViewer | None:

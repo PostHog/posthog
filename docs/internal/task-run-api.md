@@ -18,7 +18,8 @@ A sandbox token can start a background agent run through `start_run` or the task
 - The new run is always a background run. Its state records `agent_parent_task_id` and `agent_parent_run_id`, and callers cannot change or remove them.
 
 Sandbox tokens still cannot start runs through warm creation, warm activation, warm resumes, cloud resumes, custom image builder sessions, custom image builds, or the endpoints under `/tasks/{task_id}/runs/`.
-A sandbox token also cannot message or change a run that waits for its first message, unless the token was issued for that run.
+A sandbox token cannot send commands to a run or get its connection token, unless the token was issued for that run.
+The same applies to any change to a run that waits for its first message.
 Requests through a PostHog connection keep the sandbox origin and the same run restrictions.
 The origin marker does not grant sandbox access.
 PostHog Desktop access, runtime access, and usage limits still apply.

@@ -17170,16 +17170,19 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
     @parameterized.expand(
         [
             ("command", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
-            ("command", "other_sandbox", False, status.HTTP_200_OK),
+            ("command", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("command", "person", True, status.HTTP_200_OK),
+            ("connection_token", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("update", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
+            ("update", "other_sandbox", False, status.HTTP_200_OK),
             ("update", "sibling_sandbox", True, status.HTTP_403_FORBIDDEN),
             ("update", "own_sandbox", True, status.HTTP_200_OK),
         ]
     )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     @patch("products.tasks.backend.temporal.client.signal_task_followup_message")
-    def test_sandbox_cannot_drive_a_run_that_waits_for_its_first_message(
+    def test_sandbox_cannot_drive_another_run(
         self, endpoint, caller, waiting, expected_status, mock_signal_followup, _mock_publish
     ):
         task = self.create_task()
@@ -17197,6 +17200,9 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
         if endpoint == "command":
             response = client.post(self._command_url(task, run), self._make_user_message(), format="json")
+        elif endpoint == "connection_token":
+            reset_sandbox_jwt_key_cache()
+            response = client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/connection_token/")
         else:
             response = client.patch(
                 f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/",
