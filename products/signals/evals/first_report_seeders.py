@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -29,17 +30,24 @@ from products.posthog_ai.evals.error_tracking.seeders import _build_exception_pr
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 from products.warehouse_sources.backend.facade.api import all_queryable_table_names, soft_delete_tables
 
-from .first_report_fixture import (
-    BASELINE_VERSION,
-    CURRENT_VERSION,
-    UPLOAD_ERROR,
-    UPLOAD_FINGERPRINT,
-    UploadEvent,
-    upload_events,
-)
+from .first_report_fixture import BASELINE_VERSION, CURRENT_VERSION, UPLOAD_ERROR, UPLOAD_FINGERPRINT, upload_events
 
 
-def insert_events(team: Team, events: list[UploadEvent]) -> None:
+class SeedEvent(Protocol):
+    @property
+    def event(self) -> str: ...
+    @property
+    def distinct_id(self) -> str: ...
+    @property
+    def person_id(self) -> str: ...
+    @property
+    def timestamp(self) -> datetime: ...
+    @property
+    def properties(self) -> dict[str, JsonValue]: ...
+
+
+def insert_events(team: Team, events: Sequence[SeedEvent]) -> None:
+    """Write events and one person per distinct id, created at that person's first listed event."""
     native_schema = use_new_events_schema(team.pk)
     columns = [
         "uuid",
@@ -57,27 +65,37 @@ def insert_events(team: Team, events: list[UploadEvent]) -> None:
         "person_mode",
         "created_at",
     ]
-    people = {event.distinct_id: event for event in events if event.event == "signed_up"}
-    person_values: list[str] = []
-    identity_values: list[str] = []
-    params: dict[str, object] = {"team": team.id}
-    for index, event in enumerate(people.values()):
-        params.update(
-            {
-                f"id{index}": event.person_id,
-                f"distinct{index}": event.distinct_id,
-                f"time{index}": event.timestamp,
-                f"props{index}": "{}",
-            }
+    people: dict[str, SeedEvent] = {}
+    for event in events:
+        people.setdefault(event.distinct_id, event)
+    first_events = list(people.values())
+    params: dict[str, object]
+    for offset in range(0, len(first_events), 1000):
+        person_values: list[str] = []
+        identity_values: list[str] = []
+        params = {"team": team.id}
+        for index, event in enumerate(first_events[offset : offset + 1000]):
+            params.update(
+                {
+                    f"id{index}": event.person_id,
+                    f"distinct{index}": event.distinct_id,
+                    f"time{index}": event.timestamp,
+                    f"props{index}": "{}",
+                }
+            )
+            person_values.append(
+                f"(%(id{index})s, %(time{index})s, %(team)s, %(props{index})s, 1, now(), 0, 0, 1, %(time{index})s)"
+            )
+            identity_values.append(f"(%(distinct{index})s, %(id{index})s, %(team)s, 0, 1, now(), 0, 0)")
+        sync_execute(
+            INSERT_PERSON_BULK_SQL + ",".join(person_values), params, workload=Workload.OFFLINE, team_id=team.id
         )
-        person_values.append(
-            f"(%(id{index})s, %(time{index})s, %(team)s, %(props{index})s, 1, now(), 0, 0, 1, %(time{index})s)"
+        sync_execute(
+            BULK_INSERT_PERSON_DISTINCT_ID2 + ",".join(identity_values),
+            params,
+            workload=Workload.OFFLINE,
+            team_id=team.id,
         )
-        identity_values.append(f"(%(distinct{index})s, %(id{index})s, %(team)s, 0, 1, now(), 0, 0)")
-    sync_execute(INSERT_PERSON_BULK_SQL + ",".join(person_values), params, workload=Workload.OFFLINE, team_id=team.id)
-    sync_execute(
-        BULK_INSERT_PERSON_DISTINCT_ID2 + ",".join(identity_values), params, workload=Workload.OFFLINE, team_id=team.id
-    )
     for offset in range(0, len(events), 250):
         rows: list[str] = []
         params = {}
