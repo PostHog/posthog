@@ -237,10 +237,11 @@ def _trusted_policies() -> QuerySet[WorkloadTrustPolicy]:
 
 def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
     """Whether a policy by `author` in `team` is live: the organization is active and has the plan feature, and the
-    rollout reaches the author. A deactivated organization keeps its stored policies, so it is checked here."""
+    rollout reaches the author. A deactivated organization keeps its stored policies, so it is checked here, the
+    way permissions read it: only False is deactivated."""
     organization = team.organization
     return (
-        organization.is_active
+        organization.is_active is not False
         and organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS)
         and custom_issuer_rollout_reaches_author(team, author)
     )
