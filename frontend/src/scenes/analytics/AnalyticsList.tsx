@@ -31,6 +31,7 @@ import {
 } from '@posthog/quill'
 
 import { NotFound } from 'lib/components/NotFound'
+import { QuillDataTableSkeleton } from 'lib/components/QuillDataTableSkeleton/QuillDataTableSkeleton'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { cn } from 'lib/utils/css-classes'
@@ -54,7 +55,6 @@ import { AnalyticsFolderBreadcrumbs } from './AnalyticsFolderBreadcrumbs'
 import { AnalyticsListRow, analyticsListColumns, analyticsListRowId } from './AnalyticsListColumns'
 import { AnalyticsListFilters } from './AnalyticsListFilters'
 import { analyticsListLogic, analyticsListUrlParams } from './analyticsListLogic'
-import { AnalyticsListSkeleton } from './AnalyticsListSkeleton'
 import { AnalyticsPinMenuItem } from './AnalyticsPinMenuItem'
 import { analyticsSelectionLogic } from './analyticsSelectionLogic'
 import { AnalyticsSpaceGlyph } from './AnalyticsSpaceGlyph'
@@ -176,7 +176,7 @@ function AnalyticsListContent(): JSX.Element {
         if (listState === 'loading') {
             return (
                 <Card size="sm" flush className="pt-0">
-                    <AnalyticsListSkeleton columns={columns} />
+                    <QuillDataTableSkeleton columns={columns} label="Loading analytics" />
                 </Card>
             )
         }

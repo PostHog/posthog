@@ -89,6 +89,11 @@ class TestRequestLogSignalHandlers(SimpleTestCase):
                 "GET /api/projects/1/aeo_prompts/citations/?domain=<redacted>&url=<redacted>",
             ),
             (
+                "dashboards_v2_board_list",
+                "GET /api/projects/1/dashboard_v2/boards/?search=acme+churn&created_by=0190-uuid",
+                "GET /api/projects/1/dashboard_v2/boards/?search=<redacted>&created_by=<redacted>",
+            ),
+            (
                 "same_params_kept_elsewhere",
                 "GET /api/projects/1/insights/?search=funnel",
                 "GET /api/projects/1/insights/?search=funnel",

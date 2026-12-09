@@ -14,6 +14,8 @@ CREDENTIAL_QUERY_PARAMS = frozenset({"personal_api_key", "token", "access_token"
 # AI visibility reads take a project's unpublished keywords, brands, domains and URLs as plain query params,
 # under more names than a list would keep up with, so every value on those routes is redacted.
 AI_VISIBILITY_PATH_MARKER = "/aeo_"
+# The dashboards v2 board list filters by board title and creator, which board access checks guard.
+REDACT_EVERY_VALUE_PATH_MARKERS = (AI_VISIBILITY_PATH_MARKER, "/dashboard_v2/boards")
 _REDACTED = "<redacted>"
 
 
@@ -21,7 +23,7 @@ def redact_credential_query_params(request_line: str) -> str:
     path, separator, query = request_line.partition("?")
     if not separator:
         return request_line
-    redact_every_value = AI_VISIBILITY_PATH_MARKER in path
+    redact_every_value = any(marker in path for marker in REDACT_EVERY_VALUE_PATH_MARKERS)
     params = query.split("&")
     for index, param in enumerate(params):
         name, has_value, _ = param.partition("=")
