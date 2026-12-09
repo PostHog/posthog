@@ -1,8 +1,11 @@
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
+import { useMemo } from 'react'
 
 import { IconSend } from '@posthog/icons'
 import { LemonButton, LemonSearchableSelect, Spinner } from '@posthog/lemon-ui'
+
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 
 import { createDisabledReason } from './broadcastLifecycle'
 import { broadcastPreviewLogic } from './broadcastPreviewLogic'
@@ -48,6 +51,7 @@ export function BroadcastEmailPreview({
     const { setModalOpen } = useActions(broadcastTestSendLogic)
 
     const hasContent = !!(email.html || email.text)
+    const previewDocument = useMemo(() => emailPreviewDocument(previewHtml), [previewHtml])
 
     return (
         <div className="flex flex-col gap-3">
@@ -109,13 +113,13 @@ export function BroadcastEmailPreview({
                 <div className="group/email-preview relative">
                     {email.html ? (
                         <iframe
-                            srcDoc={previewHtml}
+                            srcDoc={previewDocument}
                             sandbox=""
                             title="Email preview"
-                            className="block h-96 w-full rounded border border-border bg-white"
+                            className="ph-no-capture block h-96 w-full rounded border border-border bg-white"
                         />
                     ) : (
-                        <div className="text-muted max-h-96 overflow-y-auto whitespace-pre-wrap text-sm">
+                        <div className="ph-no-capture text-muted max-h-96 overflow-y-auto whitespace-pre-wrap text-sm">
                             {previewText}
                         </div>
                     )}

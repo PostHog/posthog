@@ -55,6 +55,21 @@ def save_app_integration(team_id: int, api_key: str, created_by_id: int | None) 
     return integration
 
 
+def link_stored_app_integration(team_id: int, integration_id: int) -> bool:
+    """Point the sync config at a stored key without creating one. False when the key is gone."""
+    if stored_app_api_key(team_id, integration_id) is None:
+        return False
+    config, _ = OptOutSyncConfig.objects.get_or_create(team_id=team_id)
+    config.app_integration_id = integration_id
+    config.save(update_fields=["app_integration"])
+    return True
+
+
+def stored_app_integration_id(team_id: int) -> int | None:
+    integration = IntegrationManager.customerio_app.token.find(team_id)
+    return integration.id if integration else None
+
+
 def stored_app_api_key(team_id: int, integration_id: int) -> str | None:
     try:
         integration = IntegrationManager.customerio_app.token.get(team_id, integration_id)
@@ -63,9 +78,12 @@ def stored_app_api_key(team_id: int, integration_id: int) -> str | None:
     return integration.sensitive_config.get("app_api_key")
 
 
-def import_from_customerio(team_id: int, app_api_key: str | None, created_by_id: int | None) -> dict[str, Any]:
-    api_key = resolve_app_api_key(team_id, app_api_key)
-    save_app_integration(team_id, api_key, created_by_id)
+def save_app_api_key(team_id: int, app_api_key: str | None, created_by_id: int | None) -> None:
+    save_app_integration(team_id, resolve_app_api_key(team_id, app_api_key), created_by_id)
+
+
+def import_from_customerio(team_id: int, created_by_id: int | None) -> dict[str, Any]:
+    api_key = resolve_app_api_key(team_id, None)
     config = OptOutSyncConfig.objects.get(team_id=team_id)
 
     # Run import synchronously

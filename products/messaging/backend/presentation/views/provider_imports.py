@@ -15,6 +15,7 @@ from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
@@ -41,9 +42,18 @@ from products.messaging.backend.facade.provider_imports import (
     start_provider_import,
     template_image_access,
 )
+from products.messaging.backend.presentation.provider_key_budget import (
+    is_sendable_key,
+    one_import_start,
+    project_key_check,
+    spend_person_key_check,
+)
 from products.workflows.backend.facade.email_images import can_upload_media
 
 CUSTOMERIO_PROVIDER = "customerio"
+
+
+KEY_SENDING_AUTHENTICATORS = (SessionAuthentication, PersonalAPIKeyAuthentication)
 
 
 class ImportStepOptionSerializer(serializers.Serializer):
@@ -187,6 +197,12 @@ class ProviderImportRunSerializer(serializers.Serializer):
     )
 
 
+def _validate_sendable_key(value: str) -> str:
+    if not is_sendable_key(value):
+        raise serializers.ValidationError("The API key has a line break or another character a key can't contain.")
+    return value
+
+
 class StartProviderImportSerializer(serializers.Serializer):
     provider = serializers.ChoiceField(choices=IMPORT_PROVIDER_CHOICES, help_text="The provider to import from.")
     steps = serializers.ListField(
@@ -198,7 +214,7 @@ class StartProviderImportSerializer(serializers.Serializer):
         required=False,
         write_only=True,
         max_length=512,
-        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.",
+        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time. Only someone signed in to PostHog or a personal API key can send a key. OAuth and other delegated tokens, such as an agent or MCP client uses, get a 400 and can only reuse a stored Customer.io key.",
     )
     settings = serializers.DictField(
         child=serializers.CharField(max_length=64),
@@ -206,19 +222,25 @@ class StartProviderImportSerializer(serializers.Serializer):
         help_text="Values for the provider's `settings`, by setting key, from the `providers` endpoint. A setting with a null `default` is required, such as Mailgun's `region`.",
     )
 
+    def validate_api_key(self, value: str) -> str:
+        return _validate_sendable_key(value)
+
 
 class CheckDomainSetupSerializer(serializers.Serializer):
     provider = serializers.ChoiceField(choices=IMPORT_PROVIDER_CHOICES, help_text="The provider to import from.")
     api_key = serializers.CharField(
         write_only=True,
         max_length=512,
-        help_text="The provider's API key, the same one you'd start the import with. It isn't stored.",
+        help_text="The provider's API key, the same one you'd start the import with. It isn't stored. Only a request from someone signed in to PostHog can send a key.",
     )
     settings = serializers.DictField(
         child=serializers.CharField(max_length=64),
         required=False,
         help_text="The same `settings` you'd start the import with, such as Mailgun's `region`.",
     )
+
+    def validate_api_key(self, value: str) -> str:
+        return _validate_sendable_key(value)
 
 
 class DomainSetupCheckSerializer(serializers.Serializer):
@@ -257,6 +279,24 @@ class DomainCheckThrottled(Throttled):
     default_detail = "This project checked its sending domains too many times."
     extra_detail_singular = "Try again in {wait} second."
     extra_detail_plural = "Try again in {wait} seconds."
+
+
+# Rejections the request causes on its own: a step or setting the provider lacks, a missing key, or a run already
+# going when the request starts. None of them reach the provider, so they cost the project nothing.
+_LOCAL_REJECTIONS = frozenset({"unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials"})
+
+
+def _credential(request: Request) -> str:
+    """A person in the app and their tokens spend separate budgets. Every token shares one, so a new key buys no more."""
+    if isinstance(getattr(request, "successful_authenticator", None), SessionAuthentication):
+        return "session"
+    return "token"
+
+
+def _provider_not_reached(error: Exception) -> bool:
+    if isinstance(error, ProviderImportRejected):
+        return error.reason in _LOCAL_REJECTIONS
+    return isinstance(error, ProviderImportConflict) and not error.provider_reached
 
 
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -305,6 +345,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 description="The provider or a step is unknown, or the API key is missing or rejected."
             ),
             409: OpenApiResponse(description="An import from this provider is running, or a different key is stored."),
+            429: OpenApiResponse(description="Too many imports started or domains checked. Wait, then try again."),
             503: OpenApiResponse(description="The provider did not respond while checking the API key."),
         },
         summary="Start a background import from another messaging tool",
@@ -364,23 +405,49 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
             ):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
+        # After the access checks, so a token that lacks a scope hears about the scope, and before any charge.
+        self._refuse_key_from_a_token(request, data.get("api_key"))
+        if data["provider"] == CUSTOMERIO_PROVIDER and data.get("api_key"):
+            # A new Customer.io key is saved as the project's integration, so it needs the rights adding one takes.
+            if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["integration:write"]):
+                raise PermissionDenied(
+                    "Saving a Customer.io key adds it to the project's integrations, so this key needs the "
+                    "integration:write scope."
+                )
+            if not authorization.check(
+                resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
+            ):
+                raise PermissionDenied("You need edit access to integrations to save a Customer.io key.")
+            if not TeamMemberStrictManagementPermission().has_permission(request, self):
+                raise PermissionDenied("Only project admins can save a Customer.io key.")
+        spend_person_key_check(request.user.id, self.team_id, _credential(request), "start")
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
-            run = start_provider_import(
-                self.team_id,
-                data["provider"],
-                data["steps"],
-                data.get("api_key"),
-                request.user.id,
-                data.get("settings"),
-                template_image_access(
-                    can_upload=lambda: can_upload_media(team_id=self.team_id, user_id=request.user.id, scopes=scopes),
+            with (
+                one_import_start(self.team_id, data["provider"]),
+                project_key_check(
+                    self.team_id,
+                    "domain_setup_start" if DOMAIN_SETUP_STEP in data["steps"] else "start",
+                    provider_not_reached=_provider_not_reached,
                 ),
-            )
+            ):
+                run = start_provider_import(
+                    self.team_id,
+                    data["provider"],
+                    data["steps"],
+                    data.get("api_key"),
+                    request.user.id,
+                    data.get("settings"),
+                    template_image_access(
+                        can_upload=lambda: can_upload_media(
+                            team_id=self.team_id, user_id=request.user.id, scopes=scopes
+                        ),
+                    ),
+                )
         except ProviderImportRejected as e:
             report_user_action(
                 request.user,
@@ -419,15 +486,17 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider can't add sending domains, or the API key is missing or rejected."
             ),
-            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+            429: OpenApiResponse(description="Too many imports started or domains checked. Wait, then try again."),
             503: OpenApiResponse(description="The provider did not respond."),
         },
         summary="Check which sending domains an import would add",
     )
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        self._require_project_access("editor")
         data = request.validated_data
+        self._refuse_key_from_a_token(request, data["api_key"])
+        self._require_project_access("editor")
+        spend_person_key_check(request.user.id, self.team_id, _credential(request), "domain_check")
         provider = next((option for option in self._providers() if option.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
@@ -441,18 +510,29 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not decision.allowed:
             raise DomainCheckThrottled(decision.retry_after)
         try:
-            check = check_domain_setup(
-                self.team_id,
-                str(self.team.organization_id),
-                data["provider"],
-                data["api_key"],
-                data.get("settings") or {},
-            )
+            with project_key_check(self.team_id, "domain_check", provider_not_reached=_provider_not_reached):
+                check = check_domain_setup(
+                    self.team_id,
+                    str(self.team.organization_id),
+                    data["provider"],
+                    data["api_key"],
+                    data.get("settings") or {},
+                )
         except ProviderImportRejected as e:
             raise ValidationError(str(e)) from e
         except ProviderImportUnavailable as e:
             raise ProviderUnavailable(str(e)) from e
         return Response(DomainSetupCheckSerializer(check).data)
+
+    def _refuse_key_from_a_token(self, request: Request, api_key: str | None) -> None:
+        # Agents and MCP clients connect with OAuth and other delegated tokens, and a key sent through one can stay in
+        # the client's history. Only a person in the import window or a personal API key the customer scripts with
+        # can send one. The type must match exactly: a delegated token's authenticator subclasses the personal API key one.
+        if api_key and type(getattr(request, "successful_authenticator", None)) not in KEY_SENDING_AUTHENTICATORS:
+            raise ValidationError(
+                "A provider API key can only be entered in PostHog. Start the import under Workflows, Opt-outs, "
+                "Import from another tool, and paste the key there."
+            )
 
     def _providers(self) -> Sequence[ImportProviderOption]:
         return list_import_providers()

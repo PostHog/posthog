@@ -115,6 +115,8 @@ class ImportSettingSpec:
 @frozen
 class ImportCredentials:
     api_key: str = field(repr=False)
+    # The stored integration the key came from, when the start reuses one instead of sending a key.
+    stored_integration_id: int | None = None
 
 
 @frozen

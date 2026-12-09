@@ -39,18 +39,29 @@ class TrackConfigState:
     has_track_credentials: bool
 
 
-def import_from_customerio(team_id: int, app_api_key: str | None, created_by_id: int | None) -> dict[str, Any]:
-    """Import topics and global unsubscribes from the App API. Stores the key on first use.
+def save_customerio_app_key(team_id: int, app_api_key: str | None, created_by_id: int | None) -> None:
+    """Store the App API key on first use, or check that one is stored when none is sent.
 
-    Returns the import result as the API serves it. Raises CustomerIOConfigIncomplete without a key,
-    and CustomerIOConfigConflict when a stored key exists and a new one is sent.
+    Raises CustomerIOConfigIncomplete without a key, and CustomerIOConfigConflict when a stored key exists and a new
+    one is sent.
     """
     try:
-        return customerio_config.import_from_customerio(team_id, app_api_key, created_by_id)
+        customerio_config.save_app_api_key(team_id, app_api_key, created_by_id)
     except customerio_config.ConfigIncomplete as e:
         raise CustomerIOConfigIncomplete(str(e)) from e
     except customerio_config.ConfigConflict as e:
         raise CustomerIOConfigConflict(str(e)) from e
+
+
+def import_from_customerio(team_id: int, created_by_id: int | None) -> dict[str, Any]:
+    """Import topics and global unsubscribes from the App API with the stored key.
+
+    Returns the import result as the API serves it. Raises CustomerIOConfigIncomplete when no key is stored.
+    """
+    try:
+        return customerio_config.import_from_customerio(team_id, created_by_id)
+    except customerio_config.ConfigIncomplete as e:
+        raise CustomerIOConfigIncomplete(str(e)) from e
 
 
 def get_sync_config_state(team_id: int) -> SyncConfigState:

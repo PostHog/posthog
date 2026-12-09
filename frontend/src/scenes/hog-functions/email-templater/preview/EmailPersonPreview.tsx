@@ -4,7 +4,8 @@ import { useContext } from 'react'
 import { IconPencil } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
-import { withInertLinks } from '../emailPreviewHtml'
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
+
 import { countUnresolved, renderEmailPreviewMarked, splitUnresolved, withUnresolvedChips } from './emailPreview'
 import { EmailPreviewPersonBar } from './EmailPreviewPersonBar'
 import { emailPreviewPersonLogic } from './emailPreviewPersonLogic'
@@ -44,7 +45,7 @@ export function EmailPersonPreview({
             />
             {html ? (
                 <iframe
-                    srcDoc={withInertLinks(withUnresolvedChips(rendered))}
+                    srcDoc={emailPreviewDocument(withUnresolvedChips(rendered))}
                     sandbox=""
                     title="Email preview"
                     // The recorder serializes `srcdoc`, and this one holds a real person's values.

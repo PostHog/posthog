@@ -58,7 +58,12 @@ class ProviderImportRejected(Exception):
 
 
 class ProviderImportConflict(Exception):
-    """An import is already running, or a different API key is stored."""
+    """An import is already running, or a different API key is stored. `provider_reached` says whether the key went
+    to the provider first, which happens when another start claims the run while this one checks the key."""
+
+    def __init__(self, message: str, provider_reached: bool = False) -> None:
+        super().__init__(message)
+        self.provider_reached = provider_reached
 
 
 class ProviderImportUnavailable(Exception):
@@ -222,7 +227,7 @@ def start_provider_import(
     ) as e:
         raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except (runs.ProviderImportAlreadyRunning, ImportCredentialsConflict) as e:
-        raise ProviderImportConflict(str(e)) from e
+        raise ProviderImportConflict(str(e), provider_reached=isinstance(e, runs.ProviderImportLostStartRace)) from e
     except ImportProviderUnavailable as e:
         raise ProviderImportUnavailable(f"{e} Try again in a few minutes.") from e
     return _to_state(run)

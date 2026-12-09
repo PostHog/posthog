@@ -209,7 +209,11 @@ const optOutsRemove = (): ToolBase<ReturnType<typeof OptOutsRemoveSchema>, Schem
 
 const ProviderImportsCreateSchema = () => {
     const MessagingProviderImportsCreateBody = orvalSchemas.MessagingProviderImportsCreateBody()
-    return MessagingProviderImportsCreateBody
+    return MessagingProviderImportsCreateBody.extend({
+        provider: MessagingProviderImportsCreateBody.shape['provider'].describe(
+            'Pass `customerio`. Every other email tool needs an API key, which this tool never takes, so the call returns 400.'
+        ),
+    })
 }
 
 const providerImportsCreate = (): ToolBase<
@@ -226,9 +230,6 @@ const providerImportsCreate = (): ToolBase<
         }
         if (params.steps !== undefined) {
             body['steps'] = params.steps
-        }
-        if (params.api_key !== undefined) {
-            body['api_key'] = params.api_key
         }
         if (params.settings !== undefined) {
             body['settings'] = params.settings
