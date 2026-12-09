@@ -619,6 +619,28 @@ class TestCompleteSettledRequests(APIBaseTest):
 
     @patch("products.replay_vision.backend.observation_requests._SWEEP_PAGE_SIZE", 1)
     @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
+    def test_a_clean_tick_between_two_cancels_keeps_the_page(self, _produce: MagicMock) -> None:
+        stuck = self._request({"s1": "started"})
+        cancel = True
+
+        def maybe_cancel(requests: Any, **kwargs: Any) -> Any:
+            if cancel:
+                raise OperationalError("statement failed") from psycopg.errors.QueryCanceled()
+            return request_progress_many(requests, **kwargs)
+
+        with patch(
+            "products.replay_vision.backend.observation_requests.request_progress_many", side_effect=maybe_cancel
+        ):
+            complete_settled_requests()
+            cancel = False
+            complete_settled_requests()
+            cancel = True
+            complete_settled_requests()
+
+        assert cache.get(_SWEEP_CURSOR_KEY) != (stuck.created_at.isoformat(), str(stuck.id))
+
+    @patch("products.replay_vision.backend.observation_requests._SWEEP_PAGE_SIZE", 1)
+    @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
     def test_other_database_errors_still_fail_the_sweep(self, _produce: MagicMock) -> None:
         self._request({"s1": "skipped_quota"})
         self._request({"s2": "skipped_quota"})

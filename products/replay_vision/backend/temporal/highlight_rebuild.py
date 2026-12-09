@@ -44,6 +44,7 @@ class RebuildHighlightFeedsWorkflow(PostHogWorkflow):
     @workflow.run
     async def run(self, inputs: RebuildHighlightFeedsInputs) -> RebuildHighlightFeedsResult:
         sweeps = HIGHLIGHT_REBUILD_CONCURRENCY if workflow.patched(HIGHLIGHT_REBUILD_CONCURRENT_PATCH) else 1
+        # One sweep failing must not cancel its siblings mid-build, so all of them finish before any error surfaces.
         results = await asyncio.gather(
             *(
                 # No retry: the schedule starts the next run a minute later, and it picks up whatever this one left.
@@ -54,9 +55,15 @@ class RebuildHighlightFeedsWorkflow(PostHogWorkflow):
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
                 for _ in range(sweeps)
-            )
+            ),
+            return_exceptions=True,
         )
-        return RebuildHighlightFeedsResult(built=sum(result.built for result in results))
+        built = 0
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            built += result.built
+        return RebuildHighlightFeedsResult(built=built)
 
 
 async def create_replay_vision_highlight_rebuild_schedule(client: "Client") -> None:

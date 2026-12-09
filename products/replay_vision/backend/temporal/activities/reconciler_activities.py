@@ -101,7 +101,7 @@ def plan_scanner_schedule_ops(
     rng = rng or random.Random()
 
     def shuffled(ids: set[UUID]) -> list[UUID]:
-        # Shuffled, so scanners whose operation fails on every tick can't hold the capped slots forever.
+        # Shuffled, so scanners whose operation fails on every tick can't keep the rest of their group behind them.
         return rng.sample(sorted(ids), len(ids))
 
     # Missing schedules first, because a scanner without one does not sweep at all.

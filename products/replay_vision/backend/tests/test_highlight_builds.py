@@ -1,7 +1,9 @@
 import uuid
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
@@ -35,6 +37,11 @@ from products.replay_vision.backend.models.replay_observation_rank import RankCa
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.temporal.activities.rebuild_highlight_feeds import rebuild_highlight_feeds_activity
+from products.replay_vision.backend.temporal.highlight_rebuild import RebuildHighlightFeedsWorkflow
+from products.replay_vision.backend.temporal.highlight_rebuild_types import (
+    RebuildHighlightFeedsInputs,
+    RebuildHighlightFeedsResult,
+)
 from products.replay_vision.backend.tests.helpers import snapshot_for
 
 _NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
@@ -299,3 +306,31 @@ class TestHighlightBuilds(BaseTest):
 
         assert (first, later_page, new_load) == (1, 1, 2)
         assert ReplayHighlightFeedEntry.objects.for_team(self.team.id).filter(generation=1).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_rebuild_sweep_lets_its_siblings_finish() -> None:
+    finished: list[int] = []
+    calls = 0
+
+    async def sweep(*_args: Any, **_kwargs: Any) -> RebuildHighlightFeedsResult:
+        nonlocal calls
+        calls += 1
+        call = calls
+        await asyncio.sleep(0)
+        if call == 1:
+            raise RuntimeError("sweep boom")
+        # Still building when the first sweep fails, so a run that gives up early never sees these finish.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        finished.append(call)
+        return RebuildHighlightFeedsResult(built=2)
+
+    with (
+        patch("temporalio.workflow.execute_activity", side_effect=sweep),
+        patch("temporalio.workflow.patched", return_value=True),
+        pytest.raises(RuntimeError, match="sweep boom"),
+    ):
+        await RebuildHighlightFeedsWorkflow().run(RebuildHighlightFeedsInputs())
+
+    assert sorted(finished) == [2, 3]

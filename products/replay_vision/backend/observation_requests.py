@@ -537,6 +537,7 @@ def complete_settled_requests(
             page = _within_session_budget(list(page_qs[:_SWEEP_PAGE_SIZE]))
             if not page:
                 if wrapped:
+                    _forget_canceled_page()
                     _store_sweep_cursor(None)
                     return completed
                 wrapped, cursor = True, None
@@ -558,6 +559,8 @@ def complete_settled_requests(
             # A page canceled twice running would hold the cursor forever, so skip it until the sweep wraps around.
             logger.warning("replay_vision.observation_request.completion_sweep_skipped_page", size=len(page))
             cursor = (page[-1].created_at, page[-1].id)
+    else:
+        _forget_canceled_page()
     _store_sweep_cursor(cursor)
     return completed
 
@@ -569,6 +572,13 @@ def _within_session_budget(requests: list[ReplayObservationRequest]) -> list[Rep
         if sessions > _SWEEP_PAGE_MAX_SESSIONS and index > 0:
             return requests[:index]
     return requests
+
+
+def _forget_canceled_page() -> None:
+    try:
+        cache.delete(_SWEEP_CANCELED_PAGE_KEY)
+    except Exception:
+        logger.warning("replay_vision.observation_request.sweep_cursor_unavailable", exc_info=True)
 
 
 def _canceled_on_last_tick_too(first_request_id: Any) -> bool:
