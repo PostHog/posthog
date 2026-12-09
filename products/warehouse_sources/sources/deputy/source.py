@@ -51,7 +51,7 @@ class DeputySource(ResumableSource[DeputySourceConfig, DeputyResumeConfig]):
             name=ExternalDataSourceType.DEPUTY,
             category=DataWarehouseSourceCategory.HR___RECRUITING,
             label="Deputy",
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             caption="""Connect your Deputy install to sync employees, rosters, timesheets, leave and more.
 
 Your Deputy URL is the address you use to sign in, for example `https://yourbusiness.au.deputy.com`.
