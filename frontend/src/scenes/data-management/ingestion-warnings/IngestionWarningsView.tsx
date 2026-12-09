@@ -400,6 +400,7 @@ export const WARNING_TYPE_RENDERER = {
                 property: string
                 reason: 'missing_required' | 'type_mismatch'
                 expectedTypes?: string[]
+                actualValue?: string
             }>
         }
         return (
@@ -417,7 +418,8 @@ export const WARNING_TYPE_RENDERER = {
                             ) : (
                                 <>
                                     Property <code>{error.property}</code> has invalid type (expected{' '}
-                                    {error.expectedTypes?.join(' or ')})
+                                    {error.expectedTypes?.join(' or ')}, got{' '}
+                                    <code>{error.actualValue ?? 'unknown'}</code>)
                                 </>
                             )}
                         </li>
