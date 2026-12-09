@@ -148,14 +148,15 @@ def dashboard_tile_query(
     try:
         # Copied, because applying variables writes into the query, and callers pass the insight's own.
         query = upgrade(copy.deepcopy(query))
-        # Rendering validates first, which fills defaults such as an omitted `source.kind`; filters skip a source without one.
-        query = QuerySchemaRoot.model_validate(query).root.model_dump(exclude_none=True)
         effective = resolve_effective_dashboard_filters(
             query,
             dashboard_filters if isinstance(dashboard_filters, dict) else None,
             tile_overrides if isinstance(tile_overrides, dict) else None,
         )
-        tile_query = apply_dashboard_filters_to_dict(effective.query, effective.filters, team)
+        # Rendering drops the properties the filters override, then validates, which fills defaults such as an
+        # omitted `source.kind`; filters skip a source without one.
+        validated = QuerySchemaRoot.model_validate(effective.query).root.model_dump(exclude_none=True)
+        tile_query = apply_dashboard_filters_to_dict(validated, effective.filters, team)
         if isinstance(dashboard_variables, dict) and dashboard_variables:
             tile_query = apply_dashboard_variables_to_dict(tile_query, dashboard_variables, team)
     except Exception:

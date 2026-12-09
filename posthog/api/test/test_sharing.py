@@ -2500,6 +2500,18 @@ class TestSharingPublishGate(APIBaseTest):
         [
             ("hogql", lambda q: {"kind": "HogQLQuery", "query": q}),
             ("visualization_without_source_kind", lambda q: {"kind": "DataVisualizationNode", "source": {"query": q}}),
+            (
+                "malformed_filter_the_dashboard_overrides",
+                lambda q: {
+                    "kind": "HogQLQuery",
+                    "query": q,
+                    "filters": {
+                        "properties": [
+                            {"type": "event", "key": "plan", "operator": "exact", "value": 2, "unknown_field": 1}
+                        ]
+                    },
+                },
+            ),
         ]
     )
     def test_dashboard_filter_bound_into_a_denied_subquery_is_refused(self, _name, make_query):
