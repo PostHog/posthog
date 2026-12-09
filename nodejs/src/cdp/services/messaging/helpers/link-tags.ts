@@ -2,6 +2,11 @@ import { readOpeningTag } from './opening-tag'
 
 export const WORKFLOW_RUN_PARAM = 'ph_workflow_run'
 
+// Renames a URL attribute turned off when the email is sent. A link renamed this way still counts toward click
+// tracking's link positions.
+export const BLOCKED_URL_PREFIX = 'data-ph-blocked-'
+export const BLOCKED_LINK_ATTRIBUTE = `${BLOCKED_URL_PREFIX}href`
+
 // `clicktracking="off"` is the ESP de-facto standard; `data-ph-no-track` is our name.
 const CLICK_TRACKING_OPT_OUT_REGEX = /\bclicktracking\s*=\s*["']?off["']?|\bdata-ph-no-track\b/i
 

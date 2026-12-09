@@ -10,6 +10,7 @@ import {
     IconImage,
     IconList,
     IconMinus,
+    IconPlay,
     IconQuote,
     IconShare,
     IconSquare,
@@ -21,6 +22,7 @@ import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
 import { STARTER_MENU } from './emailMenu'
 import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
 import type { EmailVariableSyntax } from './emailVariables'
+import { STARTER_VIDEO } from './emailVideo'
 
 export interface EmailBlockOption {
     key: string
@@ -75,6 +77,14 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         icon: <IconImage />,
         keywords: 'image picture photo logo banner',
         needsImage: true,
+    },
+    {
+        key: 'video',
+        title: 'Video',
+        detail: 'A thumbnail that links to a video',
+        icon: <IconPlay />,
+        keywords: 'video youtube vimeo play movie clip',
+        content: STARTER_VIDEO,
     },
     {
         key: 'button',

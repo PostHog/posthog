@@ -262,6 +262,19 @@
         color: #a0a0a0;
     }
 
+    .email-canvas-video-frame {
+        position: relative;
+        aspect-ratio: 16 / 9;
+        background-color: #000;
+
+        > img {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
+    }
+
     .email-canvas-image img {
         display: inline-block;
         max-width: 100%;

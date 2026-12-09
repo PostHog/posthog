@@ -14,13 +14,13 @@ import {
 } from './emailDocument'
 import { MENU_SEPARATOR_MAX_LENGTH } from './emailMenu'
 import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
+import { providerThumbnail } from './emailVideo'
 import { isTextOfHtml } from './htmlToEmailText'
 import { renderEmailHtml, safeEmailLink } from './renderEmailHtml'
 import { hasUntrackedLink, inlineContent, labelStyleOf, richTextBlocks, textAsHtmlBlock } from './unlayerRichText'
 import { align, compact, mostCommon, parsePx } from './unlayerStyleValues'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
-    video: 'videos',
     timer: 'countdown timers',
     table: 'tables',
     carousel: 'carousels',
@@ -274,6 +274,30 @@ function nativeSocialIcons(values: Record<string, any>): JSONContent | null {
     }
 }
 
+/**
+ * The old editor's video as this editor's own. Its thumbnail already has a play button drawn on it, so this editor
+ * doesn't add another. YouTube's own preview, which "Use old editor" hands over, goes back to following the link.
+ */
+function videoBlock(values: Record<string, any>): JSONContent {
+    const address = String(values.video?.url || values.videoUrl?.url || '')
+    const url = linkUrl(values.href) || linkUrl(values.action) || address
+    const stored = String(values.video?.thumbnail ?? '')
+    const preview = providerThumbnail(address)
+    // A link that points away from the video can't give YouTube's preview, so the video's own preview is kept.
+    const own = providerThumbnail(url)
+    const thumbnail = stored ? (stored === own ? '' : stored) : own ? '' : preview
+    return {
+        type: 'emailVideo',
+        attrs: {
+            url,
+            thumbnail,
+            playButton: !stored || stored === preview,
+            alt: 'Video',
+            emailStyle: compact({ textAlign: 'center', padding: containerPadding(values) }),
+        },
+    }
+}
+
 function hexColor(value: unknown, fallback: string): string {
     return /^#[0-9a-f]{3,8}$/i.test(String(value ?? '')) ? String(value) : fallback
 }
@@ -408,13 +432,14 @@ interface ConvertContext {
     exportedStyles: ExportedStyles
     /** This block's cell in the old editor's html, when it could be matched to the block. */
     exportedCell?: ExportedCell
-    /** The row's html from the old editor exists, so a block it can't rebuild can keep it. */
-    rowExported: boolean
+    /** The row's html from the old editor, when it exists, so a block it can't rebuild can keep it. */
+    exportedRow?: string
     /** The page doesn't reset paragraph margins, as some versions of the old editor's html don't. */
     paragraphMargins: boolean
 }
 
 interface ExportedCell {
+    html: string
     first: string
     image?: string
     /** Its text is in paragraphs, which keep the browser's margins unless the page resets them. */
@@ -448,6 +473,7 @@ function exportedContentCells(rowHtml: string | undefined, contentCount: number)
     return matches.map((match, index) => {
         const cell = rowHtml.slice(match.index, matches[index + 1]?.index ?? rowHtml.length)
         return {
+            html: cell,
             first: match[1] ?? '',
             image: /<img\b[^>]{0,4000}>/i.exec(withoutOutlookOnly(cell))?.[0],
             paragraphs: /<p\b/i.test(cell),
@@ -615,7 +641,7 @@ function convertContentBlocksWithoutPhone(
     content: Record<string, any>,
     contentWidth: number,
     rowSidePadding: number,
-    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, rowExported, paragraphMargins }: ConvertContext
+    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, exportedRow, paragraphMargins }: ConvertContext
 ): JSONContent[] {
     const values = content.values ?? {}
     if (
@@ -821,7 +847,14 @@ function convertContentBlocksWithoutPhone(
             ]
         }
         case 'menu':
-            return menuBlocks(values, unsupported, rowExported)
+            return menuBlocks(values, unsupported, !!exportedRow)
+        case 'video':
+            // When the export's cells can't be matched to the design, any opted-out link in the row could be this one's.
+            if (exportedCell ? hasUntrackedLink(exportedCell.html) : !!exportedRow && hasUntrackedLink(exportedRow)) {
+                unsupported.add('videos with a link opted out of click tracking')
+                return []
+            }
+            return [videoBlock(values)]
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
                 // The block exports its content bare, so it takes the email app's size and line height.
@@ -1120,7 +1153,7 @@ export function unlayerToEmailDocument(
                     screens,
                     exportedStyles: styles,
                     exportedCell: exportedCells?.[contentIndex++],
-                    rowExported: !!rowHtml,
+                    exportedRow: rowHtml?.[rowIndex],
                     paragraphMargins,
                 })
             )

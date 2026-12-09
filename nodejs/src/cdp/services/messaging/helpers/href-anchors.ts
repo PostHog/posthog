@@ -1,8 +1,10 @@
+import { BLOCKED_LINK_ATTRIBUTE } from './link-tags'
 import { OpeningTag, asciiLowerCase, readOpeningTag } from './opening-tag'
 
 export type HrefAnchor = {
     html: string
-    href: string
+    /** Null for a link turned off when the email is sent. It still counts toward link positions. */
+    href: string | null
 }
 
 const COMMENT_START = /<!--(?!\[if\b[^<>]*\]>)/iy
@@ -34,7 +36,7 @@ const trackableHref = (tag: OpeningTag): string | null =>
 export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) => string): string => {
     const pieces: string[] = []
     let copiedUpTo = 0
-    let open: { start: number; href: string } | null = null
+    let open: { start: number; href: string | null } | null = null
     let commentsCanClose = true
     let quotesCanClose = true
     let cdataCanClose = true
@@ -121,7 +123,8 @@ export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) =
         }
         if (isAnchor && !isEndTag) {
             const href = trackableHref(tag)
-            open = href === null ? null : { start: position, href }
+            const blocked = href === null && tag.attributes.some(({ name }) => name === BLOCKED_LINK_ATTRIBUTE)
+            open = href === null && !blocked ? null : { start: position, href }
         }
         position = tag.end + 1
     }

@@ -530,6 +530,12 @@ describe('EmailTrackingService', () => {
                     '<svg><![CDATA[<style>]]></svg><a href="https://example.com/reset" ses:no-track>x</a><style>a { color: red; }</style>',
                 ],
                 [
+                    'a sensitive template with a self-closed style in MathML that is not HTML',
+                    '<math><annotation-xml encoding="application/xml"><style /></annotation-xml></math><a href="https://example.com/reset">x</a><style>a { color: red; }</style>',
+                    sensitiveInvocation,
+                    '<math><annotation-xml encoding="application/xml"><style /></annotation-xml></math><a href="https://example.com/reset" ses:no-track>x</a><style>a { color: red; }</style>',
+                ],
+                [
                     'a sensitive template whose link names ses:no-track only in a title',
                     '<a title="ses:no-track" href="https://example.com/reset">x</a>',
                     sensitiveInvocation,
@@ -553,11 +559,12 @@ describe('EmailTrackingService', () => {
                 expect(out).toContain('ses:tags="campaign:spring;phl:0"')
             })
 
-            it('keeps anchor positions stable when an earlier link opts out', () => {
-                const out = sesTrack(
-                    '<body><a href="https://example.com/a" data-ph-no-track>a</a><a href="https://example.com/b">b</a></body>'
-                )
-                expect(out).toContain('ses:tags="phl:1"')
+            it.each([
+                ['opts out', '<a href="https://example.com/a" data-ph-no-track>a</a>'],
+                ['was turned off when the email was sent', '<a data-ph-blocked-href="javascript:alert(1)">a</a>'],
+            ])('keeps anchor positions stable when an earlier link %s', (_case, earlier) => {
+                const out = sesTrack(`<body>${earlier}<a href="https://example.com/b">b</a></body>`)
+                expect(out).toContain('<a href="https://example.com/b" ses:tags="phl:1">')
             })
         })
 

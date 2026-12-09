@@ -1,4 +1,10 @@
-import { htmlBlockPreviewDocument, uploadedImageDataUrls, uploadedImagePaths } from './htmlBlockPreview'
+import {
+    canPreviewImage,
+    htmlBlockPreviewDocument,
+    thumbnailPreviewHtml,
+    uploadedImageDataUrls,
+    uploadedImagePaths,
+} from './htmlBlockPreview'
 
 describe('htmlBlockPreviewDocument', () => {
     const appOrigin = 'https://us.posthog.com'
@@ -44,6 +50,16 @@ describe('htmlBlockPreviewDocument', () => {
         expect(uploadedImagePaths(html, appOrigin)).toEqual(['/uploaded_media/0a1b', '/uploaded_media/2c3d'])
     })
 
+    it.each([true, false])('loads a thumbnail preview from its address alone, cover %s', (cover) => {
+        const upload = '/uploaded_media/0a1b'
+        expect(uploadedImagePaths(thumbnailPreviewHtml(upload, cover), appOrigin)).toEqual([upload])
+        const external = preview(thumbnailPreviewHtml('https://cdn.example.com/a.png?w=1&h="2"', cover))
+        expect(policy(external)['img-src']).toEqual(['data:', 'https://fonts.gstatic.com', 'https://cdn.example.com'])
+        expect([...external.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual([
+            'https://cdn.example.com/a.png?w=1&h="2"',
+        ])
+    })
+
     it('stops loading and inlining uploaded images once the preview holds enough of them', async () => {
         const image = `data:image/png;base64,${'A'.repeat(6 * 1024 * 1024)}`
         const document = htmlBlockPreviewDocument('<img src="/uploaded_media/0a1b">'.repeat(4), appOrigin, {
@@ -66,6 +82,18 @@ describe('htmlBlockPreviewDocument', () => {
             '/uploaded_media/2',
             '/uploaded_media/3',
         ])
+    })
+
+    it.each([
+        ['https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg', true],
+        ['https://us.posthog.com/uploaded_media/0d7a2b8e-5c1f-4b2a-9e33-1f2d3c4b5a69', true],
+        ['/uploaded_media/0d7a2b8e-5c1f-4b2a-9e33-1f2d3c4b5a69', true],
+        ['/api/users/@me/?probe=thumb', false],
+        ['https://us.posthog.com/api/projects/@current/', false],
+        ['https://eu.posthog.com./api/users/@me/', false],
+        ['javascript:alert(1)', false],
+    ])('lets the canvas load %s as a video thumbnail: %s', (url, allowed) => {
+        expect(canPreviewImage(url, 'https://us.posthog.com')).toBe(allowed)
     })
 
     it('turns off nested documents, meta refreshes and referrers', () => {
