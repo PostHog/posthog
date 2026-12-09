@@ -902,21 +902,6 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.definition_author == editor
 
-    def test_saving_the_assertion_unchanged_makes_the_editor_its_author(self) -> None:
-        check = self._create_check()
-        editor = self._create_user("adopting-editor@example.com")
-        self.client.force_login(editor)
-
-        response = self.client.patch(
-            f"{self.url}/{check.id}/",
-            {"check_type": check.check_type, "column_name": check.column_name, "config": check.config},
-        )
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert response.json()["fingerprint"] == check.fingerprint
-        check.refresh_from_db()
-        assert check.definition_author == editor
-
     @parameterized.expand(
         [
             ("re_create_with_no_author", "re_create", "remove", True),
@@ -924,6 +909,8 @@ class TestDataQualityCheckAPI(APIBaseTest):
             ("rename_with_a_deactivated_author", "rename", "deactivate", False),
             ("put_rename_with_a_deactivated_author", "put_rename", "deactivate", False),
             ("check_type_only_patch_with_a_deactivated_author", "check_type_patch", "deactivate", False),
+            ("unchanged_full_put_with_a_deactivated_author", "full_put", "deactivate", True),
+            ("unchanged_full_put_with_an_author_who_can_still_run_it", "full_put", "keep", False),
         ]
     )
     def test_only_a_save_that_carries_the_definition_adopts_a_check_its_author_cannot_run(
@@ -932,7 +919,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check = self._create_check()
         if author_change == "remove":
             DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
-        else:
+        elif author_change == "deactivate":
             User.objects.filter(id=self.user.id).update(is_active=False)
         original_author = DataQualityCheck.objects.for_team(self.team.id).get(id=check.id).definition_author
         requester = self._create_user("adopting-member@example.com")
@@ -942,6 +929,11 @@ class TestDataQualityCheckAPI(APIBaseTest):
             response = self.client.post(f"{self.url}/", self._payload())
         elif save == "put_rename":
             response = self.client.put(f"{self.url}/{check.id}/", {"check_type": check.check_type, "name": "renamed"})
+        elif save == "full_put":
+            response = self.client.put(
+                f"{self.url}/{check.id}/",
+                {"check_type": check.check_type, "column_name": check.column_name, "config": check.config},
+            )
         elif save == "check_type_patch":
             response = self.client.patch(f"{self.url}/{check.id}/", {"check_type": check.check_type})
         else:
