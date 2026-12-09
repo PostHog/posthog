@@ -29,6 +29,7 @@ _CONTEXT_FIELDS_THE_SERVICE_OWNS = frozenset(
         "team",
         "user",
         "user_access_control",
+        "readable_cohorts",
         "database",
         "timings",
         "values",

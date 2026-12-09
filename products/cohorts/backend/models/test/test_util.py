@@ -24,6 +24,7 @@ from posthog.hogql.hogql import HogQLContext
 
 from posthog.api.cohort import CohortFilters
 from posthog.clickhouse.client import sync_execute
+from posthog.constants import AvailableFeature
 from posthog.errors import CHQueryErrorS3Error
 from posthog.exceptions import (
     ClickHouseAtCapacity,
@@ -32,11 +33,13 @@ from posthog.exceptions import (
     ClickHouseQuerySizeExceeded,
     ClickHouseQueryTimeOut,
 )
+from posthog.models import OrganizationMembership
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.sql import INSERT_PERSON_STATIC_COHORT, PERSON_STATIC_COHORT_TABLE
 from posthog.settings import CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.util import (
@@ -45,6 +48,7 @@ from products.cohorts.backend.models.util import (
     ERROR_CODE_MESSAGES,
     STATIC_COHORT_READ_BACK_WAITS_SECONDS,
     CohortErrorCode,
+    CohortHasNoCreator,
     StaticCohortReadBackIncomplete,
     _recalculate_cohortpeople_for_team,
     _recalculate_cohortpeople_for_team_hogql,
@@ -57,6 +61,7 @@ from products.cohorts.backend.models.util import (
     insert_cohort_filter_actors_into_ch,
     insert_cohort_people_into_pg,
     insert_cohort_query_actors_into_ch,
+    insert_static_cohort,
     legacy_groups_to_filters,
     parse_error_code,
     print_cohort_hogql_query,
@@ -501,6 +506,38 @@ class TestCohortUtils(BaseTest):
             },
         )
 
+    def test_print_cohort_hogql_query_applies_team_modifiers(self):
+        self.team.modifiers = {"inCohortVia": "leftjoin_conjoined", "inlineCohortCalculation": "always"}
+        self.team.save()
+        source = Cohort.objects.create(
+            team=self.team,
+            name="Source",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "person", "key": "email", "operator": "is_set", "value": "is_set"}],
+                }
+            },
+        )
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Actors",
+            is_static=True,
+            query={
+                "kind": "ActorsQuery",
+                "source": {
+                    "kind": "HogQLQuery",
+                    "query": f"SELECT id AS actor_id FROM persons WHERE id IN COHORT {source.pk}",
+                },
+            },
+        )
+
+        sql = print_cohort_hogql_query(
+            cohort, HogQLContext(team_id=self.team.id, enable_select_queries=True), team=self.team
+        )
+
+        self.assertNotIn("cohortpeople", sql)
+
     def test_print_cohort_hogql_query_includes_settings(self):
         """Test that cohort queries include HogQL global settings"""
         # The settings come from the printer, so any actors-shaped cohort query reaches them.
@@ -568,6 +605,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="search cohort",
             query={"kind": "ActorsQuery", "search": "example.com"},
@@ -732,7 +770,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a mock runner with our UNION query
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # Create a UNION with mixed ID types
             # First SELECT returns person_id, second SELECT returns distinct_id
@@ -787,7 +825,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with no recognizable ID columns
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # SELECT with only non-ID columns
             select_query = ast.SelectQuery(
@@ -832,7 +870,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with explicit distinct_id column
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # Query with explicit distinct_id column (not SELECT *)
             select_query = ast.SelectQuery(
@@ -992,7 +1030,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with SELECT * from a table without known ID handling
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # SELECT * from a table that's not events or persons should raise an error
             select_query = ast.SelectQuery(
@@ -1312,6 +1350,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name=f"Test Cohort {_name}",
             is_static=True,
             query={"kind": "HogQLQuery", "query": hogql_query},
@@ -1340,13 +1379,14 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name="Test Multi-Column Distinct ID Cohort",
             is_static=True,
             query={"kind": "HogQLQuery", "query": "SELECT 1"},
         )
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             mock_runner.to_query.return_value = cast(
                 ast.SelectQuery,
@@ -1368,6 +1408,7 @@ class TestCohortUtils(BaseTest):
     def test_print_cohort_hogql_query_preserves_root_ctes_across_union_branches(self):
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name="Test CTE Union Cohort",
             is_static=True,
             query={
@@ -1406,6 +1447,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="multi-column hogql cohort",
             query={
@@ -1428,6 +1470,7 @@ class TestCohortUtils(BaseTest):
         # Also test aggregating distinct_id query from events populates successfully
         cohort_distinct = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="distinct_id aggregating cohort",
             query={
@@ -1445,6 +1488,7 @@ class TestCohortUtils(BaseTest):
         # Also test plain multi-column distinct_id query from events populates successfully
         cohort_multi = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="distinct_id multi-column cohort",
             query={
@@ -1462,6 +1506,7 @@ class TestCohortUtils(BaseTest):
     def test_wrap_select_query_strips_inner_distinct_on_unbounded_query(self):
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name="Unbounded Distinct Cohort",
             is_static=True,
             query={"kind": "HogQLQuery", "query": "SELECT DISTINCT person_id, event FROM events"},
@@ -1485,6 +1530,7 @@ class TestCohortUtils(BaseTest):
             with self.subTest(query=query_str):
                 cohort = Cohort.objects.create(
                     team=self.team,
+                    created_by=self.user,
                     name=f"Bounded Distinct Cohort {query_str}",
                     is_static=True,
                     query={"kind": "HogQLQuery", "query": query_str},
@@ -1497,6 +1543,45 @@ class TestCohortUtils(BaseTest):
                 for token in expected_tokens:
                     self.assertIn(token, sql)
                 insert_cohort_query_actors_into_ch(cohort, team=self.team)
+
+
+class TestCohortQueryFillAccess(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        tag = str(uuid.uuid4())
+        hidden_person = _create_person(uuid=str(uuid.uuid4()), team=self.team, distinct_ids=[f"hidden-{tag}"])
+        visible_person = _create_person(uuid=str(uuid.uuid4()), team=self.team, distinct_ids=[f"visible-{tag}"])
+        self.visible_person_id = visible_person.uuid
+        flush_persons_and_events()
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        self.visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True)
+        insert_static_cohort([hidden_person.uuid], self.hidden.pk, team_id=self.team.pk)
+        insert_static_cohort([visible_person.uuid], self.visible.pk, team_id=self.team.pk)
+        create_access_control(
+            team_id=self.team.pk, resource="cohort", resource_id=str(self.hidden.pk), access_level="none"
+        )
+
+    def test_query_cohort_fills_as_its_creator(self):
+        source = f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk} OR id IN COHORT {self.visible.pk}"
+        cohort = Cohort.objects.create(
+            team=self.team, is_static=True, created_by=self.user, query={"kind": "HogQLQuery", "query": source}
+        )
+        assert insert_cohort_query_actors_into_ch(cohort, team=self.team) == 1
+        members = sync_execute(
+            f"SELECT person_id FROM {PERSON_STATIC_COHORT_TABLE} WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.id, "cohort_id": cohort.id},
+        )
+        assert [str(row[0]) for row in members] == [str(self.visible_person_id)]
+
+        cohort.created_by = None
+        with self.assertRaises(CohortHasNoCreator):
+            insert_cohort_query_actors_into_ch(cohort, team=self.team)
 
 
 class TestGetNestedCohortIds(BaseTest):

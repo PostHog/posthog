@@ -10,6 +10,7 @@ from functools import cache, cached_property, wraps
 from time import perf_counter
 from types import UnionType
 from typing import (
+    TYPE_CHECKING,
     Any,
     ClassVar,
     Generic,
@@ -135,6 +136,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import list_readable_cohorts
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
@@ -281,6 +283,9 @@ from products.access_control.backend.facade.user_access_control import (
     default_access_level,
 )
 from products.web_analytics.backend.hogql_queries.first_pageview_flag import resolve_first_pageview_filters_modifier
+
+if TYPE_CHECKING:
+    from products.authorization.backend.facade.contracts import ObjectIds
 
 logger = structlog.get_logger(__name__)
 # Named so posthog/settings/logs.py can opt it into INFO: the posthoganalytics SDK clamps the
@@ -2144,6 +2149,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         self.user = user
         self.timings = timings or HogQLTimings()
         self._shared_database: Optional[Database] = None
+        self._readable_cohorts: Optional[ObjectIds] = None
         self._shared_database_build_lock = threading.Lock()
         self.limit_context = limit_context or LimitContext.QUERY
         self.query_id = query_id
@@ -2202,6 +2208,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         rebuild their own user-dependent state (e.g. a cached HogQLContext / Database) must
         call super()._on_user_changed()."""
         self._shared_database = None
+        self._readable_cohorts = None
         for child in self._child_runners():
             child.set_user(self.user)
 
@@ -2247,13 +2254,33 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     def build_hogql_context(self, **kwargs: Any) -> HogQLContext:
         """Context for execute_hogql_query calls this runner makes, wired to the shared database."""
-        return HogQLContext(team_id=self.team.pk, user=self.user, database=self.shared_database, **kwargs)
+        return HogQLContext(
+            team_id=self.team.pk,
+            user=self.user,
+            database=self.shared_database,
+            readable_cohorts=self._readable_cohorts,
+            **kwargs,
+        )
 
-    def response_hogql(self, query: ast.SelectQuery | ast.SelectSetQuery) -> str:
+    def response_hogql(
+        self,
+        query: ast.SelectQuery | ast.SelectSetQuery,
+        *,
+        modifiers: Optional[HogQLQueryModifiers] = None,
+        bypass_warehouse_access_control: bool = False,
+    ) -> str:
         """Display-only HogQL for the response payload (never executed).
 
         Prints against the shared database so the printer does not build a second one."""
-        return to_printed_hogql(query, self.team, database=self.shared_database)
+        return to_printed_hogql(
+            query,
+            self.team,
+            modifiers,
+            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            database=self.shared_database,
+            user=self.user,
+            readable_cohorts=self._readable_cohorts,
+        )
 
     def _class_annotation(self, name: str) -> Any:
         # Python 3.14 instances no longer expose their class's `__annotations__` (PEP 649).
@@ -3499,12 +3526,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         with self.timings.measure("to_hogql"):
             return prepare_and_print_ast(
                 self.to_query(),
-                HogQLContext(
-                    team_id=self.team.pk,
-                    enable_select_queries=True,
-                    timings=self.timings,
-                    modifiers=self.modifiers,
-                ),
+                self.build_hogql_context(enable_select_queries=True, timings=self.timings, modifiers=self.modifiers),
                 "hogql",
                 **kwargs,
             )[0]
@@ -3541,6 +3563,9 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             # so restricted results cached before that change are invalidated.
             payload["property_access_control_version"] = 3
 
+        if readable_cohorts := self._readable_cohorts_for_cache():
+            payload["readable_cohorts"] = readable_cohorts
+
         # Vary the cache key by the events-retention floor: a cache hit returns before the printer applies the floor,
         # so without this a result cached pre-enforcement (or at a longer period) would keep surfacing events past
         # retention. Only set when enforced, so non-cohort teams' keys are unchanged.
@@ -3572,6 +3597,26 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     def _products_modifiers_for_cache(self) -> dict:
         return team_configs_for_cache_key(self.team)
+
+    def _readable_cohorts_for_cache(self) -> Optional[dict[str, Any]]:
+        """The membership guard drops the rows of cohorts the user can't read. A cache hit skips the guard. Any query can
+        reach cohort membership through a saved definition, so the key carries the user's readable cohorts whatever the
+        query reads. The guard's SQL depends on nothing else, so users with the same readable cohorts share results.
+        Without the access control feature every member reads every cohort, so the runner lists nothing.
+
+        The runner keeps the list. The contexts it builds reuse it."""
+        if not isinstance(self.user, User) or not self.team.organization.is_feature_available(
+            AvailableFeature.ACCESS_CONTROL
+        ):
+            return None
+        if self._readable_cohorts is None:
+            self._readable_cohorts = list_readable_cohorts(
+                user=self.user, project_id=self.team.project_id, user_access_control=self.user_access_control
+            )
+        readable = self._readable_cohorts
+        if not readable.restricts:
+            return None
+        return {"complete": readable.complete, "excluded": readable.excluded, "ids": sorted(readable.ids)}
 
     def _get_property_access_restrictions(self) -> list[dict[str, str | int | None]] | None:
         """Returns sorted restricted property metadata for the current user, or None if unrestricted.

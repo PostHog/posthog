@@ -81,7 +81,7 @@ from posthog.hogql_queries.hogql_cohort_query import (
     behavioral_date_range,
 )
 from posthog.hogql_queries.query_runner import ExecutionMode, get_query_runner
-from posthog.hogql_queries.serialized_actors import get_serialized_people
+from posthog.hogql_queries.serialized_actors import SerializedPerson, get_serialized_people
 from posthog.metrics import LABEL_TEAM_ID
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import (
@@ -123,6 +123,7 @@ from posthog.utils import format_query_params_absolute_url, safe_int, str_to_boo
 from products.access_control.backend.facade.api import (
     get_restricted_properties_with_group_type_index_for_team,
     property_key_overlaps_restriction,
+    redact_restricted_properties,
     split_restricted_property_names,
 )
 from products.access_control.backend.facade.contracts import RestrictedPropertyNames
@@ -144,7 +145,11 @@ from products.cohorts.backend.cohort_enablement import (
     turn_realtime_on,
     turn_realtime_on_for_included_cohorts,
 )
-from products.cohorts.backend.facade.api import get_dynamic_cohort_criteria, legacy_groups_criteria
+from products.cohorts.backend.facade.api import (
+    get_dynamic_cohort_criteria,
+    hidden_reads_in_cohort_query,
+    legacy_groups_criteria,
+)
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import (
     COHORT_REALTIME_SWITCH_FIELDS,
@@ -1759,6 +1764,20 @@ def _restricted_property_names(user: object, team: Team) -> RestrictedPropertyNa
     return split_restricted_property_names(restrictions) if restrictions else None
 
 
+def _redact_restricted_person_properties(serialized_actors: list[SerializedPerson], user: object, team: Team) -> None:
+    """Mask the person properties `user` cannot read, and recompute the display name from what remains."""
+    from posthog.api.person import get_person_name_helper  # noqa: PLC0415
+
+    restricted = _restricted_property_names(user, team)
+    if restricted is None or not restricted.person:
+        return
+    for actor in serialized_actors:
+        properties = actor.get("properties")
+        if isinstance(properties, dict):
+            actor["properties"] = redact_restricted_properties(properties, restricted.person)
+            actor["name"] = get_person_name_helper(actor["id"], actor["properties"], actor["distinct_ids"], team)
+
+
 def unreadable_criteria_refusal(
     filters: object,
     *,
@@ -2070,6 +2089,13 @@ def cohort_label(cohort: Cohort, viewable: bool) -> str:
     return f"with id {cohort.pk}"
 
 
+def _project_cohorts_by_id(team: Team, cohort_ids: Iterable[Any]) -> dict[int, Cohort]:
+    """The project's cohorts with the given ids, deleted ones included. An id that is not an integer matches nothing."""
+    return Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
+        {cohort_id for cohort_id in map(safe_int, cohort_ids) if cohort_id is not None}
+    )
+
+
 def _validate_referenced_cohorts(
     team: Team,
     referenced_ids: list[Any],
@@ -2080,13 +2106,12 @@ def _validate_referenced_cohorts(
     restored_with_it: frozenset[int] = frozenset(),
 ) -> None:
     # The lookup includes deleted cohorts so that the error can name the cohort.
-    cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
-        {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
-    )
+    cohorts_by_id = _project_cohorts_by_id(team, referenced_ids)
     viewable_ids = _viewable_cohort_ids(list(cohorts_by_id.values()), subject) if check_view else set()
     # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
     for value in referenced_ids:
-        cohort = cohorts_by_id.get(safe_int(value))
+        cohort_id = safe_int(value)
+        cohort = cohorts_by_id.get(cohort_id) if cohort_id is not None else None
         if cohort is None:
             detail = (
                 f"This cohort can't be restored because it includes cohort with id {value}, which does not exist. Create a new cohort instead."
@@ -2742,6 +2767,29 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             # Only access denials gate saving; other compile problems surface elsewhere.
             return
 
+    def _validate_query_access(self, attrs: dict) -> None:
+        """A query fills a static cohort as the cohort's creator. A member who is not the creator may save a query only
+        when they can read everything it reads, so the fill adds nobody that member couldn't find themselves."""
+        instance = self.instance
+        query = attrs.get("query")
+        user = getattr(self.context.get("request"), "user", None)
+        if not query or instance is None or not isinstance(user, User) or instance.created_by_id == user.pk:
+            return
+        try:
+            hidden = hidden_reads_in_cohort_query(query, team=instance.team, user=user)
+        except Exception:
+            raise ValidationError(
+                {"query": "Can't save this query: it couldn't be checked. Only this cohort's creator can save it."}
+            )
+        if hidden:
+            names = ", ".join(f"`{name}`" for name in sorted(hidden))
+            raise ValidationError(
+                {
+                    "query": f"Can't save this query: some of what it reads from {names} is hidden from you. "
+                    "Only this cohort's creator can save it."
+                }
+            )
+
     def _validate_cohort_references(self, attrs: dict) -> None:
         """Reject criteria that include a cohort that is deleted, does not exist, or that the caller can't view.
 
@@ -2798,6 +2846,31 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             check_view=not criteria_unchanged,
         )
 
+    def _validate_flag_cohorts_viewable(self) -> None:
+        """Refuse to fill a static cohort from a flag that targets a cohort the caller can't view.
+
+        The flags service evaluates the flag with every cohort, including those of its prerequisite flags, so the filled
+        cohort would list members of cohorts the caller can't view. The error does not name the cohort, because a
+        prerequisite flag's targeting can be hidden from the caller.
+        """
+        from products.feature_flags.backend.facade.api import cohort_ids_referenced_by_flag  # noqa: PLC0415
+
+        flag_key = self.context.get("from_feature_flag_key")
+        team = _team_from_serializer_context(self.context)
+        if not flag_key or team is None:
+            return
+        try:
+            cohort_ids = cohort_ids_referenced_by_flag(project_id=team.project_id, flag_key=flag_key)
+        except (ConfigFormatError, AttributeError, TypeError):
+            raise ValidationError("This flag's conditions can't be read, so a cohort can't be filled from it.")
+        cohorts = list(_project_cohorts_by_id(team, cohort_ids).values())
+        viewable_ids = _viewable_cohort_ids(cohorts, request_subject(self.context["request"]))
+        if any(cohort.pk not in viewable_ids for cohort in cohorts):
+            raise ValidationError(
+                "This flag targets a cohort you don't have access to, so a cohort can't be filled from it.",
+                code="cohort_access_denied",
+            )
+
     def _stored_criteria_key(self) -> str:
         # Incoming criteria pass through validate_filters, which turns a legacy string cohort ID
         # into an int. The stored criteria go through the same model, so that a save that resends
@@ -2830,8 +2903,10 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         if parsed_csv is not None:
             attrs["_parsed_csv"] = parsed_csv
         self._validate_cohort_references(attrs)
+        self._validate_flag_cohorts_viewable()
         self._validate_readable_properties(attrs)
         self._validate_warehouse_access(attrs)
+        self._validate_query_access(attrs)
         self._validate_no_new_hidden_event_criteria(attrs)
 
         # Filters win over legacy groups, so once filters are set, store only filters.
@@ -3947,10 +4022,13 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
             limit=limit,
             offset=offset,
         )
-        actors_response = ActorsQueryRunner(team=team, query=actors_query).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        actors_response = ActorsQueryRunner(team=team, query=actors_query).run(
+            ExecutionMode.CALCULATE_BLOCKING_ALWAYS, user=cast(User, request.user)
+        )
         actor_ids = [row[0] for row in actors_response.results]
         with personhog_caller_tag("cohorts/persons"):
             serialized_actors = get_serialized_people(team, actor_ids, distinct_id_limit=10)
+        _redact_restricted_person_properties(serialized_actors, request.user, team)
 
         _should_paginate = len(actor_ids) >= limit
 

@@ -8,6 +8,9 @@ if TYPE_CHECKING:
     from posthog.schema import HogQLQueryModifiers
 
     from posthog.models.team import Team
+    from posthog.models.user import User
+
+    from products.authorization.backend.facade.contracts import ObjectIds
 
 from posthog.hogql import ast
 from posthog.hogql.base import _T_AST
@@ -79,8 +82,13 @@ def to_printed_hogql(
     *,
     bypass_warehouse_access_control: bool = False,
     database: Database | None = None,
+    user: "User | None" = None,
+    readable_cohorts: "ObjectIds | None" = None,
 ) -> str:
     """Prints the HogQL query without mutating the node.
+
+    Pass `user` so that cohort names resolve among the cohorts that user may read, as they do in the executed query.
+    Pass `readable_cohorts` when the caller has already listed them, so the printer does not list them again.
 
     Pass `database` to reuse an already-built schema instead of building a new one — building the
     full database is the dominant cost of printing on teams with many warehouse tables.
@@ -94,6 +102,8 @@ def to_printed_hogql(
             modifiers=create_default_modifiers_for_team(team, modifiers),
             bypass_warehouse_access_control=bypass_warehouse_access_control,
             database=database,
+            user=user,
+            readable_cohorts=readable_cohorts,
         ),
         pretty=True,
     )[0]

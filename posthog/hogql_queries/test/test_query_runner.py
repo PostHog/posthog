@@ -2311,7 +2311,7 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         runner = self._runner(self.user, AnalyticsQueryRunner, queried_resources=set())
         with CaptureQueriesContext(connection) as ctx:
             runner.get_cache_key()
-        ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
+        ac_queries = _team_access_control_queries(ctx)
         assert len(ac_queries) == 1, ac_queries
 
     @parameterized.expand(
@@ -2402,7 +2402,7 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         with CaptureQueriesContext(connection) as ctx:
             runner.get_cache_key()
 
-        ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
+        ac_queries = _team_access_control_queries(ctx)
         assert len(ac_queries) == 1, ac_queries
 
     def test_object_level_deny_on_queried_resource_partitions_cache(self):
@@ -2566,8 +2566,10 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
             runner.get_cache_key()
             runner.get_cache_key()
 
-        ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
+        ac_queries = _team_access_control_queries(ctx)
         assert len(ac_queries) == 1, ac_queries
+        project_queries = [q["sql"] for q in ctx.captured_queries if _PROJECT_RULES_READ in q["sql"]]
+        assert len(project_queries) == 1, project_queries
 
     def test_run_issues_bounded_access_control_queries(self):
         """End-to-end: building the database (schema filtering) plus computing the cache key issues
@@ -2599,7 +2601,7 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         assert "system.notebooks" in runner.database._denied_tables
 
         sqls = [q["sql"] for q in ctx.captured_queries]
-        resource_object_ac = [s for s in sqls if "ee_accesscontrol" in s]
+        resource_object_ac = _team_access_control_queries(ctx)
         property_ac = [s for s in sqls if "access_control_propertyaccesscontrol" in s]
 
         # One shared bulk fetch for resource/object AC (schema filtering + fingerprint), one for property AC.
@@ -2642,6 +2644,17 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         # Entitlement is read off the team's org, so the gate must short-circuit without building
         # user_access_control (whose membership/preload reads are what we're avoiding per query).
         assert runner._user_access_control is None
+
+
+# Listing the readable cohorts for the cache key checks the user's project membership, which reads the
+# organization's project rules once per authorization session. The budgets below count the team's rule preload.
+_PROJECT_RULES_READ = '"ee_accesscontrol"."resource" = \'project\''
+
+
+def _team_access_control_queries(ctx: CaptureQueriesContext) -> list[str]:
+    return [
+        q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"] and _PROJECT_RULES_READ not in q["sql"]
+    ]
 
 
 def _per_query_memory_error() -> ClickHouseQueryMemoryLimitExceeded:

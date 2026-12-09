@@ -703,9 +703,7 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         shared_breakdown_values = self._shared_breakdown_values
         queries = self.to_queries(shared_breakdown_values=shared_breakdown_values)
 
-        response_hogql = get_response_hogql(
-            queries, team=self.team, timings=self.timings, modifiers=self.modifiers, database=self.shared_database
-        )
+        response_hogql = get_response_hogql(queries, self)
 
         res_matrix: list[list[Any] | Any | None] = [None] * len(queries)
         timings_matrix: list[list[QueryTiming] | None] = [None] * (2 + len(queries))

@@ -91,13 +91,7 @@ class BoxPlotTrendsQueryRunner(TrendsQueryRunner):
 
             series_queries.append((series_index, series_label, boxplot_query))
 
-        response_hogql = get_response_hogql(
-            [q for _, _, q in series_queries],
-            team=self.team,
-            timings=self.timings,
-            modifiers=self.modifiers,
-            database=self.shared_database,
-        )
+        response_hogql = get_response_hogql([q for _, _, q in series_queries], self)
 
         all_boxplot_data: list[BoxPlotDatum] = []
         all_timings: list[QueryTiming] = []

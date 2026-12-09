@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from copy import deepcopy
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from posthog.schema import (
     ActionsNode,
@@ -8,19 +8,18 @@ from posthog.schema import (
     DataWarehouseNode,
     EventsNode,
     GroupNode,
-    HogQLQueryModifiers,
     IntervalType,
     TrendsQuery,
 )
 
 from posthog.hogql import ast
-from posthog.hogql.database.database import Database
-from posthog.hogql.printer import to_printed_hogql
-from posthog.hogql.timings import HogQLTimings
 
 from posthog.hogql_queries.utils.query_date_range import compare_interval_length
 from posthog.interval_specs import get_trunc_func
 from posthog.models.team.team import Team, WeekStartDay
+
+if TYPE_CHECKING:
+    from posthog.hogql_queries.query_runner import QueryRunner
 
 
 def get_start_of_interval_hogql(interval: str, *, team: Team, source: Optional[ast.Expr] = None) -> ast.Expr:
@@ -70,14 +69,7 @@ def convert_active_user_math_based_on_interval(query: TrendsQuery) -> TrendsQuer
     return modified_query
 
 
-def get_response_hogql(
-    queries: Sequence[ast.SelectQuery | ast.SelectSetQuery],
-    *,
-    team: Team,
-    timings: HogQLTimings,
-    modifiers: Optional[HogQLQueryModifiers] = None,
-    database: Optional[Database] = None,
-) -> str:
+def get_response_hogql(queries: Sequence[ast.SelectQuery | ast.SelectSetQuery], runner: "QueryRunner") -> str:
     if len(queries) == 0:
         return ""
 
@@ -86,8 +78,7 @@ def get_response_hogql(
     # This only prints the query for the response payload — it never executes — and access to the
     # underlying warehouse tables is already enforced on the insight's executed query. Bypass warehouse
     # access control so building the printer's database doesn't fail closed in userless contexts.
-    # When the caller already built a database for the executed query, `database` reuses it here.
-    with timings.measure("printing_hogql_for_response"):
-        return to_printed_hogql(
-            response_hogql_query, team, modifiers, bypass_warehouse_access_control=True, database=database
+    with runner.timings.measure("printing_hogql_for_response"):
+        return runner.response_hogql(
+            response_hogql_query, modifiers=runner.modifiers, bypass_warehouse_access_control=True
         )

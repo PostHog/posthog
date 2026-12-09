@@ -28,11 +28,13 @@ from posthog.hogql.constants import (
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import TableNode
+from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.hogql.hogql import HogQLContext
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.resolver_utils import extract_select_queries
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
@@ -46,7 +48,7 @@ from posthog.exceptions import (
     ClickHouseQueryTimeOut,
 )
 from posthog.exceptions_capture import capture_exception
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.person.sql import (
     DELETE_PERSON_FROM_STATIC_COHORT,
@@ -106,7 +108,12 @@ class CohortErrorCode(StrEnum):
     NO_PROPERTIES = "no_properties"
     FLAG_CHANGED = "flag_changed"
     FLAG_EVALUATION_FAILED = "flag_evaluation_failed"
+    NO_CREATOR = "no_creator"
     UNKNOWN = "unknown"
+
+
+class CohortHasNoCreator(QueryError):
+    pass
 
 
 UNEXPECTED_ERROR_MESSAGE = (
@@ -126,6 +133,7 @@ ERROR_CODE_MESSAGES: dict[str, str] = {
     CohortErrorCode.INCOMPATIBLE_TYPES: UNEXPECTED_ERROR_MESSAGE,
     CohortErrorCode.FLAG_CHANGED: "The feature flag changed while this cohort was being calculated. Please run the calculation again.",
     CohortErrorCode.FLAG_EVALUATION_FAILED: "We couldn't evaluate the feature flag for some people, so this cohort may be missing people who match it. Create a new cohort from the flag to try again.",
+    CohortErrorCode.NO_CREATOR: "This cohort can't be populated from its query because it has no creator. Create a new static cohort to replace it.",
     CohortErrorCode.UNKNOWN: UNEXPECTED_ERROR_MESSAGE,
 }
 
@@ -177,6 +185,8 @@ def parse_error_code(e: Exception) -> CohortErrorCode:
             return CohortErrorCode.QUERY_SIZE
         case PydanticValidationError() | ValidationError():
             return CohortErrorCode.VALIDATION_ERROR
+        case CohortHasNoCreator():
+            return CohortErrorCode.NO_CREATOR
 
     code_name = (getattr(e, "code_name", None) or "").lower()
     if code_name in _CLICKHOUSE_ERROR_MAPPING:
@@ -650,16 +660,24 @@ def _selects_distinct_id_only(select_query: ast.SelectQuery) -> bool:
     return "distinct_id" in columns and not any(name in columns for name in ("person_id", "actor_id", "id"))
 
 
-def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, team: Team) -> str:
+def _cohort_actor_query(
+    cohort_query: dict, context: HogQLContext, *, team: Team
+) -> tuple[ast.SelectQuery | ast.SelectSetQuery, bool]:
+    """The cohort's source query rewritten to select one actor column, and whether that column is a distinct ID.
+
+    The runner builds the query as the context's user. Some sources, such as account users, need a user to build at all.
+    `context` gets the runner's cohort modifiers, so that its compile reads cohorts as the runner would.
+    """
     from posthog.hogql_queries.query_runner import get_query_runner
 
-    if not cohort.query:
-        raise ValueError("Cohort has no query")
-
     # The stored query (and any insight query nested in its source) may predate the current schema
-    query_dict = upgrade(_sanitize_query_for_cohort(cast(dict, cohort.query)))
+    query_dict = upgrade(_sanitize_query_for_cohort(cohort_query))
 
-    query = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION).to_query()
+    user = context.user if isinstance(context.user, User) else None
+    runner = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION, user=user)
+    query = runner.to_query()
+    context.modifiers.inCohortVia = runner.modifiers.inCohortVia
+    context.modifiers.inlineCohortCalculation = runner.modifiers.inlineCohortCalculation
 
     uses_distinct_id = False
     uses_actor_id = False
@@ -726,6 +744,13 @@ def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, tea
             "UNION queries with mixed ID types are not currently supported. "
             "All SELECT queries in the UNION must use the same ID type (either person_id/actor_id or distinct_id)."
         )
+    return query, uses_distinct_id
+
+
+def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, team: Team) -> str:
+    if not cohort.query:
+        raise ValueError("Cohort has no query")
+    query, uses_distinct_id = _cohort_actor_query(cast(dict, cohort.query), hogql_context, team=team)
 
     hogql_context.enable_select_queries = True
     hogql_context.limit_top_select = False
@@ -1133,7 +1158,7 @@ def simplified_cohort_filter_properties(cohort: Cohort, team: Team, is_negated=F
         return cohort.properties
 
 
-def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) -> list[int]:
+def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database, user: User) -> list[int]:
     # Deferred: posthog.hogql.query reaches posthog.models.property.util, which imports this module.
     from posthog.hogql.query import execute_hogql_query  # noqa: PLC0415
 
@@ -1153,6 +1178,7 @@ def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) ->
         },
         team=team,
         query_type="get_cohort_ids_by_person_uuid",
+        user=user,
         context=HogQLContext(team_id=team.pk, database=database),
     ).results
     cohort_ids_from_cohortperson = [row[0] for row in res]
@@ -1172,7 +1198,7 @@ def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) ->
     return cohort_ids
 
 
-def _get_static_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) -> list[int]:
+def _get_static_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database, user: User) -> list[int]:
     # Deferred: posthog.hogql.query reaches posthog.models.property.util, which imports this module.
     from posthog.hogql.query import execute_hogql_query  # noqa: PLC0415
 
@@ -1185,19 +1211,21 @@ def _get_static_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Datab
         },
         team=team,
         query_type="get_static_cohort_ids_by_person_uuid",
+        user=user,
         context=HogQLContext(team_id=team.pk, database=database),
     ).results
     return [row[0] for row in res]
 
 
-def get_all_cohort_ids_by_person_uuid(uuid: str, team: Team) -> list[int]:
+def get_all_cohort_ids_by_person_uuid(uuid: str, team: Team, *, user: User) -> list[int]:
+    """The cohorts the person belongs to, among those the user may query."""
     with tags_context(team_id=team.pk):
         # Both lookups run per request, so build the team's HogQL database once and share it.
         # Each execute_hogql_query call would otherwise build its own, and the build cost
         # scales with the team's warehouse size.
-        database = Database.create_for(team=team)
-        cohort_ids = _get_cohort_ids_by_person_uuid(uuid, team, database)
-        static_cohort_ids = _get_static_cohort_ids_by_person_uuid(uuid, team, database)
+        database = Database.create_for(team=team, user=user)
+        cohort_ids = _get_cohort_ids_by_person_uuid(uuid, team, database, user)
+        static_cohort_ids = _get_static_cohort_ids_by_person_uuid(uuid, team, database, user)
     return [*cohort_ids, *static_cohort_ids]
 
 
@@ -1379,6 +1407,66 @@ def cohort_filters_have_values(filters_dict: dict | None) -> bool:
     return isinstance(values, list) and len(values) > 0
 
 
+class _SystemTableReads(TraversingVisitor):
+    def __init__(self, database: Database) -> None:
+        super().__init__()
+        self.system_tables: dict[int, str] = {}
+        query_log = database.tables.children.get("query_log")
+        if query_log is not None and query_log.table is not None:
+            self.system_tables[id(query_log.table)] = "query_log"
+        system = database.tables.children.get("system")
+        if system is not None:
+            self._index(system, "system")
+        self.read: set[str] = set()
+
+    def _index(self, node: TableNode, path: str) -> None:
+        for name, child in node.children.items():
+            if child.table is not None:
+                self.system_tables[id(child.table)] = f"{path}.{name}"
+            self._index(child, f"{path}.{name}")
+
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        from posthog.hogql.database.postgres_table import PostgresTable  # noqa: PLC0415
+
+        table_type = node.type
+        while isinstance(table_type, ast.TableAliasType | ast.ColumnAliasedTableType):
+            table_type = table_type.table_type
+        table: object = None
+        if isinstance(table_type, ast.TableType | ast.LazyTableType):
+            table = table_type.table
+        elif isinstance(table_type, ast.SelectQueryAliasType):
+            # A lazy table becomes a subquery while the query compiles. The subquery's type keeps the table.
+            table = table_type.lazy_table
+        if id(table) in self.system_tables:
+            self.read.add(self.system_tables[id(table)])
+        elif isinstance(table, PostgresTable):
+            self.read.add(f"system.{table.name}")
+        super().visit_join_expr(node)
+
+
+def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[str]:
+    """What a cohort's source query reads that the user may not see in full. Empty when the user can read everything.
+
+    Access rules usually drop rows instead of failing, so the query is compiled as the user and checked for each rule
+    that changed it: an access scope whose rows were filtered, and any system table. A system table can filter rows on
+    rules that record nothing, so every read of one counts. Errors other than an access denial propagate, because a query that can't be compiled can't be checked.
+    """
+    from products.access_control.backend.facade.user_access_control import UserAccessControlError  # noqa: PLC0415
+
+    context = HogQLContext(team_id=team.pk, team=team, user=user, enable_select_queries=True)
+    try:
+        query_node, _ = _cohort_actor_query(query, context, team=team)
+        _, prepared = prepare_and_print_ast(query_node, context=context, dialect="clickhouse")
+    except TableAccessDeniedError as e:
+        return {e.table_name}
+    except UserAccessControlError as e:
+        return {e.resource}
+    assert context.database is not None
+    visitor = _SystemTableReads(context.database)
+    visitor.visit(prepared)
+    return set(context.access_control_restricted_resources) | visitor.read
+
+
 def insert_actors_into_cohort_by_query(
     cohort: Cohort,
     query: str,
@@ -1417,9 +1505,14 @@ def insert_actors_into_cohort_by_query(
 
 
 def insert_cohort_query_actors_into_ch(cohort: Cohort, *, team: Team) -> int:
-    # SECURITY-SENSITIVE: background population from the cohort's saved source query, with no
-    # acting user - the query was run by its author when they created the cohort from it.
-    context = HogQLContext(enable_select_queries=True, team_id=team.id, bypass_warehouse_access_control=True)
+    # SECURITY-SENSITIVE: the source query runs as the cohort's creator, so it reads only the cohort
+    # membership the creator may read. Warehouse access is bypassed because CohortSerializer checks it
+    # when the query is saved.
+    if cohort.created_by is None:
+        raise CohortHasNoCreator("This cohort has no creator, so it can't be filled from its query.")
+    context = HogQLContext(
+        enable_select_queries=True, team_id=team.id, user=cohort.created_by, bypass_warehouse_access_control=True
+    )
     query = print_cohort_hogql_query(cohort, context, team=team)
     return insert_actors_into_cohort_by_query(cohort, query, {}, context, team_id=team.id)
 

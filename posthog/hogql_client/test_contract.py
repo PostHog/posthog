@@ -20,6 +20,8 @@ from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.workload import Workload
 from posthog.hogql_client.contract import ExecuteContext, ExecuteRequest
 
+from products.authorization.backend.facade.contracts import ObjectIds
+
 
 def _fields_set(request: ExecuteRequest) -> dict[str, set[str]]:
     passed = {name: getattr(request, name) for name in request.model_fields_set}
@@ -99,6 +101,11 @@ class TestExecuteRequest(SimpleTestCase):
             (
                 "context_an_earlier_query_wrote_to",
                 {"context": HogQLContext(values={"hogql_val_0": "x"}, referenced_saved_query_ids={"view"})},
+                {"context": {}},
+            ),
+            (
+                "context_that_resolved_cohort_access",
+                {"context": HogQLContext(readable_cohorts=ObjectIds(ids=frozenset({"1"}), complete=True))},
                 {"context": {}},
             ),
         ]

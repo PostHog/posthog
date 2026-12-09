@@ -40,7 +40,7 @@ from posthog.api.cohort import (
 )
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.constants import AvailableFeature
-from posthog.models import User
+from posthog.models import OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.async_deletion.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.event.new_events_schema import use_new_events_schema
@@ -60,7 +60,7 @@ from posthog.tasks.calculate_cohort import (
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.persons import create_person
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillTrigger
@@ -72,7 +72,14 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortLevel,
     RealtimeCohortTeamAccess,
 )
-from products.cohorts.backend.models.util import CohortErrorCode, count_cohort_members, list_cohort_member_ids
+from products.cohorts.backend.models.util import (
+    CohortErrorCode,
+    count_cohort_members,
+    insert_static_cohort,
+    list_cohort_member_ids,
+)
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.exports.backend.api.test.test_exports import TestExportMixin
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
@@ -10645,3 +10652,244 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             {"access": "serving", "cohorts_used": 1, "max_cohorts": 3},
             {"access": "off", "cohorts_used": None, "max_cohorts": None},
         )
+
+
+class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self.owner = self._create_user("cohort-owner@example.com")
+
+        tag = str(uuid4())
+        hidden_person = self.hidden_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"hidden-{tag}"])
+        visible_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"visible-{tag}"])
+        flush_persons_and_events()
+
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True, created_by=self.owner)
+        self.visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True, created_by=self.owner)
+        insert_static_cohort([hidden_person.uuid], self.hidden.pk, team_id=self.team.pk)
+        insert_static_cohort([hidden_person.uuid, visible_person.uuid], self.visible.pk, team_id=self.team.pk)
+        self._restrict("cohort", self.hidden.pk, "none")
+
+    def _restrict(self, resource: str, resource_id: int | None, access_level: str, *, member: bool = True) -> None:
+        AccessControl.objects.create(
+            team=self.team,
+            resource=resource,
+            resource_id=None if resource_id is None else str(resource_id),
+            access_level=access_level,
+            organization_member=self.organization_membership if member else None,
+        )
+
+    def _persons(self, cohort: Cohort, properties: list[dict[str, Any]] | None = None) -> list[str]:
+        params = {"properties": json.dumps(properties)} if properties else {}
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.pk}/persons", params)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        return sorted(did for person in response.json()["results"] for did in person["distinct_ids"])
+
+    @parameterized.expand(
+        [
+            ("cohort_filter", lambda hidden_id: {"type": "cohort", "key": "id", "value": hidden_id}),
+            ("hogql_filter", lambda hidden_id: {"type": "hogql", "key": f"id IN COHORT {hidden_id}"}),
+        ]
+    )
+    def test_persons_filter_on_hidden_cohort_finds_nobody(
+        self, _name: str, hidden_filter: Callable[[int], dict[str, Any]]
+    ) -> None:
+        self.assertEqual(self._persons(self.visible, [hidden_filter(self.hidden.pk)]), [])
+
+    @parameterized.expand([("json", {}, "application/json"), ("csv", {"format": "csv"}, "text/csv")])
+    def test_persons_redact_restricted_person_properties(
+        self, _name: str, extra: dict[str, str], content_type: str
+    ) -> None:
+        definition = create_property_definition(team_id=self.team.pk, name="secret", type=PropertyDefinitionType.PERSON)
+        create_property_access_control(team_id=self.team.pk, property_definition_id=definition.id, access_level="none")
+        self.organization.available_product_features = [
+            *(self.organization.available_product_features or []),
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        person = create_person(
+            team=self.team,
+            uuid=uuid4(),
+            distinct_ids=[f"secret-{uuid4()}"],
+            properties={"secret": "s3cret-value", "plan": "pro-plan"},
+        )
+        flush_persons_and_events()
+        insert_static_cohort([person.uuid], self.visible.pk, team_id=self.team.pk)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{self.visible.pk}/persons", extra)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertTrue(response["Content-Type"].startswith(content_type), response["Content-Type"])
+        body = response.content.decode()
+        self.assertIn("pro-plan", body)
+        self.assertNotIn("s3cret-value", body)
+
+    @parameterized.expand(
+        [
+            ("hidden", "hidden", False, 400),
+            ("hidden_through_prerequisite", "hidden", True, 400),
+            ("visible", "visible", False, 201),
+            ("visible_through_prerequisite", "visible", True, 201),
+            ("missing", "missing", False, 201),
+            ("deleted", "deleted", False, 201),
+        ]
+    )
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_feature_flag.delay")
+    def test_static_cohort_from_flag_needs_access_to_cohorts_it_targets(
+        self, _name: str, target: str, through_prerequisite: bool, expected_status: int, _delay: MagicMock
+    ) -> None:
+        if target == "deleted":
+            self.visible.deleted = True
+            self.visible.save()
+        cohort_id = {"hidden": self.hidden.pk, "missing": 999999}.get(target, self.visible.pk)
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="targets-cohort",
+            created_by=self.owner,
+            filters={
+                "groups": [
+                    {"properties": [{"key": "id", "type": "cohort", "value": cohort_id}], "rollout_percentage": 100}
+                ]
+            },
+        )
+        if through_prerequisite:
+            prerequisite = {"key": str(flag.id), "type": "flag", "value": "true", "operator": "flag_evaluates_to"}
+            flag = FeatureFlag.objects.create(
+                team=self.team,
+                key="depends-on-cohort-flag",
+                created_by=self.owner,
+                filters={"groups": [{"properties": [prerequisite], "rollout_percentage": 100}]},
+            )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/create_static_cohort_for_flag", {}, format="json"
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.assertEqual(_delay.called, expected_status == 201)
+        if expected_status == 400:
+            self.assertNotIn(str(cohort_id), response.json()["detail"])
+
+    def test_person_cohorts_leave_out_hidden_cohorts(self) -> None:
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/persons/cohorts/", {"person_id": str(self.hidden_person.uuid)}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual([cohort["name"] for cohort in response.json()["results"]], ["Visible"])
+
+    def test_persons_of_cohort_granted_by_object_rule(self) -> None:
+        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        self._restrict("cohort", None, "none", member=False)
+        self._restrict("cohort", self.visible.pk, "viewer")
+
+        persons = self._persons(self.visible)
+        filtered = self._persons(self.visible, [{"type": "person", "key": "nonexistent", "operator": "is_not_set"}])
+
+        self.assertEqual(len(persons), 2)
+        self.assertEqual(filtered, persons)
+
+    @parameterized.expand(
+        [
+            ("hidden_cohort_by_editor", "SELECT id FROM persons WHERE id IN COHORT {hidden}", False, 400),
+            ("hidden_cohort_by_creator", "SELECT id FROM persons WHERE id IN COHORT {hidden}", True, 200),
+            (
+                "system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT name FROM system.dashboards)",
+                False,
+                400,
+            ),
+            (
+                "column_aliased_system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT toString(x) FROM system.dashboards AS d (x))",
+                False,
+                400,
+            ),
+            (
+                "lazy_system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT kind FROM system.integrations)",
+                False,
+                400,
+            ),
+            (
+                "nested_system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT toString(row_count) FROM system.information_schema.tables)",
+                False,
+                400,
+            ),
+            (
+                "query_log_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT query_id FROM query_log)",
+                False,
+                400,
+            ),
+            ("uncompilable_by_editor", "SELECT id FROM no_such_table", False, 400),
+            ("no_actor_column_by_editor", "SELECT count() AS cnt FROM sessions", False, 400),
+            ("unrestricted_by_editor", "SELECT id FROM persons", False, 200),
+        ]
+    )
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_query_save_needs_access_to_everything_it_reads(
+        self, _name: str, sql: str, saver_is_creator: bool, expected_status: int, _mock_delay: MagicMock
+    ) -> None:
+        target = Cohort.objects.create(
+            team=self.team, name="Target", is_static=True, created_by=self.user if saver_is_creator else self.owner
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{target.pk}",
+            data={"query": {"kind": "HogQLQuery", "query": sql.format(hidden=self.hidden.pk)}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
+    def _dynamic_cohort(self, name: str) -> Cohort:
+        return Cohort.objects.create(
+            team=self.team,
+            name=name,
+            created_by=self.owner,
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "person", "key": "email", "operator": "is_set", "value": "is_set"}],
+                }
+            },
+        )
+
+    @parameterized.expand([("by_id", False), ("by_shared_name", True)])
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_actors_query_save_refuses_inlined_hidden_cohort(
+        self, _name: str, by_name: bool, _mock_delay: MagicMock
+    ) -> None:
+        self.team.modifiers = {"inCohortVia": "leftjoin_conjoined", "inlineCohortCalculation": "always"}
+        self.team.save()
+        hidden_dynamic = self._dynamic_cohort("Shared")
+        self._restrict("cohort", hidden_dynamic.pk, "none")
+        if by_name:
+            self._dynamic_cohort("Shared")
+        reference = "'Shared'" if by_name else str(hidden_dynamic.pk)
+        target = Cohort.objects.create(team=self.team, name="Target", is_static=True, created_by=self.owner)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{target.pk}",
+            data={
+                "query": {
+                    "kind": "ActorsQuery",
+                    "source": {
+                        "kind": "HogQLQuery",
+                        "query": f"SELECT id AS actor_id FROM persons WHERE id IN COHORT {reference}",
+                    },
+                }
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("`cohort` is hidden", response.json()["detail"])

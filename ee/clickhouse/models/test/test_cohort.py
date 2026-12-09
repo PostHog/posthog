@@ -144,6 +144,7 @@ class TestCohort(ClickhouseTestMixin, BaseTest):
         cohort = Cohort.objects.create(
             team=self.team,
             is_static=True,
+            created_by=self.user,
             query={
                 "kind": "HogQLQuery",
                 "query": "SELECT distinct_id FROM raw_person_distinct_ids WHERE distinct_id IN ['user1', 'user2']",

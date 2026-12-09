@@ -27,6 +27,7 @@ from posthog.hogql.parser import parse_expr, parse_order_expr
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property import has_aggregation
 from posthog.hogql.resolver_utils import extract_select_queries
+from posthog.hogql.visitor import clone_expr
 
 from posthog.api.person import PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES
 from posthog.clickhouse.query_tagging import tag_contains_user_hogql
@@ -571,8 +572,10 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
 
                 if self._get_account_users_source() is None:
                     try:
+                        # The compile only tests whether the source runs without the origin join. It resolves cohort
+                        # references in its own context, so the caller compiles the query again from the original.
                         prepare_and_print_ast(
-                            select_query,
+                            clone_expr(select_query),
                             context=self.build_hogql_context(
                                 team=self.team,
                                 enable_select_queries=True,
