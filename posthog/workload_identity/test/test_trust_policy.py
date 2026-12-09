@@ -11,6 +11,8 @@ from django.db import IntegrityError, transaction
 from django.test import override_settings
 from django.utils import timezone
 
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from parameterized import parameterized
 from rest_framework import status
 
@@ -736,6 +738,12 @@ class TestWorkloadTrustPolicyRequestAPI(APIBaseTest):
 _CUSTOM_ISSUER = "https://idp.acme.example.com/workloads"
 
 
+_SHORT_RSA_JWK = {
+    **RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537, key_size=1024).public_key(), as_dict=True),
+    "kid": "short",
+}
+
+
 def _custom_payload(**overrides: Any) -> dict[str, Any]:
     return {
         "name": "Billing sync",
@@ -877,6 +885,25 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 {},
                 "conditions",
             ),
+            (
+                "github_subject_with_a_value_that_reads_like_a_claim_name",
+                {
+                    "subject": "repo:acme/deploy:workflow:event_name:ref:refs/heads/main",
+                    "conditions": {"repository_id": "7"},
+                },
+                {},
+                "conditions",
+            ),
+            (
+                "gitlab_job_project_subject_without_the_source_project",
+                {
+                    "subject": "job_project_path:acme/deploy:ref_type:branch:ref:main",
+                    "conditions": {"job_project_id": "42"},
+                },
+                {},
+                "conditions",
+            ),
+            ("issuer_publishes_a_short_rsa_key", {}, {"keys": [_SHORT_RSA_JWK]}, "issuer"),
             ("issuer_publishes_no_keys", {}, {"keys": []}, "issuer"),
         ]
     )

@@ -16,6 +16,8 @@ from django.core.cache import cache
 from django.db.models import QuerySet
 
 import structlog
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from jwt import PyJWKSet
 
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
@@ -30,7 +32,12 @@ from posthog.security.json_documents import (
 )
 from posthog.security.pinned_requests import SSRFBlockedError
 from posthog.security.url_validation import UNRESOLVED_HOST_REASON
-from posthog.workload_identity.providers import CUSTOM_OIDC, get_workload_provider_by_issuer, normalize_issuer
+from posthog.workload_identity.providers import (
+    CUSTOM_OIDC,
+    MIN_RSA_KEY_BITS,
+    get_workload_provider_by_issuer,
+    normalize_issuer,
+)
 
 CUSTOM_OIDC_ISSUERS_FLAG = "workload-custom-oidc-issuers"
 ISSUER_MAX_LENGTH = 255
@@ -282,6 +289,14 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
         raise CustomIssuerError(
             f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
             "again."
+        )
+    if any(
+        isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS
+        for key in PyJWKSet.from_dict(entry["jwks"]).keys
+    ):
+        raise CustomIssuerError(
+            f"The issuer publishes an RSA key shorter than {MIN_RSA_KEY_BITS} bits at "
+            f"{url_without_query(entry['jwks_uri'])}. Replace it with a longer key, then save again."
         )
 
 
