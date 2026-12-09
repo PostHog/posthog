@@ -3664,6 +3664,9 @@ importers:
       react-grid-layout:
         specifier: ^2.3.0
         version: 2.3.0(patch_hash=0fd37ef7be73646ac1d9299d7f6a57c3e79d375332687b05df556366e9f45615)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      react-intersection-observer:
+        specifier: ^11.0.1
+        version: 11.0.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       react-markdown:
         specifier: '*'
         version: 10.1.0(@types/react@18.3.31)(react@18.3.1)(supports-color@10.2.2)
