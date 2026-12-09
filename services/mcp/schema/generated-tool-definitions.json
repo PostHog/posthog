@@ -5452,7 +5452,7 @@
         "feature": "dashboards",
         "summary": "List dashboards v2 boards",
         "title": "List dashboards v2 boards",
-        "required_scopes": ["dashboard:read"],
+        "required_scopes": ["dashboard_v2_board:read"],
         "api_operations": ["GET /api/projects/{project_id}/dashboard_v2/boards/"],
         "annotations": {
             "destructiveHint": false,

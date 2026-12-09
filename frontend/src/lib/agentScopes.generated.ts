@@ -51,6 +51,7 @@ export const AGENT_USE_CASE_SCOPES = [
     'dashboard:read',
     'dashboard:write',
     'dashboard_template:read',
+    'dashboard_v2_board:read',
     'dataset:read',
     'dataset:write',
     'early_access_feature:read',
