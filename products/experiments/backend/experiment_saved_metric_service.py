@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.models.team.team import Team
 
+from products.experiments.backend.health.metric_compiles import MetricCompiler
 from products.experiments.backend.metric_resolution import apply_saved_metric_overrides
 from products.experiments.backend.metric_utils import without_action_names
 from products.experiments.backend.metric_validation import (
@@ -24,6 +25,7 @@ from products.experiments.backend.models.experiment import (
 from products.experiments.backend.warehouse_access_control import (
     changed_metric_definitions,
     enforce_metrics_compile,
+    metric_compiler_for,
     validate_warehouse_metrics,
 )
 from products.experiments.backend.warehouse_native_sources import (
@@ -100,22 +102,31 @@ class ExperimentSavedMetricService:
         return saved_metric
 
     def _enforce_linked_experiments_compile(self, saved_metric: ExperimentSavedMetric, query: dict) -> None:
-        links = (
-            ExperimentToSavedMetric.objects.filter(saved_metric=saved_metric, experiment__team_id=self.team.id)
-            .exclude(experiment__deleted=True)
-            .select_related("experiment__team", "experiment__feature_flag")
-        )
+        # The lock serializes this edit with an experiment save that links the metric, so the links read below
+        # include every committed link.
+        stored_query = ExperimentSavedMetric.objects.select_for_update().only("query").get(pk=saved_metric.pk).query
+        # A deleted experiment keeps its links, and a restore doesn't compile them, so it is compiled too.
+        links = ExperimentToSavedMetric.objects.filter(
+            saved_metric=saved_metric, experiment__team_id=self.team.id
+        ).select_related("experiment__team", "experiment__feature_flag")
+        compiler: MetricCompiler | None = None
         for link in links:
-            previous = [apply_saved_metric_overrides(saved_metric.query, link.metadata)] if saved_metric.query else []
+            previous = [apply_saved_metric_overrides(stored_query, link.metadata)] if stored_query else []
             current = [apply_saved_metric_overrides(query, link.metadata)]
             changed = changed_metric_definitions(previous, current, exposure_changed=False)
             if not changed:
                 continue
+            compiler = (
+                metric_compiler_for(link.experiment, user=self.user)
+                if compiler is None
+                else compiler.for_experiment(link.experiment)
+            )
             try:
-                enforce_metrics_compile(link.experiment, changed, user=self.user)
+                enforce_metrics_compile(compiler, changed)
             except (PermissionDenied, ValidationError) as error:
+                # The editor may not be allowed to see the linked experiment, so the message doesn't name it.
                 detail = error.detail[0] if isinstance(error.detail, list) else error.detail
-                raise type(error)(f'On the experiment "{link.experiment.name}": {detail}')
+                raise type(error)(f"An experiment that uses this metric can't calculate it. {detail}")
 
     @transaction.atomic
     def delete_saved_metric(self, saved_metric: ExperimentSavedMetric) -> None:

@@ -5,14 +5,17 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.hogql.database.database import Database
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
+from products.experiments.backend.facade.contracts import ExperimentHealthMetricCompileErrorKind
 from products.experiments.backend.health.metric_compiles import (
     MetricCompileOutcome,
     MetricCompileProblem,
     MetricCompiler,
+    can_hold_evaluation_rules,
 )
 from products.experiments.backend.metric_calculation.config import analytical_definition
 from products.experiments.backend.metric_resolution import is_scheduled_metric, metric_dict_uses_warehouse_native_source
@@ -68,22 +71,32 @@ def _query_fingerprint(definition: dict[str, Any]) -> str:
     return json.dumps(analytical_definition(definition), sort_keys=True, default=str)
 
 
-def enforce_metrics_compile(experiment: Experiment, definitions: list[dict[str, Any]], *, user: Any) -> None:
-    """Compile each metric that recalculation runs as `user`, because recalculation bypasses warehouse access control.
+def metric_compiler_for(experiment: Experiment, *, user: Any) -> MetricCompiler:
+    team_config = get_or_create_team_extension(experiment.team, TeamExperimentsConfig)
+    if isinstance(user, User):
+        return MetricCompiler(experiment, team_config=team_config, user=user)
+    return MetricCompiler.without_reader(experiment, team_config=team_config)
 
-    Raise PermissionDenied when the user can't read a table the query reads, and ValidationError for any other
+
+def enforce_metrics_compile(compiler: MetricCompiler, definitions: list[dict[str, Any]]) -> None:
+    """Compile each metric that recalculation runs as the compiler's reader, because recalculation bypasses warehouse
+    access control.
+
+    Raise PermissionDenied when the reader can't read a table the query reads, and ValidationError for any other
     compile error.
     """
-    team_config = get_or_create_team_extension(experiment.team, TeamExperimentsConfig)
-    compiler = (
-        MetricCompiler(experiment, team_config=team_config, user=user)
-        if isinstance(user, User)
-        else MetricCompiler.without_reader(experiment, team_config=team_config)
-    )
     for definition in definitions:
         if not is_scheduled_metric(definition) or metric_dict_uses_warehouse_native_source(definition):
             continue
-        match compiler.compile(definition):
+        name = definition.get("name")
+        subject = f'The metric "{name}"' if name else "A metric"
+        try:
+            outcome = compiler.compile(definition)
+        except Exception as error:
+            # A defect of the query builder, not of the metric. The save still fails, because recalculation would.
+            capture_exception(error)
+            raise ValidationError(f"{subject} can't be calculated.")
+        match outcome:
             case MetricCompileOutcome.COMPILES:
                 continue
             case MetricCompileOutcome.NO_ACCESS:
@@ -92,7 +105,8 @@ def enforce_metrics_compile(experiment: Experiment, definitions: list[dict[str, 
                 raise ValidationError(
                     "The exposure criteria or the project's test account filters can't be calculated."
                 )
-            case MetricCompileProblem(message=message):
-                name = definition.get("name")
-                subject = f'The metric "{name}"' if name else "A metric"
+            case MetricCompileProblem(kind=kind, message=message):
+                # The compiler's message can quote the team's evaluation rules, which the API doesn't return.
+                if kind != ExperimentHealthMetricCompileErrorKind.REJECTED and can_hold_evaluation_rules(definition):
+                    raise ValidationError(f"{subject} can't be calculated.")
                 raise ValidationError(f"{subject} can't be calculated: {message}")

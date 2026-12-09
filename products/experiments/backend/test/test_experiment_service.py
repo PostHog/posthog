@@ -8407,17 +8407,30 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
         assert experiment.start_date is None
         assert experiment.feature_flag.active is False
 
-    def test_update_experiment_with_metric_that_does_not_compile_is_refused(self):
+    @parameterized.expand(
+        [
+            (
+                "unknown_hogql_function",
+                {"properties": [{"type": "hogql", "key": "not_a_column_or_function(1) > 0"}]},
+                {},
+            ),
+            (
+                "group_breakdown_without_group_type",
+                {},
+                {"breakdownFilter": {"breakdowns": [{"property": "plan", "type": "group"}]}},
+            ),
+        ]
+    )
+    def test_update_experiment_with_metric_that_does_not_compile_is_refused(
+        self, _name: str, source_fields: dict, metric_fields: dict
+    ):
         service = ExperimentService(team=self.team, user=self.user)
         experiment = service.create_experiment(name="E", feature_flag_key="dw-update-broken", allow_unknown_events=True)
         broken_metric = {
             "kind": "ExperimentMetric",
             "metric_type": "mean",
-            "source": {
-                "kind": "EventsNode",
-                "event": "$pageview",
-                "properties": [{"type": "hogql", "key": "not_a_column_or_function(1) > 0"}],
-            },
+            "source": {"kind": "EventsNode", "event": "$pageview", **source_fields},
+            **metric_fields,
         }
         with pytest.raises(ValidationError, match="can't be calculated"):
             service.update_experiment(experiment, {"metrics": [broken_metric]}, allow_unknown_events=True)
@@ -8438,7 +8451,8 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
 
         assert updated.name == "Renamed"
 
-    def test_updating_linked_saved_metric_to_read_restricted_table_is_denied(self):
+    @parameterized.expand([("live_experiment", False), ("deleted_experiment", True)])
+    def test_updating_linked_saved_metric_to_read_restricted_table_is_denied(self, _name: str, deleted: bool):
         saved_metric = ExperimentSavedMetric.objects.create(
             team=self.team,
             created_by=self.user,
@@ -8449,19 +8463,39 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
                 "source": {"kind": "EventsNode", "event": "$pageview"},
             },
         )
-        ExperimentService(team=self.team, user=self.user).create_experiment(
+        experiment = ExperimentService(team=self.team, user=self.user).create_experiment(
             name="Linked",
             feature_flag_key="dw-saved-update",
             saved_metrics_ids=[{"id": saved_metric.id, "metadata": {"type": "primary"}}],
             allow_unknown_events=True,
         )
+        Experiment.objects.filter(pk=experiment.pk).update(deleted=deleted)
         restricted_query = self._restricted_hogql_payloads()["math_hogql"]["metrics"][0]
-        with pytest.raises(PermissionDenied):
+        with pytest.raises(PermissionDenied) as denied:
             ExperimentSavedMetricService(team=self.team, user=self.user).update_saved_metric(
                 saved_metric, {"query": restricted_query}
             )
+        assert "Linked" not in str(denied.value.detail)
         saved_metric.refresh_from_db()
         assert saved_metric.query["source"].get("math") is None
+
+    @parameterized.expand([("integer_id", int), ("string_id", str)])
+    def test_linking_saved_metric_that_reads_restricted_table_on_update_is_denied(self, _name: str, id_type: type):
+        saved_metric = ExperimentSavedMetric.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="Restricted",
+            query={**self._restricted_hogql_payloads()["math_hogql"]["metrics"][0], "uuid": "restricted-saved"},
+        )
+        service = ExperimentService(team=self.team, user=self.user)
+        experiment = service.create_experiment(name="E", feature_flag_key="dw-link-update", allow_unknown_events=True)
+        with pytest.raises(PermissionDenied):
+            service.update_experiment(
+                experiment,
+                {"saved_metrics_ids": [{"id": id_type(saved_metric.id), "metadata": {"type": "primary"}}]},
+                allow_unknown_events=True,
+            )
+        assert not experiment.experimenttosavedmetric_set.exists()
 
     def test_update_experiment_with_restricted_warehouse_metric_is_denied(self):
         flag = FeatureFlag.objects.create(

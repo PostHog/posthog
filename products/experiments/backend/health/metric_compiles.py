@@ -197,6 +197,13 @@ class MetricCompiler:
         compiler._bypass_warehouse_access_control = True
         return compiler
 
+    def for_experiment(self, experiment: Experiment) -> "MetricCompiler":
+        """Compiles against another experiment of the same team as the same reader, and reuses the HogQL database."""
+        compiler = MetricCompiler(experiment, team_config=self._team_config, user=self.user)
+        compiler._bypass_warehouse_access_control = self._bypass_warehouse_access_control
+        compiler._database = self._database
+        return compiler
+
     def compile(self, definition: dict[str, Any]) -> MetricCompileOutcome | MetricCompileProblem:
         try:
             metric = build_metric(definition)

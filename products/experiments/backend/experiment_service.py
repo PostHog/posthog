@@ -143,6 +143,7 @@ from products.experiments.backend.task_profiles import CLEANUP
 from products.experiments.backend.warehouse_access_control import (
     changed_metric_definitions,
     enforce_metrics_compile,
+    metric_compiler_for,
     validate_warehouse_metrics,
 )
 from products.experiments.backend.warehouse_native_sources import (
@@ -1397,11 +1398,12 @@ class ExperimentService:
 
         if saved_metrics_ids:
             self._sync_saved_metrics(experiment, saved_metrics_ids, serializer_context)
+            # A shared metric edit waits for this transaction, so it sees the new links and compiles against them.
+            self._lock_saved_metrics([link["id"] for link in saved_metrics_ids])
 
         enforce_metrics_compile(
-            experiment,
+            metric_compiler_for(experiment, user=self.user),
             [metric.definition for metric in get_effective_experiment_metrics(experiment)],
-            user=self.user,
         )
 
         # Defer the analytics capture until after commit so create_experiment's @transaction.atomic
@@ -1941,7 +1943,8 @@ class ExperimentService:
 
     def _enforce_changed_metrics_compile(
         self, experiment: Experiment, update_data: dict, saved_metric_links: list[dict] | None
-    ) -> None:
+    ) -> dict[str, Any]:
+        """Compile the metrics that the update changes, and return the query of each shared metric it links, by id."""
         stored_metrics = get_effective_experiment_metrics(experiment)
         previous = [metric.definition for metric in stored_metrics]
         current = [
@@ -1950,19 +1953,21 @@ class ExperimentService:
             for metric in (update_data.get(field, getattr(experiment, field)) or [])
             if isinstance(metric, dict)
         ]
+        queries: dict[str, Any] = {}
         if saved_metric_links is None:
             current += [metric.definition for metric in stored_metrics if metric.source == "saved"]
         else:
+            # The API accepts an id as a string, so the ids are compared as strings.
             queries = {
-                saved_metric.id: saved_metric.query
+                str(saved_metric.id): saved_metric.query
                 for saved_metric in ExperimentSavedMetric.objects.filter(
                     id__in=[link["id"] for link in saved_metric_links], team_id=self.team.id
                 ).only("query")
             }
             current += [
-                apply_saved_metric_overrides(queries[link["id"]], link.get("metadata"))
+                apply_saved_metric_overrides(queries[str(link["id"])], link.get("metadata"))
                 for link in saved_metric_links
-                if queries.get(link["id"])
+                if queries.get(str(link["id"]))
             ]
         changed = changed_metric_definitions(
             previous,
@@ -1970,12 +1975,26 @@ class ExperimentService:
             exposure_changed="exposure_criteria" in update_data
             and update_data["exposure_criteria"] != experiment.exposure_criteria,
         )
-        if not changed:
-            return
-        candidate = copy(experiment)
-        for attr, value in update_data.items():
-            setattr(candidate, attr, value)
-        enforce_metrics_compile(candidate, changed, user=self.user)
+        if changed:
+            candidate = copy(experiment)
+            for attr, value in update_data.items():
+                setattr(candidate, attr, value)
+            enforce_metrics_compile(metric_compiler_for(candidate, user=self.user), changed)
+        return queries
+
+    def _lock_saved_metrics(self, saved_metric_ids: list[Any]) -> dict[str, Any]:
+        return {
+            str(saved_metric.id): saved_metric.query
+            for saved_metric in ExperimentSavedMetric.objects.select_for_update()
+            .filter(id__in=saved_metric_ids, team_id=self.team.id)
+            .only("query")
+        }
+
+    def _lock_compiled_saved_metric_queries(self, compiled_queries: dict[str, Any]) -> None:
+        """Refuse the update when a shared metric it links changed after the compile, because the new query was
+        never compiled for this experiment. The lock makes a later shared metric edit wait and see the new links."""
+        if self._lock_saved_metrics(list(compiled_queries)) != compiled_queries:
+            raise ValidationError("A shared metric changed while this experiment was saved. Save again.")
 
     def _collect_saved_metric_queries(self, saved_metrics_ids: list | None) -> list[dict]:
         """Query definitions of the attached saved metrics, so their tables get the same warehouse
@@ -4044,6 +4063,11 @@ class ExperimentService:
             experiment.stats_config = durable_baseline_pin
             experiment.save(update_fields=["stats_config", "updated_at"])
 
+        # Before the flag writes below, which commit on their own, so a refused update changes nothing.
+        compiled_saved_metric_queries = self._enforce_changed_metrics_compile(
+            experiment, update_data, saved_metrics_data if update_saved_metrics else None
+        )
+
         # --- feature flag sync (OUTSIDE the atomic block) ---------------------
         # The flag write goes through the FeatureFlagSerializer approval gate.
         # It runs before (and outside) the experiment-state transaction below so
@@ -4053,10 +4077,6 @@ class ExperimentService:
         # launch/pause/resume/ship_variant, which gate the flag write non-atomically
         # for the same reason. The flag write does not depend on any of the
         # experiment-state writes below, so hoisting it is safe.
-        # Before the flag writes below, which commit on their own, so a refused update changes nothing.
-        self._enforce_changed_metrics_compile(
-            experiment, update_data, saved_metrics_data if update_saved_metrics else None
-        )
         self._sync_feature_flag_on_update(
             experiment, update_data, feature_flag, context, update_feature_flag_params, feature_flag_config
         )
@@ -4121,6 +4141,7 @@ class ExperimentService:
 
             # --- saved metrics sync (update-in-place) -----------
             if update_saved_metrics:
+                self._lock_compiled_saved_metric_queries(compiled_saved_metric_queries)
                 existing_links = {
                     link.saved_metric_id: link
                     for link in experiment.experimenttosavedmetric_set.select_related("saved_metric").all()
