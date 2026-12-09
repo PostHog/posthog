@@ -14,11 +14,11 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.exceptions import Conflict
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
+from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
