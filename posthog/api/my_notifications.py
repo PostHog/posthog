@@ -12,11 +12,11 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.advanced_activity_logs.viewset import restrict_feature_flag_activity
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import ServerTimingsGathered, action
 from posthog.models import ActivityLog, NotificationViewed, User
+from posthog.models.activity_logging.restrictions import restrict_feature_flag_activity
 from posthog.models.comment import Comment
 
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
@@ -217,7 +217,7 @@ class MyNotificationsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 )
             )
 
-            other_peoples_changes = restrict_feature_flag_activity(other_peoples_changes, self.team.id, user)
+            other_peoples_changes = restrict_feature_flag_activity(other_peoples_changes, self.team.id, user.id)
 
             if last_read_date and unread:
                 # truncate created_at to millisecond precision to match last_read precision
