@@ -14,7 +14,7 @@ The command walks each team's flag entries by flag id on the (team_id, scope, it
 created_at indexes leave out system and impersonated entries, which include dependency version bumps.
 """
 
-from collections.abc import Iterable, Mapping
+from itertools import batched
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
@@ -34,23 +34,14 @@ SCOPE = "FeatureFlag"
 
 def without_dependency_flag_keys(detail: JsonValue) -> JsonValue:
     stripped = without_flag_dependency_labels(detail)
-    if not isinstance(stripped, dict):
-        return stripped
-    trigger = stripped.get("trigger")
-    if not isinstance(trigger, Mapping) or trigger.get("job_type") != FLAG_DEPENDENCY_UPDATED_JOB_TYPE:
-        return stripped
-    payload = trigger.get("payload")
-    if not isinstance(payload, Mapping) or "flag_key" not in payload:
-        return stripped
-    return {
-        **stripped,
-        "trigger": {**trigger, "payload": {key: value for key, value in payload.items() if key != "flag_key"}},
-    }
-
-
-def _chunks(items: list[str], size: int) -> Iterable[list[str]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
+    trigger = stripped.get("trigger") if isinstance(stripped, dict) else None
+    if (
+        isinstance(trigger, dict)
+        and trigger.get("job_type") == FLAG_DEPENDENCY_UPDATED_JOB_TYPE
+        and isinstance(trigger.get("payload"), dict)
+    ):
+        trigger["payload"].pop("flag_key", None)
+    return stripped
 
 
 class Command(BaseCommand):
@@ -81,9 +72,9 @@ class Command(BaseCommand):
                 item_id for item_id in entries.values_list("item_id", flat=True).distinct() if item_id is not None
             )
             team_changed = 0
-            for chunk in _chunks(item_ids, flags_per_query):
-                # Only an entry whose text holds a flag dependency or a flag key can change. The filter
-                # runs in the database, so the entries that cannot change never reach Python.
+            for chunk in batched(item_ids, flags_per_query, strict=False):
+                # Only an entry whose text holds a flag dependency or a flag key can change. The database
+                # applies this filter. The entries that cannot change never reach Python.
                 rows = (
                     entries.filter(item_id__in=chunk)
                     .annotate(detail_text=Cast("detail", TextField()))

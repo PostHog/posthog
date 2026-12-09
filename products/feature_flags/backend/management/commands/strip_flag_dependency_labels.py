@@ -16,6 +16,8 @@ that label as the previous value of `filters`, and only the activity log command
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
+from django.db.models import TextField
+from django.db.models.functions import Cast
 
 from products.feature_flags.backend.dependency_labels import without_flag_dependency_labels
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -31,10 +33,15 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, dry_run: bool, batch_size: int, start_after_id: int, **options: Any) -> None:
         flags = FeatureFlag.objects_including_soft_deleted
+        # Only a flag whose filters hold a flag dependency can change. The database applies this filter.
+        # The filters of other flags never reach Python.
+        candidates = flags.annotate(filters_text=Cast("filters", TextField())).filter(
+            filters_text__contains='"type": "flag"'
+        )
         last_id = start_after_id
         scanned = changed = skipped = 0
         while True:
-            rows = list(flags.filter(id__gt=last_id).order_by("id").values_list("id", "filters")[:batch_size])
+            rows = list(candidates.filter(id__gt=last_id).order_by("id").values_list("id", "filters")[:batch_size])
             if not rows:
                 break
             for flag_id, filters in rows:

@@ -24,7 +24,7 @@ class TestStripFlagDependencyLabels(BaseTest):
         cohort = {"key": "id", "type": "cohort", "value": 1, "label": "kept"}
         dependent = FeatureFlag.objects.create(team=self.team, key="dependent", filters=_filters(dependency, cohort))
         deleted = FeatureFlag.objects.create(team=self.team, key="deleted", deleted=True, filters=_filters(dependency))
-        # save() drops the label, so the rows get their stored label the way a row written before it did.
+        # save() drops the label. QuerySet.update writes it the way rows that predate the strip store it.
         FeatureFlag.objects_including_soft_deleted.filter(id__in=[dependent.id, deleted.id]).update(
             filters=_filters({**dependency, "label": "upstream-key"}, cohort)
         )
