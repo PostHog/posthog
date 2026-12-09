@@ -5531,7 +5531,7 @@ export interface EmojiSearchResponseApi {
 export interface EventPropertyValueApi {
     /** A value of the property, always as a string. Booleans come back as 'true' or 'false', and objects and lists as JSON. */
     name: string
-    /** How many times the value occurs, when the lookup counts values. */
+    /** How many of the sampled events have this value. The lookup reads up to 10,000 matching events from the last 7 days, so compare counts with each other rather than read them as totals. Results with counts come most common first. Absent when the lookup does not count values. */
     count?: number
 }
 
