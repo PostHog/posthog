@@ -35,7 +35,7 @@ from rest_framework import authentication, status
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.parsers import JSONParser
 from rest_framework.request import Request
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIClient, APIRequestFactory
 from social_django.models import UserSocialAuth
 from two_factor.utils import totp_digits
 from two_factor.views.core import REMEMBER_COOKIE_PREFIX
@@ -1478,6 +1478,20 @@ class TestTwoFactorAPI(APIBaseTest):
 
         response = self.client.get("/api/users/@me/")
         assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.json()
+
+    def test_password_reauth_rotates_the_session_key(self):
+        credentials = {"email": self.CONFIG_EMAIL, "password": self.CONFIG_PASSWORD}
+        self.client.logout()
+        assert self.client.post("/api/login", credentials).status_code == status.HTTP_200_OK
+        copied = APIClient()
+        copied.cookies[settings.SESSION_COOKIE_NAME] = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        assert copied.get("/api/users/@me/").status_code == status.HTTP_200_OK
+
+        response = self.client.post("/api/login", credentials)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert self.client.get("/api/users/@me/").status_code == status.HTTP_200_OK
+        assert copied.get("/api/users/@me/").status_code == status.HTTP_401_UNAUTHORIZED
 
     def test_password_reauth_keeps_the_session_usable_until_the_2fa_step(self):
         self.organization.enforce_2fa = True

@@ -1,15 +1,19 @@
+import time
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.signing import TimestampSigner
 
 from loginas import settings as loginas_settings
 from parameterized import parameterized
 
 from posthog.api.project_secret_api_key import (
-    ID_JAG_CANNOT_ISSUE_KEYS,
     IMPERSONATION_CANNOT_ISSUE_KEYS,
     MAX_PROJECT_SECRET_API_KEYS_PER_TEAM,
+    STALE_SESSION_CANNOT_ISSUE_KEYS,
+    TOKEN_CANNOT_ISSUE_KEYS,
 )
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
@@ -21,12 +25,17 @@ from posthog.models.utils import (
     generate_random_token_secret,
     hash_key_value,
 )
+from posthog.test.api_keys import create_project_secret_api_key, reauth_for_key_issue
 from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 
 
 class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        reauth_for_key_issue(self.client)
+
     def test_create_forbidden(self):
         response = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
@@ -136,6 +145,7 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
             team=self.team, label="Existing key", scopes=["endpoint:read"], secure_value="original"
         )
         key_url = f"{url}{key.id}/"
+        reauth_for_key_issue(self.client)
         update = self.client.patch(key_url, {"scopes": [scope]})
         assert update.status_code == (200 if allowed else 403), update.data
         key.refresh_from_db()
@@ -143,6 +153,7 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
             assert key.scopes == ["endpoint:read"]
             key.scopes = [scope]
             key.save(update_fields=["scopes"])
+        reauth_for_key_issue(self.client)
         roll = self.client.post(f"{key_url}roll/")
         assert roll.status_code == (200 if allowed else 403), roll.data
         key.refresh_from_db()
@@ -152,11 +163,29 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
 class TestProjectSecretAPIKeysAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
+        reauth_for_key_issue(self.client)
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    @parameterized.expand([("id_jag", ID_JAG_CANNOT_ISSUE_KEYS), ("impersonation", IMPERSONATION_CANNOT_ISSUE_KEYS)])
-    def test_caller_can_list_keys_but_not_create_or_roll_one(self, caller: str, refusal: str):
+    def _restrict_session(self, caller: str) -> None:
+        session = self.client.session
+        if caller == "impersonation":
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+        else:
+            signed_in_at = time.time() - 30 * 60
+            session[settings.SESSION_COOKIE_CREATED_AT_KEY] = signed_in_at
+            session[settings.SESSION_LAST_REAUTH_AT_KEY] = signed_in_at
+        session.save()
+
+    @parameterized.expand(
+        [
+            ("id_jag", TOKEN_CANNOT_ISSUE_KEYS, "permission_denied"),
+            ("impersonation", IMPERSONATION_CANNOT_ISSUE_KEYS, "permission_denied"),
+            ("stale_reauth", STALE_SESSION_CANNOT_ISSUE_KEYS, "sensitive_action_required_reauth"),
+        ]
+    )
+    def test_caller_can_list_keys_but_not_create_or_roll_one(self, caller: str, refusal: str, code: str):
         key = ProjectSecretAPIKey.objects.create(
             team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
         )
@@ -165,10 +194,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             self.client.logout()
             self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
         else:
-            staff = User.objects.create(email="staff@example.com", is_staff=True)
-            session = self.client.session
-            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
-            session.save()
+            self._restrict_session(caller)
 
         listed = self.client.get(f"/api/projects/{self.team.id}/project_secret_api_keys")
         created = self.client.post(
@@ -182,27 +208,107 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         for refused in (created, rolled):
             assert refused.status_code == 403, refused.content
             assert refused.json()["detail"] == refusal
+            assert refused.json()["code"] == code
         assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("secure_value", flat=True)) == [
             "sha256$existing"
         ]
 
+    def test_concurrent_issue_cannot_reuse_a_claimed_reauth(self):
+        requested_at = self.client.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY]
+        url = f"/api/projects/{self.team.id}/project_secret_api_keys/"
+
+        first = self.client.post(url, {"label": "first", "scopes": ["endpoint:read"]})
+        session = self.client.session
+        session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] = requested_at
+        session.save()
+        second = self.client.post(url, {"label": "second", "scopes": ["endpoint:read"]})
+
+        assert first.status_code == 201, first.content
+        assert second.status_code == 403, second.content
+        assert second.json()["code"] == "sensitive_action_required_reauth"
+        assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("label", flat=True)) == ["first"]
+
+    def test_fresh_login_still_needs_a_reauth_to_issue_a_key(self):
+        session = self.client.session
+        del session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY]
+        session.save()
+        url = f"/api/projects/{self.team.id}/project_secret_api_keys/"
+
+        refused = self.client.post(url, {"label": "first try", "scopes": ["endpoint:read"]})
+        session = self.client.session
+        session[settings.SESSION_LAST_REAUTH_AT_KEY] = session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] + 1
+        session.save()
+        retried = self.client.post(url, {"label": "first try", "scopes": ["endpoint:read"]})
+
+        assert refused.status_code == 403, refused.content
+        assert refused.json()["code"] == "sensitive_action_required_reauth"
+        assert retried.status_code == 201, retried.content
+
     @parameterized.expand(
         [
-            ("rename", {"label": "renamed", "scopes": ["endpoint:read", "person:write"]}, 200),
-            ("narrow", {"scopes": ["endpoint:read"]}, 200),
-            ("widen", {"scopes": ["endpoint:read", "person:write", "feature_flag:read"]}, 403),
+            ("create", "post", "", {"label": "first", "scopes": ["endpoint:read"]}, 0, 201, 403),
+            ("roll", "post", "{key_id}/roll", {}, 0, 200, 403),
+            ("widen", "patch", "{key_id}", {"scopes": ["endpoint:read", "person:write"]}, 0, 200, 403),
+            (
+                "rejected_create",
+                "post",
+                "",
+                {"label": "first", "scopes": ["endpoint:read"]},
+                MAX_PROJECT_SECRET_API_KEYS_PER_TEAM - 1,
+                400,
+                200,
+            ),
         ]
     )
-    def test_impersonated_session_can_edit_a_key_without_widening_it(
-        self, _name: str, payload: dict, expected_status: int
+    def test_older_session_issues_one_key_per_reauth(
+        self,
+        _name: str,
+        method: str,
+        path: str,
+        payload: dict,
+        other_key_count: int,
+        first_status: int,
+        second_status: int,
+    ):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
+        )
+        ProjectSecretAPIKey.objects.bulk_create(
+            ProjectSecretAPIKey(team=self.team, label=f"other {i}", secure_value=f"sha256$other{i}")
+            for i in range(other_key_count)
+        )
+        session = self.client.session
+        session[settings.SESSION_COOKIE_CREATED_AT_KEY] = time.time() - 30 * 60
+        session[settings.SESSION_LAST_REAUTH_AT_KEY] = time.time()
+        session.save()
+        url = f"/api/projects/{self.team.id}/project_secret_api_keys/"
+
+        first = getattr(self.client, method)(url + path.format(key_id=key.id), payload)
+        second = self.client.post(f"{url}{key.id}/roll")
+
+        assert first.status_code == first_status, first.content
+        assert second.status_code == second_status, second.content
+        if second_status == 403:
+            assert second.json()["code"] == "sensitive_action_required_reauth"
+
+    @parameterized.expand(
+        [
+            (f"{caller}_{name}", caller, payload, expected_status)
+            for caller in ("impersonation", "stale_reauth")
+            for name, payload, expected_status in (
+                ("rename", {"label": "renamed", "scopes": ["endpoint:read", "person:write"]}, 200),
+                ("narrow", {"scopes": ["endpoint:read"]}, 200),
+                ("widen", {"scopes": ["endpoint:read", "person:write", "feature_flag:read"]}, 403),
+            )
+        ]
+    )
+    def test_restricted_session_can_edit_a_key_without_widening_it(
+        self, _name: str, caller: str, payload: dict, expected_status: int
     ):
         key = ProjectSecretAPIKey.objects.create(
             team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read", "person:write"]
         )
-        staff = User.objects.create(email="staff@example.com", is_staff=True)
-        session = self.client.session
-        session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
-        session.save()
+        self._restrict_session(caller)
 
         response = self.client.patch(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}", payload)
 
@@ -248,6 +354,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
                 f"/api/projects/{self.team.id}/project_secret_api_keys",
                 {"label": i, "scopes": ["endpoint:read"]},
             )
+            reauth_for_key_issue(self.client)
         response = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "not the one", "scopes": ["endpoint:read"]},
@@ -426,6 +533,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}",
             {"label": "renamed", "scopes": ["llm_gateway:read", "endpoint:read"]},
         )
+        reauth_for_key_issue(self.client)
         other = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "my key", "scopes": ["endpoint:read"]},
@@ -492,6 +600,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         original_secure_value = ProjectSecretAPIKey.objects.get(id=key_id).secure_value
         assert original_secure_value is not None
         assert data["ai_credential"] == ai_credential_value(original_secure_value)
+        reauth_for_key_issue(self.client)
 
         response = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll")
         assert response.status_code == 200
@@ -551,6 +660,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "unique-name", "scopes": ["endpoint:read"]},
         )
+        reauth_for_key_issue(self.client)
         response = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "unique-name", "scopes": ["endpoint:read"]},
@@ -628,6 +738,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         )
         key_id = response.json()["id"]
         credential_before_roll = response.json()["ai_credential"]
+        reauth_for_key_issue(self.client)
 
         roll_response = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll")
 
@@ -681,33 +792,8 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
         return {"HTTP_AUTHORIZATION": f"Bearer {self.token}"}
 
     def _create_key(self) -> str:
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/project_secret_api_keys/",
-            data={"label": "rollable", "scopes": ["endpoint:read"]},
-            content_type="application/json",
-            **self._auth(),
-        )
-        assert response.status_code == 201, response.content
-        return response.json()["id"]
-
-    def test_roll_works_via_pat_with_project_write(self):
-        key_id = self._create_key()
-        original = ProjectSecretAPIKey.objects.get(id=key_id)
-        original_secure_value = original.secure_value
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll/",
-            **self._auth(),
-        )
-
-        assert response.status_code == 200, response.content
-        rolled = response.json()
-        assert rolled["value"] is not None
-        assert rolled["value"].startswith("phs_")
-
-        original.refresh_from_db()
-        assert original.secure_value != original_secure_value
-        assert original.secure_value == hash_key_value(rolled["value"])
+        key, _value = create_project_secret_api_key(self.team, self.user, label="rollable", scopes=["endpoint:read"])
+        return key.id
 
     def test_roll_rejected_for_pat_without_project_write(self):
         key_id = self._create_key()
@@ -782,48 +868,6 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("lacks_scope", ["project:write"], ["endpoint:read"], ["endpoint:read"]),
-            (
-                "lacks_one_of_several",
-                ["project:write", "endpoint:read"],
-                ["endpoint:read", "account:read"],
-                ["account:read"],
-            ),
-            ("read_does_not_cover_write", ["project:write", "loop:read"], ["loop:write"], ["loop:write"]),
-            (
-                "lacks_several_listed_sorted",
-                ["project:write"],
-                ["loop:write", "account:read"],
-                ["account:read", "loop:write"],
-            ),
-            ("holds_scope", ["project:write", "endpoint:read"], ["endpoint:read"], []),
-            ("grants_ai_observability", ["project:write", "llm_analytics:write"], ["llm_analytics:read"], []),
-            ("lacks_ai_observability", ["project:write"], ["llm_analytics:write"], ["llm_analytics:write"]),
-            ("write_covers_read", ["project:write", "feature_flag:write"], ["feature_flag:read"], []),
-            ("wildcard", ["*"], ["account:read", "loop:write"], []),
-        ]
-    )
-    def test_create_requires_caller_to_hold_requested_scopes(
-        self, _name: str, caller_scopes: list[str], requested_scopes: list[str], missing_scopes: list[str]
-    ) -> None:
-        token = self.create_personal_api_key_with_scopes(caller_scopes)
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/project_secret_api_keys/",
-            data={"label": "minted", "scopes": requested_scopes},
-            content_type="application/json",
-            HTTP_AUTHORIZATION=f"Bearer {token}",
-        )
-
-        if missing_scopes:
-            assert response.status_code == 403, response.content
-            assert response.json()["detail"].endswith(f": {', '.join(missing_scopes)}."), response.content
-        else:
-            assert response.status_code == 201, response.content
-        assert ProjectSecretAPIKey.objects.filter(team=self.team, label="minted").exists() == (not missing_scopes)
-
-    @parameterized.expand(
-        [
             (
                 "adds_unheld_scope",
                 ["endpoint:read"],
@@ -836,7 +880,7 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
                 ["account:read"],
                 ["project:write", "endpoint:read"],
                 ["account:read", "endpoint:read"],
-                200,
+                403,
             ),
             (
                 "keeps_and_removes_unheld_scopes",
@@ -847,7 +891,7 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
             ),
         ]
     )
-    def test_update_requires_caller_to_hold_added_scopes(
+    def test_token_can_remove_scopes_but_not_add_them(
         self, _name: str, key_scopes: list[str], caller_scopes: list[str], new_scopes: list[str], expected_status: int
     ) -> None:
         key = ProjectSecretAPIKey.objects.create(
@@ -870,22 +914,33 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
         key.refresh_from_db()
         assert key.scopes == (new_scopes if expected_status == 200 else key_scopes)
 
-    def test_roll_rejected_when_caller_lacks_key_scopes(self) -> None:
-        secure_value = hash_key_value(generate_random_token_secret())
-        key = ProjectSecretAPIKey.objects.create(
-            team=self.team,
-            label="existing",
-            secure_value=secure_value,
-            scopes=["endpoint:read", "account:read"],
-            created_by=self.user,
+    @parameterized.expand([("gateway", ["llm_gateway:read"]), ("endpoint", ["endpoint:read"])])
+    def test_token_cannot_create_roll_or_widen_a_key(self, _name: str, scopes: list[str]) -> None:
+        self.user.is_staff = True
+        self.user.save()
+        issued = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="issued", secure_value="sha256$issued", scopes=scopes
         )
-        token = self.create_personal_api_key_with_scopes(["project:write", "endpoint:read"])
+        other_key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="other", secure_value="sha256$other", scopes=["feature_flag:read"]
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(['*'])}")
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}/roll/",
-            HTTP_AUTHORIZATION=f"Bearer {token}",
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys/",
+            data={"label": "minted", "scopes": scopes},
+            content_type="application/json",
+        )
+        rolled = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{issued.id}/roll/")
+        widened = self.client.patch(
+            f"/api/projects/{self.team.id}/project_secret_api_keys/{other_key.id}/",
+            data={"scopes": ["feature_flag:read", *scopes]},
+            content_type="application/json",
         )
 
-        assert response.status_code == 403, response.content
-        key.refresh_from_db()
-        assert key.secure_value == secure_value
+        for refused in (created, rolled, widened):
+            assert refused.status_code == 403, refused.content
+            assert refused.json()["detail"] == TOKEN_CANNOT_ISSUE_KEYS
+        assert list(
+            ProjectSecretAPIKey.objects.filter(team=self.team).order_by("label").values_list("secure_value", "scopes")
+        ) == [("sha256$issued", scopes), ("sha256$other", ["feature_flag:read"])]

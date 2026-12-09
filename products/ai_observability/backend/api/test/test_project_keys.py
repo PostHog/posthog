@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 from posthog.models import OrganizationMembership, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.activity_logging.serializers import ActivityLogSerializer
+from posthog.test.api_keys import reauth_for_key_issue
 
 from products.ai_observability.backend.models.review_queues import ReviewQueue, ReviewQueueItem
 from products.ai_observability.backend.presentation.views.trace_ids import encode_trace_id_segment
@@ -19,6 +20,7 @@ class TestAIObservabilityProjectKeys(APIBaseTest):
     def _issue(self, label: str, scopes: list[str]) -> dict:
         self.client.credentials()
         self.client.force_login(self.user)
+        reauth_for_key_issue(self.client)
         response = self.client.post(f"{self.project_url}/project_secret_api_keys/", {"label": label, "scopes": scopes})
         assert response.status_code == 201, response.data
         assert response.data["scopes"] == scopes
