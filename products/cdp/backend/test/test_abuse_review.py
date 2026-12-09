@@ -269,6 +269,8 @@ class TestAbuseReview(AbuseClassificationTestCase):
                         "templated": f"https://api.example.com/v2/{{person.properties['user-id']}}/e?key={webhook_token}",
                         "templated_host": f"https://{{inputs['region']}}.hooks.example.com/T0/{webhook_token}",
                         "stray_brace": f"https://{{ https://discord.com/api/webhooks/1/{webhook_token} }}",
+                        "url_in_template": f'https://{{{{ inputs.url || "https://fallback.example.com" }}}}/h/{webhook_token}',
+                        "braced_path": f"https://{{discord.com/api/webhooks/1/{webhook_token}}}",
                         "receiver": f"https://ops:{receiver_password}@34.117.0.5/hook?token={webhook_token}",
                         "tunnel": f"https://abc.ngrok.app/hook?token={webhook_token}",
                         "metadata": f"http://169.254.169.254/latest/meta-data/?token={webhook_token}",

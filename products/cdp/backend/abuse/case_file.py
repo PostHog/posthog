@@ -68,17 +68,14 @@ _VISIBLE_CONTROLS = {code: 0x2400 + code for code in range(0x20) if chr(code) no
 _HISTORY_VALUE_FIELDS = frozenset({"hog", "enabled"})
 # A URL in the inputs, filters or mappings. A webhook URL such as Discord's or Zapier's carries its credential in the
 # path, and its template does not mark the input secret.
-# The inside of a Hog or Liquid template, which can hold spaces and quotes. It cannot hold a brace, so a long value is
-# scanned once, or `://`, so a stray brace cannot swallow the URLs after it.
-_TEMPLATE_BODY = r"(?:[^{}:]|:(?!//))*"
 _CONFIG_URL = re.compile(
     # Node reads `https:\\host` and `https:/host` as `https://host`. A match starts only where a run of scheme
     # characters starts, so a prefix such as `123` stays in the match and a long value is scanned once.
-    r"(?<![a-z0-9+.-])(?P<scheme>[a-z0-9+.-]*?https?:[/\\]+|[a-z0-9+.-]+://)"
-    rf"(?P<authority>(?:\{{{_TEMPLATE_BODY}\}}|[^\s\"'`<>/\\?#])*)"
-    rf"(?P<rest>[/\\?#](?:\{{\{{{_TEMPLATE_BODY}\}}\}}|\{{%{_TEMPLATE_BODY}%\}}|\{{{_TEMPLATE_BODY}\}}|[^\s\"'`<>])*)?",
+    r"(?<![a-z0-9+.-])(?P<scheme>[a-z0-9+.-]*?https?:[/\\]+|[a-z0-9+.-]+://)(?P<authority>[^\s\"'`<>/\\?#]*)"
+    r"(?P<rest>[/\\?#][^\s\"'`<>]*)?",
     re.IGNORECASE,
 )
+_TEMPLATED_URL_HIDDEN = "[templated URL hidden]"
 _PATH_HIDDEN = "/[path hidden]"
 _QUERY_HIDDEN = "?[query hidden]"
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
@@ -253,6 +250,10 @@ def _without_template_credentials(content: HogFunctionContent) -> HogFunctionCon
 
 def _without_url_credentials(value: JsonValue) -> JsonValue:
     if isinstance(value, str):
+        # A Hog or Liquid template can hold spaces, quotes, braces and other URLs, so no pattern can tell where a
+        # templated URL ends. Everything from its scheme on is hidden; the host lists still name its hosts.
+        if "{" in value and (first := _CONFIG_URL.search(value)) is not None:
+            return value[: first.start()] + first["scheme"] + _TEMPLATED_URL_HIDDEN
         return _CONFIG_URL.sub(_shown_url, value)
     if isinstance(value, dict):
         return {key: _without_url_credentials(item) for key, item in value.items()}
