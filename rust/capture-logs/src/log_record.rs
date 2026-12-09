@@ -384,7 +384,7 @@ pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String
         return HashMap::new();
     };
 
-    resource
+    let mut attributes: HashMap<String, String> = resource
         .attributes
         .into_iter()
         .map(|kv| {
@@ -395,7 +395,11 @@ pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String
                 })),
             )
         })
-        .collect()
+        .collect();
+    // Repeated keys collapse into one entry, but the map keeps capacity for every key sent, and
+    // every row clones that capacity. Shrinking keeps each row's copy the size of what it holds.
+    attributes.shrink_to_fit();
+    attributes
 }
 
 // TODO - pull this from PG
@@ -469,6 +473,25 @@ pub fn any_value_to_string(value: AnyValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_repeated_resource_keys_leave_no_spare_capacity() {
+        let resource = Resource {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..Default::default()
+        };
+
+        let attributes = extract_resource_attributes(Some(resource));
+
+        assert_eq!(attributes.len(), 1);
+        assert!(attributes.clone().capacity() < 16);
+    }
     use apache_avro::{Codec, Reader, Schema, Writer};
 
     use crate::avro_schema::AVRO_SCHEMA;
