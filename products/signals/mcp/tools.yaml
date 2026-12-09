@@ -706,8 +706,8 @@ tools:
             holds 10 reports in the recommended order unless you pass `limit`, `sort`, or `ordering`. Each row is a
             compact view. `brief` holds the one or two sentences a scout wrote about what the report found and what it
             needs, and is null when the report has none. `summary_lead` holds the opening of the summary. Read a report
-            in full with inbox-reports-retrieve. To find the reports about a topic, an error message or an entity name, use
-            inbox-reports-search: the `search` filter here matches the exact text only.
+            in full with inbox-reports-retrieve. To find the reports about a topic, an error message or an entity name,
+            use inbox-reports-search: the `search` filter here matches the exact text only.
 
             Without `view`, the list holds reports from the whole project, not only the user's. Unless you are a scout
             run, pass `view=for_you` for the user's own inbox, and leave `view` out only when the user asks for the
