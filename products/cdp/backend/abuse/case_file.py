@@ -68,12 +68,15 @@ _VISIBLE_CONTROLS = {code: 0x2400 + code for code in range(0x20) if chr(code) no
 _HISTORY_VALUE_FIELDS = frozenset({"hog", "enabled"})
 # A URL in the inputs, filters or mappings. A webhook URL such as Discord's or Zapier's carries its credential in the
 # path, and its template does not mark the input secret.
+# The inside of a Hog or Liquid template, which can hold spaces and quotes. It cannot hold a brace, so a long value is
+# scanned once, or `://`, so a stray brace cannot swallow the URLs after it.
+_TEMPLATE_BODY = r"(?:[^{}:]|:(?!//))*"
 _CONFIG_URL = re.compile(
-    # Node reads `https:\\host` and `https:/host` as `https://host`. A Hog or Liquid template can hold spaces and
-    # quotes. A match starts only where a run of scheme characters starts, so a prefix such as `123` stays in the match
-    # and a long value is scanned once. A template cannot hold a brace, for the same reason.
-    r"(?<![a-z0-9+.-])(?P<scheme>[a-z0-9+.-]*?https?:[/\\]+|[a-z0-9+.-]+://)(?P<authority>(?:\{[^{}]*\}|[^\s\"'`<>/\\?#])*)"
-    r"(?P<rest>[/\\?#](?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|\{[^{}]*\}|[^\s\"'`<>])*)?",
+    # Node reads `https:\\host` and `https:/host` as `https://host`. A match starts only where a run of scheme
+    # characters starts, so a prefix such as `123` stays in the match and a long value is scanned once.
+    r"(?<![a-z0-9+.-])(?P<scheme>[a-z0-9+.-]*?https?:[/\\]+|[a-z0-9+.-]+://)"
+    rf"(?P<authority>(?:\{{{_TEMPLATE_BODY}\}}|[^\s\"'`<>/\\?#])*)"
+    rf"(?P<rest>[/\\?#](?:\{{\{{{_TEMPLATE_BODY}\}}\}}|\{{%{_TEMPLATE_BODY}%\}}|\{{{_TEMPLATE_BODY}\}}|[^\s\"'`<>])*)?",
     re.IGNORECASE,
 )
 _PATH_HIDDEN = "/[path hidden]"
@@ -502,7 +505,11 @@ def _redacted_host(host: str, secrets: set[str]) -> str:
     # Node maps the ideographic full stops to dots, so they separate labels too.
     labels = _LABEL_SEPARATOR.split(host)
     lowered = [label.lower() for label in labels]
-    hideable = len(lowered) - rules.registrable_label_count(host)
+    # A trailing dot adds an empty label that the registrable domain does not count.
+    named = len(lowered)
+    while named > 1 and not lowered[named - 1]:
+        named -= 1
+    hideable = named - rules.registrable_label_count(host)
     starts = [sum(len(label) + 1 for label in lowered[:index]) for index in range(hideable)]
     joined = ".".join(lowered)
     hidden: set[int] = set()
