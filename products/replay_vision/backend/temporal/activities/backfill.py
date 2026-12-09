@@ -19,7 +19,7 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.schema import RecordingsQuery
 
-from posthog.sync import database_sync_to_async
+from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 
 from products.replay_vision.backend.capacity import backfill_dispatch_budget, count_in_flight, count_in_flight_rows
@@ -405,7 +405,7 @@ async def reap_backfill_schedules_activity() -> None:
     """Converge per-backfill schedules with the table: delete schedules whose row is terminal or gone
     (crash between terminal-mark and schedule-delete), recreate schedules a running row lost."""
     client = await async_connect()
-    active = await database_sync_to_async(_active_backfills_by_id)()
+    active = await database_sync_to_async_pool(_active_backfills_by_id)()
     prefix = f"{BACKFILL_SCHEDULE_ID_PREFIX}-"
     seen: set[UUID] = set()
     fixes = []

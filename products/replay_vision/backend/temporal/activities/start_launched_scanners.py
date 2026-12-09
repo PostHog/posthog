@@ -7,7 +7,7 @@ this the scanner stays off for good.
 
 from temporalio import activity
 
-from posthog.sync import database_sync_to_async
+from posthog.sync import database_sync_to_async_pool
 
 from products.replay_vision.backend.experiment_launch import start_scanners_of_launched_experiments
 from products.replay_vision.backend.temporal.constants import REAPER_OP_TIMEOUT
@@ -15,7 +15,7 @@ from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 
 
-@database_sync_to_async
+@database_sync_to_async_pool
 def _start_launched_scanners() -> int:
     with bounded_queries(REAPER_OP_TIMEOUT):
         return start_scanners_of_launched_experiments()

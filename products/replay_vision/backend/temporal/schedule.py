@@ -25,7 +25,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.dataclasses import frozen
 from posthog.scheduling.jitter import deterministic_offset
-from posthog.sync import database_sync_to_async
+from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.schedule import (
     a_create_schedule,
@@ -218,7 +218,7 @@ async def upsert_interval_schedule(
 
 async def a_upsert_scanner_schedule(scanner_id: UUID, team_id: int) -> None:
     """Reflect current scanner state in Temporal: upsert when it should sweep, delete otherwise."""
-    state = await database_sync_to_async(_load_schedule_state)(scanner_id)
+    state = await database_sync_to_async_pool(_load_schedule_state)(scanner_id)
     if state is None:
         # Row is missing, disabled or paused, so drop any stale schedule rather than leave it firing.
         logger.info("replay_vision.upsert_schedule.removing_stale", scanner_id=str(scanner_id))

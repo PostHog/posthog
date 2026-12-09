@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from temporalio import activity
 
-from posthog.sync import database_sync_to_async
+from posthog.sync import database_sync_to_async_pool
 
 from products.replay_vision.backend.enqueue_claims import pending_enqueue_claims_for_scanner
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
@@ -28,7 +28,7 @@ from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 
 
-@database_sync_to_async
+@database_sync_to_async_pool
 def _reap_childless_inline_scanners() -> int:
     # The grace period covers the gap between minting a scanner and its first observation row landing,
     # which spans a Temporal workflow start and an activity.

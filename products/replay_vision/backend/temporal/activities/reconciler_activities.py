@@ -5,7 +5,7 @@ from uuid import UUID
 import structlog
 from temporalio import activity
 
-from posthog.sync import database_sync_to_async
+from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.search_attributes import POSTHOG_SCHEDULE_FINGERPRINT_KEY
 
@@ -42,7 +42,7 @@ def _load_enabled_scanner_schedule_states() -> dict[UUID, ScannerScheduleState]:
 
 async def _list_enabled_scanners() -> list[EnabledScannerEntry]:
     """Every enabled, unpaused ReplayScanner with its current fingerprint."""
-    states = await database_sync_to_async(_load_enabled_scanner_schedule_states)()
+    states = await database_sync_to_async_pool(_load_enabled_scanner_schedule_states)()
     return [
         EnabledScannerEntry(scanner_id=sid, team_id=state.team_id, fingerprint=state.fingerprint)
         for sid, state in states.items()
