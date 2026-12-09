@@ -67,6 +67,7 @@ import { SessionDecisionPanel } from './session/SessionDecisionPanel'
 import { SessionThread } from './session/SessionThread'
 import { type SessionOptions, useSession } from './session/useSession'
 import type { ChatContext } from './types'
+import { chatBlocked, useChatAccess } from './useChatAccess'
 import { useChatDraft } from './useChatDraft'
 
 /** The Discuss shape and the context block name each attached report, so the list stays short. */
@@ -310,6 +311,7 @@ export function ChatScreen({
     // Files stay in the composer until the send that uploads them settles. A demo send uploads nothing.
     const uploading = !demo && (preparing || session.isSending)
     const showEmptyState = session.taskId === null && session.items.length === 0 && historyStatus === 'idle'
+    const chatAccess = useChatAccess()
     const webUrl = (reportId: string): string | undefined => (scope ? reportWebUrl(scope, reportId) : undefined)
 
     const rememberReport = useCallback((report: ReportView): void => {
@@ -661,6 +663,7 @@ export function ChatScreen({
                                     <ChatEmptyState
                                         reportCount={attached.length}
                                         suggestedPrompts={suggestedPrompts}
+                                        showPrompts={!chatBlocked(chatAccess.access)}
                                         onPrompt={setText}
                                     />
                                 </ScrollView>
@@ -679,7 +682,7 @@ export function ChatScreen({
                                 />
                             )}
                             <View style={styles.composerArea}>
-                                <ChatAccessGate onDecline={close}>
+                                <ChatAccessGate chatAccess={chatAccess} onDecline={close}>
                                     <QueuedMessages
                                         rows={queue.rows}
                                         held={queue.hold !== null}

@@ -29,6 +29,7 @@ import { ChatErrorNotice } from '../ChatErrorNotice'
 import { CHAT_HEADER_HEIGHT, ChatHeader } from '../ChatHeader'
 import { type ChatSheetSource, useChatSheetEvents } from '../chatSheetEvents'
 import { SessionThread, type SessionThreadState } from '../session/SessionThread'
+import { chatBlocked, useChatAccess } from '../useChatAccess'
 import { useChatDraft } from '../useChatDraft'
 import { ClassicComposer } from './ClassicComposer'
 import { ClassicFormPanel } from './ClassicFormPanel'
@@ -154,6 +155,7 @@ export function ClassicChatScreen({
             setSaving(false)
         }
     }
+    const chatAccess = useChatAccess()
     const close = (): void => {
         lifetime.current++
         Keyboard.dismiss()
@@ -192,6 +194,7 @@ export function ClassicChatScreen({
                                         'What are my top events?',
                                         'Where are users dropping off?',
                                     ]}
+                                    showPrompts={!chatBlocked(chatAccess.access)}
                                     onPrompt={(text) => draft.change({ text, reportIds: [] })}
                                 />
                             </ScrollView>
@@ -222,7 +225,7 @@ export function ClassicChatScreen({
                                 />
                             </View>
                         ) : null}
-                        <ChatAccessGate onDecline={close}>
+                        <ChatAccessGate chatAccess={chatAccess} onDecline={close}>
                             {draft.draftError ? (
                                 <ChatErrorNotice
                                     message={draft.draftError}

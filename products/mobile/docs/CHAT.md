@@ -497,6 +497,7 @@ The compose button is available in a saved chat's header.
 It drops the open task (or the one the first send created), clears the text and attached reports, and resets the options to Default and Auto.
 The header has no chat title.
 The empty state with suggested prompts shows while there is no task and no message.
+The prompts are hidden while the organization notice replaces the composer, because a prompt only fills the composer.
 `mobile_chat_suggestion_picked` is captured with `source` (`report` for the report's own prompts, else `default`), `index` and `report_count`; never the prompt.
 
 `@` or the @ button opens the report list. `mobile_chat_mention_opened` is captured with `trigger` (`typed` or `button`),

@@ -3,6 +3,7 @@ import { Platform, TextInput } from 'react-native'
 import { ChatScreen } from './ChatScreen'
 import { queueActions, queueReducer } from './messageQueue'
 import { useSession } from './session/useSession'
+import { type ChatAccess, useChatAccess } from './useChatAccess'
 import { useChatDraft } from './useChatDraft'
 
 jest.mock('expo-notifications', () => ({}))
@@ -45,10 +46,16 @@ jest.mock('./ChatOptionsSheet', () => ({ ChatOptionsSheet: () => null }))
 jest.mock('./session/SessionThread', () => ({ SessionThread: () => null }))
 jest.mock('./session/useSession', () => ({ useSession: jest.fn() }))
 jest.mock('./useChatDraft', () => ({ useChatDraft: jest.fn() }))
+jest.mock('./useChatAccess', () => ({ ...jest.requireActual('./useChatAccess'), useChatAccess: jest.fn() }))
+
+function mockAccess(access: ChatAccess): void {
+    jest.mocked(useChatAccess).mockReturnValue({ access, rechecking: false, accept: jest.fn(), checkAgain: jest.fn() })
+}
 
 beforeEach(() => {
     jest.clearAllMocks()
     jest.useFakeTimers()
+    mockAccess({ kind: 'ready' })
 })
 afterEach(() => {
     act(() => jest.runOnlyPendingTimers())
@@ -100,6 +107,20 @@ test.each([null, 'task-1'])('shows the regional AI incident for chat %s', (taskI
     session.taskId = taskId
     render(<ChatScreen source={{ entry: 'compose', origin: null }} onBack={jest.fn()} />)
     expect(screen.getByLabelText('PostHog AI incident (monitoring) · Elevated latency')).toBeTruthy()
+})
+
+test.each<[ChatAccess, boolean]>([
+    [{ kind: 'ready' }, true],
+    [{ kind: 'needs_consent' }, true],
+    [{ kind: 'org_blocked', organizationName: 'Hedgebox', canApprove: false, settingsUrl: null }, false],
+    [{ kind: 'org_unknown' }, false],
+])('offers suggested prompts only when the chat can send (%o)', (access, shown) => {
+    const { session } = mockReadyChat()
+    session.taskId = null
+    mockAccess(access)
+    render(<ChatScreen source={{ entry: 'compose', origin: null }} onBack={jest.fn()} />)
+    expect(screen.getByTestId('chat-empty')).toBeTruthy()
+    expect(screen.queryByText('What needs me today?') !== null).toBe(shown)
 })
 
 describe('chat send preparation', () => {

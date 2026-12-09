@@ -35,7 +35,6 @@ Known gaps and behavior that stays on the device.
 
 ## Chat
 
-- **The suggested prompts stay visible behind the organization AI notice.** When the organization has not allowed AI processing, the empty state's prompt chips still render above the notice, and a tap on one has no composer to fill.
 - **Classic conversations have no reversible archive action.** The Chats list includes unlinked classic conversations and task sessions, but only task rows offer Archive.
 - **Queued messages require review after reopening a chat.** Queued text is saved with the chat's draft in native secure storage before the composer clears. Delivery keeps that saved text until the server acknowledges it. After a restart or reopening, the queue waits for **Send now** because a message may already have reached the agent. Check the conversation before repeating it; delivery is not exactly once.
   Queued files stay in memory. After reopening, messages that had files cannot send until you copy their text, remove them, and attach the files again. File paths and contents are not saved in the draft store. Storage failures keep the composer or queue visible and show retry feedback. Drafts and queues are isolated by account, host, project, and chat, and cleared on sign-out. The web preview keeps them in memory only.
