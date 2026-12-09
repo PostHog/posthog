@@ -178,10 +178,14 @@ function withoutUnset(config: Record<string, unknown>): Record<string, unknown> 
 }
 
 /** Whether the form asserts something other than what the stored check already asserts. */
-function assertionChanged(definition: CheckDefinitionPayload, check: DataQualityCheckApi): boolean {
+function assertionChanged(
+    definition: CheckDefinitionPayload,
+    check: DataQualityCheckApi,
+    requiresColumn: boolean
+): boolean {
     return (
         definition.check_type !== check.check_type ||
-        definition.column_name !== (check.column_name ?? '') ||
+        definition.column_name !== (requiresColumn ? (check.column_name ?? '') : '') ||
         !objectsEqual(withoutUnset(definition.config ?? {}), withoutUnset(check.config ?? {}))
     )
 }
@@ -196,7 +200,7 @@ export function checkEditPayload(
         // The backend revalidates the definition whenever the request carries one, and a subject that
         // stopped supporting its check fails that. Send it only when the assertion actually changed,
         // so renaming a check or lowering its severity stays possible.
-        ...(assertionChanged(definition, editingCheck) ? definition : {}),
+        ...(assertionChanged(definition, editingCheck, requiresColumn) ? definition : {}),
         severity: form.severity,
         // Sent even when blank, unlike create: an edit is how metadata gets cleared.
         name: form.name,

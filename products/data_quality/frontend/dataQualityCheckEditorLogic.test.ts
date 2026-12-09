@@ -452,6 +452,14 @@ describe('dataQualityCheckEditorLogic', () => {
             'a row_count check with only a minimum',
             { check_type: CheckTypeEnumApi.RowCount, column_name: '', config: { min: 10, max: null } },
         ],
+        [
+            'a custom_sql check stored with a column its type ignores',
+            {
+                check_type: CheckTypeEnumApi.CustomSql,
+                column_name: 'customer_id',
+                config: { query: 'SELECT 1 FROM orders WHERE total < 0' },
+            },
+        ],
     ])('leaves the assertion out of a metadata-only edit of %s', async (_case, storedCheck) => {
         // The stored config writes an unset value as null, so a comparison that counts keys reads
         // every rename as an assertion edit and sends a definition the backend then revalidates.
