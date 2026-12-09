@@ -13,15 +13,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from django.db import IntegrityError, transaction
-
 from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.capacity import count_in_flight, count_in_flight_rows, in_flight_headroom
 from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
-from products.replay_vision.backend.enqueue_claims import release_enqueue_claim
 from products.replay_vision.backend.inline_scan import create_inline_scanner, find_inline_scanner, inline_scan_key
 from products.replay_vision.backend.models.replay_observation import (
     TERMINAL_STATUSES,
@@ -29,7 +26,6 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.quota import BillingSyncPending, compute_scanner_budget, quota_state
 from products.replay_vision.backend.scan_outcomes import ScanOutcome, SessionScan
@@ -263,57 +259,27 @@ class RetryOutcome(Enum):
 
 
 def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[RetryOutcome, str]:
-    """Delete a failed or ineligible observation and scan the same recording again.
+    """Scan a failed or ineligible observation's recording again, in place.
 
-    The row has to go because UNIQUE(scanner, session_id) would otherwise lock the session out of that
-    scanner forever, and the delete cascades the team's rating with it. So the rating is captured first
-    and put back, timestamps and all, whenever the replacement run doesn't start: a retry that changes
-    nothing must leave the recording exactly as it found it.
+    The row stays: the run's create step retakes it under admission, clearing the failed attempt's rating and
+    media, so a retry that never starts leaves the recording exactly as it found it.
     """
     scanner = observation.scanner
     session_id = observation.session_id
-    original_pk = observation.pk
-    original_created_at = observation.created_at
     # Ineligible is retryable because some gates are timing artifacts: the recording or its snapshots can
     # finish ingesting after the scan ran (see IneligibleSessionKind.NO_SNAPSHOTS).
     workflow_id = build_apply_scanner_workflow_id(scanner.id, session_id)
     if observation.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
         return RetryOutcome.NOT_RETRYABLE, workflow_id
-    # Advisory, and deliberately outside the lock below: the atomic claim is the authoritative gate, and
-    # these two read enough to be worth keeping off a held row lock.
     # Raises QuotaLimitExceeded / Throttled, which callers already know how to render. Kept as
     # exceptions rather than outcomes so the API's existing 402 and 429 messages are unchanged.
     org_state = check_observation_quota(scanner.team.organization_id, observation_credits_for_model(scanner.model))
     check_scanner_quota(scanner, org_state)
     check_team_in_flight_capacity(scanner.team_id)
 
-    # Locked so two concurrent retries can't both pass the status check and both delete the row.
-    with transaction.atomic():
-        locked = ReplayObservation.objects.select_for_update().get(pk=original_pk, team_id=scanner.team_id)
-        if locked.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
-            return RetryOutcome.NOT_RETRYABLE, workflow_id
-        # Captured before the delete cascades it away: a run that never starts has to put the team's
-        # rating back with the row, not just the row.
-        original_label = ReplayObservationLabel.objects.filter(
-            observation_id=original_pk, team_id=locked.team_id
-        ).first()
-        label_created_at = original_label.created_at if original_label else None
-        label_updated_at = original_label.updated_at if original_label else None
-        # Claimed before the delete so a capped retry never touches the row, and so never cascades away
-        # the observation's shared label for a request that changes nothing.
-        _, claimed = claim_apply_scanner_slot(scanner, session_id)
-        if not claimed:
-            return RetryOutcome.CAPPED, workflow_id
-        try:
-            # Free the UNIQUE(scanner, session_id) slot; the ledger is immutable, so the failed attempt
-            # stays counted.
-            locked.delete()
-        except Exception:
-            release_enqueue_claim(
-                team_id=scanner.team_id, scanner_id=scanner.id, workflow_id=workflow_id, immediately=True
-            )
-            raise
-
+    _, claimed = claim_apply_scanner_slot(scanner, session_id)
+    if not claimed:
+        return RetryOutcome.CAPPED, workflow_id
     _, outcome = start_apply_scanner_workflow(
         scanner,
         session_id,
@@ -321,26 +287,6 @@ def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[Re
         trigger=ObservationTrigger.RETRY,
         slot_already_claimed=True,
     )
-    if outcome is not WorkflowStartOutcome.STARTED:
-        # The replacement run never started, so restore the original row and its rating instead of
-        # leaving the recording looking unscanned and the team's feedback gone.
-        try:
-            with transaction.atomic():
-                observation.pk = original_pk
-                observation.save(force_insert=True)
-                ReplayObservation.objects.filter(pk=original_pk, team_id=observation.team_id).update(
-                    created_at=original_created_at
-                )
-                if original_label is not None:
-                    original_label.save(force_insert=True)
-                    # auto_now_add/auto_now stamp the insert with now; the rating happened earlier.
-                    ReplayObservationLabel.objects.filter(pk=original_label.pk, team_id=observation.team_id).update(
-                        created_at=label_created_at, updated_at=label_updated_at
-                    )
-        except IntegrityError:
-            # A run we couldn't start is already persisting its own row for this (scanner, session); the
-            # recording isn't stranded, so report it as still finishing rather than failing hard.
-            outcome = WorkflowStartOutcome.ALREADY_RUNNING
 
     if outcome is WorkflowStartOutcome.ALREADY_RUNNING:
         return RetryOutcome.ALREADY_RUNNING, workflow_id

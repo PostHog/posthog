@@ -154,7 +154,7 @@ def search_github_file(
     code_query = prepare_github_search_query(code_sample)
     search_query = f"{code_query} repo:{owner}/{repository} filename:{file_name}"
     encoded_query = urllib.parse.quote(search_query)
-    url = f"https://api.github.com/search/code?q={encoded_query}"
+    search_path = f"/search/code?q={encoded_query}"
 
     headers = {
         "Authorization": f"token {token}",
@@ -164,7 +164,7 @@ def search_github_file(
     try:
         response = github_request(
             "GET",
-            url,
+            search_path,
             source="error_tracking",
             headers=headers,
             installation_id=installation_id,

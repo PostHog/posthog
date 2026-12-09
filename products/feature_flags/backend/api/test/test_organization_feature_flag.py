@@ -26,12 +26,14 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.approvals.backend.models import ChangeRequest
 from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.util import sort_cohorts_topologically
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.experiments.backend.facade.testing import create_experiment
+from products.feature_flags.backend.api.feature_flag import calculate_filter_size_bytes
 from products.feature_flags.backend.api.organization_feature_flag import (
     DELETE_PERMISSION_ERROR,
     DELETE_UNEXPECTED_ERROR,
@@ -40,6 +42,11 @@ from products.feature_flags.backend.api.organization_feature_flag import (
     MAX_DELETE_FLAG_PROJECTS,
     TARGET_COPY_PERMISSION_ERROR,
     OrganizationFeatureFlagView,
+)
+from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
+    SALARY,
+    SALARY_CONDITION,
+    restrict_properties,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import (
     REDACTED_PAYLOAD_VALUE,
@@ -4049,6 +4056,63 @@ class TestOrganizationFeatureFlagCopySchedules(APIBaseTest):
                 team=self.team_2,
             ).exists()
         )
+
+    @parameterized.expand([("without_access", None, False), ("with_access", PropertyAccessLevel.READ, True)])
+    def test_copy_flag_schedule_with_a_restricted_property(self, _name, member, expect_copied):
+        restrict_properties(self, [SALARY], member=member, team=self.team_2)
+        ScheduledChange.objects.create(
+            record_id=str(self.feature_flag.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            payload=_add_release_condition_payload([SALARY_CONDITION]),
+            scheduled_at=timezone.now() + timedelta(days=1),
+            team=self.team_1,
+            created_by=self.user,
+        )
+
+        response = self._post_copy_flag(copy_schedule=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result = response.json()["success"][0]
+        copied_flag = FeatureFlag.objects.get(key=self.feature_flag_key, team=self.team_2)
+        copied = ScheduledChange.objects.filter(record_id=str(copied_flag.id), team=self.team_2).exists()
+        self.assertEqual(copied, expect_copied)
+        if not expect_copied:
+            self.assertIn("properties or cohorts you don't have access to", result["schedule_copy_warning"])
+
+    @parameterized.expand(
+        [
+            (
+                "missing_cohort",
+                [{"key": "id", "type": "cohort", "value": 999999}],
+                "uses a cohort that doesn't exist or has been deleted",
+            ),
+            (
+                "too_large",
+                [{"key": "email", "type": "person", "operator": "exact", "value": "x" * 2000}],
+                "would make the flag's release conditions too large",
+            ),
+        ]
+    )
+    def test_copy_flag_schedule_that_cannot_apply_warns_why(self, _name, properties, expected_warning):
+        ScheduledChange.objects.create(
+            record_id=str(self.feature_flag.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            payload=_add_release_condition_payload(properties),
+            scheduled_at=timezone.now() + timedelta(days=1),
+            team=self.team_1,
+            created_by=self.user,
+        )
+
+        with self.settings(
+            MAX_FEATURE_FLAG_FILTER_SIZE_BYTES=calculate_filter_size_bytes(self.feature_flag.filters) + 1000
+        ):
+            response = self._post_copy_flag(copy_schedule=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result = response.json()["success"][0]
+        self.assertIn(expected_warning, result["schedule_copy_warning"])
+        copied_flag = FeatureFlag.objects.get(key=self.feature_flag_key, team=self.team_2)
+        self.assertFalse(ScheduledChange.objects.filter(record_id=str(copied_flag.id), team=self.team_2).exists())
 
     def test_copy_flag_schedule_unresolved_dependency_warning_skips_unsafe_schedule(self):
         ScheduledChange.objects.create(

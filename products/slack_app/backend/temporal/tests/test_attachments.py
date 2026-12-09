@@ -93,7 +93,7 @@ class TestSlackAttachments(SimpleTestCase):
         response.headers = {"Content-Type": "text/html; charset=utf-8"}
         response.iter_content.return_value = [body]
         file = _slack_file(name=name, mimetype=mimetype, filetype=filetype)
-        with patch("products.slack_app.backend.temporal.attachments.slack_request", return_value=response):
+        with patch("products.slack_app.backend.temporal.attachments.slack_file_request", return_value=response):
             prepared = prepare_slack_file_artifacts([file], "xoxb-token", can_read_files=True)
 
         if accepted:

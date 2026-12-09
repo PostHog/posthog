@@ -1091,7 +1091,10 @@ describe('ToolExecutor', () => {
     describe('get-started', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
-        const setupPrompt = 'Set up PostHog with https://posthog.com/install.sh'
+        const setupPrompt =
+            'Set up PostHog with https://posthog.com/install.sh. Ask me before you turn on session replay.'
+        const setupMessage =
+            'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on US Cloud. Ask me before you turn on session replay.'
 
         function getStartedState(options: {
             vendorClient: string
@@ -1305,6 +1308,7 @@ describe('ToolExecutor', () => {
                 ingestedEvent: false,
                 hasEvents: false,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: true,
             },
             {
@@ -1312,6 +1316,7 @@ describe('ToolExecutor', () => {
                 ingestedEvent: true,
                 hasEvents: true,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: false,
             },
             {
@@ -1319,6 +1324,7 @@ describe('ToolExecutor', () => {
                 orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 hasEvents: true,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: false,
             },
             {
@@ -1326,6 +1332,7 @@ describe('ToolExecutor', () => {
                 orgFreshness: null,
                 hasEvents: false,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: false,
             },
             {
@@ -1333,7 +1340,10 @@ describe('ToolExecutor', () => {
                 apiHost: 'https://eu.i.posthog.com',
                 ingestedEvent: false,
                 hasEvents: false,
-                hogPrompt: 'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud.',
+                hogPrompt:
+                    'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud. Ask me before you turn on session replay.',
+                hogSetupMessage:
+                    'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on EU Cloud. Ask me before you turn on session replay.',
                 promptInText: true,
             },
         ])(
@@ -1344,6 +1354,7 @@ describe('ToolExecutor', () => {
                 orgFreshness,
                 hasEvents,
                 hogPrompt,
+                hogSetupMessage,
                 promptInText,
             }) => {
                 const cardArm = getStartedState({
@@ -1384,6 +1395,7 @@ describe('ToolExecutor', () => {
                     shellAccess: card?.shell_access,
                     githubConnectUrl: card?.github_connect_url,
                     hogPrompt: card?.hog_prompt,
+                    hogSetupMessage: card?.hog_setup_message,
                     snippetHasToken: card?.snippet.includes("posthog.init('phc_example', {"),
                     snippetHasHost: card?.snippet.includes(`api_host: '${apiHost}'`),
                 }).toEqual({
@@ -1395,6 +1407,7 @@ describe('ToolExecutor', () => {
                     shellAccess: 'no',
                     githubConnectUrl,
                     hogPrompt,
+                    hogSetupMessage,
                     snippetHasToken: true,
                     snippetHasHost: true,
                 })

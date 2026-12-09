@@ -5,6 +5,7 @@ import { HogFlow } from '~/cdp/schema/hogflow'
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
+import { settleAll } from '~/common/utils/settle-all'
 
 import { RedisV2 } from '../../common/redis/redis-v2'
 import { KeyedRateLimitRequest, KeyedRateLimiterService } from '../../common/services/keyed-rate-limiter.service'
@@ -147,14 +148,18 @@ export class HogFlowInvocationPipeline {
         invocations: CyclotronJobInvocation[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
-        this.deps.organizationAdmission.count(invocationGlobals, (globals) => globals.project.id, 'hog_flow_trigger')
-        const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
+        const admittedGlobals = this.deps.organizationAdmission.admitted(
+            invocationGlobals,
+            (globals) => globals.project.id,
+            'hog_flow_trigger'
+        )
+        const teamsToLoad = [...new Set(admittedGlobals.map((x) => x.project.id))]
         const hogFlowsByTeam = await this.loadHogFlowsForTeams(teamsToLoad, options.triggerTypes)
         const eligibilityFn = options.eligibilityFn
 
         const possibleInvocations = (
-            await Promise.all(
-                invocationGlobals.map(async (globals) => {
+            await settleAll(
+                admittedGlobals.map(async (globals) => {
                     const teamHogFlows = hogFlowsByTeam[globals.project.id]
                     const eligibleFlows = eligibilityFn
                         ? teamHogFlows.filter((flow) => eligibilityFn(flow, globals))

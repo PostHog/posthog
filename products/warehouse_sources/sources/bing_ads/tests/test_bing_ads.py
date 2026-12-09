@@ -7,10 +7,11 @@ import pytest
 from unittest.mock import MagicMock, Mock, patch
 
 from bingads.v13.reporting import ReportingException
+from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
 
 from products.warehouse_sources.sources.bing_ads._config import BingAdsSourceConfig
-from products.warehouse_sources.sources.bing_ads.bing_ads import BING_ADS_REPORT_RETENTION, bing_ads_source
+from products.warehouse_sources.sources.bing_ads.bing_ads import bing_ads_source
 from products.warehouse_sources.sources.bing_ads.schemas import REPORT_CONFIG, RESOURCE_SCHEMAS, BingAdsResource
 from products.warehouse_sources.sources.bing_ads.source import BingAdsSource
 from products.warehouse_sources.sources.bing_ads.utils import (
@@ -19,6 +20,7 @@ from products.warehouse_sources.sources.bing_ads.utils import (
     fetch_data_in_yearly_chunks,
     iter_csv_row_pages,
     iter_report_row_pages,
+    split_hourly_time_period,
 )
 from products.warehouse_sources.sources.sdk import IncrementalFieldType, ResumableSourceManager
 from products.warehouse_sources.sources.sdk.testing import DriveResult, SourceDriver
@@ -82,6 +84,22 @@ class TestBingAdsHelperFunctions:
         manager.save_state.assert_called_once_with(
             BingAdsResumeConfig(next_start_date="2024-01-02", end_date=end_date.isoformat())
         )
+
+    @parameterized.expand(
+        [
+            ("default_format", "3/15/2024 12:00:00 AM|7", "2024-03-15", 7),
+            ("format_version_2", "2024-03-15|23", "2024-03-15", 23),
+            ("midnight", "12/31/2024 12:00:00 AM|0", "2024-12-31", 0),
+        ]
+    )
+    def test_split_hourly_time_period(self, _name, time_period, expected_date, expected_hour):
+        row = split_hourly_time_period({"TimePeriod": time_period, "Spend": "1.5"})
+
+        assert row == {"TimePeriod": expected_date, "Hour": expected_hour, "Spend": "1.5"}
+
+    def test_split_hourly_time_period_rejects_a_daily_row(self):
+        with pytest.raises(ValueError, match="hourly Bing Ads TimePeriod"):
+            split_hourly_time_period({"TimePeriod": "2024-03-15"})
 
     def test_fetch_data_in_yearly_chunks_skips_out_of_retention_chunk(self):
         # A chunk rejected with InvalidCustomDateRangeEnd (older than Bing's 36-month retention) is
@@ -230,6 +248,23 @@ class TestKeywordPerformanceReport:
         assert schema["primary_key"] == ["KeywordId", "TimePeriod"]
         assert "DeliveredMatchType" not in schema["field_names"]
 
+    @parameterized.expand(
+        [
+            (BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT_HOURLY, "CampaignId"),
+            (BingAdsResource.KEYWORD_PERFORMANCE_REPORT_HOURLY, "KeywordId"),
+        ]
+    )
+    def test_hourly_report_requests_only_hourly_columns(self, resource, grain_key):
+        # The hourly tables inherit the daily column lists. An impression-share or top-impression
+        # column added to a daily report must not reach the hourly request, where Bing rejects it
+        # with error 2053 and fails every sync of the table.
+        schema = RESOURCE_SCHEMAS[resource]
+        assert schema["primary_key"] == [grain_key, "TimePeriod", "Hour", "DeviceType"]
+        assert "DeviceType" in schema["field_names"]
+        assert "Hour" not in schema["field_names"]
+        assert not [field for field in schema["field_names"] if "ImpressionShare" in field or "ImpressionRate" in field]
+        assert "DeliveredMatchType" not in schema["field_names"]
+
 
 class TestBingAdsSource:
     """Test suite for main Bing Ads source function."""
@@ -367,14 +402,19 @@ class TestBingAdsSource:
         assert call_args.kwargs["start_date"] <= dt.date.today()
         assert call_args.kwargs["resumable_source_manager"] is manager
 
+    @parameterized.expand(
+        [
+            ("campaign_performance_report", relativedelta(months=36), relativedelta(years=1)),
+            ("campaign_performance_report_hourly", relativedelta(months=6), relativedelta(months=1)),
+            ("keyword_performance_report_hourly", relativedelta(months=6), relativedelta(months=1)),
+        ]
+    )
     @patch("products.warehouse_sources.sources.bing_ads.bing_ads.fetch_data_in_yearly_chunks")
     @patch("products.warehouse_sources.sources.bing_ads.bing_ads.BingAdsClient")
     @patch("products.warehouse_sources.sources.bing_ads.bing_ads.credentials_service.get_secrets")
     def test_bing_ads_source_first_sync_caps_lookback_to_retention(
-        self, mock_secrets, mock_client_class, mock_fetch_chunks
+        self, resource_name, retention, chunk_span, mock_secrets, mock_client_class, mock_fetch_chunks
     ):
-        # On the first sync (no prior incremental value) the lookback is capped to Bing's 36-month
-        # retention window rather than reaching years back for data Bing no longer retains.
         mock_secrets.return_value = {
             "BING_ADS_DEVELOPER_TOKEN": "test_dev_token",
             "BING_ADS_CLIENT_ID": "test_client_id",
@@ -385,7 +425,7 @@ class TestBingAdsSource:
 
         result = bing_ads_source(
             account_id=self.account_id,
-            resource_name="campaign_performance_report",
+            resource_name=resource_name,
             access_token=self.access_token,
             refresh_token=self.refresh_token,
             resumable_source_manager=_mock_resumable_manager(),
@@ -398,7 +438,8 @@ class TestBingAdsSource:
         assert isinstance(items, Iterable)
         list(items)
 
-        assert mock_fetch_chunks.call_args.kwargs["start_date"] == dt.date.today() - BING_ADS_REPORT_RETENTION
+        assert mock_fetch_chunks.call_args.kwargs["start_date"] == dt.date.today() - retention
+        assert mock_fetch_chunks.call_args.kwargs["chunk_span"] == chunk_span
 
     @patch("products.warehouse_sources.sources.bing_ads.bing_ads.credentials_service.get_secrets")
     def test_bing_ads_source_missing_developer_token(self, mock_secrets):

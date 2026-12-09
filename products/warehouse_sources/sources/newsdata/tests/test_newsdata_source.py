@@ -20,17 +20,22 @@ class TestGetSchemas:
         [
             # Only the date-filter endpoints expose a real server-side timestamp filter, so only they
             # can sync incrementally. latest/sources are full refresh.
-            ("latest", False),
-            ("archive", True),
-            ("crypto", True),
-            ("market", True),
-            ("sources", False),
+            ("latest", False, False),
+            ("archive", True, True),
+            ("crypto", True, True),
+            ("market", True, True),
+            # A day bucket is re-read while the day is open, so appending would duplicate it.
+            ("crypto_count", True, False),
+            ("market_count", True, False),
+            ("sources", False, False),
         ]
     )
-    def test_incremental_support_per_endpoint(self, endpoint: str, expected_incremental: bool) -> None:
+    def test_incremental_support_per_endpoint(
+        self, endpoint: str, expected_incremental: bool, expected_append: bool
+    ) -> None:
         schemas = {s.name: s for s in NewsDataSource().get_schemas(MagicMock(), team_id=1)}
         assert schemas[endpoint].supports_incremental is expected_incremental
-        assert schemas[endpoint].supports_append is expected_incremental
+        assert schemas[endpoint].supports_append is expected_append
 
 
 class TestSourceForPipeline:

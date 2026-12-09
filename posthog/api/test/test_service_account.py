@@ -7,9 +7,11 @@ from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
+from rest_framework.test import APIClient
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, Team, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.user import UserType
@@ -80,6 +82,12 @@ class TestServiceAccountAPI(APIBaseTest):
         assert list(account.organization_memberships.values_list("organization_id", "level")) == [
             (self.organization.id, OrganizationMembership.Level.MEMBER)
         ]
+        created = ActivityLog.objects.get(
+            scope="OrganizationMembership", activity="created", detail__context__user_id=str(account.id)
+        )
+        assert created.user == self.user
+        assert created.detail is not None
+        assert created.detail["context"]["user_type"] == "service_account"
         second = self.client.post(self.url, {"name": "Deploy bot"})
         assert second.status_code == 201
         assert second.json()["user"]["email"] != account.email
@@ -178,6 +186,23 @@ class TestServiceAccountAPI(APIBaseTest):
         assert self.account.email == original_email
         assert self.account.organization_memberships.get().id == original_membership.id
         assert response.json()["id"] == str(self.account.uuid)
+        renamed = ActivityLog.objects.get(
+            scope="OrganizationMembership", activity="renamed", item_id=str(original_membership.id)
+        )
+        assert renamed.user == self.user
+        assert renamed.detail is not None
+        assert renamed.detail["changes"] == [
+            {
+                "type": "OrganizationMembership",
+                "action": "changed",
+                "field": "name",
+                "before": "Deploy",
+                "after": "Renamed",
+            }
+        ]
+
+        assert self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed"}).status_code == 200
+        assert ActivityLog.objects.filter(scope="OrganizationMembership", activity="renamed").count() == 1
 
     @parameterized.expand(["", " " * 3, "x" * 151])
     def test_rejects_invalid_names(self, name) -> None:
@@ -337,6 +362,11 @@ class TestServiceAccountAPI(APIBaseTest):
         assert key.scoped_organizations == [str(self.organization.id)]
         assert key.scoped_teams == ([self.team.id] if restricted else [])
         assert key.expires_at is not None
+        created = ActivityLog.objects.get(scope="PersonalAPIKey", activity="created", item_id=str(key.id))
+        assert created.user == self.user
+        assert created.detail is not None
+        assert created.detail["context"]["user_type"] == "service_account"
+        assert created.detail["context"]["user_name"] == "Deploy"
         listed = self.client.get(url).json()
         assert listed == [{k: v for k, v in data.items() if k != "value"}]
         assert data["value"] not in str(listed)
@@ -639,3 +669,87 @@ class TestServiceAccountAPI(APIBaseTest):
         assert self.client.post(url, {"expires_at": None}, format="json").status_code == 200
         key.refresh_from_db()
         assert key.expires_at is None
+
+    def create_account_key_and_client(self) -> tuple[PersonalAPIKey, APIClient]:
+        token = generate_random_token_personal()
+        key = PersonalAPIKey.objects.create(
+            user=self.account, label="Deploy", secure_value=hash_key_value(token), scopes=["user:read"]
+        )
+        account_client = APIClient()
+        account_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        return key, account_client
+
+    def test_api_key_authentication_after_disable_and_enable(self) -> None:
+        key, account_client = self.create_account_key_and_client()
+        membership = self.account.organization_memberships.get()
+        role = Role.objects.create(organization=self.organization, name="Deployers")
+        assignment = RoleMembership.objects.create(role=role, user=self.account, organization_member=membership)
+        assert account_client.get("/api/users/@me/").status_code == 200
+
+        response = self.client.post(f"{self.url}{self.account.uuid}/disable/", {})
+        assert response.status_code == 200, response.json()
+        assert response.json()["is_active"] is False
+        disabled = ActivityLog.objects.get(
+            scope="OrganizationMembership", activity="disabled", item_id=str(membership.id)
+        )
+        assert disabled.user == self.user
+        assert disabled.detail is not None and disabled.detail["context"]["user_type"] == "service_account"
+        assert account_client.get("/api/users/@me/").status_code == 401
+        assert PersonalAPIKey.objects.get(pk=key.pk).secure_value == key.secure_value
+        assert self.account.organization_memberships.get().id == membership.id
+        assert RoleMembership.objects.filter(pk=assignment.pk).exists()
+        assert self.client.get(f"{self.url}{self.account.uuid}/").status_code == 200
+        assert str(self.account.uuid) in [account["id"] for account in self.client.get(self.url).json()["results"]]
+        assert (
+            self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed while disabled"}).status_code == 200
+        )
+
+        self.flag.return_value = False
+        response = self.client.post(f"{self.url}{self.account.uuid}/enable/", {})
+        assert response.status_code == 200, response.json()
+        assert response.json()["is_active"] is True
+        assert ActivityLog.objects.filter(
+            scope="OrganizationMembership", activity="enabled", item_id=str(membership.id), user=self.user
+        ).exists()
+        assert account_client.get("/api/users/@me/").status_code == 200
+        assert self.account.organization_memberships.get().id == membership.id
+        assert RoleMembership.objects.filter(pk=assignment.pk).exists()
+
+    def test_enabling_account_keeps_expired_key_unusable(self) -> None:
+        key, account_client = self.create_account_key_and_client()
+        assert self.client.post(f"{self.url}{self.account.uuid}/disable/", {}).status_code == 200
+        key.expires_at = timezone.now() - timedelta(seconds=1)
+        key.save(update_fields=["expires_at"])
+
+        assert self.client.post(f"{self.url}{self.account.uuid}/enable/", {}).status_code == 200
+        assert account_client.get("/api/users/@me/").status_code == 401
+
+    def test_enabling_account_does_not_restore_revoked_key(self) -> None:
+        key, account_client = self.create_account_key_and_client()
+        assert self.client.post(f"{self.url}{self.account.uuid}/disable/", {}).status_code == 200
+        key.delete()
+
+        assert self.client.post(f"{self.url}{self.account.uuid}/enable/", {}).status_code == 200
+        assert account_client.get("/api/users/@me/").status_code == 401
+
+    @parameterized.expand(["disable", "enable"])
+    def test_lifecycle_actions_return_404_for_human_users(self, action) -> None:
+        assert self.client.post(f"{self.url}{self.user.uuid}/{action}/", {}).status_code == 404
+
+    @parameterized.expand(["disable", "enable"])
+    def test_lifecycle_actions_require_org_admin(self, action) -> None:
+        self.organization.memberships.filter(user=self.user).update(level=OrganizationMembership.Level.MEMBER)
+        assert self.client.post(f"{self.url}{self.account.uuid}/{action}/", {}).status_code == 403
+
+    @parameterized.expand(["disable", "enable"])
+    def test_admin_api_key_needs_organization_member_write_to_enable_or_disable(self, action) -> None:
+        token = generate_random_token_personal()
+        key = PersonalAPIKey.objects.create(
+            user=self.user, label="Management", secure_value=hash_key_value(token), scopes=["organization_member:read"]
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        assert self.client.post(f"{self.url}{self.account.uuid}/{action}/", {}).status_code == 403
+        key.scopes = ["organization_member:write"]
+        key.save(update_fields=["scopes"])
+        assert self.client.post(f"{self.url}{self.account.uuid}/{action}/", {}).status_code == 200

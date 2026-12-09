@@ -738,10 +738,27 @@ class TestAppIdFilter:
             ("comma_in_link_fragment", "https://apps.apple.com/us/app/example/id222#a,333", frozenset({"222"})),
             ("link_query_then_spaced_id", "apps.apple.com/app/id222?ct=a,b, 333", frozenset({"222", "333"})),
             ("bundle_id_untouched", "com.example.id123", frozenset({"com.example.id123"})),
+            ("empty_list", [], frozenset()),
+            ("list_of_ids", ["A1", " A2 "], frozenset({"A1", "A2"})),
+            ("list_of_numbers", [111, 222], frozenset({"111", "222"})),
+            ("list_with_blank_item", ["A1", ""], frozenset({"A1"})),
+            ("list_item_comma_separated", ["A1, A2", "A3"], frozenset({"A1", "A2", "A3"})),
+            (
+                "list_of_store_links",
+                ["https://apps.apple.com/us/app/example/id222?ct=a,b", "apps.apple.com/app/id333"],
+                frozenset({"222", "333"}),
+            ),
         ]
     )
-    def test_parses_the_filter_field(self, _name: str, raw: str | None, expected: frozenset[str]) -> None:
+    def test_parses_the_filter_field(self, _name: str, raw: str | list[Any] | None, expected: frozenset[str]) -> None:
         assert parse_app_ids(raw) == expected
+
+    def test_fanout_accepts_a_filter_stored_as_a_list(self) -> None:
+        api = self._api()
+
+        rows = _collect("customer_reviews", api, _FakeManager(), app_ids=["A1"])
+
+        assert [(row["app_id"], row["id"]) for row in rows] == [("A1", "R1")]
 
     def test_fanout_visits_only_the_selected_apps(self) -> None:
         api = self._api()

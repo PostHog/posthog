@@ -172,4 +172,43 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "status": "Approval status of the organization (PENDING, APPROVED, REJECTED).",
         },
     },
+    "connected_organizations": {
+        "description": "Organizations connected to your platform account through a Tremendous platform integration.",
+        "docs_url": "https://developers.tremendous.com/reference/list-connected-organizations",
+        "columns": {
+            "id": "Tremendous ID of the connected organization.",
+            "client_id": "Client ID of the OAuth app that the platform uses once the integration is complete.",
+            "created_at": "Timestamp of when the connected organization was created.",
+            "organization": "The Tremendous organization behind the connection (id, name, website, currency, status).",
+        },
+    },
+    "connected_organization_members": {
+        "description": "Users of your platform who are members of a connected organization.",
+        "docs_url": "https://developers.tremendous.com/reference/list-connected-organization-members",
+        "columns": {
+            "id": "Tremendous ID of the connected organization member.",
+            "connected_organization_id": "Tremendous ID of the connected organization.",
+            "external_name": "Name of the user in your own systems.",
+            "external_email": "Email of the user in your own systems.",
+            "created_at": "Timestamp of when the connected organization member was created.",
+            "member": "The Tremendous member behind the connection (id, email, name, role, status).",
+        },
+    },
+    "fraud_reviews": {
+        "description": "Rewards that fraud prevention rules flagged for review, with the result of the review.",
+        "docs_url": "https://developers.tremendous.com/reference/list-fraud-reviews",
+        "columns": {
+            "reward_id": "Tremendous ID of the reviewed reward, taken from the embedded reward.",
+            "status": "Status of the review: flagged (waiting for review), blocked, or released.",
+            "reasons": "Fraud rules that flagged the reward for review.",
+            "device_id": "Device fingerprint of the recipient, if known.",
+            "redemption_method": "Product the recipient selected to claim the reward.",
+            "redeemed_at": "Date the reward was redeemed.",
+            "geo": "Geolocation of the recipient at redemption.",
+            "reward": "The reviewed reward.",
+            "reviewed_by": "Name of the reviewer, or Automatic Review. Only present after the review.",
+            "reviewed_at": "When the reward was blocked or released. Only present after the review.",
+            "redemption_method_account_hash": "Hash of the destination account for redemption methods that pay out to a third-party account.",
+        },
+    },
 }

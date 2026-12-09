@@ -853,6 +853,33 @@ class TestNodeViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(Node.objects.filter(id=node.id).exists())
 
+    @parameterized.expand(
+        [
+            ("delete", "delete", None, status.HTTP_400_BAD_REQUEST),
+            ("sync_frequency", "patch", {"sync_frequency": "never"}, status.HTTP_400_BAD_REQUEST),
+            ("pinned", "patch", {"pinned": False}, status.HTTP_400_BAD_REQUEST),
+            ("description", "patch", {"description": "Daily revenue"}, status.HTTP_200_OK),
+        ]
+    )
+    def test_endpoint_node_writes(self, _name, method, body, expected_status):
+        endpoint_view = DataWarehouseSavedQuery.objects.create(
+            name="endpoint_view",
+            team=self.team,
+            query={"query": "SELECT 1", "kind": "HogQLQuery"},
+            origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+        )
+        node = Node.objects.create(team=self.team, dag=self.dag, saved_query=endpoint_view, type=NodeType.ENDPOINT)
+        url = f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/"
+
+        if method == "delete":
+            response = self.client.delete(url)
+        else:
+            response = self.client.patch(url, data=body, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        node.refresh_from_db()
+        self.assertEqual(node.properties, {})
+
     @parameterized.expand([("flag_off", False), ("flag_on", True)])
     def test_managed_view_nodes_show_only_with_the_managed_viewsets_flag(self, _name, flag_enabled):
         managed_node = self._create_managed_node()
@@ -1454,19 +1481,20 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
             ("node_editor", "node", "editor", status.HTTP_204_NO_CONTENT),
             ("edge_viewer", "edge", "viewer", status.HTTP_403_FORBIDDEN),
             ("edge_editor", "edge", "editor", status.HTTP_204_NO_CONTENT),
+            ("unknown_edge_viewer", "unknown_edge", "viewer", status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_deleting_requires_warehouse_write_access(self, _name, deleted, access_level, expected_status):
-        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
-        edge = Edge.objects.create(team=self.team, dag=self.dag, source=source, target=self.node)
+        edge = self._edge_between_tables()
         user = self.viewer_user if access_level == "viewer" else self.editor_user
         self._create_access_control(user, access_level=access_level)
         self.client.force_login(user)
         target: Node | Edge = self.node if deleted == "node" else edge
+        edge_id = uuid4() if deleted == "unknown_edge" else edge.id
         if deleted == "node":
             url = f"{self._list_url()}{self.node.id}/"
         else:
-            url = f"/api/environments/{self.team.id}/data_modeling_edges/{edge.id}/"
+            url = f"/api/environments/{self.team.id}/data_modeling_edges/{edge_id}/"
 
         response = self.client.delete(url)
 
@@ -1474,6 +1502,26 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual(
             type(target).objects.filter(pk=target.pk).exists(), expected_status == status.HTTP_403_FORBIDDEN
         )
+
+    def test_editing_an_edge_requires_warehouse_write_access(self):
+        edge = self._edge_between_tables()
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        self.client.force_login(self.viewer_user)
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/data_modeling_edges/{edge.id}/",
+            {"properties": {"changed": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        edge.refresh_from_db()
+        self.assertEqual(edge.properties, {})
+
+    def _edge_between_tables(self) -> Edge:
+        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
+        target = Node.objects.create(team=self.team, dag=self.dag, name="persons", type=NodeType.TABLE)
+        return Edge.objects.create(team=self.team, dag=self.dag, source=source, target=target)
 
     def test_description_is_withheld_from_a_member_denied_the_view(self):
         assert self.node.saved_query is not None
@@ -1621,22 +1669,32 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
 
     @parameterized.expand(
         [
-            ("list_granted", False, "viewer", status.HTTP_200_OK),
-            ("list_denied", False, None, status.HTTP_403_FORBIDDEN),
-            ("retrieve_granted", True, "viewer", status.HTTP_200_OK),
-            ("retrieve_denied", True, None, status.HTTP_403_FORBIDDEN),
+            ("list_granted", "nodes", False, "viewer", status.HTTP_200_OK),
+            ("list_denied", "nodes", False, None, status.HTTP_403_FORBIDDEN),
+            ("retrieve_granted", "nodes", True, "viewer", status.HTTP_200_OK),
+            ("retrieve_denied", "nodes", True, None, status.HTTP_403_FORBIDDEN),
+            ("edge_list_granted", "edges", False, "viewer", status.HTTP_200_OK),
+            ("edge_list_denied", "edges", False, None, status.HTTP_403_FORBIDDEN),
+            ("edge_retrieve_granted", "edges", True, "viewer", status.HTTP_200_OK),
+            ("edge_retrieve_denied", "edges", True, None, status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_reading_nodes_requires_warehouse_read_access(self, _name, detail, access_level, expected_status):
+    def test_reading_nodes_requires_warehouse_read_access(
+        self, _name, collection, detail, access_level, expected_status
+    ):
         # The serialized `suspended` state carries the raw materialization error, so a project member
         # denied warehouse access must not be able to read nodes at all.
+        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
+        edge = Edge.objects.create(team=self.team, dag=self.dag, source=source, target=self.node)
         if access_level is None:
             self._create_project_default(access_level="none")
         else:
             self._create_access_control(self.viewer_user, access_level=access_level)
         self.client.force_login(self.viewer_user)
+        list_url = f"/api/environments/{self.team.id}/data_modeling_{collection}/"
+        object_id = edge.id if collection == "edges" else self.node.id
 
-        response = self.client.get(f"{self._list_url()}{self.node.id}/" if detail else self._list_url())
+        response = self.client.get(f"{list_url}{object_id}/" if detail else list_url)
 
         self.assertEqual(response.status_code, expected_status)
 

@@ -8,7 +8,6 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any, Final, NamedTuple, Optional, TypeVar, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.core.cache import cache
@@ -37,9 +36,7 @@ from rest_framework.serializers import BaseSerializer
 
 from posthog.schema import ProductKey
 
-from posthog.hogql.compiler.bytecode import create_bytecode
-from posthog.hogql.context import HogQLContext
-from posthog.hogql.parser import parse_expr
+from posthog.hogql import ast
 
 from posthog.api.app_metrics2 import (
     AppMetricResponseSerializer,
@@ -156,12 +153,8 @@ from products.replay_vision.backend.facade.api import parse_workflow_scan_setup,
 from products.replay_vision.backend.facade.contracts import ObservationRequestRejected
 from products.tasks.backend.facade.api import list_workflow_last_runs
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
-from products.tasks.backend.facade.model_catalogue import (
-    TASK_RUN_GATEWAY_PRODUCT,
-    reasoning_efforts_for,
-    runnable_model_choices,
-    uncataloged_runtime_adapter,
-)
+from products.tasks.backend.facade.model_catalogue import product_model_choices
+from products.tasks.backend.facade.run_config import get_reasoning_effort_error
 from products.tasks.backend.facade.workflow_tasks import (
     WorkflowTaskConnectorsInvalid,
     WorkflowTaskSandboxEnvironmentInvalid,
@@ -174,8 +167,8 @@ from products.workflows.backend.facade.ab_tests import (
     AB_TEST_ACTION_TYPE,
     AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
-    refuse_ab_test_go_live,
     refuse_empty_conversion_goal,
+    validate_ab_test_flow,
     validate_ab_test_step,
 )
 from products.workflows.backend.facade.activity import (
@@ -369,16 +362,11 @@ from products.workflows.backend.facade.tasks import schedule_batch_run_settle
 from products.workflows.backend.facade.templates import get_function_template_schema
 from products.workflows.backend.facade.validation import (
     DURATION_PATTERN,
-    duration_cap_error,
-    duration_error,
     duration_minutes,
-    exceeds_unit_cap,
     find_behavioral_cohort_name,
     find_clock_function,
     find_group_field,
     find_realtime_behavioral_cohort,
-    is_duration,
-    is_signed_duration,
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
 )
@@ -434,6 +422,11 @@ from products.workflows.backend.presentation.views.hog_flow_batch_job import (
     BATCH_RUN_STATUS_HELP_TEXT,
     HogFlowBatchJobCancelResponseSerializer,
     HogFlowBatchJobSerializer,
+)
+from products.workflows.backend.presentation.views.hog_flow_durations import (
+    stored_durations,
+    validate_delay,
+    validate_wait_timeout,
 )
 from products.workflows.backend.presentation.views.hog_flow_fields import (
     HOG_FLOW_VARIABLES_MAX_BYTES,
@@ -534,47 +527,6 @@ def _branch_delay_duration_already_stored(action: dict, context: dict) -> bool:
     if action_id not in stored:
         return False
     return stored[action_id] == (action.get("config") or {}).get("delay_duration")
-
-
-def _stored_durations(instance: Optional[WorkflowEditState]) -> dict[str, dict[str, Any]]:
-    """
-    The durations a flow's steps use, as {action id: {field: value}}, for the cap check to let through.
-
-    Any status counts, so a disabled flow with a legacy over-cap value can be enabled again. That is
-    safe because every save runs the cap check, lenient drafts included. A field the stored step does
-    not use does not count, because nothing ever checked it: a fixed delay ignores its
-    max_delay_duration, and a delay_until step ignores its delay_duration.
-    """
-    if instance is None:
-        return {}
-    stored: dict[str, dict[str, Any]] = {}
-    for step in instance.actions or []:
-        if not isinstance(step, dict) or not step.get("id"):
-            continue
-        config = step.get("config") or {}
-        if step.get("type") == "wait_until_condition":
-            field = "max_wait_duration"
-        elif step.get("type") == "delay":
-            field = "max_delay_duration" if config.get("delay_until") else "delay_duration"
-        else:
-            continue
-        stored[step["id"]] = {field: config.get(field)}
-    return stored
-
-
-def _reject_over_cap_duration(action: dict, field: str, context: dict) -> None:
-    """
-    Refuse a duration the executor would clamp, such as '400d' running as 365 days.
-
-    A value the flow already stores is let through, like the other gates here, so an unrelated edit
-    to a flow that holds one is not refused. Changing the value is still checked.
-    """
-    value = (action.get("config") or {}).get(field)
-    if not exceeds_unit_cap(field, value):
-        return
-    if context.get("stored_durations", {}).get(action.get("id"), {}).get(field) == value:
-        return
-    raise serializers.ValidationError({"config": duration_cap_error(field)})
 
 
 def _branch_condition_already_stored(
@@ -893,6 +845,8 @@ def _looks_like_uuid(value: str) -> bool:
 
 
 CLASSIFIED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_created", "hog_flow_activated", "hog_flow_draft_published"})
+# Published workflows split by the A/B test flag are the baseline for how many workflows run a test.
+PUBLISHED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_activated", "hog_flow_draft_published"})
 
 
 def _classification_properties(
@@ -1521,6 +1475,65 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
+def _always_true(expr: ast.Expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        # The property compiler writes a dropped filter as the constant 1.
+        return isinstance(expr.value, (bool, int)) and bool(expr.value)
+    if isinstance(expr, ast.Or):
+        return any(_always_true(part) for part in expr.exprs)
+    if isinstance(expr, ast.And):
+        return all(_always_true(part) for part in expr.exprs)
+    return False
+
+
+def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
+    """Refuse to launch a conversion A/B test whose goal is malformed or counts every event as a conversion.
+
+    A step that passes launches with the compiled goal, so the experiment measures what was checked."""
+    for index, step_action in enumerate(actions):
+        config = step_action.get("config") or {}
+        if (
+            step_action.get("type") != AB_TEST_ACTION_TYPE
+            or "experiment_id" in config
+            or config.get("metric") != HogFlowABTestMetric.CONVERSION
+            or not config.get("goal")
+        ):
+            continue
+        compiled = deepcopy(config["goal"])
+        try:
+            _compile_conversion(compiled, context, strict=True)
+        except serializers.ValidationError as error:
+            # Keyed by index, as the serializer keys step errors, so publish can name the step.
+            raise serializers.ValidationError({"actions": cast(Any, {index: {"goal": error.detail}})})
+        if not (compiled["events"] or compiled.get("filters")):
+            raise serializers.ValidationError(
+                {
+                    "actions": cast(
+                        Any, {index: {"goal": "A conversion metric needs a goal with an event or a property."}}
+                    )
+                }
+            )
+        # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
+        parts = [entry["filters"] for entry in compiled["events"]]
+        if compiled.get("filters"):
+            parts.append({"properties": compiled["filters"]})
+        # The experiment metric drops the test-account filter, so it can't make a match-all goal look specific.
+        if any(_always_true(compile_filters_expr({**part, "filter_test_accounts": False}, team)) for part in parts):
+            raise serializers.ValidationError(
+                {
+                    "actions": cast(
+                        Any,
+                        {
+                            index: {
+                                "goal": "This goal matches every event. Pick an event or action, or a property to match on."
+                            }
+                        },
+                    )
+                }
+            )
+        config["goal"] = compiled
+
+
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
     """Compile a conversion goal's filters in place, replacing any bytecode the client sent."""
     filters = conversion.get("filters")
@@ -2053,7 +2066,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
             "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
             "Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or "
-            "what the goal matches, and publishing a workflow with an A/B test step is refused for now. "
+            "what the goal matches; publishing does. "
             "exit: {reason}."
         ),
     )
@@ -2245,25 +2258,17 @@ class HogFlowActionSerializer(serializers.Serializer):
         model = model_value.get("model")
         reasoning_effort = model_value.get("reasoning_effort")
         if model:
-            choice = next((c for c in runnable_model_choices(TASK_RUN_GATEWAY_PRODUCT) if c.model == model), None)
-            if choice is not None:
-                supported_efforts = choice.supported_efforts
-            else:
-                runtime_adapter = uncataloged_runtime_adapter(model)
-                if runtime_adapter is None:
+            # An empty catalogue means the gateway is unreachable, not that no model is valid -
+            # skip rather than block every save during an outage.
+            admitted = product_model_choices("workflows", offered_only=False)
+            if admitted:
+                choice = next((c for c in admitted if c.model == model), None)
+                if choice is None:
                     raise serializers.ValidationError({"inputs": {"model": f"'{model}' is not an available model."}})
-                supported_efforts = reasoning_efforts_for(runtime_adapter, model)
-            if reasoning_effort and reasoning_effort not in supported_efforts:
-                raise serializers.ValidationError(
-                    {
-                        "inputs": {
-                            "model": (
-                                f"Reasoning effort '{reasoning_effort}' is not supported for model "
-                                f"'{model}'. Supported values: {', '.join(supported_efforts) or 'none'}."
-                            )
-                        }
-                    }
-                )
+                if reasoning_effort and (
+                    error := get_reasoning_effort_error(choice.runtime_adapter, model, reasoning_effort)
+                ):
+                    raise serializers.ValidationError({"inputs": {"model": error}})
 
         max_parallel_tasks = (inputs.get("max_parallel_tasks") or {}).get("value")
         if max_parallel_tasks is not None:
@@ -2534,12 +2539,24 @@ class HogFlowActionSerializer(serializers.Serializer):
                 return self.context["_ab_tests_enabled"]
 
             stored_config = (self.context.get("stored_ab_test_configs") or {}).get(data.get("id"))
+            # Only publishing sets the hash, so a resent config keeps the stored one whatever it carries.
+            if (
+                isinstance(stored_config, dict)
+                and "metrics_hash" in stored_config
+                and isinstance(data.get("config"), dict)
+            ):
+                data["config"] = {**data["config"], "metrics_hash": stored_config["metrics_hash"]}
             validate_ab_test_step(
                 data,
                 # Outside a request (internal re-saves) nothing new is authored, and a stored step keeps
                 # saving when the flag is dialled down.
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
+                published=isinstance(stored_config, dict) and "experiment_id" in stored_config,
                 enabled=_ab_tests_enabled_once,
+                team_id=get_team().id if get_team else None,
+                check_copy_access=lambda experiment_id, created_by_id: _refuse_copy_without_experiment_access(
+                    self.context, self.context["get_team"](), experiment_id, created_by_id
+                ),
             )
             # Only a conversion test reads a goal, so any other test stores none.
             if data["config"].get("metric") != HogFlowABTestMetric.CONVERSION:
@@ -3006,17 +3023,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                         event_config["filters"] = serializer.validated_data
             if strict and not _wait_condition_already_stored(data, self.context):
                 _reject_clock_based_wait(data["config"], self.context["get_team"]())
-            max_wait_duration = data.get("config", {}).get("max_wait_duration")
-            # Absent or empty never reaches the parser: conditional_branch.ts skips the re-park and
-            # continues to the next action, so only a value the parser sees needs the format. It does
-            # not wait indefinitely, whatever the field name suggests. Test emptiness rather than
-            # truthiness, because {} and [] are falsy here and truthy in the worker, which would hand
-            # the parser a container and throw on every run.
-            if strict and max_wait_duration not in (None, "") and not is_duration(max_wait_duration):
-                raise serializers.ValidationError({"config": duration_error("max_wait_duration")})
-            # Checked on lenient saves too: the builder caps the field, so only an over-cap value from
-            # another client lands here, and grandfathering stored values relies on every write being checked.
-            _reject_over_cap_duration(data, "max_wait_duration", self.context)
+            validate_wait_timeout(data, strict, already_stored=self.context.get("stored_durations", {}))
 
         if (
             is_conditional_branch
@@ -3037,7 +3044,12 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
 
         if data.get("type") == "delay":
-            self._validate_delay(data, strict)
+            validate_delay(
+                data,
+                strict,
+                already_stored=self.context.get("stored_durations", {}),
+                team_id=lambda: self.context["get_team"]().id,
+            )
 
         if strict and data.get("type") == "wait_until_time_window":
             day = (data.get("config") or {}).get("day")
@@ -3046,82 +3058,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                 _reject_unmatchable_time_window_days(day)
 
         return data
-
-    def _validate_delay(self, data: dict, strict: bool) -> None:
-        """A delay waits either a fixed span or until a date carried by the person or event, never both."""
-        config = data.get("config") or {}
-        delay_until = config.get("delay_until")
-
-        if delay_until is None:
-            if strict and not is_duration(config.get("delay_duration")):
-                raise serializers.ValidationError({"config": duration_error("delay_duration")})
-            _reject_over_cap_duration(data, "delay_duration", self.context)
-            return
-
-        if config.get("delay_duration"):
-            raise serializers.ValidationError(
-                {"config": "A delay takes either delay_duration or delay_until, not both."}
-            )
-        if not isinstance(delay_until, dict):
-            raise serializers.ValidationError({"config": "delay_until must be an object with an 'expression'."})
-
-        # Client bytecode is dropped on every path, strict or not, as the executor runs whatever it finds.
-        stored = {k: v for k, v in delay_until.items() if k not in ("bytecode", "bytecode_error")}
-        data["config"]["delay_until"] = stored
-        # Checked before the half-configured draft return, because a stored value is exempt from this check later.
-        _reject_over_cap_duration(data, "max_delay_duration", self.context)
-
-        expression = delay_until.get("expression")
-        if not isinstance(expression, str) or not expression.strip():
-            if strict:
-                raise serializers.ValidationError({"config": "delay_until.expression is required and must be SQL."})
-            # The builder writes the mode before the date is picked, so a draft can legitimately be
-            # half-configured. Nothing further is checkable without an expression.
-            return
-
-        offset = delay_until.get("offset")
-        if strict and offset is not None and not is_signed_duration(offset):
-            raise serializers.ValidationError(
-                {
-                    "config": (
-                        "delay_until.offset must be a duration string, optionally signed "
-                        "(e.g. '-1d' for a day before the date, '2h' for two hours after)."
-                    )
-                }
-            )
-
-        max_delay_duration = config.get("max_delay_duration")
-        if strict and max_delay_duration is not None and not is_duration(max_delay_duration):
-            raise serializers.ValidationError({"config": duration_error("max_delay_duration")})
-
-        use_person_timezone = delay_until.get("use_person_timezone")
-        if strict and use_person_timezone is not None and not isinstance(use_person_timezone, bool):
-            # The executor only checks whether this is truthy, so a string like "no" would switch the
-            # person's timezone on rather than off.
-            raise serializers.ValidationError({"config": "delay_until.use_person_timezone must be true or false."})
-
-        # An unknown zone would silently fall back to UTC in the executor, which is the wrong local day
-        # for most of the world - the mistake this setting exists to prevent.
-        for field in ("timezone", "fallback_timezone"):
-            value = delay_until.get(field)
-            if not strict or value is None:
-                continue
-            try:
-                ZoneInfo(value)
-            except (ZoneInfoNotFoundError, ValueError, TypeError):
-                raise serializers.ValidationError(
-                    {"config": f"delay_until.{field} must be an IANA timezone name, e.g. 'Europe/Berlin'."}
-                )
-
-        # Compiled here rather than trusted from the client. Compiling also surfaces a broken expression
-        # at save time instead of at the first run that reaches it.
-        try:
-            stored["bytecode"] = create_bytecode(
-                parse_expr(expression), context=HogQLContext(team_id=self.context["get_team"]().id)
-            ).bytecode
-        except Exception as e:
-            if strict:
-                raise serializers.ValidationError({"config": f"delay_until.expression could not be read as SQL: {e}"})
 
 
 @extend_schema_field(HogFlowFiltersSerializer)
@@ -4161,6 +4097,63 @@ class HogFlowSummarySerializer(HogFlowMinimalSerializer):
         read_only_fields = fields
 
 
+def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
+    # Publishing an A/B test creates and launches an experiment, so the caller needs the access Experiments asks for.
+    if not any(
+        action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" not in (action.get("config") or {})
+        for action in actions
+    ):
+        return
+    request = context.get("request")
+    # Canvas enables a workflow with no request, so it can't show the caller's key may start experiments.
+    if request is None:
+        raise serializers.ValidationError(
+            {"actions": "Publish this workflow from the editor or the API to start its A/B test."}
+        )
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:write"]):
+        raise serializers.ValidationError(
+            {"actions": "Publishing an A/B test needs a key with the experiment:write scope."}
+        )
+    user = request.user
+    user_id = user.pk if user is not None and user.is_authenticated else None
+    if user_id is None or isinstance(user, SyntheticUser):
+        return
+    if not authorization.check(
+        resource=Resource(type=ResourceType.EXPERIMENT, project_id=team.pk),
+        action=Action.EDIT,
+        subject=Subject(user_id=user_id),
+    ):
+        raise serializers.ValidationError(
+            {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
+        )
+
+
+def _refuse_copy_without_experiment_access(
+    context: dict[str, Any], team: Team, experiment_id: int, created_by_id: int | None
+) -> None:
+    # A copy reads the test's metric and filters from its experiment, so the caller needs to see that experiment.
+    request = context.get("request")
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:read"]):
+        raise serializers.ValidationError(
+            {"config": {"experiment_id": "Copying an A/B test needs a key with the experiment:read scope."}}
+        )
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
+        return
+    # Experiments live on the project's main team, so its access rules apply in every environment.
+    if not authorization.check(
+        resource=Resource(
+            type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=team.project_id, created_by_id=created_by_id
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
+        # The same answer as a missing experiment, so a copy can't tell which ids exist.
+        raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
+
+
 class HogFlowSerializer(HogFlowMinimalSerializer):
     origin_product = serializers.ChoiceField(
         choices=HogFlowOriginProduct.choices,
@@ -4384,7 +4377,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         }
 
         # Durations the flow already stores, so the cap check refuses new over-cap values only.
-        self.context["stored_durations"] = _stored_durations(instance)
+        self.context["stored_durations"] = stored_durations(instance)
 
         # delay_duration values a branch already carries, so the rejection below polices new writes
         # only. Unlike the flag-gated set this does not require an active flow: enabling a draft that
@@ -4763,7 +4756,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
-                refuse_ab_test_go_live(actions)
+                _refuse_launch_without_experiment_access(self.context, get_team(), actions)
+                _refuse_vague_ab_test_goals(self.context, get_team(), actions)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
@@ -4772,6 +4766,12 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError({"actions": "Exactly one trigger action is required"})
 
         data["trigger"] = trigger_actions[0]["config"]
+
+        stored_flow = instance or self.context.get("instance")
+        # Every A/B step a live write keeps must split people, one restored from a revision included.
+        # A staged draft or a stopped workflow changes no live edges, and publish or enable checks it later.
+        if not is_draft:
+            validate_ab_test_flow(actions, data.get("edges", stored_flow.edges if stored_flow else []), data["trigger"])
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has
@@ -4918,12 +4918,12 @@ def set_workflow_enabled(*, team_id: int, user_id: int, workflow_id: uuid_mod.UU
                 locked,
                 data={"status": target},
                 partial=True,
-                context={"team_id": team_id, "get_team": lambda: team},
+                context={"team_id": team_id, "get_team": lambda: team, "user_id": user_id},
             )
             serializer.is_valid(raise_exception=True)
             return dict(serializer.validated_data)
 
-        save_validated_workflow(team_id=team_id, hog_flow_id=hog_flow.id, validate=_validate_locked)
+        save_validated_workflow(team_id=team_id, hog_flow_id=hog_flow.id, validate=_validate_locked, user_id=user_id)
     return str(target)
 
 
@@ -6792,6 +6792,7 @@ class HogFlowViewSet(
                     "team_id": str(self.team_id),
                     "organization_id": str(self.organization.id),
                     **_classification_properties(event, instance),
+                    **({"ab_tests_enabled": ab_tests_enabled(self.team)} if event in PUBLISHED_WORKFLOW_EVENTS else {}),
                     **(extra_properties or {}),
                 },
                 team=self.team,

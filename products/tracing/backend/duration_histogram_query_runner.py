@@ -132,6 +132,7 @@ def run_duration_histogram_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     root_spans: bool = True,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Facade-friendly entry point for running a duration histogram query."""
@@ -140,6 +141,7 @@ def run_duration_histogram_query(
         serviceNames=service_names,
         statusCodes=status_codes,
         filterGroup=filter_group,
+        sessionId=session_id,
         rootSpans=root_spans,
     )
     runner = TraceSpansDurationHistogramQueryRunner(query, team)

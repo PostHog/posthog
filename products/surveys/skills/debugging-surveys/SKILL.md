@@ -110,8 +110,11 @@ page-unload event or inactivity timeout occurred; a later completion updates the
 own branching path.** Nothing checks that every question holds a value, and two things then blank
 out cells on a complete response: questions **skipped by branching have no key at all**
 (`onNextButtonClick` prunes to `visitedIndices` before capture, so absent rather than `""` or
-`null`), and **`optional: true` questions clicked past are stored as `null`**
-(`submitDisabled` is `isNull(rating) && !question.optional`).
+`null`), and **`optional: true` questions passed without an answer are stored empty**: `null`
+for rating and single choice, `""` for open text, `[]` for multiple choice. Older web SDKs enable
+Submit on an empty optional question. Web SDKs with the Skip button keep Submit disabled until the
+question is answered, and Skip (`.form-skip`, label `appearance.skipButtonText`) sends the same
+empty value.
 
 So on a branching survey with optional tail questions, "only the first question was answered" is
 the **expected shape of a complete response**. Blank ≠ unanswered. Check `branching` and `optional`
