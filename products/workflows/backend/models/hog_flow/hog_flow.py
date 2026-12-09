@@ -231,6 +231,16 @@ class HogFlow(Taggable, UUIDTModel):
 
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey("posthog.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # Who the workflow's Create AI task steps run as. Null means its creator.
+    task_run_as_user = models.ForeignKey(
+        "posthog.User",
+        on_delete=models.DO_NOTHING,
+        null=True,
+        blank=True,
+        related_name="+",
+        db_constraint=False,
+        db_index=False,
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     trigger = models.JSONField(default=dict)

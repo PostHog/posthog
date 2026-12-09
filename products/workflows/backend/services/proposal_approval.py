@@ -11,6 +11,7 @@ from django.utils import timezone
 from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
     ProposalApproval,
+    TaskCaller,
     WorkflowDraftChanged,
     WorkflowDraftExists,
     WorkflowProposalConflicts,
@@ -23,6 +24,7 @@ from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
+from products.workflows.backend.services.task_ownership import settle_task_ownership
 from products.workflows.backend.services.workflow_proposals import (
     get_proposal,
     lock_proposal,
@@ -43,6 +45,7 @@ def approve_proposal(
     expected_draft_updated_at: Optional[datetime],
     resolved_by_id: Optional[int],
     check_runnable: Callable[[dict], None],
+    task_caller: Optional[TaskCaller] = None,
 ) -> ProposalApproval:
     """Stage the suggestion into the workflow's draft and mark it approved. Approval only stages, like a
     revision restore: publish still previews and confirms. `team_id` scopes the suggestion and
@@ -89,6 +92,7 @@ def approve_proposal(
         # Proposal content carries no secrets, so the draft re-attaches them from live on publish.
         locked.draft_encrypted_inputs = None
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs"])
+        settle_task_ownership(HogFlow(**previous), locked, task_caller)
 
         # The new draft replaces what was staged; an earlier approval stays only if the draft still carries it.
         unstage_workflow_proposals(team_id=locked.team_id, hog_flow_id=locked.pk)

@@ -64339,6 +64339,8 @@ export namespace Schemas {
       entry_attempt_id?: string | null;
       readonly created_at: string;
       readonly created_by: UserBasic;
+      /** Who the Create AI task steps run as, after someone took ownership. Null means the creator. */
+      readonly task_run_as_user: UserBasic | null;
       readonly updated_at: string;
       readonly trigger: unknown;
       /** Optional dedup/throttle on an already-matched trigger: {hash: <HogQL template>, ttl: <seconds, 60-94608000>, threshold?: <int>}. Without threshold: fire once per hash, then suppress repeats within ttl (hash '{person.id}' = once per person per ttl). With threshold N: fire once per N matches of the same hash — a sampler, the 1st then every Nth. Throttles an already-qualifying trigger; it doesn't decide who enters. Server compiles bytecode from hash; omit to disable. */
@@ -64615,6 +64617,8 @@ export namespace Schemas {
       source_record?: string | null;
       readonly created_at: string;
       readonly created_by: UserBasic;
+      /** Who the Create AI task steps run as, after someone took ownership. Null means the creator. */
+      readonly task_run_as_user: UserBasic | null;
       readonly updated_at: string;
       readonly trigger: unknown;
       /** Optional dedup/throttle on an already-matched trigger: {hash: <HogQL template>, ttl: <seconds, 60-94608000>, threshold?: <int>}. Without threshold: fire once per hash, then suppress repeats within ttl (hash '{person.id}' = once per person per ttl). With threshold N: fire once per N matches of the same hash — a sampler, the 1st then every Nth. Throttles an already-qualifying trigger; it doesn't decide who enters. Server compiles bytecode from hash; omit to disable. */
@@ -64712,6 +64716,8 @@ export namespace Schemas {
       readonly channels: readonly MessageChannelEnum[];
       readonly created_at: string;
       readonly created_by: UserBasic;
+      /** Who the Create AI task steps run as, after someone took ownership. Null means the creator. */
+      readonly task_run_as_user: UserBasic | null;
       readonly updated_at: string;
       readonly trigger: unknown;
       readonly trigger_masking: unknown;
@@ -64952,6 +64958,16 @@ export namespace Schemas {
       invocation_id: string;
     }
 
+    export interface HogFlowTakeTaskOwnershipRequest {
+      /** The workflow's `updated_at` you reviewed. Returns 409 when the workflow changed since. */
+      base_updated_at: string;
+      /**
+         * The staged draft's `draft_updated_at` you reviewed. Required when the workflow has a staged draft, and null when it has none. Returns 409 when the draft changed since.
+         * @nullable
+         */
+      base_draft_updated_at?: string | null;
+    }
+
     /**
      * @nullable
      */
@@ -65122,6 +65138,8 @@ export namespace Schemas {
       readonly channels: readonly MessageChannelEnum[];
       readonly created_at: string;
       readonly created_by: UserBasic;
+      /** Who the Create AI task steps run as, after someone took ownership. Null means the creator. */
+      readonly task_run_as_user: UserBasic | null;
       readonly updated_at: string;
       readonly trigger: unknown;
       /** Optional dedup/throttle on an already-matched trigger: {hash: <HogQL template>, ttl: <seconds, 60-94608000>, threshold?: <int>}. Without threshold: fire once per hash, then suppress repeats within ttl (hash '{person.id}' = once per person per ttl). With threshold N: fire once per N matches of the same hash — a sampler, the 1st then every Nth. Throttles an already-qualifying trigger; it doesn't decide who enters. Server compiles bytecode from hash; omit to disable. */
@@ -100010,6 +100028,8 @@ export namespace Schemas {
       readonly channels?: readonly MessageChannelEnum[];
       readonly created_at?: string;
       readonly created_by?: UserBasic;
+      /** Who the Create AI task steps run as, after someone took ownership. Null means the creator. */
+      readonly task_run_as_user?: UserBasic | null;
       readonly updated_at?: string;
       readonly trigger?: unknown;
       /** Optional dedup/throttle on an already-matched trigger: {hash: <HogQL template>, ttl: <seconds, 60-94608000>, threshold?: <int>}. Without threshold: fire once per hash, then suppress repeats within ttl (hash '{person.id}' = once per person per ttl). With threshold N: fire once per N matches of the same hash — a sampler, the 1st then every Nth. Throttles an already-qualifying trigger; it doesn't decide who enters. Server compiles bytecode from hash; omit to disable. */

@@ -9,6 +9,7 @@ from posthog.queryset_paging import select_page
 
 from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
+    TaskCaller,
     WorkflowDraftChanged,
     WorkflowDraftExists,
     WorkflowRevision,
@@ -22,6 +23,7 @@ from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
+from products.workflows.backend.services.task_ownership import settle_task_ownership
 from products.workflows.backend.services.workflow_proposals import unstage_proposals_for_flow
 
 
@@ -51,7 +53,12 @@ def get_revision(*, hog_flow_id: UUID, version: int) -> WorkflowRevision | None:
 
 
 def restore_revision(
-    *, hog_flow_id: UUID, version: int, overwrite: bool, expected_draft_updated_at: datetime | None
+    *,
+    hog_flow_id: UUID,
+    version: int,
+    overwrite: bool,
+    expected_draft_updated_at: datetime | None,
+    task_caller: TaskCaller | None = None,
 ) -> WorkflowWriteResult:
     with transaction.atomic():
         # nosemgrep: idor-lookup-without-team (re-fetch of already-authorized instance, locked for update)
@@ -91,4 +98,5 @@ def restore_revision(
         # Clear any stale draft secrets from a prior draft so they can't bleed into this one.
         locked.draft_encrypted_inputs = None
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs"])
+        settle_task_ownership(HogFlow(**previous), locked, task_caller)
     return WorkflowWriteResult(previous=previous, current=field_values(locked))
