@@ -1,5 +1,6 @@
 import { LRUCache } from 'lru-cache'
 import { Counter, Histogram } from 'prom-client'
+import { types } from 'util'
 
 import { DEFAULT_TIMEOUT_MS } from '@posthog/hogvm'
 
@@ -59,6 +60,7 @@ export type FilterShadowExclusion =
     | 'too_deep'
     | 'too_large'
     | 'chain_not_text'
+    | 'unconvertible'
     | 'event_budget'
 
 export type NodeFilterOutcome = { match: boolean } | { error: unknown }
@@ -117,6 +119,14 @@ const MAX_GLOBALS_TEXT_BYTES = 4 * 1024 * 1024
 const MAX_ELEMENTS_CHAIN_LENGTH = 64 * 1024
 const ELEMENT_TAG_NAMES = 7
 const LONGEST_ELEMENT_TAG_NAME = 'textarea'.length
+const ELEMENTS_CHAIN_FIELDS = new Set([
+    'elements_chain_href',
+    'elements_chain_texts',
+    'elements_chain_ids',
+    'elements_chain_elements',
+])
+
+type GlobalsExclusion = 'too_deep' | 'too_large' | 'chain_not_text' | 'unconvertible'
 
 // The two VMs draw their own random numbers and read the clock at different times.
 const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
@@ -237,10 +247,18 @@ export class FilterRustShadow {
                 this.exclude('event_budget', compared.length)
                 return
             }
-            results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS, budgetMs })
+            const returned: unknown = bindings.executeFilters(handleList, filterGlobals, {
+                timeoutMs: DEFAULT_TIMEOUT_MS,
+                budgetMs,
+            })
+            // napi hands back the binding's own errors as a returned Error. Only an exception from a getter is thrown.
+            if (!Array.isArray(returned)) {
+                this.countPlatformError(compared, returned)
+                return
+            }
+            results = returned
         } catch (error) {
-            const thrown: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
-            compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
+            this.countPlatformError(compared, error)
             return
         } finally {
             const elapsedMs = performance.now() - start
@@ -264,6 +282,11 @@ export class FilterRustShadow {
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
             this.count(entry, rust, compareFilterOutcomes(entry, rust))
         })
+    }
+
+    private countPlatformError(compared: FilterShadowEntry[], error: unknown): void {
+        const failed: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
+        compared.forEach((entry) => this.count(entry, failed, { outcome: 'rust_error', errorClass: 'platform' }))
     }
 
     private exclude(reason: FilterShadowExclusion, count = 1): void {
@@ -389,11 +412,10 @@ function referencesAny(bytecode: unknown[], functionNames: string[]): boolean {
     )
 }
 
-// Walks iteratively, leaves the elements chain getters unread, and counts text in the UTF-8 bytes that napi copies.
-function unconvertibleGlobals(
-    globals: HogFunctionFilterGlobals
-): 'too_deep' | 'too_large' | 'chain_not_text' | undefined {
-    const chain: unknown = globals.elements_chain
+// Walks the globals as napi converts them, running none of their code: enumerable keys, inherited too, and arrays by length.
+// napi refuses undefined array elements, holes, non-finite numbers, symbols and functions, and panics on a BigInt.
+function unconvertibleGlobals(globals: HogFunctionFilterGlobals): GlobalsExclusion | undefined {
+    const chain: unknown = Object.getOwnPropertyDescriptor(globals, 'elements_chain')?.value
     if (chain && typeof chain !== 'string') {
         return 'chain_not_text'
     }
@@ -403,7 +425,8 @@ function unconvertibleGlobals(
         textBytes += text.length > MAX_GLOBALS_TEXT_BYTES ? text.length : Buffer.byteLength(text, 'utf8')
         return textBytes > MAX_GLOBALS_TEXT_BYTES
     }
-    if (typeof chain === 'string' && chain) {
+    const hasChainFields = typeof chain === 'string' && chain.length > 0
+    if (hasChainFields) {
         if (chain.length > MAX_ELEMENTS_CHAIN_LENGTH) {
             return 'too_large'
         }
@@ -415,25 +438,52 @@ function unconvertibleGlobals(
     const pending: [unknown, number][] = [[globals, 0]]
     while (pending.length > 0) {
         const [current, depth] = pending.pop()!
-        if (typeof current === 'string' && overTextCap(current)) {
-            return 'too_large'
-        }
-        if (current === null || typeof current !== 'object') {
+        if (typeof current === 'string') {
+            if (overTextCap(current)) {
+                return 'too_large'
+            }
             continue
+        }
+        if (current === null || typeof current === 'boolean') {
+            continue
+        }
+        if (typeof current === 'number') {
+            if (!Number.isFinite(current)) {
+                return 'unconvertible'
+            }
+            continue
+        }
+        if (typeof current !== 'object' || types.isProxy(current)) {
+            return 'unconvertible'
         }
         if (depth >= MAX_GLOBALS_DEPTH) {
             return 'too_deep'
         }
+        if (Array.isArray(current)) {
+            values += current.length
+            if (values > MAX_GLOBALS_VALUES) {
+                return 'too_large'
+            }
+            for (let index = 0; index < current.length; index++) {
+                const element = Object.getOwnPropertyDescriptor(current, index)
+                if (element === undefined || !('value' in element) || element.value === undefined) {
+                    return 'unconvertible'
+                }
+                pending.push([element.value, depth + 1])
+            }
+            continue
+        }
         for (const key in current) {
             const property = Object.getOwnPropertyDescriptor(current, key)
-            if (property === undefined) {
-                continue
+            const isChainField = current === globals && hasChainFields && ELEMENTS_CHAIN_FIELDS.has(key)
+            if (property === undefined || (!('value' in property) && !isChainField)) {
+                return 'unconvertible'
             }
             values += 1
             if (values > MAX_GLOBALS_VALUES || overTextCap(key)) {
                 return 'too_large'
             }
-            if ('value' in property) {
+            if ('value' in property && property.value !== undefined) {
                 pending.push([property.value, depth + 1])
             }
         }

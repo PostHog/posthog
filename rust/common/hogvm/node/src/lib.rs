@@ -360,7 +360,9 @@ pub fn run_registered_filters(
         )));
     }
     let budget = budget_ms.and_then(filters::EventBudget::start);
-    let globals = match (globals(), budget.filter(filters::EventBudget::is_spent)) {
+    // napi's conversion panics on a BigInt, and a panic must not unwind into Node.
+    let converted = catching_panics(globals).and_then(|converted| converted);
+    let globals = match (converted, budget.filter(filters::EventBudget::is_spent)) {
         (Ok(globals), _) => globals,
         // A conversion that fails after it spent the budget counts as the budget, so the shadow excludes it.
         (Err(_), Some(spent)) => {
@@ -559,6 +561,13 @@ mod tests {
             || {},
         )
         .expect("no panic");
+
+        let unconvertible =
+            run_registered_filters(vec![one], None, || panic!("todo: BigInt"), || {});
+        assert!(
+            unconvertible.is_err(),
+            "a conversion panic is an error, not an abort"
+        );
 
         let discarded = std::cell::Cell::new(false);
         let failed_after_the_budget = run_registered_filters(

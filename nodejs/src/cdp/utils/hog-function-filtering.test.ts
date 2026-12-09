@@ -628,6 +628,18 @@ describe('hog-function-filtering', () => {
             }
         })
 
+        it('returns an error for a BigInt in the globals instead of aborting the process', () => {
+            const addon = requireHogvmNodeModule()!
+            const handle = addon.registerProgram!(['_H', 1, 29, 38])
+            try {
+                const returned: unknown = addon.executeFilters!([handle], { ...events.pageview, id: 1n }, {})
+
+                expect(String(returned)).toMatch(/^Error: rust panic: /)
+            } finally {
+                addon.releaseProgram!(handle)
+            }
+        })
+
         describe.each(Object.keys(events))('on a %s event', (eventName) => {
             it.each(corpus)('counts how the Rust VM compares on %s', async (name, { filters }) => {
                 const before = await shadowOutcomes()

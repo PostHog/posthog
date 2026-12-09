@@ -12,6 +12,7 @@ import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from './
 
 let rustResult: Omit<RustFilterResult, 'durationUs'> = { matched: true }
 let rustCostMs = 0
+let rustReturned: unknown = undefined
 let registerCostMs = 0
 let clockMs = 0
 
@@ -28,6 +29,9 @@ jest.mock('../hog-transformations/rust-vm', () => {
             const readEveryPropertyLikeTheConversion = JSON.stringify
             readEveryPropertyLikeTheConversion(globals)
             clockMs += rustCostMs
+            if (rustReturned !== undefined) {
+                return rustReturned
+            }
             const overBudget = options?.budgetMs !== undefined && options.budgetMs < rustCostMs
             return handles.map((_handle, index) =>
                 overBudget
@@ -59,6 +63,7 @@ describe('the Rust filter shadow', () => {
         defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
         defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = eventBudgetMs
         rustCostMs = 0
+        rustReturned = undefined
         registerCostMs = 0
         jest.restoreAllMocks()
     })
@@ -77,6 +82,10 @@ describe('the Rust filter shadow', () => {
         })
     const globals = (properties: Record<string, unknown> = {}): HogFunctionFilterGlobals =>
         convertToHogFunctionFilterGlobal(event(properties))
+    const withProperties = (properties: unknown): HogFunctionFilterGlobals => ({
+        ...globals(),
+        properties: properties as Record<string, unknown>,
+    })
     const withElementsChain = (elementsChain: unknown, properties: Record<string, unknown> = {}) => {
         const invocationGlobals = event(properties)
         return convertToHogFunctionFilterGlobal({
@@ -264,6 +273,31 @@ describe('the Rust filter shadow', () => {
             },
             'too_large',
         ],
+        [
+            'an array whose length is over the value cap, before reading its elements',
+            { filterGlobals: withProperties({ sparse: new Array(10_001) }) },
+            'too_large',
+        ],
+        ['a BigInt, which the binding cannot convert', { filterGlobals: withProperties({ id: 1n }) }, 'unconvertible'],
+        ['a number that is not finite', { filterGlobals: withProperties({ ratio: NaN }) }, 'unconvertible'],
+        ['an array with a hole', { filterGlobals: withProperties({ list: new Array(2) }) }, 'unconvertible'],
+        [
+            'an inherited property, which the binding reads like an own one',
+            { filterGlobals: withProperties(Object.create({ inherited: 'value' })) },
+            'unconvertible',
+        ],
+        [
+            'a getter that is not one of the elements chain fields',
+            {
+                filterGlobals: withProperties({
+                    get computed() {
+                        return 'value'
+                    },
+                }),
+            },
+            'unconvertible',
+        ],
+        ['a proxy', { filterGlobals: withProperties(new Proxy({}, {})) }, 'unconvertible'],
     ])('leaves out %s without running Rust', async (_case, options, reason) => {
         const { outcomes } = await shadow({ matched: true }, options)
 
@@ -306,7 +340,7 @@ describe('the Rust filter shadow', () => {
             'excluded/too_large',
         ],
     ])('counts the filters of an event whose globals fail to read %s', async (_case, properties, outcome) => {
-        const filterGlobals = globals(properties)
+        const filterGlobals = withElementsChain('a', properties)
         Object.defineProperty(filterGlobals, 'elements_chain_href', {
             enumerable: true,
             get: () => {
@@ -317,6 +351,14 @@ describe('the Rust filter shadow', () => {
         const { outcomes } = await shadow({ matched: true }, { filterGlobals })
 
         expect(outcomes).toEqual({ [outcome]: 1 })
+    })
+
+    it('counts an error the binding returns instead of throwing as a platform error', async () => {
+        rustReturned = new Error('unconvertible')
+
+        const { outcomes } = await shadow({ matched: true })
+
+        expect(outcomes).toEqual({ 'rust_error/platform': 1 })
     })
 
     it('stops running Rust for an event once its filters spent the event budget', async () => {
