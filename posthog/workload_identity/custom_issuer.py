@@ -268,13 +268,15 @@ class _PolicyOwnerLiveness:
     def __call__(self, team_id: int, author_id: int | None) -> bool:
         key = (team_id, author_id)
         if key not in self._answers:
+            # A project deleted since the rows were read counts as not live, so one deletion can't stop the sweep.
             team = (
                 Team.objects.select_related("organization")
-                .only("id", "organization__id", "organization__available_product_features")
-                .get(pk=team_id)
+                .only("id", "organization__id", "organization__is_active", "organization__available_product_features")
+                .filter(pk=team_id)
+                .first()
             )
             author = User.objects.only("id", "distinct_id", "email").filter(pk=author_id).first() if author_id else None
-            self._answers[key] = custom_issuer_policy_live(team, author)
+            self._answers[key] = team is not None and custom_issuer_policy_live(team, author)
         return self._answers[key]
 
 

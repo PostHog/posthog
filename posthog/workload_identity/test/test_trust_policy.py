@@ -32,6 +32,7 @@ from posthog.workload_identity.custom_issuer import (
     _SAVE_READ_SLOT_PREFIX,
     SAVE_READS_IN_FLIGHT_PER_ORGANIZATION,
     _cached_issuer,
+    _PolicyOwnerLiveness,
     trusted_custom_issuers,
 )
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
@@ -1221,6 +1222,12 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert re_enabled.status_code == status.HTTP_400_BAD_REQUEST, re_enabled.json()
         assert re_enabled.json()["attr"] == "subject"
 
+    def test_a_project_deleted_during_the_sweep_counts_as_not_live(self) -> None:
+        deleted_project_id = Team.objects.create(organization=self.organization, name="Deleted").id
+        Team.objects.filter(pk=deleted_project_id).delete()
+
+        assert _PolicyOwnerLiveness()(deleted_project_id, self.user.id) is False
+
     def test_the_refresh_checks_the_rollout_once_per_author_however_many_policies_they_made(self) -> None:
         for number in range(5):
             WorkloadTrustPolicy.objects.for_team(self.team.id).create(
@@ -1242,13 +1249,20 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         assert (listed, rollout.call_count) == ([], 1)
 
-    @parameterized.expand([("plan_removed", {"plan": []}), ("rollout_off", {"flag": False})])
+    @parameterized.expand(
+        [
+            ("plan_removed", {"plan": []}),
+            ("rollout_off", {"flag": False}),
+            ("organization_deactivated", {"active": False}),
+        ]
+    )
     def test_the_refresh_skips_issuers_of_organizations_that_lost_access(self, _name: str, change: dict) -> None:
         self.client.post(self.url, _custom_payload(), format="json")
         listed_before = trusted_custom_issuers()
         if "plan" in change:
             self.organization.available_product_features = change["plan"]
-            self.organization.save()
+        self.organization.is_active = change.get("active", True)
+        self.organization.save()
         self.flag_enabled = change.get("flag", True)
 
         assert (listed_before, trusted_custom_issuers()) == ([_CUSTOM_ISSUER], [])
