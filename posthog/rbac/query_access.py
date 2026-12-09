@@ -21,8 +21,8 @@ from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
 
-def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Database | None = None) -> None:
-    """Raise PermissionDenied unless `user` can read everything `sql` selects from.
+def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Database | None = None) -> HogQLContext:
+    """Raise PermissionDenied unless `user` can read everything `sql` selects from, and return the context it resolved in.
 
     Raise ValidationError when `sql` does not resolve for a reason other than access.
 
@@ -33,7 +33,7 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
         raise exceptions.ValidationError("Query is missing.")
 
     try:
-        resolve_select_as_user(parse_select(sql), team_id, user, database=database)
+        return resolve_select_as_user(parse_select(sql), team_id, user, database=database)
     except TableAccessDeniedError as err:
         raise exceptions.PermissionDenied(str(err))
     except (ExposedHogQLError, ResolutionError) as err:
@@ -44,11 +44,12 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
 
 def resolve_select_as_user(
     node: ast.SelectQuery | ast.SelectSetQuery, team_id: int, user: User, database: Database | None = None
-) -> None:
+) -> HogQLContext:
     """Resolve `node` against `user`'s schema, raising TableAccessDeniedError on anything they can't read."""
     context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
     # Resolution is where access is enforced, so this doesn't need to print.
     prepare_ast_for_printing(node=clone_expr(node, clear_types=True), context=context, dialect="clickhouse")
+    return context
 
 
 def reads_differently_without_user(

@@ -33,6 +33,7 @@ from products.data_modeling.backend.facade.api import (
     clamp_dag_targets_to_plan_floor,
     get_declared_target,
     set_declared_target,
+    sync_saved_query_to_dag,
 )
 from products.data_modeling.backend.facade.models import DAG, DataModelingJob, DataWarehouseSavedQuery, Node
 from products.endpoints.backend.insight_transformers import transform_materialized_insight_response
@@ -2901,6 +2902,14 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
                 },
                 {},
             ),
+            (
+                "information_schema",
+                {
+                    "query": "SELECT table_name FROM system.information_schema.columns WHERE table_name = 'denied_source'"
+                },
+                {},
+            ),
+            ("information_schema_through_a_view", {"query": "SELECT table_name FROM schema_view"}, {}),
         ]
     )
     def test_enable_materialization_refuses_a_source_the_user_cannot_read(self, _name, query, version_target):
@@ -2924,6 +2933,13 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             access_level="none",
             organization_member_id=self.organization_membership.id,
         )
+        schema_view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="schema_view",
+            query={"kind": "HogQLQuery", "query": "SELECT table_name FROM system.information_schema.columns"},
+            columns={"table_name": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+        )
+        sync_saved_query_to_dag(schema_view)
         endpoint = create_endpoint_with_version(
             name="denied-source-endpoint",
             team=self.team,
