@@ -112,6 +112,12 @@ def denied_query_resources(
     return sorted(denied_resources)
 
 
+def _in_stored_order(variables: dict[str, Any]) -> dict[str, Any]:
+    """The bindings in the key order Postgres jsonb stores them in (shorter keys first, then bytewise), so when two
+    stale ids map to one variable the check keeps the same binding a later render of the saved query keeps."""
+    return dict(sorted(variables.items(), key=lambda item: (len(item[0].encode()), item[0].encode())))
+
+
 def _with_remapped_variables(team: Team, queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each query, plus a copy with stale variable ids mapped to the team's variables by code name.
     Insight rendering compiles the mapped copy and a notebook's inline query compiles the original,
@@ -131,7 +137,10 @@ def _with_remapped_variables(team: Team, queries: list[dict[str, Any]]) -> list[
                 team_variables = insight_variables_for_team(team.pk)
             remapped = {
                 **query,
-                "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)},
+                "source": {
+                    **source,
+                    "variables": map_stale_to_latest(_in_stored_order(source["variables"]), team_variables),
+                },
             }
             if remapped != query:
                 result.append(remapped)
