@@ -1802,7 +1802,7 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         version_logs = ActivityLog.objects.filter(team_id=self.team.id, activity="version_updated").exclude(
             id__in=earlier_logs
         )
-        assert [change["field"] for log in version_logs for change in log.detail["changes"]] == ["description"]
+        assert [change["field"] for log in version_logs for change in (log.detail or {})["changes"]] == ["description"]
 
     def test_bucket_overrides_preserved_on_query_change_version_migration(self):
         from products.endpoints.backend.models import EndpointVersion
