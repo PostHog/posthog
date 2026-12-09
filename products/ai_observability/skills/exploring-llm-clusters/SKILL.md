@@ -1,5 +1,7 @@
 ---
 name: exploring-llm-clusters
+metadata:
+  audience: customer
 description: 'Investigate AI observability clusters — understand usage patterns in AI/LLM traffic, compare cluster behavior, compute cost/latency metrics, and drill into individual traces within clusters.'
 ---
 
@@ -21,10 +23,9 @@ comparing cluster behavior, and drilling into individual clusters.
 
 ## How clustering works
 
-PostHog clusters LLM traces, individual generations, or evaluation events by embedding similarity.
-A Temporal workflow runs periodically or on-demand, producing cluster events stored as
-`$ai_trace_clusters` (trace-level), `$ai_generation_clusters` (generation-level), or
-`$ai_evaluation_clusters` (evaluation-level).
+PostHog clusters LLM traces and individual generations by embedding similarity.
+Runs produce `$ai_trace_clusters` and `$ai_generation_clusters` events.
+Historical evaluation runs are stored as `$ai_evaluation_clusters` events.
 
 Each cluster event contains:
 
@@ -74,14 +75,26 @@ To find the cluster event itself, filter on `$ai_clustering_run_id` with a plain
 Each team can have up to 10 clustering jobs. A job defines:
 
 - **name** — human-readable label
-- **analysis_level** — `"trace"`, `"generation"`, or `"evaluation"`
+- **analysis_level** — `"trace"` or `"generation"`
 - **event_filters** — property filters scoping which items are included
 - **enabled** — whether the job runs on schedule
 
-Default jobs named `"Default - traces"`, `"Default - generations"`, and `"Default - evaluations"` are auto-created
-and disabled when a custom job is created for the same level.
+Enabling clustering creates `"Default - traces"` and `"Default - generations"` jobs for levels without a job.
+Creating a custom job disables the default for that level.
 
 ## Workflow: explore clusters
+
+### Check setup and scheduled results
+
+If there are no recent results, read `posthog:llma-clustering-config-get` before diagnosing missing data.
+Clustering is off by default. If the user wants automatic clustering, use
+`posthog:llma-clustering-config-set-enabled` with `enabled: true`; organization AI data processing consent is required.
+Reading historical clusters does not require enabling new runs.
+
+Enabling clustering lets existing schedules prepare new data and find groups; it does not start an immediate run or backfill historical traces.
+Each job needs at least 10 eligible prepared items, and enough similar items to form groups.
+Trace and generation jobs look back seven days.
+If results are missing, inspect the enabled jobs and their saved filters, and confirm that matching data continues to arrive.
 
 ### Step 1 — List recent clustering runs
 
@@ -97,13 +110,14 @@ SELECT
     toFloat64OrNull(toString(properties.$ai_total_items_analyzed)) AS total_items,
     timestamp
 FROM events
-WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters', '$ai_evaluation_clusters')
+WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters')
     AND timestamp >= now() - INTERVAL 14 DAY
 ORDER BY timestamp DESC
 LIMIT 10
 ```
 
 For a supplied run ID, add `AND toString(properties.$ai_clustering_run_id) = '<run_id>'` to this query's `WHERE` clause to retrieve its level and analyzed window.
+Include `$ai_evaluation_clusters` in the event filter when the supplied run ID is for a historical evaluation run.
 Widen the timestamp lookback to include that run's emitted cluster event; its analyzed window ends before the event is emitted.
 
 ### Step 2 — Get clusters from a specific run

@@ -57,9 +57,8 @@ def build_catalog_document() -> dict[str, Any]:
             "label": tool.label,
             "warehouse_source_type": str(tool.warehouse_source_type) if tool.warehouse_source_type else None,
             "warehouse_destination_type": tool.warehouse_destination_type,
-            "wizard_setup_mode": None
-            if tool.setup_requires_ui is None
-            else ("deep-link" if tool.setup_requires_ui else "in-cli"),
+            # Released wizards obey this field: every source is set up in the app, so never emit in-cli.
+            "wizard_setup_mode": None if tool.setup_requires_ui is None else "deep-link",
             "alternative_to": [product.value for product in tool.detection.alternative_to],
             "superseded_by": list(tool.detection.superseded_by),
             "signals": {
@@ -100,7 +99,9 @@ def _classifications() -> dict[str, ToolClassification]:
     tools = _catalog_document()["tools"]
     return {
         tool["kind"]: ToolClassification(
-            warehouse_source_type=tool["warehouse_source_type"], alternative_to=tuple(tool["alternative_to"])
+            warehouse_source_type=tool["warehouse_source_type"],
+            alternative_to=tuple(tool["alternative_to"]),
+            superseded_by=tuple(tool["superseded_by"]),
         )
         for tool in tools
     }
@@ -108,3 +109,9 @@ def _classifications() -> dict[str, ToolClassification]:
 
 def classify_tool(kind: str) -> ToolClassification | None:
     return _classifications().get(kind)
+
+
+def kinds_alternative_to(product: str) -> tuple[str, ...]:
+    return tuple(
+        kind for kind, classification in _classifications().items() if product in classification.alternative_to
+    )

@@ -24,6 +24,11 @@ from products.workflows.backend.facade.enums import (
     HogFlowOriginProduct,
     HogFlowState,
 )
+from products.workflows.backend.services.workflow_classification import (
+    MESSAGING_ACTION_TYPES as MESSAGING_ACTION_TYPES,
+    SANDBOX_EMAIL_ACTION_TYPE,
+    TRIGGER_TYPES as TRIGGER_TYPES,
+)
 
 if TYPE_CHECKING:
     pass
@@ -33,11 +38,10 @@ logger = structlog.get_logger(__name__)
 # Every action type the worker can execute. Must stay in sync with the `actionHandlers` registry in
 # nodejs/src/cdp/services/hogflows/hogflow-executor.service.ts (and the schemas mirroring it in
 # nodejs/src/cdp/schema/hogflow.ts and products/workflows/frontend/Workflows/hogflows/steps/types.ts).
-# A type absent here has no handler, so the run dies on reaching it with "Action type 'x' not
-# supported" - and unless that step sets on_error: continue, everything downstream never happens.
+# A type absent here has no handler, so the worker throws "Action type 'x' not supported" on
+# reaching it. The step does nothing and the run carries on down its continue edge, because
+# continuing is the default: only on_error: abort, or a step with no continue edge, ends the run.
 # Ordered longest-lived first so the generated API/MCP enum reads in a sensible order.
-SANDBOX_EMAIL_ACTION_TYPE: Final = "email_sandbox"
-
 SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "trigger",
     "function",
@@ -51,28 +55,9 @@ SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "random_cohort_branch",
     "exit",
     SANDBOX_EMAIL_ACTION_TYPE,
+    "ab_test",
 ]
 
-# The trigger's own kinds, which live in the workflow's `trigger` field rather than on an action.
-# Callers confuse the two (a stored workflow had an action of type "webhook", which is a trigger
-# kind), so the rejection message can say which mistake was made. Mirrors HogFlowTriggerSchema in
-# nodejs/src/cdp/schema/hogflow.ts.
-TRIGGER_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "event",
-        # A transactional email: one authenticated API call runs the workflow once.
-        "api",
-        "schedule",
-        "manual",
-        "batch",
-        "tracking_pixel",
-        "webhook",
-        "data-warehouse-table",
-        "data-warehouse-view",
-        "internal-event",
-        "cohort",
-    }
-)
 
 # Membership changes a cohort trigger can start a run on.
 COHORT_TRIGGER_TRANSITIONS: Final[tuple[str, ...]] = ("entered", "left")
@@ -101,23 +86,13 @@ BILLABLE_ACTION_TYPES: Final[set[str]] = {
     "function_push",  # Push notification actions
 }
 
-# Action types that send a message to a person. A workflow containing at least one of these is a
-# "messaging" workflow; everything else is an "automation". Keep in sync with the frontend's
-# MESSAGING_ACTION_TYPES (products/workflows/frontend/Workflows/workflowTypeFilters.ts), which the list's
-# type tag and the template type filter use, and the list API's `type` filter, which queries on it.
-MESSAGING_ACTION_TYPES: Final[list[str]] = [
-    "function_email",
-    "function_sms",
-    "function_push",
-    SANDBOX_EMAIL_ACTION_TYPE,
-]
-
 # Action types that read person data and therefore cannot be used in person-less ("row-scoped")
 # workflows such as those triggered by a data warehouse table row sync. Keep in sync with the
 # frontend's PERSON_DEPENDENT_ACTION_TYPES.
 PERSON_DEPENDENT_ACTION_TYPES: Final[set[str]] = {
     "wait_until_condition",
     "random_cohort_branch",
+    "ab_test",
 }
 
 # Trigger types that start a run with no person attached: a synced warehouse row and a Slack message
@@ -251,6 +226,8 @@ class HogFlow(Taggable, UUIDTModel):
     # The record another product's "message these people" entry point started this flow from, as
     # "<kind>:<id>". A later broadcast from the same record warns that this one already went out.
     source_record = models.CharField(max_length=255, null=True, blank=True)
+    entry_attempt_id = models.UUIDField(null=True, blank=True)
+    first_real_send_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey("posthog.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")

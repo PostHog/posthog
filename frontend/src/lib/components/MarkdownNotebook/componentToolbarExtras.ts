@@ -1,4 +1,4 @@
-import { createContext } from 'react'
+import { createContext, type ReactNode } from 'react'
 
 import type { LemonButtonProps, LemonMenuItem, LemonMenuItems, LemonMenuSection, LemonTagType } from '@posthog/lemon-ui'
 
@@ -62,3 +62,5 @@ export function withoutNotebookMenuIcons(items: LemonMenuItems): LemonMenuItems 
 export const NotebookComponentToolbarExtrasContext = createContext<
     ((extras: NotebookComponentToolbarExtras | null) => void) | null
 >(null)
+
+export const NotebookTitleBadgeContext = createContext<((badge: ReactNode) => void) | null>(null)

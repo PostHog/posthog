@@ -12,7 +12,9 @@ import {
     AutocompleteItem,
     AutocompleteLabel,
     AutocompleteList,
+    AutocompleteRow,
     AutocompleteStatus,
+    AutocompleteTrigger,
 } from './autocomplete'
 import { Button } from './button'
 import { Dialog, DialogContent } from './dialog'
@@ -61,9 +63,9 @@ export const Default: Story = {
                     value={value}
                     onValueChange={setValue}
                 >
-                    <Button ref={triggerRef} variant="outline" size="sm" onClick={() => setOpen((p) => !p)}>
+                    <AutocompleteTrigger ref={triggerRef} render={<Button variant="outline" size="sm" />}>
                         Pick a framework
-                    </Button>
+                    </AutocompleteTrigger>
                     <AutocompleteContent anchor={triggerRef}>
                         <AutocompleteInput placeholder="Search…" />
                         <AutocompleteEmpty>No frameworks match</AutocompleteEmpty>
@@ -362,3 +364,53 @@ export const CommandPaletteCustomEmpty: Story = {
         )
     },
 } satisfies Story
+
+const GRID_GROUPS = [
+    { label: 'Faces', items: ['😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃', '😉', '😊', '😇', '🥰', '😍', '🤩'] },
+    { label: 'Hands', items: ['👍', '👎', '👏', '🙌', '👐', '🤝', '🙏', '✌️', '🤞', '🤟', '🤘', '👌'] },
+    { label: 'Hearts', items: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍'] },
+]
+const GRID_COLUMNS = 8
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+    const rows: T[][] = []
+    for (let i = 0; i < items.length; i += size) {
+        rows.push(items.slice(i, i + size))
+    }
+    return rows
+}
+
+export const Grid: Story = {
+    render: () => {
+        const [picked, setPicked] = React.useState<string | null>(null)
+        return (
+            <div className="flex w-80 flex-col gap-2 rounded-md border border-border bg-card">
+                <Autocomplete inline open grid items={GRID_GROUPS} itemToStringValue={(item: unknown) => String(item)}>
+                    <AutocompleteInput placeholder="Search…" aria-label="Search" />
+                    <AutocompleteList className="max-h-64">
+                        {(group: (typeof GRID_GROUPS)[number]) => (
+                            <AutocompleteGroup key={group.label} items={group.items}>
+                                <AutocompleteLabel>{group.label}</AutocompleteLabel>
+                                {chunk(group.items, GRID_COLUMNS).map((row, rowIndex) => (
+                                    <AutocompleteRow key={rowIndex}>
+                                        {row.map((item) => (
+                                            <AutocompleteItem
+                                                key={item}
+                                                value={item}
+                                                render={<Button size="icon-lg" className="text-xl" />}
+                                                onClick={() => setPicked(item)}
+                                            >
+                                                {item}
+                                            </AutocompleteItem>
+                                        ))}
+                                    </AutocompleteRow>
+                                ))}
+                            </AutocompleteGroup>
+                        )}
+                    </AutocompleteList>
+                </Autocomplete>
+                <p className="m-0 px-2 pb-2 text-xs text-muted-foreground">Picked: {picked ?? 'nothing yet'}</p>
+            </div>
+        )
+    },
+}

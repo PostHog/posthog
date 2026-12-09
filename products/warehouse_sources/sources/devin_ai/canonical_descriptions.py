@@ -161,4 +161,31 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "access_type": "Scope of the secret (org or personal).",
         },
     },
+    "knowledge_folders": {
+        "description": "A folder in the knowledge notes tree, with the number of notes it holds. Join to knowledge_notes to give each note its folder hierarchy.",
+        "docs_url": "https://docs.devin.ai/api-reference/v3/notes/organizations-knowledge-folders",
+        "columns": {
+            "folder_id": "Unique identifier for the folder.",
+            "name": "Folder name.",
+            "parent_folder_id": "Identifier of the parent folder. Null for a top-level folder.",
+            "path": "Full path of the folder in the tree.",
+            "note_count": "Number of knowledge notes in the folder.",
+        },
+    },
+    "repositories": {
+        "description": "A repository the organization can run Devin sessions against, with its git connection and indexing status.",
+        "docs_url": "https://docs.devin.ai/api-reference/v3/repositories/list-organizations-repositories",
+        "columns": {
+            "provider_repository_id": "Identifier of the repository at the git provider.",
+            "git_connection_id": "Identifier of the git connection that gives Devin access to the repository.",
+            "git_connection_host": "Host of the git connection, such as github.com.",
+            "repo_name": "Repository name.",
+            "repo_path": "Repository path at the git provider.",
+            "repo_full_name": "Devin's identifier for the repository: the path for github.com (e.g. 'org/repo'), host-prefixed for other git hosts, or a perforce:// URI.",
+            "repo_description": "Repository description from the git provider.",
+            "last_updated_at": "Unix timestamp (seconds) when the repository was last updated.",
+            "repo_language": "Main language of the repository.",
+            "indexing_status": "Indexing state of the repository: whether indexing is enabled, the latest index jobs, and the latest completed search and wiki index jobs.",
+        },
+    },
 }

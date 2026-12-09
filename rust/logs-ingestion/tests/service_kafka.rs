@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use common::{array, canonical, get, js_sort_cmp, load_json, scenarios_dir, string};
 use futures::FutureExt;
-use ingestion_framework::{Headers, IngestionOutputs, KafkaMessage, OutputMessage};
+use ingestion_framework_node_port::{Headers, IngestionOutputs, KafkaMessage, OutputMessage};
 use logs_ingestion::avro::decode_container;
 use logs_ingestion::js::{json_parse, json_stringify, JsObject, JsString, JsValue};
 use logs_ingestion::pipeline::scenario::{kafka_message, scenario_parts, PinnedClock};
@@ -306,6 +306,7 @@ async fn offsets_commit_only_after_the_background_task_succeeds() {
         batch_timeout: Duration::from_secs(20),
         max_background_tasks: 1,
         background_task_timeout: Duration::from_secs(5),
+        telemetry: config.consumer_loop.telemetry.clone(),
     };
     let result = run_consumer_loop(
         &mut source,
@@ -509,6 +510,7 @@ async fn shadow_scenario(name: &str) {
         batch_timeout: Duration::from_secs(30),
         max_background_tasks: 1,
         background_task_timeout: Duration::from_secs(30),
+        telemetry: config.consumer_loop.telemetry.clone(),
     };
     let stats = run_consumer_loop(
         &mut source,

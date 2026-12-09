@@ -1,58 +1,51 @@
-import type { Meta, StoryFn } from '@storybook/react'
-import { useActions, useValues } from 'kea'
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
+import type { Decorator, Meta, StoryFn } from '@storybook/react'
+import { useActions } from 'kea'
 import { useEffect } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { mswDecorator } from '~/mocks/browser'
 
-import type {
-    AEOKeywordApi,
-    ContentAutopilotOpportunityApi,
-    ContentAutopilotProposalListApi,
-    ContentAutopilotRunApi,
-    ContentAutopilotSiteProfileApi,
-} from '../generated/api.schemas'
+import type { AEOKeywordApi } from '../generated/api.schemas'
 import { ContentAutopilot } from './ContentAutopilot'
 import { type CitationsLookup, contentAutopilotCitationsModalLogic } from './contentAutopilotCitationsModalLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
-import {
-    type ContentAutopilotProposalTab,
-    type ContentAutopilotWorkspaceTab,
-    contentAutopilotLogic,
-} from './contentAutopilotLogic'
+import { contentAutopilotHeadToHeadModalLogic } from './contentAutopilotHeadToHeadModalLogic'
+import { contentAutopilotKeywordsLogic } from './contentAutopilotKeywordsLogic'
+import { type ContentAutopilotWorkspaceTab, contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
 import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
+import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import {
-    EXAMPLE_FAILED_DRAFT_OPPORTUNITY,
-    EXAMPLE_FAILED_PROPOSAL_LIST,
+    EXAMPLE_HEAD_TO_HEAD_PROMPTS,
     EXAMPLE_KEYWORD_MODIFIERS,
     EXAMPLE_KEYWORD_REPORT,
     EXAMPLE_KEYWORDS,
-    EXAMPLE_OPPORTUNITIES,
-    EXAMPLE_PROFILE,
     EXAMPLE_PROMPT_SET_CITATION_RESPONSE,
+    EXAMPLE_PROMPT_SET_MOVERS,
     EXAMPLE_PROMPT_SET_OVERVIEW,
     EXAMPLE_PROMPT_SET_RANKINGS,
     EXAMPLE_PROMPT_SET_SOURCES_RESPONSE,
     EXAMPLE_PROMPT_TOPICS,
     EXAMPLE_COMPETITOR_BRANDS,
     EXAMPLE_ENGINE_SETTINGS,
+    EXAMPLE_SETUP_CONTEXT,
     EXAMPLE_PROMPTS,
+    EXAMPLE_FULL_CHECK,
     EXAMPLE_PROMPT_CHECKS,
     EXAMPLE_PROMPT_CITATIONS,
     EXAMPLE_PROMPT_VERSIONS,
     EXAMPLE_PROMPT_STATS,
-    EXAMPLE_PROPOSAL,
-    EXAMPLE_PROPOSAL_LIST,
-    EXAMPLE_RUN,
-    EXAMPLE_SECOND_PROFILE,
+    EXAMPLE_TOPIC_BRAND_PROMPTS,
 } from './contentAutopilotStoryFixtures'
+import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 
-const echoedFilters = (url: string): { days: number; branded: string; engine: string | null; topic: string | null } => {
+const echoedFilters = (url: string): { branded: string; engine: string | null; topic: string | null } => {
     const params = new URL(url).searchParams
     return {
-        days: Number(params.get('days') ?? 30),
         branded: params.get('branded') ?? 'all',
         engine: params.get('engine'),
         topic: params.get('topic'),
@@ -60,45 +53,52 @@ const echoedFilters = (url: string): { days: number; branded: string; engine: st
 }
 
 // The overview's two tiles run HogQL: the daily citation rate per engine and the most cited sites.
-const queryResponse = async ({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> => {
-    const body = await request.json()
-    const sql: string = body?.query?.query ?? ''
-    const response = sql.includes('domain(url)')
-        ? EXAMPLE_PROMPT_SET_SOURCES_RESPONSE
-        : EXAMPLE_PROMPT_SET_CITATION_RESPONSE
-    return [200, { ...response, hogql: sql, is_cached: true, query_status: null }]
-}
+const queryResponse =
+    (hasSearchConsole: boolean) =>
+    async ({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> => {
+        const body = await request.json()
+        const sql: string = body?.query?.query ?? ''
+        // The keyword report looks for a Search Console table, then reads each keyword's Google impressions from it.
+        if (body?.query?.kind === 'DatabaseSchemaQuery') {
+            const name = 'googlesearchconsole.search_analytics_by_query'
+            const tables = hasSearchConsole ? { [name]: { type: 'data_warehouse', id: name, name, fields: {} } } : {}
+            return [200, { tables, joins: [] }]
+        }
+        if (sql.includes('search_analytics_by_query')) {
+            const results = EXAMPLE_KEYWORD_REPORT.keywords.map(({ keyword }, index) => [
+                keyword,
+                26200 - index * 4300,
+                510 - index * 90,
+                480 - index * 70,
+                6.1 + index,
+            ])
+            return [200, { results, columns: ['keyword', 'impressions', 'clicks', 'searches', 'position'], hogql: sql }]
+        }
+        const response = sql.includes('domain(url)')
+            ? EXAMPLE_PROMPT_SET_SOURCES_RESPONSE
+            : EXAMPLE_PROMPT_SET_CITATION_RESPONSE
+        return [200, { ...response, hogql: sql, is_cached: true, query_status: null }]
+    }
 
 const workspaceHandlers = ({
-    profiles,
-    runs = [],
-    proposals = [],
-    opportunities = [],
     keywords = EXAMPLE_KEYWORDS,
+    sendsData = true,
 }: {
-    profiles: ContentAutopilotSiteProfileApi[]
-    runs?: ContentAutopilotRunApi[]
-    proposals?: ContentAutopilotProposalListApi[]
-    opportunities?: ContentAutopilotOpportunityApi[]
     keywords?: AEOKeywordApi[]
-}): ReturnType<typeof mswDecorator> =>
+    sendsData?: boolean
+} = {}): ReturnType<typeof mswDecorator> =>
     mswDecorator({
         get: {
-            '/api/projects/:team_id/web_analytics_content_autopilot_profiles/': () => [
+            '/api/projects/:team_id/event_definitions/': () => [
                 200,
-                { count: profiles.length, next: null, previous: null, results: profiles },
-            ],
-            '/api/projects/:team_id/web_analytics_content_autopilot_runs/': () => [
-                200,
-                { count: runs.length, next: null, previous: null, results: runs },
-            ],
-            '/api/projects/:team_id/web_analytics_content_autopilot_proposals/': () => [
-                200,
-                { count: proposals.length, next: null, previous: null, results: proposals },
-            ],
-            '/api/projects/:team_id/web_analytics_content_autopilot_proposals/:proposal_id/': () => [
-                200,
-                EXAMPLE_PROPOSAL,
+                {
+                    count: sendsData ? 1 : 0,
+                    next: null,
+                    previous: null,
+                    results: sendsData
+                        ? [{ id: 'pageview', name: '$pageview', last_seen_at: '2026-09-29T10:00:00Z' }]
+                        : [],
+                },
             ],
             '/api/projects/:team_id/aeo_prompts/': () => [
                 200,
@@ -123,19 +123,28 @@ const workspaceHandlers = ({
                 200,
                 { ...EXAMPLE_PROMPT_SET_RANKINGS, ...echoedFilters(request.url) },
             ],
+            '/api/projects/:team_id/aeo_prompts/topic_brand_prompts/': () => [200, EXAMPLE_TOPIC_BRAND_PROMPTS],
+            '/api/projects/:team_id/aeo_prompts/head_to_head_prompts/': ({ request }) => [
+                200,
+                {
+                    ...EXAMPLE_HEAD_TO_HEAD_PROMPTS,
+                    ...echoedFilters(request.url),
+                    topic: new URL(request.url).searchParams.get('topic') ?? '',
+                },
+            ],
+            '/api/projects/:team_id/aeo_prompts/movers/': ({ request }) => [
+                200,
+                { ...EXAMPLE_PROMPT_SET_MOVERS, ...echoedFilters(request.url) },
+            ],
             '/api/projects/:team_id/aeo_keywords/': () => [200, keywords],
-            '/api/projects/:team_id/aeo_keywords/report/': ({ request }) => [
+            '/api/projects/:team_id/aeo_keywords/report/': () => [
                 200,
                 {
                     ...EXAMPLE_KEYWORD_REPORT,
-                    days: echoedFilters(request.url).days,
                     keywords: keywords.length ? EXAMPLE_KEYWORD_REPORT.keywords : [],
                 },
             ],
-            '/api/projects/:team_id/aeo_keywords/modifiers/': ({ request }) => [
-                200,
-                { ...EXAMPLE_KEYWORD_MODIFIERS, days: echoedFilters(request.url).days },
-            ],
+            '/api/projects/:team_id/aeo_keywords/modifiers/': () => [200, EXAMPLE_KEYWORD_MODIFIERS],
             '/api/projects/:team_id/aeo_brands/': () => [
                 200,
                 {
@@ -146,6 +155,8 @@ const workspaceHandlers = ({
                 },
             ],
             '/api/projects/:team_id/aeo_engines/': () => [200, EXAMPLE_ENGINE_SETTINGS],
+            '/api/projects/:team_id/aeo_engines/last_run/': () => [200, { ended_at: '2026-09-29T21:00:00Z' }],
+            '/api/projects/:team_id/aeo_setup/context/': () => [200, EXAMPLE_SETUP_CONTEXT],
             '/api/projects/:team_id/aeo_prompts/:id/': () => [200, EXAMPLE_PROMPTS[0]],
             '/api/projects/:team_id/aeo_prompts/:id/stats/': () => [200, EXAMPLE_PROMPT_STATS],
             '/api/projects/:team_id/aeo_prompts/:id/versions/': () => [200, EXAMPLE_PROMPT_VERSIONS],
@@ -153,41 +164,35 @@ const workspaceHandlers = ({
                 200,
                 { count: EXAMPLE_PROMPT_CHECKS.length, next: null, previous: null, results: EXAMPLE_PROMPT_CHECKS },
             ],
-            '/api/projects/:team_id/web_analytics_content_autopilot_opportunities/': () => [
-                200,
-                { count: opportunities.length, next: null, previous: null, results: opportunities },
-            ],
+            '/api/projects/:team_id/aeo_prompts/:id/checks/:check_id/': () => [200, EXAMPLE_FULL_CHECK],
         },
         post: {
-            '/api/environments/:team_id/query/:query_kind/': queryResponse,
+            '/api/environments/:team_id/query/:query_kind/': queryResponse(sendsData),
             '/api/projects/:team_id/aeo_prompts/create_dashboard/': () => [
                 201,
                 { id: 1, name: 'AI visibility weekly' },
             ],
-            '/api/projects/:team_id/web_analytics_content_autopilot_opportunities/refresh/': () => [200, opportunities],
-            '/api/projects/:team_id/web_analytics_content_autopilot_profiles/discover/': () => [
-                200,
-                {
-                    name: 'Example docs',
-                    domain: 'https://docs.example.com',
-                    source_urls: ['https://docs.example.com/sitemap.xml'],
-                    content_boundaries: ['/docs'],
-                    sitemap_detected: true,
-                    warnings: [],
-                },
-            ],
         },
     })
+
+const logsSetUp =
+    (setUp: boolean): Decorator =>
+    (Story) => {
+        teamLogic.mount()
+        teamLogic.actions.loadCurrentTeamSuccess({
+            ...MOCK_DEFAULT_TEAM,
+            has_completed_onboarding_for: { ...MOCK_DEFAULT_TEAM.has_completed_onboarding_for, logs: setUp },
+        })
+        return <Story />
+    }
 
 const meta: Meta<typeof ContentAutopilot> = {
     title: 'Products/Web Analytics/Content autopilot/Workspace',
     component: ContentAutopilot,
+    decorators: [logsSetUp(true)],
     parameters: {
         layout: 'fullscreen',
-        featureFlags: [
-            FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
-            FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT_DRAFTING,
-        ],
+        featureFlags: [FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT],
         // The fixtures carry fixed dates and the UI shows them relative to now, so the clock is pinned near them.
         mockDate: '2026-09-30',
     },
@@ -224,114 +229,17 @@ const NeedsImprovementStory = (): JSX.Element => {
     )
 }
 
-export const Onboarding: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="opportunities" />
-Onboarding.decorators = [workspaceHandlers({ profiles: [] })]
-
-export const MultipleSites: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="opportunities" />
-MultipleSites.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE, EXAMPLE_SECOND_PROFILE] })]
-
-export const SiteSettings: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="settings" />
-SiteSettings.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE] })]
-
-export const ReadyForReview: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="opportunities" />
-ReadyForReview.decorators = [
-    workspaceHandlers({
-        profiles: [EXAMPLE_PROFILE],
-        runs: [EXAMPLE_RUN],
-        proposals: [EXAMPLE_PROPOSAL_LIST, EXAMPLE_FAILED_PROPOSAL_LIST],
-        opportunities: [...EXAMPLE_OPPORTUNITIES, EXAMPLE_FAILED_DRAFT_OPPORTUNITY],
-    }),
-]
-
-export const FailedRun: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="opportunities" />
-FailedRun.decorators = [
-    workspaceHandlers({
-        profiles: [EXAMPLE_PROFILE],
-        runs: [
-            {
-                ...EXAMPLE_RUN,
-                run_status: 'failed',
-                errors: [
-                    {
-                        error_code: 'timed_out',
-                        message: 'Drafting took too long. Try fewer opportunities at once.',
-                    },
-                ],
-            },
-        ],
-    }),
-]
-
-const ProposalStory = ({ tab }: { tab?: ContentAutopilotProposalTab }): JSX.Element => {
-    const { profileDataLoaded } = useValues(contentAutopilotLogic)
-    const { selectProposal, setProposalTab } = useActions(contentAutopilotLogic)
-    useEffect(() => {
-        if (profileDataLoaded) {
-            selectProposal(EXAMPLE_PROPOSAL.id)
-            if (tab) {
-                setProposalTab(tab)
-            }
-        }
-    }, [profileDataLoaded, selectProposal, setProposalTab, tab])
-    return (
-        <div className="p-6">
-            <ContentAutopilot />
-        </div>
-    )
-}
-
-export const ProposalReview: StoryFn<typeof ContentAutopilot> = () => <ProposalStory tab="changes" />
-ProposalReview.decorators = [
-    workspaceHandlers({
-        profiles: [EXAMPLE_PROFILE],
-        runs: [EXAMPLE_RUN],
-        proposals: [EXAMPLE_PROPOSAL_LIST],
-        opportunities: EXAMPLE_OPPORTUNITIES,
-    }),
-]
-
-export const ActiveRun: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="drafts" />
-ActiveRun.parameters = { testOptions: { waitForLoadersToDisappear: false } }
-ActiveRun.decorators = [
-    workspaceHandlers({
-        profiles: [EXAMPLE_PROFILE],
-        runs: [{ ...EXAMPLE_RUN, run_status: 'generating', completed_at: null }],
-        proposals: [{ ...EXAMPLE_PROPOSAL_LIST, lifecycle_status: 'generating' }],
-        opportunities: [{ ...EXAMPLE_OPPORTUNITIES[0], status: 'queued', proposal_id: null }],
-    }),
-]
-
-export const DraftsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="drafts" />
-DraftsTab.decorators = [
-    workspaceHandlers({
-        profiles: [EXAMPLE_PROFILE],
-        runs: [EXAMPLE_RUN],
-        proposals: [
-            { ...EXAMPLE_PROPOSAL_LIST, id: '00000000-0000-4000-8000-000000000211', lifecycle_status: 'failed' },
-            EXAMPLE_PROPOSAL_LIST,
-            {
-                ...EXAMPLE_PROPOSAL_LIST,
-                id: '00000000-0000-4000-8000-000000000212',
-                proposal_type: 'new_content',
-                lifecycle_status: 'exported',
-                title: 'Does web analytics work without cookies?',
-            },
-        ],
-        opportunities: EXAMPLE_OPPORTUNITIES,
-    }),
-]
-
-export const ProposalPreview: StoryFn<typeof ContentAutopilot> = () => <ProposalStory />
-ProposalPreview.decorators = ProposalReview.decorators
+export const Settings: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="settings" />
+Settings.decorators = [workspaceHandlers()]
 
 export const PromptsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="prompts" />
-PromptsTab.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE], opportunities: EXAMPLE_OPPORTUNITIES })]
+PromptsTab.decorators = [workspaceHandlers()]
 
 export const PromptsTabNeedsImprovement: StoryFn<typeof ContentAutopilot> = () => <NeedsImprovementStory />
 PromptsTabNeedsImprovement.decorators = PromptsTab.decorators
 
 export const OverviewTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="overview" />
-OverviewTab.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE], opportunities: EXAMPLE_OPPORTUNITIES })]
+OverviewTab.decorators = [workspaceHandlers()]
 // The visibility chart animates as it draws, so the overview tab stays out of the snapshots.
 OverviewTab.parameters = { testOptions: { snapshotBrowsers: [] } }
 
@@ -339,26 +247,105 @@ OverviewTab.parameters = { testOptions: { snapshotBrowsers: [] } }
 export const OverviewTabFiltered: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="overview" />
 OverviewTabFiltered.decorators = OverviewTab.decorators
 OverviewTabFiltered.parameters = {
-    pageUrl: '/web/content-autopilot?days=7&engine=claude-web-search&topic=Product%20analytics',
-    testOptions: { snapshotBrowsers: [] },
-}
-
-// Without the drafting flag there are no Opportunities or Drafts tabs, and no draft buttons.
-export const OverviewTabWithoutDrafting: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="overview" />
-OverviewTabWithoutDrafting.decorators = OverviewTab.decorators
-OverviewTabWithoutDrafting.parameters = {
-    featureFlags: [FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT],
+    pageUrl: '/web/ai-visibility?date_from=-7d&engine=claude-web-search&topic=Product%20analytics',
     testOptions: { snapshotBrowsers: [] },
 }
 
 export const RankingsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
-RankingsTab.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE], opportunities: EXAMPLE_OPPORTUNITIES })]
+RankingsTab.decorators = [workspaceHandlers()]
+
+// A project that sends no pageviews and has not set up logs: both prompts sit under the cited pages.
+export const RankingsTabMissingData: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
+RankingsTabMissingData.decorators = [workspaceHandlers({ sendsData: false }), logsSetUp(false)]
+RankingsTabMissingData.parameters = { testOptions: { snapshotBrowsers: [] } }
+
+// A link that narrows to branded prompts names that segment on the filter, since it lifts visibility close to 100%.
+export const RankingsTabBrandedOnly: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
+RankingsTabBrandedOnly.decorators = RankingsTab.decorators
+RankingsTabBrandedOnly.parameters = { pageUrl: '/web/ai-visibility?branded=branded' }
+
+const TopicBrandStory = (): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { openTopicBrand } = useActions(contentAutopilotTopicBrandModalLogic)
+    useEffect(() => {
+        setWorkspaceTab('rankings')
+        openTopicBrand(
+            {
+                topic: EXAMPLE_TOPIC_BRAND_PROMPTS.topic,
+                domain: EXAMPLE_TOPIC_BRAND_PROMPTS.domain,
+                label: EXAMPLE_TOPIC_BRAND_PROMPTS.domain,
+                dateFrom: EXAMPLE_TOPIC_BRAND_PROMPTS.window_from,
+                dateTo: EXAMPLE_TOPIC_BRAND_PROMPTS.window_to,
+                branded: 'non_branded',
+                engine: null,
+                rankingsTopic: null,
+            },
+            'visibility'
+        )
+    }, [setWorkspaceTab, openTopicBrand])
+    return (
+        <div className="p-6">
+            <ContentAutopilot />
+        </div>
+    )
+}
+
+const HeadToHeadStory = ({ topic, narrow }: { topic?: string; narrow?: boolean }): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { toggleCompetitor } = useActions(contentAutopilotRankingsLogic)
+    const { openHeadToHead } = useActions(contentAutopilotHeadToHeadModalLogic)
+    useEffect(() => {
+        setWorkspaceTab('rankings')
+        toggleCompetitor('rival.example.org')
+        if (topic) {
+            openHeadToHead({
+                domain: 'rival.example.org',
+                name: 'rival.example.org',
+                topic,
+                dateFrom: EXAMPLE_PROMPT_SET_RANKINGS.window_from,
+                dateTo: EXAMPLE_PROMPT_SET_RANKINGS.window_to,
+                branded: 'non_branded',
+                engine: null,
+            })
+        }
+    }, [setWorkspaceTab, toggleCompetitor, openHeadToHead, topic])
+    return (
+        // A phone's width, so the brands table drops its optional columns.
+        <div className={narrow ? 'w-[390px] p-2' : 'p-6'}>
+            <ContentAutopilot />
+        </div>
+    )
+}
+
+// A cell of the brands by topic matrix opens that topic's prompts, your brand next to the cell's brand.
+export const RankingsTopicBrandPrompts: StoryFn<typeof ContentAutopilot> = () => <TopicBrandStory />
+RankingsTopicBrandPrompts.decorators = [workspaceHandlers()]
+RankingsTopicBrandPrompts.parameters = {
+    testOptions: { snapshotBrowsers: [], waitForSelector: '[data-attr="content-autopilot-topic-brand-prompt"]' },
+}
+
+export const RankingsHeadToHead: StoryFn<typeof ContentAutopilot> = () => <HeadToHeadStory />
+RankingsHeadToHead.decorators = [workspaceHandlers()]
+
+export const RankingsHeadToHeadNarrow: StoryFn<typeof ContentAutopilot> = () => <HeadToHeadStory narrow />
+RankingsHeadToHeadNarrow.decorators = [workspaceHandlers()]
+
+export const RankingsHeadToHeadTopic: StoryFn<typeof ContentAutopilot> = () => (
+    <HeadToHeadStory topic="Product analytics" />
+)
+RankingsHeadToHeadTopic.decorators = [workspaceHandlers()]
+RankingsHeadToHeadTopic.parameters = { testOptions: { snapshotBrowsers: [] } }
 
 export const KeywordsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="keywords" />
-KeywordsTab.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE], opportunities: EXAMPLE_OPPORTUNITIES })]
+KeywordsTab.decorators = [workspaceHandlers()]
+
+// A project without a Search Console source.
+export const KeywordsTabMissingData: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="keywords" />
+KeywordsTabMissingData.decorators = [workspaceHandlers({ sendsData: false })]
+KeywordsTabMissingData.parameters = { testOptions: { snapshotBrowsers: [] } }
 
 export const KeywordsTabEmpty: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="keywords" />
-KeywordsTabEmpty.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE], keywords: [] })]
+KeywordsTabEmpty.decorators = [workspaceHandlers({ keywords: [] })]
 KeywordsTabEmpty.parameters = { testOptions: { snapshotBrowsers: [] } }
 
 const PromptPageStory = (): JSX.Element => {
@@ -374,7 +361,7 @@ const PromptPageStory = (): JSX.Element => {
 }
 
 export const PromptPage: StoryFn<typeof ContentAutopilot> = () => <PromptPageStory />
-PromptPage.decorators = [workspaceHandlers({ profiles: [EXAMPLE_PROFILE], opportunities: EXAMPLE_OPPORTUNITIES })]
+PromptPage.decorators = [workspaceHandlers()]
 PromptPage.parameters = { testOptions: { snapshotBrowsers: [] } }
 
 const CitationsStory = ({
@@ -400,7 +387,8 @@ const CitationsStory = ({
 const CITED_SITE: CitationsLookup = {
     kind: 'domain',
     value: 'analytics-review.example.com',
-    days: 30,
+    dateFrom: '-30d',
+    dateTo: null,
     branded: 'non_branded',
 }
 export const CitationsOfACitedSite: StoryFn<typeof ContentAutopilot> = () => (
@@ -412,7 +400,8 @@ CitationsOfACitedSite.parameters = { testOptions: { snapshotBrowsers: [] } }
 const OWN_PAGE: CitationsLookup = {
     kind: 'url',
     value: 'https://example.com/docs/product-analytics',
-    days: 30,
+    dateFrom: '-30d',
+    dateTo: null,
     branded: 'non_branded',
 }
 export const CitationsOfYourPage: StoryFn<typeof ContentAutopilot> = () => (
@@ -421,9 +410,32 @@ export const CitationsOfYourPage: StoryFn<typeof ContentAutopilot> = () => (
 CitationsOfYourPage.decorators = OverviewTab.decorators
 CitationsOfYourPage.parameters = { testOptions: { snapshotBrowsers: [] } }
 
-const SEARCH: CitationsLookup = { kind: 'search', value: 'open source product analytics', days: 30, branded: 'all' }
+const SEARCH: CitationsLookup = {
+    kind: 'search',
+    value: 'open source product analytics',
+    dateFrom: '-30d',
+    dateTo: null,
+    branded: 'all',
+}
 export const CitationsOfASearch: StoryFn<typeof ContentAutopilot> = () => (
     <CitationsStory tab="overview" lookup={SEARCH} />
 )
 CitationsOfASearch.decorators = OverviewTab.decorators
 CitationsOfASearch.parameters = { testOptions: { snapshotBrowsers: [] } }
+
+const KeywordsEditorStory = (): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { openKeywordsModal } = useActions(contentAutopilotKeywordsLogic)
+    useEffect(() => {
+        setWorkspaceTab('keywords')
+        openKeywordsModal()
+    }, [setWorkspaceTab, openKeywordsModal])
+    return (
+        <div className="p-6">
+            <ContentAutopilot />
+        </div>
+    )
+}
+
+export const KeywordsEditorQuill: StoryFn<typeof ContentAutopilot> = () => <KeywordsEditorStory />
+KeywordsEditorQuill.decorators = KeywordsTab.decorators

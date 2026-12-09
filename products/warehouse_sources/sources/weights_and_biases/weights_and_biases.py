@@ -3,6 +3,7 @@ import threading
 import dataclasses
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
+from functools import partial
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -63,6 +64,15 @@ RUN_HISTORY_RUNS_PAGE_SIZE = 10
 # A step window is accepted only when it returns at most this many rows. The query asks for twice
 # as many samples, so a window the server had to sample comes back larger than this and is split.
 RUN_HISTORY_PAGE_SIZE = 1000
+RUN_FILES_RUNS_PAGE_SIZE = 20
+RUN_FILES_PAGE_SIZE = 50
+RUN_EVENTS_RUNS_PAGE_SIZE = 20
+# `events` has no range arguments, only `samples`, so a run with more system metric lines than this is
+# sampled down by the server. A sample with many GPUs is a few KB, so this keeps one run's response
+# well under MAX_RESPONSE_BYTES.
+RUN_EVENTS_MAX_SAMPLES = 5000
+# The server computes compute hours and storage per project, so these pages are smaller.
+PROJECT_USAGE_PAGE_SIZE = 20
 
 
 class WeightsAndBiasesRetryableError(Exception):
@@ -91,6 +101,8 @@ class WeightsAndBiasesResumeConfig:
     # run_history only: the run within the runs page at `cursor`, and the first step to read.
     run: str | None = None
     step: int | None = None
+    # run_queue_items only: the queue to continue, with `cursor` inside its item connection.
+    queue: str | None = None
 
 
 _PROJECTS_QUERY = """
@@ -300,7 +312,183 @@ query RunHistoryPage($entity: String!, $project: String!, $run: String!, $minSte
 }
 """
 
+# photoUrl is left out: it is a signed storage URL that changes on every request.
+_ENTITY_QUERY = """
+query Entity($entity: String!) {
+  entity(name: $entity) {
+    id name isTeam entityType isPaid privateOnly defaultAccess readOnly codeSavingEnabled storageBytes createdAt
+  }
+}
+"""
+
+# url and directUrl are left out: they are signed download URLs that expire.
+_RUN_FILE_FIELDS = "id name sizeBytes mimetype md5 createdAt updatedAt"
+
+_RUN_FILES_RUNS_QUERY = f"""
+query RunFilesRuns(
+  $entity: String!, $project: String!, $filters: JSONString, $order: String, $first: Int!, $after: String,
+  $filesFirst: Int!
+) {{
+  project(entityName: $entity, name: $project) {{
+    runs(filters: $filters, order: $order, first: $first, after: $after) {{
+      edges {{
+        node {{
+          id name createdAt heartbeatAt
+          files(first: $filesFirst) {{
+            edges {{ node {{ {_RUN_FILE_FIELDS} }} }}
+            pageInfo {{ endCursor hasNextPage }}
+          }}
+        }}
+      }}
+      pageInfo {{ endCursor hasNextPage }}
+    }}
+  }}
+}}
+"""
+
+_SINGLE_RUN_FILES_QUERY = f"""
+query RunFiles($entity: String!, $project: String!, $run: String!, $first: Int!, $after: String) {{
+  project(entityName: $entity, name: $project) {{
+    run(name: $run) {{
+      files(first: $first, after: $after) {{
+        edges {{ node {{ {_RUN_FILE_FIELDS} }} }}
+        pageInfo {{ endCursor hasNextPage }}
+      }}
+    }}
+  }}
+}}
+"""
+
+_RUN_EVENTS_RUNS_QUERY = """
+query RunEventsRuns($entity: String!, $project: String!, $filters: JSONString, $order: String, $first: Int!, $after: String) {
+  project(entityName: $entity, name: $project) {
+    runs(filters: $filters, order: $order, first: $first, after: $after) {
+      edges { node { id name createdAt heartbeatAt eventsLineCount } }
+      pageInfo { endCursor hasNextPage }
+    }
+  }
+}
+"""
+
+_RUN_EVENTS_QUERY = """
+query RunEvents($entity: String!, $project: String!, $run: String!, $samples: Int!) {
+  project(entityName: $entity, name: $project) {
+    run(name: $run) { events(samples: $samples) }
+  }
+}
+"""
+
 _VIEWER_QUERY = "query Viewer { viewer { id username } }"
+
+# A separate query from _PROJECTS_QUERY, which also lists the project names for every fan-out
+# table: the server aggregates these two fields per project, so they stay out of that listing.
+_PROJECT_USAGE_QUERY = """
+query ProjectUsage($entity: String!, $first: Int!, $after: String) {
+  models(entityName: $entity, first: $first, after: $after) {
+    edges { node { id name entityName createdAt computeHours storageBytes } }
+    pageInfo { endCursor hasNextPage }
+  }
+}
+"""
+
+# W&B Launch keeps the run queues and agents of an entity in this project.
+LAUNCH_PROJECT = "model-registry"
+
+_RUN_QUEUES_QUERY = """
+query RunQueues($entity: String!, $project: String!) {
+  project(entityName: $entity, name: $project) {
+    runQueues {
+      id name entityName createdBy access prioritizationMode defaultResourceConfigID externalLinks createdAt updatedAt
+    }
+  }
+}
+"""
+
+# runSpec is left out: it can carry environment variables and other values of the launched job.
+_RUN_QUEUE_ITEMS_QUERY = """
+query RunQueueItems($entity: String!, $project: String!, $queue: String!, $first: Int!, $after: String) {
+  project(entityName: $entity, name: $project) {
+    runQueue(name: $queue) {
+      runQueueItems(first: $first, after: $after) {
+        edges {
+          node {
+            id state priority associatedRunId launchAgentId templateVariableValues createdAt updatedAt
+            error { message stage filePaths }
+            warnings { message stage filePaths }
+          }
+        }
+        pageInfo { endCursor hasNextPage }
+      }
+    }
+  }
+}
+"""
+
+# agentConfig is left out: it can carry registry and cloud settings of the agent's environment.
+_LAUNCH_AGENTS_QUERY = """
+query LaunchAgents($entity: String!, $project: String!) {
+  project(entityName: $entity, name: $project) {
+    launchAgents { id name hostname agentStatus stopPolling version runQueues heartbeatAt createdAt updatedAt }
+  }
+}
+"""
+
+_TRIGGER_SCOPE_FIELDS = """
+scope {
+  __typename
+  ... on Project { id name }
+  ... on ArtifactPortfolio { id name }
+  ... on ArtifactSequence { id name }
+  ... on Entity { id name }
+}
+"""
+
+# Webhook URLs, request payloads and notification text are left out: they can hold secrets.
+_AUTOMATIONS_QUERY = f"""
+query Automations($entity: String!, $first: Int!, $after: String) {{
+  entity(name: $entity) {{
+    triggers(first: $first, after: $after) {{
+      edges {{
+        node {{
+          id name description enabled createdAt updatedAt createdBy {{ username }}
+          {_TRIGGER_SCOPE_FIELDS}
+          triggeringCondition {{ __typename ... on FilterEventTriggeringCondition {{ eventType filter }} }}
+          triggeredAction {{
+            __typename
+            ... on QueueJobTriggeredAction {{ queue {{ id name }} }}
+            ... on NotificationTriggeredAction {{
+              integration {{ __typename ... on SlackIntegration {{ id channelName }} }}
+              severity
+            }}
+            ... on GenericWebhookTriggeredAction {{
+              integration {{ __typename ... on GenericWebhookIntegration {{ id name }} }}
+            }}
+          }}
+        }}
+      }}
+      pageInfo {{ endCursor hasNextPage }}
+    }}
+  }}
+}}
+"""
+
+_AUTOMATION_EXECUTIONS_QUERY = f"""
+query AutomationExecutions($entity: String!, $first: Int!, $after: String) {{
+  entity(name: $entity) {{
+    triggerExecutions(first: $first, after: $after) {{
+      edges {{
+        node {{
+          id triggerID triggerName state createdAt updatedAt
+          {_TRIGGER_SCOPE_FIELDS}
+          event {{ eventType }}
+          action {{ actionType }}
+        }}
+      }}
+      pageInfo {{ endCursor hasNextPage }}
+    }}
+  }}
+}}
+"""
 
 
 def _get_session(api_key: str) -> requests.Session:
@@ -774,6 +962,39 @@ def _run_artifact_batches(
             yield _run_artifact_rows(base, direction, more_edges)
 
 
+def _get_run_child_rows(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]],
+    runs_query: str,
+    variables: dict[str, Any],
+    project: str,
+    resume: WeightsAndBiasesResumeConfig | None,
+    resumable_source_manager: ResumableSourceManager[WeightsAndBiasesResumeConfig],
+    logger: FilteringBoundLogger,
+    run_batches: Callable[[dict[str, Any]], Iterator[list[dict[str, Any]]]],
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk a project's runs and yield the batches `run_batches` reads for each run, resumable per run."""
+    for cursor in _iter_runs(execute, runs_query, variables, project, resume, logger):
+        if isinstance(cursor, _RunsPageEnd):
+            _finish_runs_page(cursor, resumable_source_manager)
+            continue
+        # Hold one batch back, so the bookmark past the run is staged before its last batch.
+        held: list[dict[str, Any]] | None = None
+        for batch in run_batches(cursor.run):
+            if held is not None:
+                resumable_source_manager.save_state(cursor.resume_here)
+                if held:
+                    yield held
+                else:
+                    resumable_source_manager.safe_point()
+            held = batch
+        if cursor.after_run is not None:
+            resumable_source_manager.save_state(cursor.after_run)
+        if held:
+            yield held
+        else:
+            resumable_source_manager.safe_point()
+
+
 def _get_run_artifact_rows(
     execute: Callable[[str, dict[str, Any]], dict[str, Any]],
     entity: str,
@@ -789,25 +1010,106 @@ def _get_run_artifact_rows(
     costs an extra request only when it has more artifacts than fit on that page. Each artifact page
     is yielded on its own, so a run with many artifacts never builds up in memory.
     """
-    variables = {**variables, "artifactsFirst": RUN_ARTIFACTS_PAGE_SIZE}
-    for cursor in _iter_runs(execute, _RUN_ARTIFACTS_RUNS_QUERY, variables, project, resume, logger):
-        if isinstance(cursor, _RunsPageEnd):
-            _finish_runs_page(cursor, resumable_source_manager)
+    yield from _get_run_child_rows(
+        execute,
+        _RUN_ARTIFACTS_RUNS_QUERY,
+        {**variables, "artifactsFirst": RUN_ARTIFACTS_PAGE_SIZE},
+        project,
+        resume,
+        resumable_source_manager,
+        logger,
+        partial(_run_artifact_batches, execute, entity, project, logger=logger),
+    )
+
+
+def _run_file_rows(base: dict[str, Any], edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for edge in edges:
+        node = edge.get("node") or {}
+        if not node.get("name"):
             continue
-        # Hold one batch back, so the bookmark past the run is staged before its last batch.
-        held: list[dict[str, Any]] | None = None
-        for batch in _run_artifact_batches(execute, entity, project, cursor.run, logger):
-            if held is not None:
-                resumable_source_manager.save_state(cursor.resume_here)
-                if held:
-                    yield held
-                else:
-                    resumable_source_manager.safe_point()
-            held = batch
-        if cursor.after_run is not None:
-            resumable_source_manager.save_state(cursor.after_run)
-        if held:
-            yield held
+        rows.append(
+            {
+                **base,
+                "id": node.get("id"),
+                "name": node["name"],
+                "sizeBytes": node.get("sizeBytes"),
+                "mimetype": node.get("mimetype"),
+                "md5": node.get("md5"),
+                "createdAt": node.get("createdAt"),
+                "updatedAt": node.get("updatedAt"),
+            }
+        )
+    return rows
+
+
+def _run_file_batches(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]],
+    entity: str,
+    project: str,
+    run: dict[str, Any],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    base = _run_child_base(project, run)
+    connection = run.get("files") or {}
+    yield _run_file_rows(base, connection.get("edges") or [])
+    page_info = connection.get("pageInfo") or {}
+    if not page_info.get("hasNextPage") or not page_info.get("endCursor"):
+        return
+    for more_edges, _c, _h in _iter_connection(
+        execute,
+        _SINGLE_RUN_FILES_QUERY,
+        {"entity": entity, "project": project, "run": run["name"], "first": RUN_FILES_PAGE_SIZE},
+        ("project", "run", "files"),
+        logger,
+        after=page_info["endCursor"],
+    ):
+        yield _run_file_rows(base, more_edges)
+
+
+def _system_metrics_row(base: dict[str, Any], line: Any) -> dict[str, Any] | None:
+    entry = json.loads(line) if isinstance(line, str) else line
+    if not isinstance(entry, dict):
+        return None
+    # A sample has no step, so its timestamp is its key within the run.
+    timestamp = _history_timestamp(entry.pop("_timestamp", None))
+    if timestamp is None:
+        return None
+    runtime = entry.pop("_runtime", None)
+    entry.pop("_wandb", None)
+    return {
+        **base,
+        "timestamp": timestamp,
+        "runtime": float(runtime) if isinstance(runtime, int | float) and not isinstance(runtime, bool) else None,
+        "metrics": json.dumps(entry, default=str),
+    }
+
+
+def _run_system_metric_batches(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]],
+    entity: str,
+    project: str,
+    run: dict[str, Any],
+) -> Iterator[list[dict[str, Any]]]:
+    if run.get("eventsLineCount") == 0:
+        return
+    data = execute(
+        _RUN_EVENTS_QUERY,
+        {"entity": entity, "project": project, "run": run["name"], "samples": RUN_EVENTS_MAX_SAMPLES},
+    )
+    run_node = (data.get("project") or {}).get("run")
+    if run_node is None:
+        return  # run deleted between listing and this fetch
+    base = _run_child_base(project, run)
+    yield [row for row in (_system_metrics_row(base, line) for line in run_node.get("events") or []) if row]
+
+
+def _get_entity_rows(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]], entity: str
+) -> Iterator[list[dict[str, Any]]]:
+    node = execute(_ENTITY_QUERY, {"entity": entity}).get("entity")
+    if node and node.get("id"):
+        yield [node]
 
 
 def _last_history_step(history_keys: Any) -> int:
@@ -994,6 +1296,138 @@ def _get_artifact_rows(
                             yield rows
 
 
+def _get_connection_rows(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]],
+    query: str,
+    variables: dict[str, Any],
+    connection_path: tuple[str, ...],
+    after: str | None,
+    resumable_source_manager: ResumableSourceManager[WeightsAndBiasesResumeConfig],
+    logger: FilteringBoundLogger,
+    transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    for edges, end_cursor, has_next in _iter_connection(
+        execute, query, variables, connection_path, logger, after=after
+    ):
+        if has_next:
+            resumable_source_manager.save_state(WeightsAndBiasesResumeConfig(cursor=end_cursor))
+        rows = [transform(edge["node"]) if transform else edge["node"] for edge in edges if edge.get("node")]
+        if rows:
+            yield rows
+        elif has_next:
+            resumable_source_manager.safe_point()
+
+
+def _get_launch_list_rows(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]], query: str, field: str, entity: str
+) -> Iterator[list[dict[str, Any]]]:
+    # The project is null when the entity has never used Launch.
+    project = execute(query, {"entity": entity, "project": LAUNCH_PROJECT}).get("project") or {}
+    rows = [node for node in project.get(field) or [] if node and node.get("id")]
+    if rows:
+        yield rows
+
+
+def _run_queue_item_row(queue: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    return {**node, "queueId": queue.get("id"), "queueName": queue.get("name")}
+
+
+def _get_run_queue_item_rows(
+    execute: Callable[[str, dict[str, Any]], dict[str, Any]],
+    entity: str,
+    resume: WeightsAndBiasesResumeConfig | None,
+    resumable_source_manager: ResumableSourceManager[WeightsAndBiasesResumeConfig],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    project = execute(_RUN_QUEUES_QUERY, {"entity": entity, "project": LAUNCH_PROJECT}).get("project") or {}
+    queues = [queue for queue in project.get("runQueues") or [] if queue and queue.get("name")]
+
+    after: str | None = None
+    names = [queue["name"] for queue in queues]
+    if resume is not None and resume.queue in names:
+        queues = queues[names.index(resume.queue) :]
+        after = resume.cursor
+
+    for index, queue in enumerate(queues):
+        next_queue = queues[index + 1]["name"] if index + 1 < len(queues) else None
+        for edges, end_cursor, has_next in _iter_connection(
+            execute,
+            _RUN_QUEUE_ITEMS_QUERY,
+            {"entity": entity, "project": LAUNCH_PROJECT, "queue": queue["name"], "first": PAGE_SIZE},
+            ("project", "runQueue", "runQueueItems"),
+            logger,
+            after=after,
+        ):
+            if has_next:
+                resumable_source_manager.save_state(
+                    WeightsAndBiasesResumeConfig(queue=queue["name"], cursor=end_cursor)
+                )
+            elif next_queue is not None:
+                resumable_source_manager.save_state(WeightsAndBiasesResumeConfig(queue=next_queue))
+            rows = [_run_queue_item_row(queue, edge["node"]) for edge in edges if edge.get("node")]
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+        after = None
+
+
+def _trigger_scope_columns(node: dict[str, Any]) -> dict[str, Any]:
+    scope = node.get("scope") or {}
+    return {"scopeType": scope.get("__typename"), "scopeId": scope.get("id"), "scopeName": scope.get("name")}
+
+
+def _automation_row(node: dict[str, Any]) -> dict[str, Any]:
+    condition = node.get("triggeringCondition") or {}
+    action = node.get("triggeredAction") or {}
+    queue = action.get("queue") or {}
+    integration = action.get("integration") or {}
+    return {
+        "id": node.get("id"),
+        "name": node.get("name"),
+        "description": node.get("description"),
+        "enabled": node.get("enabled"),
+        "createdAt": node.get("createdAt"),
+        "updatedAt": node.get("updatedAt"),
+        "createdBy": (node.get("createdBy") or {}).get("username"),
+        **_trigger_scope_columns(node),
+        "eventType": condition.get("eventType"),
+        "eventFilter": condition.get("filter"),
+        "actionType": action.get("__typename"),
+        "actionQueueId": queue.get("id"),
+        "actionQueueName": queue.get("name"),
+        "actionIntegrationId": integration.get("id"),
+        "actionIntegrationName": integration.get("name") or integration.get("channelName"),
+        "actionSeverity": action.get("severity"),
+    }
+
+
+def _automation_execution_row(node: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": node.get("id"),
+        "automationId": node.get("triggerID"),
+        "automationName": node.get("triggerName"),
+        "state": node.get("state"),
+        "createdAt": node.get("createdAt"),
+        "updatedAt": node.get("updatedAt"),
+        **_trigger_scope_columns(node),
+        "eventType": (node.get("event") or {}).get("eventType"),
+        "actionType": (node.get("action") or {}).get("actionType"),
+    }
+
+
+_ENTITY_CONNECTIONS: dict[str, tuple[str, tuple[str, ...], Callable[[dict[str, Any]], dict[str, Any]], int]] = {
+    "project_usage": (_PROJECT_USAGE_QUERY, ("models",), lambda node: node, PROJECT_USAGE_PAGE_SIZE),
+    "automations": (_AUTOMATIONS_QUERY, ("entity", "triggers"), _automation_row, PAGE_SIZE),
+    "automation_executions": (
+        _AUTOMATION_EXECUTIONS_QUERY,
+        ("entity", "triggerExecutions"),
+        _automation_execution_row,
+        PAGE_SIZE,
+    ),
+}
+
+
 def get_rows(
     api_key: str,
     host: str | None,
@@ -1030,6 +1464,36 @@ def get_rows(
 
     if endpoint == "members":
         yield from _get_member_rows(execute, entity)
+        return
+
+    if endpoint == "entities":
+        yield from _get_entity_rows(execute, entity)
+        return
+
+    if endpoint in _ENTITY_CONNECTIONS:
+        query, connection_path, transform, page_size = _ENTITY_CONNECTIONS[endpoint]
+        yield from _get_connection_rows(
+            execute,
+            query,
+            {"entity": entity, "first": page_size},
+            connection_path,
+            resume.cursor if resume else None,
+            resumable_source_manager,
+            logger,
+            transform,
+        )
+        return
+
+    if endpoint == "run_queues":
+        yield from _get_launch_list_rows(execute, _RUN_QUEUES_QUERY, "runQueues", entity)
+        return
+
+    if endpoint == "launch_agents":
+        yield from _get_launch_list_rows(execute, _LAUNCH_AGENTS_QUERY, "launchAgents", entity)
+        return
+
+    if endpoint == "run_queue_items":
+        yield from _get_run_queue_item_rows(execute, entity, resume, resumable_source_manager, logger)
         return
 
     # Fan-out endpoints iterate every project in the entity. Resolve the saved project-name
@@ -1136,6 +1600,43 @@ def get_rows(
                 project_resume,
                 resumable_source_manager,
                 logger,
+            )
+        elif endpoint == "run_files":
+            yield from _get_run_child_rows(
+                execute,
+                _RUN_FILES_RUNS_QUERY,
+                {
+                    **_run_child_query_variables(
+                        entity,
+                        project,
+                        RUN_FILES_RUNS_PAGE_SIZE,
+                        should_use_incremental_field,
+                        db_incremental_field_last_value,
+                    ),
+                    "filesFirst": RUN_FILES_PAGE_SIZE,
+                },
+                project,
+                project_resume,
+                resumable_source_manager,
+                logger,
+                partial(_run_file_batches, execute, entity, project, logger=logger),
+            )
+        elif endpoint == "run_system_metrics":
+            yield from _get_run_child_rows(
+                execute,
+                _RUN_EVENTS_RUNS_QUERY,
+                _run_child_query_variables(
+                    entity,
+                    project,
+                    RUN_EVENTS_RUNS_PAGE_SIZE,
+                    should_use_incremental_field,
+                    db_incremental_field_last_value,
+                ),
+                project,
+                project_resume,
+                resumable_source_manager,
+                logger,
+                partial(_run_system_metric_batches, execute, entity, project),
             )
         else:  # artifacts
             yield from _get_artifact_rows(execute, entity, project, logger)

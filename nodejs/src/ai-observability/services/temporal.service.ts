@@ -12,7 +12,7 @@ import fs from 'fs/promises'
 import { LRUCache } from 'lru-cache'
 import { Counter } from 'prom-client'
 
-import { EncryptionCodec } from '~/common/temporal/codec'
+import { EncryptionCodec, generatePayloadEncoder } from '~/common/temporal/codec'
 import { isCloud, isDevEnv } from '~/common/utils/env-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -20,6 +20,8 @@ import { logger } from '~/common/utils/logger'
 import { RawKafkaEvent } from '../../types'
 import { AIObservabilityConfig } from '../config'
 import { EvaluationTarget, EvaluationTargetConfig, ResolvedSettleConfig } from '../types'
+
+generatePayloadEncoder()
 
 export type TemporalServiceConfig = Pick<
     AIObservabilityConfig,
@@ -439,39 +441,6 @@ export class TemporalService {
             }
             throw error
         }
-    }
-
-    async startTaggerRunWorkflow(taggerId: string, event: RawKafkaEvent): Promise<WorkflowHandle> {
-        const client = await this.ensureConnected()
-
-        const workflowId = `llma-tagger-${taggerId}-${event.uuid}-ingestion`
-        const { eventData, payload, startOptions } = toWorkflowEventStart(event)
-
-        const handle = await client.workflow.start('run-tagger', {
-            ...startOptions,
-            args: [
-                {
-                    tagger_id: taggerId,
-                    event_data: eventData,
-                },
-            ],
-            taskQueue: EVALUATION_TASK_QUEUE,
-            workflowId,
-            workflowIdConflictPolicy: 'USE_EXISTING',
-            workflowIdReusePolicy: 'ALLOW_DUPLICATE_FAILED_ONLY',
-            workflowTaskTimeout: '2 minutes',
-        })
-
-        temporalWorkflowsStarted.labels({ status: 'success', payload }).inc()
-
-        logger.debug('Started tagger run workflow', {
-            workflowId,
-            taggerId,
-            targetEventId: event.uuid,
-            timestamp: event.timestamp,
-        })
-
-        return handle
     }
 
     async disconnect(): Promise<void> {

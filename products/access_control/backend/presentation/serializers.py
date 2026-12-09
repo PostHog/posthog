@@ -8,6 +8,7 @@ talks to the facade.
 
 from rest_framework import serializers
 
+from posthog.constants import UserType
 from posthog.models.organization import OrganizationMembership
 
 from ..facade import contracts
@@ -165,6 +166,7 @@ class SubjectAccessEntrySerializer(serializers.Serializer):
 
 class AccessControlMemberUserSerializer(serializers.Serializer):
     uuid = serializers.UUIDField(help_text="The user's UUID.")
+    type = serializers.ChoiceField(choices=UserType.choices, help_text="Whether this is a human or service account.")
     first_name = serializers.CharField(help_text="The user's first name.")
     last_name = serializers.CharField(help_text="The user's last name.")
     email = serializers.EmailField(help_text="The user's email.")
@@ -217,7 +219,9 @@ class _AccessControlSettingsResponseSerializer(serializers.Serializer):
 
 
 class AccessControlMembersResponseSerializer(_AccessControlSettingsResponseSerializer):
-    results = AccessControlMemberAccessSerializer(many=True, help_text="One entry per organization member.")
+    results = AccessControlMemberAccessSerializer(
+        many=True, help_text="One entry per member, including service accounts."
+    )
 
 
 class AccessControlRolesResponseSerializer(_AccessControlSettingsResponseSerializer):
@@ -315,12 +319,6 @@ class AccessControlManagementSerializer(serializers.Serializer):
     has_terraform_account = serializers.BooleanField(
         help_text="Whether Terraform wrote access rules to this project at least once. Until then, an enabled lock "
         "refuses all writes."
-    )
-
-
-class AccessControlResolutionAcceptResponseSerializer(serializers.Serializer):
-    uses_most_specific_access_resolution = serializers.BooleanField(
-        help_text="Always true: the organization now resolves access with the most specific rule."
     )
 
 

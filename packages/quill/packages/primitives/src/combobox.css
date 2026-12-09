@@ -10,8 +10,8 @@
         border-radius: var(--radius-md);
         box-shadow: var(--shadow-md);
         transition:
-            opacity 150ms cubic-bezier(0.215, 0.61, 0.355, 1),
-            transform 150ms cubic-bezier(0.215, 0.61, 0.355, 1);
+            opacity var(--quill-popup-duration, 150ms) cubic-bezier(0.215, 0.61, 0.355, 1),
+            transform var(--quill-popup-duration, 150ms) cubic-bezier(0.215, 0.61, 0.355, 1);
         transform-origin: var(--transform-origin);
     }
 
@@ -211,6 +211,16 @@
     :is(.dark, [theme='dark']) .quill-combobox__chips:has([aria-invalid]) {
         border-color: color-mix(in oklab, var(--destructive) 50%, transparent);
         box-shadow: 0 0 0 2px color-mix(in oklab, var(--destructive) 40%, transparent);
+    }
+
+    .quill-combobox__chips[data-disabled] {
+        cursor: not-allowed;
+        opacity: 0.5;
+    }
+
+    /* The container stays the tooltip trigger, and no chip can take focus and be removed with Backspace. */
+    .quill-combobox__chips[data-disabled] * {
+        pointer-events: none;
     }
 
     .quill-combobox__chips:has([data-slot='combobox-chip']) {

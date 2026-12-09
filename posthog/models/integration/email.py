@@ -3,7 +3,7 @@
 import json
 import secrets
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
@@ -15,7 +15,7 @@ from django.utils import timezone
 import structlog
 from disposable_email_domains import blocklist as disposable_email_domains_list
 from free_email_domains import whitelist as free_email_domains_list
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, Throttled, ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
@@ -31,6 +31,7 @@ from posthog.integrations.lifecycle import register_delete_hook, sdk_runs_hooks
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.plugins.plugin_server_api import reload_integrations_on_workers
+from posthog.token_bucket import Budget, consume_or_local
 
 from . import model, row_writes
 
@@ -44,6 +45,14 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 EMAIL_DOMAIN_STATUS_CACHE_SECONDS = 10
+# Served when the project is out of live checks, so a poll keeps showing the last answer instead of failing.
+EMAIL_DOMAIN_RECORDED_STATUS_SECONDS = 24 * 60 * 60
+# Every live status check reads SES and DNS. The setup page polls each sender about every 10 seconds.
+EMAIL_DOMAIN_STATUS_CHECK_BUDGET = Budget(burst=60, per_hour=720)
+# Charged first, so a person who can read one sender can't use up the project's checks for the others.
+EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET = Budget(burst=20, per_hour=400)
+# Each worker's own limit while Redis is down: domain checks keep working, a few a minute.
+EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET = Budget(burst=3, per_hour=180)
 
 # Each domain still waiting for verification holds an identity at the email provider, and the provider
 # caps identities per region for all customers together.
@@ -53,6 +62,25 @@ ORGANIZATION_PROOF_TOKEN_KEY = "organization_proof_token"
 # Set on every sender of a domain once two organizations claim it, and never cleared, so a claim that outlives the
 # other claims cannot verify from DNS records another organization published.
 ORGANIZATION_PROOF_REQUIRED_KEY = "organization_proof_required"
+# Kept apart from `verified`, because the expiry task deletes unverified senders even when workflows use them.
+SES_SENDING_STATUS_KEY = "ses_sending_status"
+SES_SENDING_FAILED = "failed"
+
+
+class EmailDomainCheckThrottled(Throttled):
+    default_detail = "This project checked its sending domains too many times."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
+
+
+class EmailProviderBusy(Throttled):
+    default_detail = "Our email provider is busy checking other domains."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(retry_after)
+        self.retry_after = retry_after
 
 
 def _duplicate_sender_error(email_address: str) -> ValidationError:
@@ -69,16 +97,38 @@ def lock_organization_sender_domains(cursor: Any, organization_id: str) -> None:
     )
 
 
-def _refuse_another_unverified_domain(organization_id: str) -> None:
+class UnverifiedEmailDomainLimitReached(ValidationError):
+    pass
+
+
+@frozen
+class OrganizationEmailDomains:
+    verified: frozenset[str]
+    unverified: frozenset[str]
+
+    @property
+    def unverified_slots_left(self) -> int:
+        return max(0, MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION - len(self.unverified))
+
+    def takes_unverified_slot(self, domain: str) -> bool:
+        return domain not in self.verified and domain not in self.unverified
+
+
+def organization_email_domains(organization_id: str) -> OrganizationEmailDomains:
     senders = model.Integration.objects.filter(kind="email", team__organization_id=organization_id).values_list(
         "config__domain", "config__verified"
     )
     # A sender added in a second project starts unverified, even when the first project verified its domain.
-    verified_domains = {domain for domain, verified in senders if verified is True}
-    unverified_domains = {domain for domain, verified in senders if verified is not True} - verified_domains
-    if len(unverified_domains) >= MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION:
-        raise ValidationError(
-            f"Your organization has {len(unverified_domains)} email domains waiting for verification. "
+    verified = frozenset(domain for domain, is_verified in senders if is_verified is True)
+    unverified = frozenset(domain for domain, is_verified in senders if is_verified is not True) - verified
+    return OrganizationEmailDomains(verified=verified, unverified=unverified)
+
+
+def _refuse_another_unverified_domain(organization_id: str) -> None:
+    domains = organization_email_domains(organization_id)
+    if domains.unverified_slots_left == 0:
+        raise UnverifiedEmailDomainLimitReached(
+            f"Your organization has {len(domains.unverified)} email domains waiting for verification. "
             "Verify or remove one of them before you add another domain."
         )
 
@@ -258,7 +308,9 @@ class EmailIntegration:
         except IntegrationConflict:
             raise _duplicate_sender_error(email_address)
 
-    def update_native_integration(self, config: dict, team_id: int) -> model.Integration:
+    def update_native_integration(
+        self, config: dict, team_id: int, *, keep_shared_mail_from: bool = False
+    ) -> model.Integration:
         provider = self.integration.config.get("provider")
         domain = self.integration.config.get("domain")
         # Only name, mail_from_subdomain, reply_to and setup_method can be updated
@@ -270,7 +322,9 @@ class EmailIntegration:
         mail_from_changed = mail_from_subdomain != self.integration.config.get("mail_from_subdomain", "feedback")
 
         if provider not in ("ses", "maildev") or (provider == "maildev" and not settings.DEBUG):
-            raise ValueError(f"Invalid provider: must be 'ses'")
+            raise ValidationError(
+                "This sender uses an email provider that cannot be updated. Create a new sender instead."
+            )
 
         if mail_from_changed:
             # The identity at the provider is shared by every organization that added the domain, so a claim that has
@@ -280,6 +334,10 @@ class EmailIntegration:
             with transaction.atomic():
                 with connection.cursor() as cursor:
                     lock_sender_domain(cursor, domain)
+                if keep_shared_mail_from and self._shares_domain_with_other_projects():
+                    raise PermissionDenied(
+                        "Other projects send from this domain, so change its MAIL FROM subdomain in PostHog."
+                    )
                 current = row_writes.reread_row(self.integration)
                 if not current.config.get("verified") and self._requires_organization_proof(current) and not proven:
                     raise ValidationError(
@@ -306,6 +364,18 @@ class EmailIntegration:
         reload_integrations_on_workers(self.integration.team_id, [self.integration.id])
 
         return self.integration
+
+    def _shares_domain_with_other_projects(self) -> bool:
+        return (
+            model.Integration.objects.filter(kind="email", config__domain=self.integration.config.get("domain"))
+            .exclude(team_id=self.integration.team_id)
+            .exists()
+        )
+
+    def reject_address_change(self, email_address: str) -> None:
+        stored_address = self.integration.config.get("email") or self.integration.integration_id
+        if stored_address and email_address.lower() != stored_address.lower():
+            raise ValidationError(f"The sender address cannot change. Create a new sender for {email_address} instead.")
 
     def _adopt_mail_from_subdomain_ses_uses(self, stored_mail_from_subdomain: str) -> None:
         from products.workflows.backend.facade.api import (
@@ -421,18 +491,27 @@ class EmailIntegration:
         *,
         refresh: bool,
     ) -> EmailDomainStatusReport:
-        from products.workflows.backend.facade.contracts import (
-            EmailDomainCheck,  # noqa: PLC0415 — keeps the workflows facade off the model import path
-        )
-
-        cache_key = f"email_domain_status:{self.integration.id}"
-        if not refresh and isinstance(cached := self._cached_status(cache_key), str):
-            entry = json.loads(cached)
-            return EmailDomainStatusReport(
-                check=EmailDomainCheck.from_json(entry["check"]),
-                verified=bool(entry["verified"]),
-                checked_at=datetime.fromisoformat(entry["checked_at"]),
-            )
+        cache_key = f"email_domain_status:v2:{self.integration.id}"
+        recorded = self._recorded_status(cache_key)
+        if (
+            recorded is not None
+            and not refresh
+            and timezone.now() - recorded.checked_at < timedelta(seconds=EMAIL_DOMAIN_STATUS_CACHE_SECONDS)
+        ):
+            return recorded
+        team_id = self.integration.team_id
+        for key, budget in (
+            (
+                f"email_domain_status_check_sender_rate:{team_id}:{self.integration.id}",
+                EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET,
+            ),
+            (f"email_domain_status_check_rate:{team_id}", EMAIL_DOMAIN_STATUS_CHECK_BUDGET),
+        ):
+            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET)
+            if not decision.allowed:
+                if recorded is not None:
+                    return recorded
+                raise EmailDomainCheckThrottled(decision.retry_after)
 
         check = self._check_domain()
         if self._requires_organization_proof(self.integration):
@@ -444,27 +523,36 @@ class EmailIntegration:
                 check, domain=self.integration.config["domain"], token=self._organization_proof_token()
             )
         # Reading the status never saves the verification. The caller records it with verify().
-        unrecorded_verification = check.is_verified and not self.integration.config.get("verified")
-
         report = EmailDomainStatusReport(
             check=check, verified=bool(self.integration.config.get("verified")), checked_at=timezone.now()
         )
-        if check.every_dns_lookup_answered and not unrecorded_verification:
-            entry = {"check": check.to_json(), "verified": report.verified, "checked_at": report.checked_at.isoformat()}
-            try:
-                cache.set(cache_key, json.dumps(entry), EMAIL_DOMAIN_STATUS_CACHE_SECONDS)
-            except Exception:
-                logger.warning("email_domain_status_cache_write_failed", exc_info=True)
+        entry = {"check": check.to_json(), "checked_at": report.checked_at.isoformat()}
+        try:
+            cache.set(cache_key, json.dumps(entry), EMAIL_DOMAIN_RECORDED_STATUS_SECONDS)
+        except Exception:
+            logger.warning("email_domain_status_cache_write_failed", exc_info=True)
         return report
 
-    # The cache only spares SES and DNS reads, so a cache outage falls back to a live check instead of failing.
-    @staticmethod
-    def _cached_status(cache_key: str) -> object:
+    def _recorded_status(self, cache_key: str) -> EmailDomainStatusReport | None:
+        from products.workflows.backend.facade.contracts import (
+            EmailDomainCheck,  # noqa: PLC0415 — keeps the workflows facade off the model import path
+        )
+
+        # The cache only spares SES and DNS reads, so a cache outage falls back to a live check instead of failing.
         try:
-            return cache.get(cache_key)
+            cached = cache.get(cache_key)
         except Exception:
             logger.warning("email_domain_status_cache_read_failed", exc_info=True)
             return None
+        if not isinstance(cached, str):
+            return None
+        entry = json.loads(cached)
+        # verify() records the verification after the check was cached, so the sender row has the current answer.
+        return EmailDomainStatusReport(
+            check=EmailDomainCheck.from_json(entry["check"]),
+            verified=bool(self.integration.config.get("verified")),
+            checked_at=datetime.fromisoformat(entry["checked_at"]),
+        )
 
     def _check_domain(self) -> "EmailDomainCheck":
         domain = self.integration.config["domain"]
@@ -489,10 +577,14 @@ class EmailIntegration:
 
     def _record_verification(self) -> UpdatedRows:
         original = self.integration
-        senders = row_writes.row_accessor(original).update_where(
+        same_domain = {"domain": original.config.get("domain"), "provider": original.config.get("provider", "ses")}
+        row_writes.row_accessor(original).update_where(
             original.team_id,
-            where={"domain": original.config.get("domain"), "provider": original.config.get("provider", "ses")},
-            patch=IntegrationPatch(config_patch={"verified": True}),
+            where={**same_domain, SES_SENDING_STATUS_KEY: SES_SENDING_FAILED},
+            patch=IntegrationPatch(config_remove=(SES_SENDING_STATUS_KEY,)),
+        )
+        senders = row_writes.row_accessor(original).update_where(
+            original.team_id, where=same_domain, patch=IntegrationPatch(config_patch={"verified": True})
         )
         fresh = next((sender for sender in senders.records if sender.id == original.id), None)
         if fresh is None:
@@ -563,7 +655,8 @@ def cleanup_ses_identity_of_integration(row: IntegrationRecord) -> None:
         delete_ses_identity_if_unused,  # noqa: PLC0415 - breaks circular import with the tasks module
     )
 
-    transaction.on_commit(lambda: delete_ses_identity_if_unused.delay(domain, row.team_id))
+    # Robust, so a failed publish does not skip the later commit callbacks of a cascade, such as the mirror deletes.
+    transaction.on_commit(lambda: delete_ses_identity_if_unused.delay(domain, row.team_id), robust=True)
 
 
 register_delete_hook(clear_default_email_sender_of_integration)

@@ -37,6 +37,11 @@ def _page(
     return ScriptedResponse(status=status, json=body)
 
 
+_V5_FORBIDDEN_BODY = {
+    "error": {"code": 6, "message": "Authentication error - could not find or access requested resource."}
+}
+
+
 class TestFormatRfc3339:
     @parameterized.expand(
         [
@@ -137,19 +142,95 @@ class TestDistributionFanOut:
         assert [row["test_run_id"] for row in result.rows] == [1, 2]
         assert result.urls[2] == next_url
 
-    def test_success_body_without_distribution_raises(self) -> None:
+    @parameterized.expand(
+        [
+            ("distribution", "test_run_distribution", "has no `distribution`"),
+            ("labels", "test_run_labels", "has no `data`"),
+        ]
+    )
+    def test_success_body_without_required_key_raises(self, _name: str, endpoint: str, message: str) -> None:
         # A 200 without the required key is a shape change; silently emitting no rows would drop the
         # run from a full refresh.
         result = _driver().run(
-            "test_run_distribution",
+            endpoint,
             [
                 _page([{"id": 1, "created": "2026-03-04T00:00:00Z"}]),
-                ScriptedResponse(json={}),
+                ScriptedResponse(json={"status": "success"}),
             ],
         )
 
         assert isinstance(result.raised, ValueError)
-        assert "has no `distribution`" in str(result.raised)
+        assert message in str(result.raised)
+
+    @parameterized.expand(
+        [
+            (
+                "metrics",
+                "test_run_metrics",
+                [
+                    _page(
+                        [
+                            {"id": "m-1", "name": "vus", "origin": "builtin", "test_run_id": 7, "type": "gauge"},
+                            {"id": "m-2", "name": "my_trend", "origin": "custom", "test_run_id": 7, "type": "trend"},
+                        ]
+                    )
+                ],
+                "/cloud/v5/test_runs/7/metrics",
+                [
+                    {"id": "m-1", "name": "vus", "origin": "builtin", "type": "gauge"},
+                    {"id": "m-2", "name": "my_trend", "origin": "custom", "type": "trend"},
+                ],
+            ),
+            (
+                "labels",
+                "test_run_labels",
+                [ScriptedResponse(json={"status": "success", "data": ["__name__", "status", "url"]})],
+                "/cloud/v5/test_runs/7/labels",
+                [{"label": "__name__"}, {"label": "status"}, {"label": "url"}],
+            ),
+            (
+                "labels_empty_data",
+                "test_run_labels",
+                [ScriptedResponse(json={"status": "success", "data": None})],
+                "/cloud/v5/test_runs/7/labels",
+                [],
+            ),
+            (
+                "metrics_run_not_found",
+                "test_run_metrics",
+                [ScriptedResponse(status=404, json={"error": {"message": "Not found"}})],
+                "/cloud/v5/test_runs/7/metrics",
+                [],
+            ),
+        ]
+    )
+    def test_metrics_api_children_read_v5_per_test_run(
+        self,
+        _name: str,
+        endpoint: str,
+        child_responses: list[ScriptedResponse],
+        expected_child_path: str,
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        created = "2026-03-04T00:00:00Z"
+        result = _driver().run(endpoint, [_page([{"id": 7, "created": created}]), *child_responses])
+
+        assert result.raised is None
+        assert result.paths == ["/cloud/v6/test_runs", expected_child_path]
+        assert result.rows == [{**row, "test_run_id": 7, "test_run_created": created} for row in expected_rows]
+
+    def test_metrics_api_child_fails_on_forbidden_response(self) -> None:
+        # k6 can send this 403 for a token without v5 access; ignoring it would empty the table.
+        result = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 7, "created": "2026-03-04T00:00:00Z"}]),
+                ScriptedResponse(status=403, json=_V5_FORBIDDEN_BODY),
+            ],
+        )
+
+        assert result.raised is not None
+        assert "403" in str(result.raised)
 
 
 class TestIncremental:
@@ -163,6 +244,33 @@ class TestIncremental:
 
         assert result.raised is None
         assert result.requests[0].param("created_after") == "2026-03-04T02:58:14.000Z"
+
+    @parameterized.expand(
+        [
+            (
+                "metrics_datetime_watermark",
+                "test_run_metrics",
+                datetime(2026, 3, 4, 2, 58, 14, tzinfo=UTC),
+                "2026-03-03T02:58:14.000Z",
+            ),
+            ("labels_string_watermark", "test_run_labels", "2026-03-04T02:58:14Z", "2026-03-03T02:58:14.000Z"),
+            ("first_incremental_run", "test_run_metrics", None, None),
+            ("distribution_stays_full_refresh", "test_run_distribution", datetime(2026, 3, 4, tzinfo=UTC), None),
+        ]
+    )
+    def test_per_run_tables_window_the_test_runs_listing(
+        self, _name: str, endpoint: str, last_value: Any, expected_created_after: str | None
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [_page([])],
+            incremental_field="test_run_created",
+            db_incremental_field_last_value=last_value,
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/cloud/v6/test_runs"]
+        assert result.requests[0].param("created_after") == expected_created_after
 
     def test_projects_never_sends_time_filter(self) -> None:
         # Projects has no server-side time filter, so a passed-in watermark must not add one.
@@ -191,13 +299,81 @@ class TestResume:
         # The first (only) request goes straight to the saved next link, not the base path.
         assert result.urls == [resume_url]
 
-    def test_rejects_poisoned_resume_url(self) -> None:
-        # Resume state is loaded from Redis; a poisoned next link must not leak credentials off-origin.
-        result = _driver().run(
-            "test_runs",
-            [],
-            resume_state=K6CloudResumeConfig(next_url="https://evil.example.com/steal"),
+    def test_fan_out_checkpoint_is_committed_and_skips_finished_runs_on_resume(self) -> None:
+        def run_metrics(run_id: int) -> ScriptedResponse:
+            return _page(
+                [{"id": f"m-{run_id}", "name": "vus", "origin": "builtin", "test_run_id": run_id, "type": "gauge"}]
+            )
+
+        first = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 1, "created": "2026-03-04T00:00:00Z"}, {"id": 2, "created": "2026-03-05T00:00:00Z"}]),
+                run_metrics(1),
+            ],
         )
+
+        # The script ends before run 2, so the run stops after the first run's rows were written.
+        assert first.raised is not None
+        assert first.committed_states[-1].fanout_state["completed"] == [
+            "https://api.k6.io/cloud/v5/test_runs/1/metrics"
+        ]
+
+        resumed = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 1, "created": "2026-03-04T00:00:00Z"}, {"id": 2, "created": "2026-03-05T00:00:00Z"}]),
+                run_metrics(2),
+            ],
+            resume_state=first.committed_states[-1],
+        )
+
+        assert resumed.raised is None
+        assert resumed.paths == ["/cloud/v6/test_runs", "/cloud/v5/test_runs/2/metrics"]
+        assert [row["id"] for row in resumed.rows] == ["m-2"]
+
+    def test_fan_out_resumes_at_saved_parent_page_and_skips_finished_runs(self) -> None:
+        parent_url = "https://api.k6.io/cloud/v6/test_runs?$skip=1000&$top=1000"
+        result = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 2, "created": "2026-03-05T00:00:00Z"}, {"id": 3, "created": "2026-03-06T00:00:00Z"}]),
+                _page([{"id": "m-3", "name": "vus", "origin": "builtin", "test_run_id": 3, "type": "gauge"}]),
+            ],
+            resume_state=K6CloudResumeConfig(
+                fanout_state={
+                    "completed": ["https://api.k6.io/cloud/v5/test_runs/2/metrics"],
+                    "current": None,
+                    "child_state": None,
+                    "parent": {"next_url": parent_url},
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.urls == [parent_url, "https://api.k6.io/cloud/v5/test_runs/3/metrics"]
+        assert [row["id"] for row in result.rows] == ["m-3"]
+
+    @parameterized.expand(
+        [
+            ("listing", "test_runs", K6CloudResumeConfig(next_url="https://evil.example.com/steal")),
+            (
+                "fan_out_parent",
+                "test_run_metrics",
+                K6CloudResumeConfig(
+                    fanout_state={
+                        "completed": [],
+                        "current": None,
+                        "child_state": None,
+                        "parent": {"next_url": "https://evil.example.com/steal"},
+                    }
+                ),
+            ),
+        ]
+    )
+    def test_rejects_poisoned_resume_url(self, _name: str, endpoint: str, resume_state: K6CloudResumeConfig) -> None:
+        # Resume state is loaded from Redis; a poisoned next link must not leak credentials off-origin.
+        result = _driver().run(endpoint, [], resume_state=resume_state)
 
         assert isinstance(result.raised, ValueError)
         assert result.requests == []

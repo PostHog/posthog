@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { router } from 'kea-router'
 import { FormEvent, useState } from 'react'
@@ -59,8 +59,10 @@ import {
     scannerEditorStepOrder,
     scannerStepUrlWithParams,
 } from './scannerEditorSceneLogic'
+import { scannerEstimateLogic } from './scannerEstimateLogic'
 import { scannerSelfDrivingStatsLogic } from './scannerSelfDrivingStatsLogic'
 import { isUnusableScannerTag } from './scannerTags'
+import { scannerWizardLogic } from './scannerWizardLogic'
 import { type ModelNaming, SCANNER_TYPE_OPTIONS, modelOptions, scannerTypeOptions } from './types'
 import { useModelNaming } from './useModelNaming'
 
@@ -95,7 +97,7 @@ const STEP_HEADERS: Record<
     },
     configure: {
         hedgehog: <HedgehogTrenchcoat className="h-16 sm:h-24 w-auto shrink-0" />,
-        title: 'Configure your scanner',
+        title: 'Tell it what to look for',
         subtitle: 'What it looks for and how it analyzes recordings.',
     },
     triggers: {
@@ -105,18 +107,14 @@ const STEP_HEADERS: Record<
     },
     budget: {
         hedgehog: <HedgehogMoney className="h-16 sm:h-24 w-auto shrink-0" />,
-        title: 'Set your budget',
+        title: 'Set sampling and limits',
         subtitle: 'How much of the matching traffic to scan, and what to spend on it.',
     },
-}
-const RECORDINGS_FIRST_STEP_TITLES: Partial<Record<keyof typeof STEP_HEADERS, string>> = {
-    configure: 'Tell it what to look for',
-    budget: 'Set sampling and limits',
 }
 
 export function ScannerEditorSceneComponent(): JSX.Element {
     // Read before the loading return, so every entry into a new scanner reports the experiment exposure.
-    const { scannerId, step, isNew, recordingsFirst, steps, stepperSteps } = useValues(scannerEditorSceneLogic)
+    const { scannerId, step, isNew, steps, stepperSteps } = useValues(scannerEditorSceneLogic)
     const { searchParams } = useValues(router)
     // Reached a form step by clicking Edit on the goal overview: the overview is home, not a wizard
     // stop, so the linear stepper is hidden and the footer returns there instead of marching on.
@@ -124,6 +122,12 @@ export function ScannerEditorSceneComponent(): JSX.Element {
 
     const scannerLogic = replayScannerLogic({ id: scannerId })
     useAttachedLogic(scannerLogic, scannerEditorSceneLogic)
+    // Held for the whole editor, so moving between the steps that show the estimate does not refetch it.
+    useAttachedLogic(scannerEstimateLogic({ id: scannerId }), scannerEditorSceneLogic)
+    // Mounted while rendering, as the scanner logic is, because a new scanner's form loads when the wizard mounts.
+    const wizardLogic = scannerWizardLogic({ id: scannerId })
+    useMountedLogic(wizardLogic)
+    useAttachedLogic(wizardLogic, scannerEditorSceneLogic)
 
     const {
         scanner,
@@ -152,7 +156,7 @@ export function ScannerEditorSceneComponent(): JSX.Element {
         const next = nextScannerEditorStep(step, steps)
         if (
             next &&
-            advancesWithoutSubmit(step, recordingsFirst, {
+            advancesWithoutSubmit(step, {
                 ...scannerValidationErrors,
                 duration: durationValidationError,
             })
@@ -167,7 +171,7 @@ export function ScannerEditorSceneComponent(): JSX.Element {
         if (isScannerSubmitting) {
             return
         }
-        const stepOrder = scannerEditorStepOrder(recordingsFirst)
+        const stepOrder = scannerEditorStepOrder()
         if (stepOrder[next] > stepOrder[step]) {
             if (step === 'goal') {
                 router.actions.push(urls.replayVisionScannerDetails(scannerId))
@@ -243,23 +247,16 @@ export function ScannerEditorSceneComponent(): JSX.Element {
                             enableFormOnSubmit
                             className="max-w-4xl w-full mx-auto"
                             // Enter must act like Next, or the recordings step would flag the prompt it comes before.
-                            {...(recordingsFirst
-                                ? {
-                                      onSubmit: (event: FormEvent<HTMLFormElement>) => {
-                                          event.preventDefault()
-                                          advance()
-                                      },
-                                  }
-                                : {})}
+                            onSubmit={(event: FormEvent<HTMLFormElement>) => {
+                                event.preventDefault()
+                                advance()
+                            }}
                         >
                             <div className="bg-bg-light border rounded-lg shadow-sm p-4 sm:p-6 flex flex-col gap-6 [&_.Field--error_.input-like]:!border-danger">
                                 <div className="flex items-center gap-3">
                                     {STEP_HEADERS[step].hedgehog}
                                     <div>
-                                        <div className="text-base font-semibold">
-                                            {(recordingsFirst && RECORDINGS_FIRST_STEP_TITLES[step]) ||
-                                                STEP_HEADERS[step].title}
-                                        </div>
+                                        <div className="text-base font-semibold">{STEP_HEADERS[step].title}</div>
                                         <div className="text-sm text-muted">{STEP_HEADERS[step].subtitle}</div>
                                     </div>
                                 </div>
@@ -348,10 +345,12 @@ function SelfDrivingOutcomesLine({ scannerId }: { scannerId: string }): JSX.Elem
 
 function ConfigureStep(): JSX.Element {
     const { scannerId } = useValues(scannerEditorSceneLogic)
-    const { scanner, isNew, goalDraft, lockedToExperimentScanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner, isNew, lockedToExperimentScanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { goalDraft } = useValues(scannerWizardLogic({ id: scannerId }))
     const { setScannerType } = useActions(replayScannerLogic({ id: scannerId }))
     const isTypeSelectable = isNew && !lockedToExperimentScanner
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
+    const scannerScope = useFeatureFlag('VISION_SCANNER_SCOPE')
     const { fieldLabel, naming } = useModelNaming()
 
     if (!scanner) {
@@ -370,7 +369,7 @@ function ConfigureStep(): JSX.Element {
                 </div>
             ) : null}
             {isTypeSelectable ? (
-                <LemonField name="scanner_type" label="Scanner type" className="items-start">
+                <LemonField name="scanner_type" label="Scanner output type" className="items-start">
                     <LemonSelect
                         data-attr="vision-editor-type-select"
                         value={scanner.scanner_type}
@@ -393,23 +392,25 @@ function ConfigureStep(): JSX.Element {
                             }
                             setScannerType(next)
                         }}
-                        options={scannerTypeOptions(experimentScanners || scanner.scanner_type === 'experiment').map(
-                            (opt) => ({
-                                value: opt.value,
-                                label: opt.label,
-                                labelInMenu: (
-                                    <div className="flex flex-col">
-                                        <span className="font-medium">{opt.label}</span>
-                                        <span className="text-xs text-muted">{opt.description}</span>
-                                    </div>
-                                ),
-                            })
-                        )}
+                        options={scannerTypeOptions(
+                            // Retired under the scope flag: the API refuses a new one. A scanner
+                            // already on it keeps the option so its own type still shows.
+                            (!scannerScope && experimentScanners) || scanner.scanner_type === 'experiment'
+                        ).map((opt) => ({
+                            value: opt.value,
+                            label: opt.label,
+                            labelInMenu: (
+                                <div className="flex flex-col">
+                                    <span className="font-medium">{opt.label}</span>
+                                    <span className="text-xs text-muted">{opt.description}</span>
+                                </div>
+                            ),
+                        }))}
                     />
                 </LemonField>
             ) : (
                 <div className="space-y-1">
-                    <label className="block text-sm font-medium">Scanner type</label>
+                    <label className="block text-sm font-medium">Scanner output type</label>
                     <LemonTag type="option">
                         {SCANNER_TYPE_OPTIONS.find((o) => o.value === scanner.scanner_type)?.label ??
                             scanner.scanner_type}
@@ -417,7 +418,7 @@ function ConfigureStep(): JSX.Element {
                     <div className="text-xs text-muted">
                         {isNew
                             ? 'A scanner started from an experiment is an experiment scanner.'
-                            : 'Scanner type is fixed after creation.'}
+                            : 'Scanner output type is fixed after creation.'}
                     </div>
                 </div>
             )}

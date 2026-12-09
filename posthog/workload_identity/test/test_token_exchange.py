@@ -21,6 +21,7 @@ from posthog.api.oauth.cimd import CIMDFetchError
 from posthog.auth import WorkloadAccessTokenAuthentication
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.integration.stripe import StripeIntegration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal, hash_key_value
@@ -539,6 +540,23 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         assert response.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN), response.json()
 
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_workload_tokens_cannot_connect_stripe(self, mock_oauth_response) -> None:
+        self.policy.scopes = ["integration:write", *StripeIntegration.SCOPES.split()]
+        self.policy.save()
+        token = self._access_token()
+
+        response = self._call(
+            "post",
+            f"/api/environments/{self.team.id}/integrations/",
+            token,
+            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert "outlives it" in response.json()["detail"]
+        mock_oauth_response.assert_not_called()
+
     def test_workload_tokens_see_no_connection_state_in_the_canvas_connector_catalog(self) -> None:
         UserIntegration.objects.create(
             user=self.user,
@@ -578,8 +596,6 @@ class TestWorkloadTokenExchange(APIBaseTest):
         assert template.template_name == "Global"
 
     def test_project_read_hides_secrets_from_workload_tokens_but_not_personal_api_keys(self) -> None:
-        self.team.secret_api_token = "phs_example_team_secret"
-        self.team.save()
         self.policy.scopes = ["project:read"]
         self.policy.save()
         token = self._access_token()
@@ -592,12 +608,9 @@ class TestWorkloadTokenExchange(APIBaseTest):
         pat_body = self._call("get", f"/api/projects/{self.team.id}/", personal_key).json()
 
         secret_fields = {
-            "secret_api_token",
-            "secret_api_token_backup",
             "heatmaps_screenshot_secret",
             "live_events_token",
         }
         assert workload_body["api_token"] == self.team.api_token
         assert not secret_fields & set(workload_body)
         assert secret_fields <= set(pat_body)
-        assert pat_body["secret_api_token"] is None

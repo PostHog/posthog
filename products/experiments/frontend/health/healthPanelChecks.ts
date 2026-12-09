@@ -1,7 +1,15 @@
+import { dayjs } from 'lib/dayjs'
+
 import type { ExperimentExposureHealthCheck, ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 
 import type { ExperimentHealthApi, ExperimentHealthCheckResultApi } from '../generated/api.schemas'
-import { type HealthPanelFinding, healthIssues } from './healthPanelFindings'
+import {
+    type HealthPanelFinding,
+    QUESTIONED_RESULT_CHECKS,
+    RESULTS_QUESTIONED_REASON,
+    exposuresQuestionResults,
+    healthIssues,
+} from './healthPanelFindings'
 
 /** An exposure check from an answer cached before the server added a field has no description, values or rule. */
 export type HealthPanelCheck = ExperimentHealthCheckResultApi | ExperimentExposureHealthCheck
@@ -40,9 +48,15 @@ export function healthPanelChecks(
     }
     // A reset to draft keeps the previous exposure answer in the page, as for the findings.
     const exposureChecks = isExperimentDraft ? [] : (exposures?.health_checks ?? [])
+    const questioned = exposuresQuestionResults(exposures)
     // A server from before the checks were reported sends none, for example while a deploy rolls out.
     return [...(health.checks ?? []), ...exposureChecks]
         .filter((check) => !UNLISTED_CHECKS.has(check.key))
+        .map((check) =>
+            questioned && QUESTIONED_RESULT_CHECKS.has(check.key) && check.status === 'finding'
+                ? { ...check, status: 'not_applicable' as const, reason: RESULTS_QUESTIONED_REASON }
+                : check
+        )
         .sort((a, b) => CHECK_STATUS_ORDER[a.status] - CHECK_STATUS_ORDER[b.status])
 }
 
@@ -61,12 +75,54 @@ export function exposureChecksState(
     return exposuresLoading ? 'pending' : 'missing'
 }
 
+export function isHealthCheckOutOfDate(check: HealthPanelCheck, staleBefore: string | null): boolean {
+    return !!check.as_of && staleBefore !== null && dayjs(check.as_of).isBefore(staleBefore)
+}
+
 export function listedHealthChecks(checks: HealthPanelCheck[]): ListedHealthCheck[] {
     return checks.filter((check): check is ListedHealthCheck => check.status !== 'finding')
 }
 
 export function countHealthChecks(checks: HealthPanelCheck[], status: HealthPanelCheck['status']): number {
     return checks.filter((check) => check.status === status).length
+}
+
+export type HealthOverviewVerdict = 'issues' | 'no_issues' | 'not_checked'
+
+// "No issues found" claims that checks ran. Without a passed check, for example on an experiment on a feature flag rule,
+// where no check can run yet, the overview says that the checks couldn't run instead.
+export function healthOverviewVerdict(
+    findings: HealthPanelFinding[],
+    checks: ListedHealthCheck[]
+): HealthOverviewVerdict {
+    if (healthIssues(findings).length > 0) {
+        return 'issues'
+    }
+    return countHealthChecks(checks, 'passed') > 0 ? 'no_issues' : 'not_checked'
+}
+
+export interface HealthCheckOutcomeCount {
+    status: ListedHealthCheck['status']
+    count: number
+    /** Reads after the count, as in "3 without issue". */
+    label: string
+}
+
+export function healthCheckOutcomeCounts(checks: ListedHealthCheck[]): HealthCheckOutcomeCount[] {
+    return (['passed', 'not_checked', 'not_applicable'] as const)
+        .map((status) => {
+            const count = countHealthChecks(checks, status)
+            const label =
+                status === 'passed'
+                    ? 'without issue'
+                    : status === 'not_checked'
+                      ? "couldn't check"
+                      : count === 1
+                        ? "doesn't apply"
+                        : "don't apply"
+            return { status, count, label }
+        })
+        .filter(({ count }) => count > 0)
 }
 
 export function healthChipState(findings: HealthPanelFinding[] | null): HealthChipState {

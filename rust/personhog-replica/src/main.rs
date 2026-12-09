@@ -26,6 +26,8 @@ use personhog_replica::storage::postgres::PostgresStorage;
 
 common_alloc::used!();
 
+const SHUTDOWN_SLACK: Duration = Duration::from_secs(5);
+
 async fn create_storage(config: &Config) -> Arc<PostgresStorage> {
     match config.storage_backend.as_str() {
         "postgres" => {
@@ -119,6 +121,13 @@ async fn create_storage(config: &Config) -> Arc<PostgresStorage> {
                 config.bulk_max_concurrent_chunks,
                 config.bulk_max_pg_connections
             );
+            assert!(
+                config.team_delete_max_concurrent_chunks >= 1,
+                "TEAM_DELETE_MAX_CONCURRENT_CHUNKS must be at least 1"
+            );
+            let team_delete_max_concurrent_chunks = config
+                .team_delete_max_concurrent_chunks
+                .min(config.bulk_max_pg_connections as usize);
 
             Arc::new(PostgresStorage::new(
                 primary_pool,
@@ -127,6 +136,7 @@ async fn create_storage(config: &Config) -> Arc<PostgresStorage> {
                 bulk_replica_pool,
                 config.bulk_chunk_size,
                 config.bulk_max_concurrent_chunks,
+                team_delete_max_concurrent_chunks,
                 config.tombstoned_delete_max_rows,
                 config.hash_key_override_statement_timeout_ms,
             ))
@@ -162,16 +172,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Storage backend: {}", config.storage_backend);
 
     // Build lifecycle manager and register components
-    let mut manager = Manager::builder("personhog-replica").build();
+    // A follower hands its partitions off before it stops, and it must keep serving them
+    // until each handoff completes. So coordination drains first and the server stops
+    // after it, as on a leader.
+    let server_shutdown = Duration::from_secs(30);
+    let following = config.follower.enabled;
+    let mut builder = Manager::builder("personhog-replica");
+    let mut server_options = ComponentOptions::new().with_graceful_shutdown(server_shutdown);
+    if following {
+        let drain = config.follower.coordination_shutdown();
+        builder = builder.with_global_shutdown_timeout(drain + server_shutdown + SHUTDOWN_SLACK);
+        server_options = server_options.with_shutdown_phase(1);
+    }
+    let mut manager = builder.build();
 
-    let grpc_handle = manager.register(
-        "grpc_server",
-        ComponentOptions::new().with_graceful_shutdown(Duration::from_secs(30)),
-    );
+    let grpc_handle = manager.register("grpc_server", server_options);
     let metrics_handle = manager.register(
         "metrics_server",
         ComponentOptions::new().is_observability(true),
     );
+
+    let follower_handle = following.then(|| {
+        manager.register(
+            "follower",
+            ComponentOptions::new().with_graceful_shutdown(config.follower.coordination_shutdown()),
+        )
+    });
 
     let readiness = manager.readiness_handler();
     let liveness = manager.liveness_handler();
@@ -220,6 +246,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // gRPC server
     let storage = create_storage(&config).await;
+    let flag_storage = (config.flags_max_pg_connections > 0).then(|| {
+        let pool = get_pool_with_config(
+            config.replica_database_url(),
+            PoolConfig {
+                min_connections: config
+                    .min_pg_connections
+                    .min(config.flags_max_pg_connections),
+                max_connections: config.flags_max_pg_connections,
+                acquire_timeout: config.acquire_timeout(),
+                idle_timeout: config.idle_timeout(),
+                test_before_acquire: false,
+                statement_timeout_ms: config.flags_statement_timeout(),
+                pool_name: Some("flags_replica".to_string()),
+            },
+        )
+        .expect("Failed to create flags database pool");
+        Arc::new(storage.with_replica_pool(pool))
+    });
 
     // Pre-warm DB connection pools before accepting traffic.
     // connect_lazy() starts with zero connections; without this, the first
@@ -236,7 +280,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Warming database connection pools before accepting traffic"
         );
         let separate_replica = config.replica_database_url() != config.primary_database_url;
-        let pools: Vec<(&sqlx::PgPool, &str)> = if separate_replica {
+        let mut pools: Vec<(&sqlx::PgPool, &str)> = if separate_replica {
             vec![
                 (&storage.primary_pool, "primary"),
                 (&storage.replica_pool, "replica"),
@@ -244,6 +288,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             vec![(&storage.primary_pool, "primary")]
         };
+        if let Some(flag_storage) = &flag_storage {
+            pools.push((&flag_storage.replica_pool, "flags_replica"));
+        }
 
         for (pool, label) in &pools {
             let pool_start = std::time::Instant::now();
@@ -312,12 +359,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         label: "bulk_replica".to_string(),
         max_connections: config.bulk_max_pg_connections,
     });
+    if let Some(flag_storage) = &flag_storage {
+        pools.push(MonitoredPool {
+            pool: flag_storage.replica_pool.clone(),
+            label: "flags_replica".to_string(),
+            max_connections: config.flags_max_pg_connections,
+        });
+    }
     spawn_pool_monitor(
         pools,
         Duration::from_secs(config.pool_monitor_interval_secs),
     );
 
-    let service = PersonHogReplicaService::new(storage);
+    let mut service = PersonHogReplicaService::new(storage);
+    if let Some(flag_storage) = flag_storage {
+        service = service.with_flag_storage(flag_storage);
+    }
+    if let Some(handle) = follower_handle {
+        let reads =
+            personhog_replica::follower_mode::start(&config.follower, &config.grpc_address, handle)
+                .expect("Failed to start follower mode");
+        service = service.with_follower(reads);
+    }
     let grpc_addr = config.grpc_address;
     let keepalive_interval = config.grpc_keepalive_interval();
     let keepalive_timeout = config.grpc_keepalive_timeout();

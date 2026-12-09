@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Timelike, Utc};
-use ingestion_framework::{IngestionOutputs, OutputMessage};
+use ingestion_framework_node_port::{IngestionOutputs, OutputMessage};
 use metrics::counter;
 
 use crate::js::{json_stringify, JsObject, JsValue};

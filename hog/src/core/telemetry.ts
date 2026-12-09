@@ -4,13 +4,14 @@ import { z } from 'zod'
 import type { AccessKey } from '@/posthog/access-key'
 import { posthogFile, type Credentials } from '@/posthog/credentials'
 import { INGESTION_HOSTS } from '@/posthog/host'
+import { cloudIdentity, isCloudHost } from '@/posthog/identity'
+import { detectInstallMethod, type InstallKind } from '@/updates/install-method'
 import { VERSION } from '@/version'
 
 import type { Mode } from './agent'
 import { detectCi, isRunningInCI } from './ci'
-import { JsonObject, parseJsonOrUndefined } from './json'
+import { JsonObject } from './json'
 import type { Runtime } from './runtime'
-import type { Schema } from './schema'
 
 // PostHog's own project, where posthog-cli release builds send their events too.
 export const DEFAULT_TELEMETRY_TOKEN = 'sTMFPsFhdP1Ssg'
@@ -19,9 +20,6 @@ const TELEMETRY_BATCH_URL = new URL('/batch/', INGESTION_HOSTS.us)
 // posthog-cli's timeout. A CLI must not hang on its own analytics.
 export const SEND_TIMEOUT_MS = 5000
 const ID_FILE = 'hog-telemetry-id'
-const IDENTITY_FILE = 'hog-telemetry-identity.json'
-const LOOKUP_TIMEOUT_MS = 2000
-const DAY_MS = 24 * 60 * 60 * 1000
 
 export const TelemetryBatch = z.object({ api_key: z.string(), batch: z.array(JsonObject).min(1) })
 
@@ -59,36 +57,6 @@ export interface SentEvent {
     identified: boolean
 }
 
-interface Identity {
-    distinctId?: string
-    organization?: string
-    project?: string
-}
-
-const CachedIdentitySchema = z.object({
-    checkedAt: z.number(),
-    distinctId: z.string().optional(),
-    organization: z.string().optional(),
-    project: z.string().optional(),
-})
-
-type CachedIdentity = z.output<typeof CachedIdentitySchema>
-
-// hog writes this file itself, so a cache it can't read is broken and hog starts a new one.
-const IdentityCacheSchema = z.record(z.string(), CachedIdentitySchema)
-
-// Only PostHog Cloud users exist in the project telemetry goes to.
-function isCloudHost(host: string): boolean {
-    const { hostname } = new URL(host)
-    return hostname === 'posthog.com' || hostname.endsWith('.posthog.com')
-}
-
-// A field hog can't read, such as a null organization, reads as missing, so the event loses only
-// that field.
-const Text = z.string().min(1).optional().catch(undefined)
-const IdentityUser = z.object({ distinct_id: Text, organization: z.object({ id: Text }).optional().catch(undefined) })
-const IdentityProject = z.object({ organization: Text, uuid: Text })
-
 // Usage events for the PostHog team. They belong to the PostHog Cloud user whose key hog uses, and
 // to a random install ID otherwise. Events carry no argument or option values and no error messages,
 // only names, counts and error codes.
@@ -97,8 +65,15 @@ export class Telemetry {
     private enabled: boolean
     private loggedIn: AccessKey | undefined
     readonly invocationId = randomUUID()
+    private installKind: Promise<InstallKind | null> | undefined
     commandName: string | undefined
     credentials: (() => Promise<Credentials>) | undefined
+    // Properties for this run's usage event, which cli.ts sends when the run ends. A command adds
+    // them while it runs, so they go out even when it then fails.
+    private readonly run: Record<string, unknown> = {}
+    // Events other code still builds, such as the API tool library's, which must be queued before
+    // the batch goes out.
+    private readonly pending: (() => Promise<void>)[] = []
 
     constructor(
         private readonly runtime: Runtime,
@@ -123,6 +98,18 @@ export class Telemetry {
         }
     }
 
+    describeRun(properties: Record<string, unknown>): void {
+        Object.assign(this.run, properties)
+    }
+
+    get runProperties(): Readonly<Record<string, unknown>> {
+        return this.run
+    }
+
+    waitBeforeSending(task: () => Promise<void>): void {
+        this.pending.push(task)
+    }
+
     // The run logged in as `key`, so its events belong to that user, and so do the install ID's
     // earlier events, such as the ones a person sent before they had an account.
     loggedInAs(key: AccessKey): void {
@@ -130,7 +117,13 @@ export class Telemetry {
     }
 
     async flush(debug = false): Promise<void> {
-        if (!this.enabled || this.queue.length === 0) {
+        if (!this.enabled) {
+            return
+        }
+
+        await Promise.all(this.pending.splice(0).map((task) => task()))
+
+        if (this.queue.length === 0) {
             return
         }
 
@@ -181,7 +174,12 @@ export class Telemetry {
                   distinctId: randomUUID(),
                   installId: '',
                   identified: false,
-                  properties: { ...this.commonProperties(), invocation_id: undefined, $process_person_profile: false },
+                  properties: {
+                      ...this.commonProperties(),
+                      install_method: await this.installMethod(),
+                      invocation_id: undefined,
+                      $process_person_profile: false,
+                  },
               }
         const sent = await this.post(
             [
@@ -199,7 +197,7 @@ export class Telemetry {
 
     private async sender(): Promise<Sender> {
         const key = this.loggedIn ?? (await this.credentials?.().catch(() => undefined))?.key
-        const identity = key ? await this.identity(key) : undefined
+        const identity = key ? await cloudIdentity(this.runtime, key) : undefined
         const installId = await this.installId()
         const workload = key?.workload && isCloudHost(key.host) ? key.workload : undefined
         // Each CI run is a new machine, and the hash keeps the repository ID out of the event.
@@ -219,6 +217,7 @@ export class Telemetry {
             identified: identity?.distinctId !== undefined,
             properties: {
                 ...this.commonProperties(),
+                install_method: await this.installMethod(),
                 install_id: installId,
                 // A self-hosted project ID means nothing in PostHog Cloud and would tie the install to that instance.
                 env_id: key && isCloudHost(key.host) ? key.projectId : null,
@@ -273,63 +272,13 @@ export class Telemetry {
         }
     }
 
-    // Looks the user up once per key and keeps the answer for 30 days, or a day when PostHog had
-    // none, so most runs send no extra request. A key without the scopes stays anonymous.
-    private async identity(key: AccessKey): Promise<Identity | undefined> {
-        if (!isCloudHost(key.host) || !key.identifiesPerson) {
-            return undefined
-        }
-        let path: string
-        try {
-            path = posthogFile(this.runtime, IDENTITY_FILE)
-        } catch {
-            return undefined
-        }
-        const cacheKey = createHash('sha256').update(`${key.host}\n${key.projectId}\n${key.loginKey}`).digest('hex')
-        let cache: Record<string, CachedIdentity> = {}
-        try {
-            cache = parseJsonOrUndefined(await this.runtime.readFile(path), IdentityCacheSchema) ?? {}
-        } catch {
-            // No cache yet.
-        }
-        const cached = cache[cacheKey]
-        const now = this.runtime.now()
-        if (cached && now - cached.checkedAt < (cached.distinctId ? 30 : 1) * DAY_MS) {
-            return cached
-        }
-        const identity = await this.lookup(key)
-        // Entries old enough to be looked up again anyway are dropped, so logins that ended don't pile up.
-        cache = Object.fromEntries(Object.entries(cache).filter(([, entry]) => now - entry.checkedAt < 30 * DAY_MS))
-        cache[cacheKey] = { ...identity, checkedAt: now }
-        try {
-            await this.runtime.writePrivateFile(path, JSON.stringify(cache))
-        } catch {
-            // Unwritable home: the next run looks it up again.
-        }
-        return identity
-    }
-
-    private async lookup(key: AccessKey): Promise<Identity> {
-        const get = async <T>(path: string, schema: Schema<T>): Promise<T | undefined> => {
-            try {
-                const response = await this.runtime.fetch(new URL(path, key.host), {
-                    headers: { Authorization: `Bearer ${key.token}` },
-                    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
-                })
-                return response.ok ? parseJsonOrUndefined(await response.text(), schema) : undefined
-            } catch {
-                return undefined
-            }
-        }
-        const [user, project] = await Promise.all([
-            get('/api/users/@me/', IdentityUser),
-            get(`/api/projects/${key.projectId}/`, IdentityProject),
-        ])
-        return {
-            distinctId: user?.distinct_id,
-            organization: project?.organization ?? user?.organization?.id,
-            project: project?.uuid,
-        }
+    // Only the kind leaves the machine: the path can hold a user name or a project's folder.
+    private installMethod(): Promise<InstallKind | null> {
+        this.installKind ??= detectInstallMethod(this.runtime).then(
+            (method) => method.kind,
+            () => null
+        )
+        return this.installKind
     }
 
     // A random ID kept next to the credentials, so usage counts machines instead of runs. It says

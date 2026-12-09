@@ -1,10 +1,15 @@
 import os
+import re
 from typing import Literal
 from uuid import UUID
+
+import structlog
 
 from posthog.settings.base_variables import DEBUG, TEST
 from posthog.settings.utils import get_from_env, get_list, get_set
 from posthog.utils import str_to_bool
+
+logger = structlog.get_logger(__name__)
 
 INGESTION_LAG_METRIC_TEAM_IDS = get_list(os.getenv("INGESTION_LAG_METRIC_TEAM_IDS", ""))
 
@@ -103,8 +108,9 @@ NEW_ANALYTICS_CAPTURE_ENDPOINT = os.getenv("NEW_CAPTURE_ENDPOINT", "/i/v0/e/")
 CAPTURE_V1_INTERNAL_ENDPOINT = os.getenv("CAPTURE_V1_INTERNAL_ENDPOINT", "/i/v1/analytics/events")
 CAPTURE_V1_AI_INTERNAL_ENDPOINT = os.getenv("CAPTURE_V1_AI_INTERNAL_ENDPOINT", "/i/v1/ai/events")
 CAPTURE_V1_INTERNAL_MAX_ATTEMPTS = get_from_env("CAPTURE_V1_INTERNAL_MAX_ATTEMPTS", type_cast=int, default=4)
-CAPTURE_V1_INTERNAL_TRANSPORT_RETRIES = get_from_env(
-    "CAPTURE_V1_INTERNAL_TRANSPORT_RETRIES", type_cast=int, default=0 if TEST else 3
+# First retry wait; it doubles per attempt. Zero under test, where no capture service runs.
+CAPTURE_V1_INTERNAL_RETRY_BASE_SECONDS = get_from_env(
+    "CAPTURE_V1_INTERNAL_RETRY_BASE_SECONDS", type_cast=float, default=0.0 if TEST else 0.1
 )
 CAPTURE_V1_INTERNAL_RETRY_AFTER_CAP_SECONDS = get_from_env(
     "CAPTURE_V1_INTERNAL_RETRY_AFTER_CAP_SECONDS", type_cast=float, default=5.0
@@ -185,3 +191,41 @@ AI_RESEARCH_REPLAY_KMS_KEY_ARN = os.getenv("AI_RESEARCH_REPLAY_KMS_KEY_ARN", "")
 AI_RESEARCH_V4_KEY_TABLE = os.getenv("AI_RESEARCH_V4_KEY_TABLE", "")
 AI_RESEARCH_V4_AWS_REGION = os.getenv("AI_RESEARCH_V4_AWS_REGION", "us-east-1")
 AI_RESEARCH_V4_DYNAMODB_ENDPOINT = os.getenv("AI_RESEARCH_V4_DYNAMODB_ENDPOINT", "")
+
+# Also the shortest retention a row can have: the `ai_events` view raises anything lower to this.
+AI_EVENTS_DEFAULT_RETENTION_DAYS = 30
+# `ai_events` partitions by the month a row expires in, so events that arrive together spread over one partition
+# per distinct retention. A few tiers keep the partitions each insert touches few, however many teams are listed.
+_AI_EVENTS_RETENTION_DAYS_TIERS = (AI_EVENTS_DEFAULT_RETENTION_DAYS, 60, 90, 180, 365)
+
+
+def parse_ai_events_retention_days_by_team(raw: str) -> dict[int, int]:
+    retention_days_by_team: dict[int, int] = {}
+    if not raw.strip():
+        return retention_days_by_team
+    for entry in raw.split(","):
+        match = re.fullmatch(r" *([0-9]+):([0-9]+) *", entry)
+        if (
+            match is None
+            or int(match[2]) not in _AI_EVENTS_RETENTION_DAYS_TIERS
+            or int(match[1]) in retention_days_by_team
+        ):
+            # The ingestion parser skips the same entries, so both sides agree on what a malformed value means.
+            logger.error(
+                "AI_EVENTS_RETENTION_DAYS_BY_TEAM has an invalid entry, skipping it",
+                entry=entry,
+                expected=f"team_id:days, days one of {_AI_EVENTS_RETENTION_DAYS_TIERS}, each team once",
+            )
+            continue
+        retention_days_by_team[int(match[1])] = int(match[2])
+    return retention_days_by_team
+
+
+# Teams whose new `ai_events` rows are kept longer than the default, as comma-separated `team_id:days` pairs. The AI
+# ingestion pipeline reads the same variable to stamp the rows, so every deployment that reads `ai_events` needs the
+# value ingestion has: a web or worker process without it treats those teams as having the default retention.
+# Never lower or remove a team's value here until the rows ingestion stamped with the higher one have expired: they
+# live on, and a reader that believes the lower value grades a long session on its tail without any signal.
+AI_EVENTS_RETENTION_DAYS_BY_TEAM = parse_ai_events_retention_days_by_team(
+    os.getenv("AI_EVENTS_RETENTION_DAYS_BY_TEAM", "")
+)

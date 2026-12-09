@@ -2,6 +2,7 @@ import os
 import uuid
 import array
 import socket
+import struct
 import threading
 from collections.abc import AsyncIterable, Callable, Iterator
 from contextlib import contextmanager
@@ -23,17 +24,23 @@ from sshtunnel import BaseSSHTunnelForwarderError
 
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse import clickhouse as ch_module
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.clickhouse import (
     _MAX_CONNECT_ATTEMPTS,
     YIELD_TARGET_ROWS,
     ClickHouseColumn,
     ClickHouseConnectionError,
+    ClickHouseInvalidArrowStreamError,
     _build_query,
     _get_client,
     _get_incremental_row_count,
     _get_partition_settings,
     _has_duplicate_primary_keys,
+    _is_retryable_connect_error,
     _parse_mv_target,
     _project_columns,
     _quote_identifier,
@@ -44,6 +51,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source import (
     _CLOUDFLARE_TUNNEL_DOWN,
     _EGRESS_DENIED_PRIVATE_HOST,
+    _PROXY_AUTH_REQUIRED,
     _REDIRECTED,
     _TEMPORARILY_UNAVAILABLE,
     GENERIC_CONNECTION_ERROR,
@@ -70,6 +78,9 @@ class TestQuoteIdentifier:
             ("CamelCase", "`CamelCase`"),
             ("with space", "`with space`"),
             ("with`backtick", "`with``backtick`"),
+            ("with\\backslash", "`with\\\\backslash`"),
+            ("\\`after_backslash", "`\\\\``after_backslash`"),
+            ("discount%", "`discount\\x25`"),
             ("123starts_with_digit", "`123starts_with_digit`"),
         ],
     )
@@ -492,6 +503,17 @@ class TestClickHouseSourceRetryableErrors:
                 "cloudflare_tunnel_down",
                 "HTTP driver received HTTP status 530, server response: error code: 1033 (for url https://host:8443)",
             ),
+            (
+                # QUOTA_EXCEEDED (code 201): a server-side quota on the connecting user was
+                # exceeded. The quota clears on its own once its interval ends, so this must stay
+                # retryable rather than disable the schema (which would leave it off long after
+                # the quota had already cleared).
+                "quota_exceeded",
+                "Received ClickHouse exception, code: 201, server response: Code: 201. DB::Exception: Quota for "
+                "user `play` for 3600s has been exceeded: execution_time = 601.308620926/600. Interval will end "
+                "at 2026-11-26 04:30:52. Name of quota template: `explorer`. (QUOTA_EXCEEDED) "
+                "(version 26.12.1.396 (official build)) (for url https://play.clickhouse.com:443)",
+            ),
         ],
     )
     def test_bare_gateway_status_is_classified_as_retryable(self, source, _name, error_msg):
@@ -499,6 +521,17 @@ class TestClickHouseSourceRetryableErrors:
         # exception noise on every occurrence instead of silently retried.
         retryable = source.get_retryable_errors()
         assert any(pattern in error_msg for pattern in retryable)
+
+    def test_quota_exceeded_does_not_disable_the_schema(self, source):
+        # A quota-exceeded error must not also appear in get_non_retryable_errors, or
+        # `_handle_import_error` (which consults that dict first) would disable the schema
+        # even though the quota clears on its own.
+        error_msg = (
+            "Received ClickHouse exception, code: 201, server response: Code: 201. DB::Exception: Quota for "
+            "user `play` for 3600s has been exceeded: execution_time = 601.308620926/600. (QUOTA_EXCEEDED)"
+        )
+        non_retryable = source.get_non_retryable_errors()
+        assert not any(pattern in error_msg for pattern in non_retryable)
 
     def test_arrow_stream_flatbuffer_error_is_classified_as_retryable(self, source):
         # pyarrow raises `OSError("Invalid flatbuffers message.")` from its own IPC framing when
@@ -552,6 +585,34 @@ class TestGetClientTransientRetry:
                 self._connect()
         assert mock_get_client.call_count == 1
         mock_sleep.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (
+                "tunnel_500",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 500 Error'))",
+                True,
+            ),
+            (
+                "refused",
+                "ProxyError('Unable to connect to proxy', NewConnectionError(\"HTTPSConnection(host='p', port=3128): "
+                'Failed to establish a new connection: [Errno 111] Connection refused"))',
+                True,
+            ),
+            (
+                "reset",
+                "ProxyError('Unable to connect to proxy', ConnectionResetError(104, 'Connection reset by peer'))",
+                True,
+            ),
+            (
+                "proxy_auth",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
+                False,
+            ),
+        ]
+    )
+    def test_egress_proxy_blips_redial_and_proxy_auth_does_not(self, _name, message, retryable):
+        assert _is_retryable_connect_error(f"Error HTTPSConnectionPool(host='h', port=8443): {message}") is retryable
 
     @parameterized.expand(
         [
@@ -675,6 +736,12 @@ class TestTranslateError:
     def test_egress_denied_host_maps_to_private_host_error(self, msg):
         assert ClickHouseSource._translate_error(msg) == _EGRESS_DENIED_PRIVATE_HOST
 
+    def test_bare_proxy_auth_required_names_the_other_service(self):
+        # No "server response" body at all, unlike the egress-proxy-deny 407 above — some other
+        # service on that host/port demanded proxy credentials, not our own egress proxy.
+        msg = "HTTP driver received HTTP status 407 (for url http://wh.6dt3hlb5.requestrepo.com:18123)"
+        assert ClickHouseSource._translate_error(msg) == _PROXY_AUTH_REQUIRED
+
 
 class TestClickHouseSourceNonRetryableErrors:
     @pytest.fixture
@@ -682,19 +749,32 @@ class TestClickHouseSourceNonRetryableErrors:
         return ClickHouseSource()
 
     @pytest.mark.parametrize(
-        "observed_error",
+        ("observed_error", "expected_message"),
         [
             # Host resolved to a private-range address.
-            "DatabaseError: HTTP driver received HTTP status 407, server response: Egress proxying is denied "
-            "to host '172.20.136.220:8000': no valid IP found among resolved addresses - 172.20.136.220 "
-            "denied by rule 'Deny: Private Range'. . (for url http://example.com:18123)",
+            (
+                "DatabaseError: HTTP driver received HTTP status 407, server response: Egress proxying is denied "
+                "to host '172.20.136.220:8000': no valid IP found among resolved addresses - 172.20.136.220 "
+                "denied by rule 'Deny: Private Range'. . (for url http://example.com:18123)",
+                _EGRESS_DENIED_PRIVATE_HOST,
+            ),
             # Different host and deny rule — the match must not rely on either volatile detail.
-            "DatabaseError: HTTP driver received HTTP status 407, server response: Egress proxying is denied "
-            "to host '169.254.169.254:80': no valid IP found among resolved addresses - 169.254.169.254 "
-            "denied by rule 'Deny: Not Global Unicast'. . (for url http://other.example.com:8443)",
+            (
+                "DatabaseError: HTTP driver received HTTP status 407, server response: Egress proxying is denied "
+                "to host '169.254.169.254:80': no valid IP found among resolved addresses - 169.254.169.254 "
+                "denied by rule 'Deny: Not Global Unicast'. . (for url http://other.example.com:8443)",
+                _EGRESS_DENIED_PRIVATE_HOST,
+            ),
+            # A bare 407 with no body at all is a different host/service answering, not our
+            # egress proxy's SSRF refusal — it must map to the distinct _PROXY_AUTH_REQUIRED
+            # message instead of being swallowed by the egress-denied entry above.
+            (
+                "DatabaseError: HTTP driver received HTTP status 407 (for url http://wh.6dt3hlb5.requestrepo.com:18123)",
+                _PROXY_AUTH_REQUIRED,
+            ),
         ],
     )
-    def test_egress_denied_host_is_non_retryable(self, source, observed_error):
+    def test_407_responses_are_non_retryable(self, source, observed_error, expected_message):
         # Our egress proxy re-resolves the configured host on every connection, independently of
         # this source's own setup-time DNS check — so a host that now resolves to a private/
         # internal address is denied every attempt. Without this entry, `_handle_import_error`
@@ -702,8 +782,8 @@ class TestClickHouseSourceNonRetryableErrors:
         # few attempts (see `get_non_retryable_errors`'s matching entry).
         non_retryable_errors = source.get_non_retryable_errors()
         matching = [key for key in non_retryable_errors if key in observed_error]
-        assert matching, "Egress-denied host error should be recognised as non-retryable"
-        assert all(non_retryable_errors[key] == _EGRESS_DENIED_PRIVATE_HOST for key in matching)
+        assert matching, "Error should be recognised as non-retryable"
+        assert all(non_retryable_errors[key] == expected_message for key in matching)
 
 
 class TestGetSchemas:
@@ -813,20 +893,28 @@ class TestSourceClassValidateCredentials:
         assert msg == GENERIC_CONNECTION_ERROR
 
     @pytest.mark.parametrize(
-        "raw_error,expected",
+        "ssh_error,expected",
         [
-            ("Could not establish session to SSH gateway", "Could not connect to your SSH tunnel"),
             (
-                "Could not establish session to SSH gateway: the SSH server did not accept a connection within 15 seconds",
+                BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"),
                 "Could not connect to your SSH tunnel",
             ),
             (
-                "Problem setting SSH Forwarder up: Couldn't open tunnel 127.0.0.1:0 <> bastion.example.com:9000",
+                BaseSSHTunnelForwarderError(
+                    "Could not establish session to SSH gateway: the SSH server did not accept a connection within 15 seconds"
+                ),
+                "Could not connect to your SSH tunnel",
+            ),
+            (
+                BaseSSHTunnelForwarderError(
+                    "Problem setting SSH Forwarder up: Couldn't open tunnel 127.0.0.1:0 <> bastion.example.com:9000"
+                ),
                 "SSH tunnel settings",
             ),
+            (SSHGatewayClosedBeforeBannerError(), SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE),
         ],
     )
-    def test_ssh_tunnel_errors_return_user_facing_message(self, raw_error, expected):
+    def test_ssh_tunnel_errors_return_user_facing_message(self, ssh_error, expected):
         from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse import source as source_module
 
         source = source_module.ClickHouseSource()
@@ -837,7 +925,7 @@ class TestSourceClassValidateCredentials:
 
         with patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)):
             with patch.object(source, "is_database_host_valid", return_value=(True, None)):
-                with patch.object(source, "get_schemas", side_effect=BaseSSHTunnelForwarderError(raw_error)):
+                with patch.object(source, "get_schemas", side_effect=ssh_error):
                     with patch.object(source_module, "capture_exception"):
                         valid, msg = source.validate_credentials(config, team_id=1)
 
@@ -871,14 +959,22 @@ class TestHasDuplicatePrimaryKeys:
     @parameterized.expand(
         [
             (
-                "remote_disconnected",
-                "Caused by ProxyError('Cannot connect to proxy.', "
-                "RemoteDisconnected('Remote end closed connection without response'))",
+                "proxy_dropped_connect",
+                "Caused by ProxyError('Unable to connect to proxy', EgressProxyTunnelDropped(\"Proxy dropped the "
+                "CONNECT: RemoteDisconnected('Remote end closed connection without response')\"))",
             ),
-            ("timeout", "Caused by ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))"),
+            (
+                "timeout",
+                "Caused by ProxyError('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
+            ),
             (
                 "new_connection_error",
-                "Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('could not connect'))",
+                "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
+            ),
+            (
+                "proxy_unresolvable",
+                "Caused by ProxyError('Unable to connect to proxy', NameResolutionError(\"<HTTPConnection("
+                "host='proxy.example.com', port=4750)>: Failed to resolve 'proxy.example.com'\"))",
             ),
         ]
     )
@@ -1190,6 +1286,30 @@ class TestGetRowsBatching:
         # First yield must have crossed the row target.
         assert yielded[0].num_rows >= YIELD_TARGET_ROWS
 
+    @parameterized.expand(
+        [
+            ("uint8", pa.uint8(), 200, pa.int16()),
+            ("uint16", pa.uint16(), 40_000, pa.int32()),
+            ("uint32", pa.uint32(), 3_000_000_000, pa.int64()),
+            ("uint64_has_no_wider_signed_type", pa.uint64(), 2**63 + 5, pa.uint64()),
+        ]
+    )
+    def test_widens_unsigned_integers_so_delta_can_store_later_values(self, _name, source_type, big, expected_type):
+        blocks = [
+            pa.RecordBatch.from_arrays(
+                [pa.array([1, 2], type=pa.int64()), pa.array([1, None], type=source_type)], names=["id", "n"]
+            ),
+            pa.RecordBatch.from_arrays(
+                [pa.array([3], type=pa.int64()), pa.array([big], type=source_type)], names=["id", "n"]
+            ),
+        ]
+
+        with patch.object(ch_module, "YIELD_TARGET_ROWS", 2):
+            yielded = self._run_get_rows(blocks)
+
+        assert [table.schema.field("n").type for table in yielded] == [expected_type, expected_type]
+        assert [table.column("n").to_pylist() for table in yielded] == [[1, None], [big]]
+
     def test_skips_empty_blocks(self):
         blocks = [self._block(0), self._block(50), self._block(0)]
         yielded = self._run_get_rows(blocks)
@@ -1265,6 +1385,65 @@ class TestGetRowsBatching:
 
         with pytest.raises(pa.ArrowInvalid, match="unsupported feature"):
             self._run_get_rows([], stream_client=stream_client)
+
+    def _decode_with_offsets(self, data_type, offsets):
+        values = pa.array([b"A" * 13, b"B" * 13], type=pa.binary()).view(data_type)
+        batch = pa.RecordBatch.from_arrays([values], names=["id"])
+        sink = pa.BufferOutputStream()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        stream = sink.getvalue().to_pybytes()
+        written = struct.pack("<3i", 0, 13, 26)
+        assert stream.count(written) == 1
+        return pa.ipc.open_stream(stream.replace(written, struct.pack("<3i", *offsets))).read_next_batch()
+
+    @parameterized.expand(
+        [
+            ("binary_last_offset_past_data", pa.binary(), (0, 4096, 8192)),
+            ("binary_inner_offset_past_data", pa.binary(), (0, 4096, 26)),
+            ("string_last_offset_past_data", pa.string(), (0, 4096, 8192)),
+            ("string_inner_offset_past_data", pa.string(), (0, 4096, 26)),
+        ]
+    )
+    def test_rejects_arrow_batches_whose_offsets_leave_the_data_buffer(self, _name, data_type, offsets):
+        with pytest.raises(ClickHouseInvalidArrowStreamError) as raised:
+            self._run_get_rows([self._decode_with_offsets(data_type, offsets)])
+
+        assert any(key in str(raised.value) for key in ClickHouseSource().get_non_retryable_errors())
+
+    def test_rejects_binary_view_that_points_past_its_buffer(self):
+        values = pa.array([b"A" * 20, b"B" * 20], type=pa.binary_view())
+        batch = pa.RecordBatch.from_arrays([values], names=["id"])
+        sink = pa.BufferOutputStream()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        stream = sink.getvalue().to_pybytes()
+        written = struct.pack("<i4sii", 20, b"BBBB", 0, 20)
+        assert stream.count(written) == 1
+        forged = pa.ipc.open_stream(stream.replace(written, struct.pack("<i4sii", 20, b"BBBB", 0, 4096)))
+
+        with pytest.raises(ClickHouseInvalidArrowStreamError):
+            self._run_get_rows([forged.read_next_batch()])
+
+    @parameterized.expand(
+        [
+            ("string", lambda strings: strings),
+            ("list_of_string", lambda strings: pa.ListArray.from_arrays(pa.array([0, 1, 2], pa.int32()), strings)),
+            ("tuple_with_string", lambda strings: pa.StructArray.from_arrays([strings], names=["s"])),
+            (
+                "map_of_string",
+                lambda strings: pa.MapArray.from_arrays(pa.array([0, 1, 2], pa.int64()), strings, strings),
+            ),
+        ]
+    )
+    def test_accepts_string_values_that_are_not_utf8(self, _name, wrap):
+        not_utf8 = pa.array([b"\xff\xfe", b"ok"], type=pa.binary()).view(pa.string())
+        label = wrap(not_utf8)
+        block = pa.RecordBatch.from_arrays([pa.array([1, 2]), label], names=["id", "label"])
+
+        yielded = self._run_get_rows([block])
+
+        assert yielded[0].column("label").combine_chunks().equals(label)
 
     def test_other_query_errors_do_not_fall_back_to_native(self):
         stream_client = MagicMock()

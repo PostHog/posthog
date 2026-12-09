@@ -54,6 +54,7 @@ type SuppressionWriter = Pick<
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const POSITIVE_INTEGER = /^[1-9][0-9]{0,15}$/
+const UNSAVED_FLOW_ID = 'new'
 const NON_NEGATIVE_INTEGER = /^(0|[1-9][0-9]{0,15})$/
 const ACTION_ID = /^[A-Za-z0-9_-]{1,128}$/
 
@@ -96,7 +97,7 @@ export function parseSandboxTags(tags: Record<string, string[]> | undefined): Sa
         team === null ||
         !POSITIVE_INTEGER.test(team) ||
         flow === null ||
-        !UUID.test(flow) ||
+        !(UUID.test(flow) || (test === 'true' && flow === UNSAVED_FLOW_ID)) ||
         run === null ||
         !UUID.test(run) ||
         action === null ||
@@ -203,15 +204,13 @@ export class SandboxFeedbackService {
         const strict = { throwOnFailure: true }
         switch (record.eventType) {
             case 'Delivery': {
-                const delivered = sentToRecipients(
-                    record,
-                    asRecipients(record.delivery.recipients ?? record.mail.destination)
-                )
+                const reported = record.delivery.recipients
+                const delivered = sentToRecipients(record, asRecipients(reported ?? record.mail.destination))
                 if (delivered.length === 0) {
                     count('not_sent_to')
                     return null
                 }
-                if (!isTest) {
+                if (!isTest && reported) {
                     await this.suppression.recordDeliveries(
                         teamId,
                         delivered.map((r) => r.emailAddress),

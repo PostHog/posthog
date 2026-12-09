@@ -19,13 +19,14 @@ import {
   DISMISSAL_REASON_OPTIONS,
   type DismissalReasonOptionValue,
   type GatewayModel,
-  getCloudTaskGatewayUrl,
+  gatewayModelRowsFromTaskModels,
   isSupportedReasoningEffort,
   normalizeGatewayModelsResponse,
   RESOLVE_REASON_OPTIONS,
   type ReportStateReason,
   type ResolveReasonOptionValue,
   resolveCloudInitialPermissionMode,
+  taskModelsUrl,
 } from "@posthog/shared";
 import type {
   ActionabilityJudgmentArtefact,
@@ -86,7 +87,6 @@ import type {
   WorkClaimArtefact,
   WorkReleaseArtefact,
 } from "@posthog/shared/domain-types";
-import { buildPosthogProjectHeaderRecord } from "@posthog/shared/posthog-property-headers";
 import {
   spaceSetupInputSchema,
   spaceSetupStartedSchema,
@@ -130,6 +130,10 @@ import {
 } from "./fetcher";
 import { type ResolvedPerson, targetedDistinctIds } from "./flag-audience";
 import { createApiClient, type Schemas } from "./generated";
+import {
+  parseLogEntriesPage,
+  type TaskRunSessionLogsPage,
+} from "./log-entries";
 import type {
   McpAgentGrantScope,
   McpAuditCounts,
@@ -306,14 +310,8 @@ export interface RecordingExport {
 }
 
 type SessionLogsPage =
-  | { ok: true; entries: StoredLogEntry[]; headers: Headers }
+  | { ok: true; body: string; headers: Headers }
   | { ok: false; status: number; statusText: string };
-
-export interface TaskRunSessionLogsPage {
-  entries: StoredLogEntry[];
-  hasMore: boolean;
-  matchingCount: number | null;
-}
 
 export interface TaskUsage {
   token_cost_usd: number;
@@ -694,6 +692,12 @@ export interface ScoutConfig {
    * absent entirely on backends predating the field.
    */
   description?: string;
+  /**
+   * The name the team set for the scout. Empty string when unset; absent
+   * entirely on backends predating the field. Read it through
+   * `scoutDisplayName`, which falls back to the skill name.
+   */
+  display_name?: string;
   /**
    * Where the scout came from: "canonical" for a scout PostHog ships and
    * maintains (seeded from products/signals/skills), "custom" for one a team
@@ -2122,6 +2126,7 @@ function parseAvailableSuggestedReviewersPayload(
 export class PostHogAPIClient {
   private api: ReturnType<typeof createApiClient>;
   private _teamId: number | null = null;
+  private _organizationId: string | null = null;
   private githubConnectFrom: string;
   private readonly apiHost: string;
   private readonly taskClientProvenance: TaskClientProvenance;
@@ -2156,6 +2161,27 @@ export class PostHogAPIClient {
 
   setTeamId(teamId: number | null | undefined): void {
     this._teamId = teamId ?? null;
+    this._organizationId = null;
+  }
+
+  setOrganizationId(organizationId: string | null | undefined): void {
+    this._organizationId = organizationId ?? null;
+  }
+
+  // Organization routes name the organization of the client's project. The `@current` alias would
+  // resolve to the user's current organization on the server instead, and another tab, device or
+  // client can change that at any time.
+  private async getOrganizationId(): Promise<string> {
+    if (this._organizationId !== null) {
+      return this._organizationId;
+    }
+    const project = await this.getProject(await this.getTeamId());
+    this._organizationId = project.organization;
+    return this._organizationId;
+  }
+
+  private async organizationPath(path: string): Promise<string> {
+    return `/api/organizations/${encodeURIComponent(await this.getOrganizationId())}/${path}`;
   }
 
   private async getTeamId(): Promise<number> {
@@ -2184,16 +2210,15 @@ export class PostHogAPIClient {
 
   async getCloudTaskGatewayModels(): Promise<GatewayModel[]> {
     const teamId = await this.getTeamId();
-    const url = new URL(`${getCloudTaskGatewayUrl(this.apiHost)}/v1/models`);
+    const url = new URL(taskModelsUrl(this.apiHost, teamId));
     const response = await this.api.fetcher.fetch({
       method: "get",
       url,
       path: url.pathname,
-      parameters: {
-        header: buildPosthogProjectHeaderRecord(teamId),
-      },
     });
-    return normalizeGatewayModelsResponse(await response.json());
+    return normalizeGatewayModelsResponse(
+      gatewayModelRowsFromTaskModels(await response.json()),
+    );
   }
 
   async getCloudTaskConfigOptions(
@@ -4069,7 +4094,12 @@ export class PostHogAPIClient {
 
   // GET with the wiki's shared read semantics: 404 (never enabled or missing
   // page) reads as null, 403 (privacy guard) as ContextWikiUnavailableError.
-  private async getContextWikiResource<T>(urlPath: string): Promise<T | null> {
+  private async getContextWikiResource<T>(
+    contextLayerPath: string,
+  ): Promise<T | null> {
+    const urlPath = await this.organizationPath(
+      `context_layer/${contextLayerPath}`,
+    );
     try {
       const response = await this.api.fetcher.fetch({
         method: "get",
@@ -4089,49 +4119,41 @@ export class PostHogAPIClient {
   }
 
   async getContextWikiTree(): Promise<ContextWikiTree | null> {
-    return this.getContextWikiResource<ContextWikiTree>(
-      `/api/organizations/@current/context_layer/tree/`,
-    );
+    return this.getContextWikiResource<ContextWikiTree>("tree/");
   }
 
   async getContextWikiPage(path: string): Promise<ContextWikiPage | null> {
     return this.getContextWikiResource<ContextWikiPage>(
-      `/api/organizations/@current/context_layer/pages/?path=${encodeURIComponent(path)}`,
+      `pages/?path=${encodeURIComponent(path)}`,
     );
   }
 
   async getContextWikiHealthReport(): Promise<ContextWikiHealthReport | null> {
-    return this.getContextWikiResource<ContextWikiHealthReport>(
-      `/api/organizations/@current/context_layer/wiki/report/`,
-    );
+    return this.getContextWikiResource<ContextWikiHealthReport>("wiki/report/");
   }
 
   async getChannelContextWikiPage(
     channelId: string,
   ): Promise<ChannelContextWikiPage | null> {
     return this.getContextWikiResource<ChannelContextWikiPage>(
-      `/api/organizations/@current/context_layer/channel-pages/${encodeURIComponent(channelId)}/`,
+      `channel-pages/${encodeURIComponent(channelId)}/`,
     );
   }
 
   async getContextWikiDreams(): Promise<ContextWikiDreamList | null> {
-    return this.getContextWikiResource<ContextWikiDreamList>(
-      `/api/organizations/@current/context_layer/dreams/`,
-    );
+    return this.getContextWikiResource<ContextWikiDreamList>("dreams/");
   }
 
   async getContextWikiDream(
     sha: string,
   ): Promise<ContextWikiDreamDetail | null> {
     return this.getContextWikiResource<ContextWikiDreamDetail>(
-      `/api/organizations/@current/context_layer/dreams/${encodeURIComponent(sha)}/`,
+      `dreams/${encodeURIComponent(sha)}/`,
     );
   }
 
   async getContextWikiProposals(): Promise<ContextWikiPageProposal[] | null> {
-    const response = await this.getContextWikiResource<unknown>(
-      "/api/organizations/@current/context_layer/proposals/",
-    );
+    const response = await this.getContextWikiResource<unknown>("proposals/");
     return response === null
       ? null
       : contextWikiProposalsSchema.parse(response);
@@ -4140,7 +4162,9 @@ export class PostHogAPIClient {
   async applyContextWikiProposal(
     id: string,
   ): Promise<ContextWikiProposalApplyResult> {
-    const path = `/api/organizations/@current/context_layer/proposals/${encodeURIComponent(id)}/apply/`;
+    const path = await this.organizationPath(
+      `context_layer/proposals/${encodeURIComponent(id)}/apply/`,
+    );
     const response = await this.api.fetcher.fetch({
       method: "post",
       url: new URL(`${this.api.baseUrl}${path}`),
@@ -4162,7 +4186,7 @@ export class PostHogAPIClient {
     content: string;
     baseHead?: string;
   }): Promise<{ head_sha: string }> {
-    const urlPath = `/api/organizations/@current/context_layer/pages/`;
+    const urlPath = await this.organizationPath("context_layer/pages/");
     try {
       const response = await this.api.fetcher.fetch({
         method: "put",
@@ -4201,7 +4225,7 @@ export class PostHogAPIClient {
   }
 
   async enableContextWiki(): Promise<{ head_sha: string }> {
-    const urlPath = `/api/organizations/@current/context_layer/enable/`;
+    const urlPath = await this.organizationPath("context_layer/enable/");
     try {
       const response = await this.api.fetcher.fetch({
         method: "post",
@@ -4456,7 +4480,9 @@ export class PostHogAPIClient {
     const ORG_MEMBERS_MAX_PAGES = 20;
     const ORG_MEMBERS_PAGE_SIZE = 200;
     const all: OrganizationMemberBasic[] = [];
-    let urlPath = `/api/organizations/@current/members/?limit=${ORG_MEMBERS_PAGE_SIZE}`;
+    let urlPath = await this.organizationPath(
+      `members/?limit=${ORG_MEMBERS_PAGE_SIZE}`,
+    );
     for (let i = 0; i < ORG_MEMBERS_MAX_PAGES; i++) {
       const response = await this.api.fetcher.fetch({
         method: "get",
@@ -5184,6 +5210,13 @@ export class PostHogAPIClient {
     }
   }
 
+  async heartbeatTaskRun(taskId: string, runId: string): Promise<void> {
+    const teamId = await this.getTeamId();
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/heartbeat/`;
+    const url = new URL(`${this.api.baseUrl}${path}`);
+    await this.api.fetcher.fetch({ method: "post", url, path });
+  }
+
   // AbortController + setTimeout because Hermes, which runs this client on
   // mobile, has no AbortSignal.timeout.
   private async fetchSessionLogsPage(
@@ -5214,8 +5247,8 @@ export class PostHogAPIClient {
         }
         // Read the body here, while the timer is still armed: fetch resolves on
         // headers, and a page body stalling after them is what wedges hydration.
-        const entries = (await response.json()) as StoredLogEntry[];
-        return { ok: true, entries, headers: response.headers };
+        const body = await response.text();
+        return { ok: true, body, headers: response.headers };
       } catch (err) {
         const status = requestErrorStatus(err);
         const retryable = status === undefined || status >= 500;
@@ -5233,37 +5266,30 @@ export class PostHogAPIClient {
     options: { limit: number; offset?: number; after?: string },
   ): Promise<TaskRunSessionLogsPage> {
     const teamId = await this.getTeamId();
-    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/session_logs/`;
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/log_entries/`;
     const url = new URL(`${this.api.baseUrl}${path}`);
+    const offset = options.offset ?? 0;
     url.searchParams.set("limit", String(options.limit));
-    if (options.offset) {
-      url.searchParams.set("offset", String(options.offset));
-    }
+    url.searchParams.set("start", String(offset));
     if (options.after) {
       url.searchParams.set("after", options.after);
     }
-    const page = await this.fetchSessionLogsPage(
-      url,
-      path,
-      options.offset ?? 0,
-    );
+    const page = await this.fetchSessionLogsPage(url, path, offset);
     if (!page.ok) {
       throw new Error(
-        `Failed to fetch session logs page at offset ${options.offset ?? 0}: ${page.status} ${page.statusText}`,
+        `Failed to fetch session logs page at offset ${offset}: ${page.status} ${page.statusText}`,
       );
     }
-    // Number(null) is 0, so an absent header must stay null.
-    const matchingHeader = page.headers.get("X-Matching-Count");
-    const matchingCount =
-      matchingHeader === null ? null : Number(matchingHeader);
-    return {
-      entries: page.entries,
-      hasMore: page.headers.get("X-Has-More") === "true",
-      matchingCount:
-        matchingCount !== null && Number.isFinite(matchingCount)
-          ? matchingCount
-          : null,
-    };
+    return parseLogEntriesPage(page.body, page.headers, offset);
+  }
+
+  async getTaskRunLog(taskId: string, runId: string): Promise<string> {
+    const teamId = await this.getTeamId();
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/log_entries/`;
+    const url = new URL(`${this.api.baseUrl}${path}`);
+    url.searchParams.set("scope", "run");
+    const response = await this.api.fetcher.fetch({ method: "get", url, path });
+    return await response.text();
   }
 
   async getTaskRunSessionLogsResult(
@@ -5837,6 +5863,7 @@ export class PostHogAPIClient {
     if (params?.ordering) {
       url.searchParams.set("ordering", params.ordering);
     }
+    if (params?.sort) url.searchParams.set("sort", params.sort);
     if (params?.search) url.searchParams.set("search", params.search);
     if (params?.unread !== undefined)
       url.searchParams.set("unread", String(params.unread));

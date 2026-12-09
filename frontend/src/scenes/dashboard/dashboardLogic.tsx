@@ -59,7 +59,9 @@ import { getJSHeapMemory, uuid } from 'lib/utils/dom'
 import { DashboardEventSource, eventUsageLogic, filtersForAnalytics, sanitizeQuery } from 'lib/utils/eventUsageLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { shouldCancelQuery } from 'lib/utils/requests'
-import { toParams } from 'lib/utils/url'
+import { getRelativeNextPath, toParams } from 'lib/utils/url'
+import { analyticsBackLink } from 'scenes/analytics/analyticsBackLink'
+import { analyticsParentBreadcrumb } from 'scenes/analytics/analyticsParentBreadcrumb'
 import {
     DashboardFilterChangeType,
     dashboardViewedProperties,
@@ -123,6 +125,7 @@ import {
     TextModel,
     TileLayout,
 } from '~/types'
+import type { TeamPublicType, TeamType, UserType } from '~/types'
 
 import { addInsightToDashboardLogic } from 'products/dashboards/frontend/addInsightToDashboardModalLogic'
 import { getImageOnlyTextCardImage } from 'products/dashboards/frontend/components/ImageTile/imageTileUtils'
@@ -173,7 +176,6 @@ import {
 import { TileFiltersOverride } from 'products/dashboards/frontend/TileFiltersOverride'
 import { calculateDuplicateLayout, calculateLayouts } from 'products/dashboards/frontend/tileLayouts'
 import { tileLogic } from 'products/dashboards/frontend/tileLogic'
-import type { TileCarryKind } from 'products/dashboards/frontend/useCarryTile'
 import {
     chunkTileIds,
     fetchRunWidgets,
@@ -229,6 +231,16 @@ import {
     searchParamsWithUrlFilters,
     shouldSharedDashboardAutoForceForStaleTime,
 } from './dashboardUtils'
+import {
+    deferOffscreenTiles,
+    isTelemetryInsight,
+    dashboardV2Logic,
+    loadScrolledInTiles,
+    tilesInViewForAutoRefresh,
+    omitsTileResultsOnLoad,
+    refreshThroughBoardStream,
+    telemetryTileLoadQueue,
+} from './dashboardV2Logic'
 
 function dashboardSettingsMatch(first: DashboardSettings, second: DashboardSettings): boolean {
     return dashboardFiltersEqual(first.filters, second.filters) && equal(first.variables, second.variables)
@@ -242,16 +254,29 @@ function tileGroupLoadProperties(
     return { ...tileGroupProperties(groupDisplay, tiles), collapsed_group_count: collapsedTileGroupKeys.length }
 }
 
+/** Where a tile's load spent its time, apart from refresh_duration_ms. */
+interface TileLoadTiming {
+    // From the tile joining the load queue to its first request starting.
+    queueWaitMs: number
+    // From the request that returned the result starting to its response. Earlier capacity retries and their
+    // backoff are not in it, so a cache hit stays fast here even when the tile waited for capacity.
+    requestMs: number | undefined
+    dashboardV2Ui: boolean
+}
+
 function reportDashboardTileRefreshed(
     dashboardId: number,
     tile: DashboardTile,
+    servedFromCache: boolean | undefined,
     filters: Record<string, any>,
     variables: Record<string, any>,
     refreshDurationMs: number,
     individualRefresh: boolean,
     requestTiming: ApiRequestTiming | undefined,
+    loadTiming: TileLoadTiming,
     filterChange?: PendingFilterChange,
-    isAutomatic = false
+    isAutomatic = false,
+    eventProperties?: Record<string, unknown>
 ): void {
     const insight = tile.insight
     const sanitizedQuery = insight?.query ? sanitizeQuery(insight.query) : {}
@@ -261,12 +286,19 @@ function reportDashboardTileRefreshed(
         dashboard_id: dashboardId,
         insight_id: insight?.id,
         insight_short_id: insight?.short_id,
-        was_cached: tile.is_cached,
+        was_cached: servedFromCache,
+        // Auto-refresh ticks against loads and refreshes a person started
+        is_automatic: isAutomatic,
+        // Mostly true, since a load only refreshes tiles whose cached result is stale
+        was_cached_before_refresh: tile.is_cached,
         last_refreshed: insight?.last_refresh?.toString(),
         refresh_age: insight?.last_refresh ? now().diff(insight?.last_refresh, 'seconds') : undefined,
         filters: filtersForAnalytics(filters),
         variables,
         refresh_duration_ms: refreshDurationMs,
+        queue_wait_ms: loadTiming.queueWaitMs,
+        request_ms: loadTiming.requestMs,
+        dashboard_v2_ui: loadTiming.dashboardV2Ui,
         individual_refresh: individualRefresh,
         ...flattenRequestTiming(requestTiming, ''),
         ...sanitizedQuery,
@@ -277,6 +309,7 @@ function reportDashboardTileRefreshed(
                   all_insights_succeeded: filterChange.remainingInsightIds.size === 0,
               }
             : {}),
+        ...eventProperties,
     })
 }
 
@@ -286,17 +319,13 @@ const QUERY_SHARING_STREAM_WORKERS = 4
 const LAYOUT_UNDO_LIMIT = 20
 
 // Placements that show the dashboard's editing controls.
-const EDITABLE_PLACEMENTS = [
-    DashboardPlacement.Dashboard,
-    DashboardPlacement.ProjectHomepage,
-    DashboardPlacement.Builtin,
-]
+const EDITABLE_PLACEMENTS = [DashboardPlacement.Dashboard, DashboardPlacement.Builtin]
 
 /** `deferred` means a tab switch stopped the load, and the tile waits for its tab to open again. */
 type InsightTileRefreshOutcome = 'refreshed' | 'cached' | 'errored' | 'aborted' | 'deferred'
 
 /** How a load ran, so a tile whose load a tab switch stops can load the same way later. */
-interface TileLoadRefresh {
+export interface TileLoadRefresh {
     forceRefresh: boolean
     settings: DashboardSettings
 }
@@ -313,12 +342,32 @@ interface InsightTileRefresh {
     settings: DashboardSettings
     signal: AbortSignal
     queue: TaskQueue
+    telemetryQueue: TaskQueue
     tileLoads: TileLoads<TileLoadRefresh>
+    dashboardV2Ui: boolean
+    eventProperties?: Record<string, unknown>
+    maxAttempts?: number
+    asyncFallback?: boolean
 }
 
 /** One queue for every insight and widget load, so a dashboard never sends more than the cap at the same time. */
 function tileLoadQueue(cache: Record<string, any>): TaskQueue {
     return (cache.tileLoadQueue ??= new TaskQueue(TILE_REFRESH_CONCURRENCY))
+}
+
+/**
+ * The queues an insight load runs in. With dashboard-v2, metrics tiles get their own queue,
+ * so analytics tiles never wait behind them.
+ */
+function insightTileQueues(
+    cache: Record<string, any>,
+    dashboardV2Enabled: boolean
+): Pick<InsightTileRefresh, 'queue' | 'telemetryQueue'> {
+    const queue = tileLoadQueue(cache)
+    return {
+        queue,
+        telemetryQueue: dashboardV2Enabled ? telemetryTileLoadQueue(cache) : queue,
+    }
 }
 
 function tileLoads(cache: Record<string, any>): TileLoads<TileLoadRefresh> {
@@ -355,13 +404,20 @@ async function refreshInsightTile(
         isAutomatic,
         settings,
         signal: refreshSignal,
-        queue,
+        queue: analyticsQueue,
+        telemetryQueue,
         tileLoads,
+        dashboardV2Ui,
+        eventProperties,
+        maxAttempts,
+        asyncFallback,
     }: InsightTileRefresh
 ): Promise<InsightTileRefreshOutcome> {
     const insight = tile.insight
+    const queue = isTelemetryInsight(insight) ? telemetryQueue : analyticsQueue
     const queryId = uuid()
-    let queryStartTime = performance.now()
+    const enqueuedAt = performance.now()
+    let queryStartTime = enqueuedAt
     let requestTiming: ApiRequestTiming | undefined
     const { signal, finish } = tileLoads.start([tile.id], refreshSignal, { forceRefresh, settings })
 
@@ -383,7 +439,10 @@ async function refreshInsightTile(
                 },
                 filters,
                 variables,
-                tile.filters_overrides
+                tile.filters_overrides,
+                maxAttempts,
+                undefined,
+                asyncFallback
             )
         }, signal)
 
@@ -397,13 +456,20 @@ async function refreshInsightTile(
         reportDashboardTileRefreshed(
             dashboardId,
             tile,
+            refreshedInsight.is_cached,
             urlFilters,
             variables,
             Math.floor(performance.now() - queryStartTime),
             false,
             requestTiming,
+            {
+                queueWaitMs: Math.floor(queryStartTime - enqueuedAt),
+                requestMs: requestTiming ? Math.floor(requestTiming.request_total_ms) : undefined,
+                dashboardV2Ui,
+            },
             undefined,
-            isAutomatic
+            isAutomatic,
+            eventProperties
         )
         return refreshedInsight.is_cached ? 'cached' : 'refreshed'
     } catch (e: any) {
@@ -777,6 +843,8 @@ function mergeUpdatedWidgetTileIntoDashboard(dashboard: DashboardType, updatedTi
 export interface dashboardLogicValues {
     internetConnectionIssue: boolean // apiStatusLogic
     tileGroupChoices: TileGroupChoices // dashboardTileGroupChoicesLogic
+    dashboardV2Enabled: boolean // dashboardV2Logic
+    deferredTileIds: number[] // dashboardV2Logic
     deletionCutoff: Dayjs | null // dataRetentionBannerLogic
     dismissed: boolean // dataRetentionBannerLogic
     getTheme: (themeId: number | string | null | undefined) => DataColorTheme | null // dataThemeLogic
@@ -793,10 +861,11 @@ export interface dashboardLogicValues {
     addWidgetTileLoading: boolean
     anyInsightReachesDeletion: boolean
     apiUrl: (
-        refresh?: RefreshType | undefined,
-        filtersOverride?: DashboardFilter | undefined,
-        variablesOverride?: Record<string, HogQLVariable> | undefined,
-        layoutSize?: 'sm' | 'xs' | undefined
+        refresh?: RefreshType,
+        filtersOverride?: DashboardFilter,
+        variablesOverride?: Record<string, HogQLVariable>,
+        layoutSize?: 'sm' | 'xs',
+        omitTileResults?: boolean
     ) => string
     asDashboardTemplate: DashboardTemplateEditorType | undefined
     autoBreakdownColorsEnabled: boolean
@@ -816,7 +885,6 @@ export interface dashboardLogicValues {
     canSaveProjectDashboardTemplate: boolean
     canUndoLayoutChange: boolean
     cancellingPreview: boolean
-    carryingTile: TileCarryKind | null
     changedFilterCount: number
     collapsedTileGroupKeys: string[]
     collapsedTileIds: Set<number>
@@ -862,6 +930,7 @@ export interface dashboardLogicValues {
     filtersDirty: boolean
     filtersOverrideForLoad: DashboardFilter
     filtersOverrideForRequests: DashboardFilter
+    hasAnalyticsInsights: boolean
     hasInvalidDashboardId: boolean
     hasUnsavedColorChanges: boolean
     hasUnsavedLayoutChanges: boolean
@@ -872,6 +941,7 @@ export interface dashboardLogicValues {
     insightTiles: DashboardTile[]
     isEditablePlacement: boolean
     isPinned: boolean
+    isPreview: boolean
     isRefreshing: (id: string) => boolean
     isRefreshingQueued: (id: string) => boolean
     isSavingTags: boolean
@@ -890,6 +960,7 @@ export interface dashboardLogicValues {
     nextAllowedDashboardRefresh: Dayjs | null
     nextWidgetStaleAt: number | null
     oldestRefreshed: Dayjs | null
+    openMetricsTileIds: number[]
     pageVisibility: boolean
     pendingInsertion: PendingInsertion | null
     persistableDashboardFilters: DashboardFilter
@@ -969,14 +1040,40 @@ export interface dashboardLogicValues {
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface dashboardLogicActions {
+    refreshDeferredTiles: (
+        tileIds: number[],
+        forceRefresh: boolean,
+        settings: DashboardSettings | null,
+        isAutomatic: boolean
+    ) => {
+        forceRefresh: boolean
+        isAutomatic: boolean
+        settings: DashboardSettings | null
+        tileIds: number[]
+    } // dashboardV2Logic
+    setTileInView: (
+        tileId: number,
+        inView: boolean
+    ) => {
+        inView: boolean
+        tileId: number
+    } // dashboardV2Logic
     abortAnyRunningQuery: () => {
         value: true
     }
-    abortQuery: (payload: { deferred?: boolean; queryId: string; queryStartTime: number; shortId: InsightShortId }) => {
-        deferred?: boolean | undefined
+    abortQuery: (payload: {
+        deferred?: boolean
         queryId: string
         queryStartTime: number
         shortId: InsightShortId
+        /** Another abortQuery already cancelled this queryId, so this one only updates the tile's state. */
+        skipCancel?: boolean
+    }) => {
+        deferred?: boolean
+        queryId: string
+        queryStartTime: number
+        shortId: InsightShortId
+        skipCancel?: boolean
     }
     addTileGroup: (title?: string) => {
         title: string
@@ -1155,8 +1252,8 @@ export interface dashboardLogicActions {
         retry?: boolean
     }) => {
         action: DashboardLoadAction
-        manualDashboardRefresh?: boolean | undefined
-        retry?: boolean | undefined
+        manualDashboardRefresh?: boolean
+        retry?: boolean
     }
     loadDashboardStreamingFailure: (
         error: string,
@@ -1169,15 +1266,15 @@ export interface dashboardLogicActions {
         dashboard: DashboardType | null,
         payload?: {
             action: DashboardLoadAction
-            manualDashboardRefresh?: boolean | undefined
-            retry?: boolean | undefined
+            manualDashboardRefresh?: boolean
+            retry?: boolean
         }
     ) => {
         dashboard: DashboardType | null
         payload?: {
             action: DashboardLoadAction
-            manualDashboardRefresh?: boolean | undefined
-            retry?: boolean | undefined
+            manualDashboardRefresh?: boolean
+            retry?: boolean
         }
     }
     loadDashboardSuccess: (
@@ -1292,7 +1389,7 @@ export interface dashboardLogicActions {
         batchId: string
         result: {
             cached: boolean
-            debug?: DashboardSharingDebugApi | undefined
+            debug?: DashboardSharingDebugApi
             failed: boolean
         }
         tileId: number
@@ -1317,12 +1414,12 @@ export interface dashboardLogicActions {
         previewUnsavedFilters?: boolean
     }) => {
         action: DashboardLoadAction | RefreshDashboardItemsAction
-        forceRefresh?: boolean | undefined
-        isAutomatic?: boolean | undefined
-        previewUnsavedFilters?: boolean | undefined
+        forceRefresh?: boolean
+        isAutomatic?: boolean
+        previewUnsavedFilters?: boolean
     }
     refreshDashboardWidgets: (payload: { forceRefresh?: boolean; tileIds: number[] }) => {
-        forceRefresh?: boolean | undefined
+        forceRefresh?: boolean
         tileIds: number[]
     }
     refreshOpenTileGroupsWaiting: () => {
@@ -1496,9 +1593,6 @@ export interface dashboardLogicActions {
     }
     setButtonTileId: (buttonTileId: DashboardTileIdOrNew) => {
         buttonTileId: DashboardTileIdOrNew
-    }
-    setCarryingTile: (carryingTile: TileCarryKind | null) => {
-        carryingTile: TileCarryKind | null
     }
     setCompareFilter: (compareFilter: CompareFilter | null) => {
         compareFilter: CompareFilter | null
@@ -1957,14 +2051,16 @@ export interface dashboardLogicMeta {
         asDashboardTemplate: (dashboard: DashboardType | null) => DashboardTemplateEditorType | undefined
         placement: (arg: any) => DashboardPlacement
         readOnly: (arg: any) => boolean
+        isPreview: (placement: DashboardPlacement) => boolean
         isEditablePlacement: (placement: DashboardPlacement, readOnly: boolean) => boolean
         apiUrl: (
             id: number
         ) => (
-            refresh?: RefreshType | undefined,
-            filtersOverride?: DashboardFilter | undefined,
-            variablesOverride?: Record<string, HogQLVariable> | undefined,
-            layoutSize?: 'sm' | 'xs' | undefined
+            refresh?: RefreshType,
+            filtersOverride?: DashboardFilter,
+            variablesOverride?: Record<string, HogQLVariable>,
+            layoutSize?: 'sm' | 'xs',
+            omitTileResults?: boolean
         ) => string
         currentLayoutSize: (containerWidth: number | null) => 'sm' | 'xs'
         tiles: (dashboard: DashboardType | null) => DashboardTile[]
@@ -1993,6 +2089,12 @@ export interface dashboardLogicMeta {
         ) => string[]
         collapsedTileIds: (tileGroupKeys: Map<number, string>, collapsedTileGroupKeys: string[]) => Set<number>
         insightTiles: (tiles: DashboardTile[]) => DashboardTile[]
+        hasAnalyticsInsights: (insightTiles: DashboardTile[], dashboardV2Enabled: boolean) => boolean
+        openMetricsTileIds: (
+            insightTiles: DashboardTile[],
+            collapsedTileIds: Set<number>,
+            dashboardV2Enabled: boolean
+        ) => number[]
         textTiles: (tiles: DashboardTile[]) => DashboardTile[]
         dashboardControlScopes: (insightTiles: DashboardTile[]) => Record<DashboardControl, DashboardControlScope>
         itemsLoading: (
@@ -2043,8 +2145,8 @@ export interface dashboardLogicMeta {
         ) => boolean
         canRestrictDashboard: (
             dashboard: DashboardType | null,
-            user: null | import('~/types').UserType,
-            currentTeam: null | import('~/types').TeamPublicType | import('~/types').TeamType
+            user: UserType | null,
+            currentTeam: TeamPublicType | TeamType | null
         ) => boolean
         sizeKey: (columns: number | null) => DashboardLayoutSize | undefined
         layouts: (
@@ -2093,7 +2195,8 @@ export interface dashboardLogicMeta {
             dashboard: DashboardType | null,
             error404: boolean,
             dashboardFailedToLoad: boolean,
-            searchParams: Record<string, any>
+            searchParams: Record<string, any>,
+            featureFlags: FeatureFlagsSet
         ) => Breadcrumb[]
         projectTreeRef: (arg: number) => ProjectTreeRef
         hasInvalidDashboardId: (arg: number) => boolean
@@ -2106,7 +2209,7 @@ export interface dashboardLogicMeta {
         ) => number | null
         dataColorTheme: (
             dataColorThemeId: number | null,
-            getTheme: (themeId: number | string | null | undefined) => DataColorTheme | null // dataThemeLogic
+            getTheme: (themeId: number | string | null | undefined) => DataColorTheme | null
         ) => DataColorTheme | null
         autoBreakdownColorsEnabled: (featureFlags: FeatureFlagsSet) => boolean
         breakdownValuesIncomplete: (
@@ -2250,8 +2353,19 @@ function preloadTextTileRenderer(dashboard: DashboardType): void {
 
 export const dashboardLogic = kea<dashboardLogicType>([
     path(['scenes', 'dashboard', 'dashboardLogic']),
-    connect(() => ({
+    props({ id: NaN } as DashboardLogicProps),
+
+    key((props) => {
+        if (!Number.isFinite(props.id)) {
+            return 'invalid'
+        }
+        return props.id
+    }),
+
+    connect((props: DashboardLogicProps) => ({
         values: [
+            dashboardV2Logic(props),
+            ['dashboardV2Enabled', 'deferredTileIds'],
             teamLogic,
             ['currentTeamId'],
             featureFlagLogic,
@@ -2267,17 +2381,9 @@ export const dashboardLogic = kea<dashboardLogicType>([
             dashboardTileGroupChoicesLogic,
             ['tileGroupChoices'],
         ],
+        actions: [dashboardV2Logic(props), ['setTileInView', 'refreshDeferredTiles']],
         logic: [dashboardsModel, insightsModel, eventUsageLogic, addInsightToDashboardLogic],
     })),
-
-    props({ id: NaN } as DashboardLogicProps),
-
-    key((props) => {
-        if (!Number.isFinite(props.id)) {
-            return 'invalid'
-        }
-        return props.id
-    }),
 
     actions(() => ({
         revealHighlightedInsight: true,
@@ -2378,7 +2484,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
             widgets: { widgetType: string; config: Record<string, unknown> }[]
         }) => payload,
         setAddWidgetModalOpen: (open: boolean) => ({ open }),
-        setCarryingTile: (carryingTile: TileCarryKind | null) => ({ carryingTile }),
         toggleAddWidgetSelectedType: (widgetType: string) => ({ widgetType }),
         clearAddWidgetSelectedTypes: true,
         toggleAddWidgetCollapsedGroup: (groupId: string) => ({ groupId }),
@@ -2402,6 +2507,8 @@ export const dashboardLogic = kea<dashboardLogicType>([
             queryStartTime: number
             shortId: InsightShortId
             deferred?: boolean
+            /** Another abortQuery already cancelled this queryId, so this one only updates the tile's state. */
+            skipCancel?: boolean
         }) => payload,
         abortAnyRunningQuery: true,
         cancelDashboardRefresh: true,
@@ -2612,7 +2719,14 @@ export const dashboardLogic = kea<dashboardLogicType>([
                         const apiUrl = values.apiUrl(
                             'force_cache',
                             values.filtersOverrideForRequests,
-                            values.currentDashboardVariables
+                            values.currentDashboardVariables,
+                            undefined,
+                            omitsTileResultsOnLoad(
+                                values.dashboardV2Enabled,
+                                action === DashboardLoadAction.InitialLoad ||
+                                    action === DashboardLoadAction.InitialLoadWithVariables,
+                                values.placement
+                            )
                         )
                         // nosemgrep: prefer-codegen-api -- Legacy raw API call with a URL built at runtime and an unchecked response type. Use a generated function if one covers this endpoint.
                         const dashboardResponse: Response = await api.getResponse(apiUrl)
@@ -3833,13 +3947,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 setAddWidgetModalOpen: (_, { open }) => open,
             },
         ],
-        carryingTile: [
-            null as TileCarryKind | null,
-            {
-                setCarryingTile: (_, { carryingTile }) => carryingTile,
-                setDashboardMode: () => null,
-            },
-        ],
         addWidgetSelectedTypes: [
             [] as string[],
             {
@@ -4213,6 +4320,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 const urlVariables: Record<string, HogQLVariable> = {}
 
                 for (const [key, value] of Object.entries(urlVariablesRaw)) {
+                    // oxlint-disable-next-line react-doctor/js-index-maps
                     const variable = variables.find((variable: Variable) => variable.code_name === key)
                     if (variable) {
                         urlVariables[variable.id] = {
@@ -4246,6 +4354,10 @@ export const dashboardLogic = kea<dashboardLogicType>([
             (placement): DashboardPlacement => placement || DashboardPlacement.Dashboard,
         ],
         readOnly: [() => [(_, props) => props.readOnly], (readOnly: boolean | undefined): boolean => !!readOnly],
+        isPreview: [
+            (s) => [s.placement],
+            (placement: DashboardPlacement): boolean => placement === DashboardPlacement.ProjectHomepage,
+        ],
         isEditablePlacement: [
             (s) => [s.placement, s.readOnly],
             (placement: DashboardPlacement, readOnly: boolean): boolean =>
@@ -4258,13 +4370,15 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     refresh?: RefreshType,
                     filtersOverride?: DashboardFilter,
                     variablesOverride?: Record<string, HogQLVariable>,
-                    layoutSize?: 'sm' | 'xs'
+                    layoutSize?: 'sm' | 'xs',
+                    omitTileResults?: boolean
                 ) =>
                     `api/projects/${teamLogic.values.currentTeamId}/dashboards/${id}/?${toParams({
                         refresh,
                         filters_override: filtersOverride,
                         variables_override: variablesOverride,
                         layout_size: layoutSize,
+                        omit_tile_results: omitTileResults || undefined,
                     })}`
             },
         ],
@@ -4300,7 +4414,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
         ],
         /**
          * The group each tile opens and closes with. Tiles outside any group share one key, so tiles that waited in a
-         * closed "Overview" tab still load once it shows, also after the dashboard switches to sections or loses its
+         * closed tab of their own still load once it shows, also after the dashboard switches to sections or loses its
          * last group.
          */
         tileGroupKeys: [
@@ -4392,6 +4506,21 @@ export const dashboardLogic = kea<dashboardLogicType>([
         insightTiles: [
             (s) => [s.tiles],
             (tiles: DashboardTile[]) => tiles.filter((t) => !!t.insight).filter((i) => !i.insight?.deleted),
+        ],
+        hasAnalyticsInsights: [
+            (s) => [s.insightTiles, s.dashboardV2Enabled],
+            (insightTiles: DashboardTile[], dashboardV2Enabled: boolean): boolean =>
+                insightTiles.some((tile) => !dashboardV2Enabled || !isTelemetryInsight(tile.insight!)),
+        ],
+        openMetricsTileIds: [
+            (s) => [s.insightTiles, s.collapsedTileIds, s.dashboardV2Enabled],
+            (insightTiles: DashboardTile[], collapsedTileIds: Set<number>, dashboardV2Enabled: boolean): number[] =>
+                // Only telemetry tiles run outside the analytics slots that the bulk refresh limit protects.
+                dashboardV2Enabled
+                    ? insightTiles
+                          .filter((tile) => isTelemetryInsight(tile.insight!) && !collapsedTileIds.has(tile.id))
+                          .map((tile) => tile.id)
+                    : [],
         ],
         textTiles: [(s) => [s.tiles], (tiles: DashboardTile[]) => tiles.filter((t) => !!t.text)],
         dashboardControlScopes: [
@@ -4687,29 +4816,33 @@ export const dashboardLogic = kea<dashboardLogicType>([
             },
         ],
         breadcrumbs: [
-            (s) => [s.dashboard, s.error404, s.dashboardFailedToLoad, router.selectors.searchParams],
+            (s) => [s.dashboard, s.error404, s.dashboardFailedToLoad, router.selectors.searchParams, s.featureFlags],
             (
                 dashboard: DashboardType | null,
                 error404: boolean,
                 dashboardFailedToLoad: boolean,
-                searchParams: Record<string, any>
+                searchParams: Record<string, any>,
+                featureFlags: FeatureFlagsSet
             ): Breadcrumb[] => {
-                const backUrl = searchParams.backUrl as string | undefined
+                // Anyone can put a `backUrl` in a shared link, so only a path inside the app becomes the first crumb.
+                const backUrl = getRelativeNextPath(searchParams.backUrl, window.location)
                 const backName = searchParams.backName as string | undefined
+                // A back link from another page, such as a flag's usage dashboard, wins over the Analytics list.
+                const otherBackUrl = backUrl && !analyticsBackLink(searchParams, featureFlags) ? backUrl : undefined
                 return [
-                    backUrl
+                    otherBackUrl
                         ? {
-                              key: backUrl,
+                              key: otherBackUrl,
                               name: backName || 'Back',
-                              path: backUrl,
+                              path: otherBackUrl,
                               iconType: 'dashboard',
                           }
-                        : {
+                        : analyticsParentBreadcrumb(searchParams, featureFlags, {
                               key: Scene.Dashboards,
                               name: 'Dashboards',
                               path: urls.dashboards(),
                               iconType: 'dashboard',
-                          },
+                          }),
                     {
                         key: [Scene.Dashboard, dashboard?.id || 'new'],
                         name: dashboard?.id
@@ -4997,6 +5130,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     $update_person_last_seen_at: false,
                     loadingMilliseconds: loadingMilliseconds,
                     dashboardId: props.id,
+                    dashboard_v2_ui: values.dashboardV2Enabled,
                 })
             }
         },
@@ -5285,6 +5419,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 action,
                 primary_interaction_id: dashboardQueryId,
                 time_to_see_data_ms: Math.floor(performance.now() - startTime),
+                dashboard_v2_ui: values.dashboardV2Enabled,
                 ...tileGroupLoadProperties(values.tileGroupDisplay, values.tiles, values.collapsedTileGroupKeys),
             })
             if (cache.onlineRecoveryPending || (cache.connectionRecoveryPending && !values.internetConnectionIssue)) {
@@ -5780,6 +5915,11 @@ export const dashboardLogic = kea<dashboardLogicType>([
         },
         /** Triggered from dashboard refresh button, when user refreshes entire dashboard */
         triggerDashboardRefresh: ({ isAutomatic }) => {
+            // The bulk refresh limit covers analytics insights only, so metrics panels still refresh.
+            if (!isAutomatic && values.blockRefresh && values.openMetricsTileIds.length > 0) {
+                actions.refreshDeferredTiles(values.openMetricsTileIds, true, null, false)
+                return
+            }
             // The refresh loads every open widget again, and an older load must not land over the new one.
             abortWidgetLoads(cache)
             actions.resetInterval()
@@ -5872,11 +6012,18 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 reportDashboardTileRefreshed(
                     dashboardId,
                     tile,
+                    refreshedInsight?.is_cached,
                     urlFilters,
                     urlVariables,
                     Math.floor(performance.now() - refreshStartTime),
                     true,
                     requestTiming,
+                    {
+                        // A single-tile refresh skips the load queue.
+                        queueWaitMs: 0,
+                        requestMs: requestTiming ? Math.floor(requestTiming.request_total_ms) : undefined,
+                        dashboardV2Ui: values.dashboardV2Enabled,
+                    },
                     currentFilterChange
                 )
                 if (currentFilterChange?.remainingInsightIds.size === 0) {
@@ -5934,7 +6081,16 @@ export const dashboardLogic = kea<dashboardLogicType>([
                         !t.insight.cache_target_age ||
                         dayjs(t.insight.cache_target_age).isBefore(dayjs())
                 )
-            const sortedTilesToRefresh = staleTiles.filter((tile) => !collapsedTileIds.has(tile.id))
+            const openStaleTiles = staleTiles.filter((tile) => !collapsedTileIds.has(tile.id))
+            const sortedTilesToRefresh = values.dashboardV2Enabled
+                ? deferOffscreenTiles(dashboardV2Logic(props), openStaleTiles, {
+                      isInitialLoad,
+                      forceRefresh: !!forceRefresh,
+                      isAutomatic: !!isAutomatic,
+                      onDashboardPage: values.placement === DashboardPlacement.Dashboard && !isSharedView(),
+                      settings: settingsToRefresh,
+                  })
+                : openStaleTiles
             const widgetTileIds = values.widgetTiles.map((tile) => tile.id)
             const openWidgetTileIds = widgetTileIds.filter((id) => !collapsedTileIds.has(id))
             const waiting = nextWaitingTileRefresh({
@@ -6025,7 +6181,8 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     isAutomatic,
                     settings: settingsToRefresh,
                     signal: cache.abortController.signal,
-                    queue: tileLoadQueue(cache),
+                    ...insightTileQueues(cache, values.dashboardV2Enabled),
+                    dashboardV2Ui: values.dashboardV2Enabled,
                     tileLoads: tileLoads(cache),
                 }
                 const loadingHere = (cache.refreshingTileIds = new Set(sortedTilesToRefresh.map((tile) => tile.id)))
@@ -6049,7 +6206,35 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 }
 
                 const streamedTiles = new Set<number>()
+                const boardStream = values.dashboardV2Enabled
+                    ? await refreshThroughBoardStream(cache, sortedTilesToRefresh, tileRefresh, {
+                          placement: values.placement,
+                          report: reportDashboardTileRefreshed,
+                          settle: settleTile,
+                      })
+                    : null
+                if (boardStream?.aborted) {
+                    loadingHere.clear()
+                    return
+                }
+                boardStream?.settledTileIds.forEach((tileId) => streamedTiles.add(tileId))
+                if (boardStream?.stopped) {
+                    // A tab switch stopped the stream, so the tiles it had not delivered wait for their tab to show again.
+                    // Every left tile shares the stream's queryId, so only the first one cancels it on the server.
+                    boardStream.leftTiles.forEach((tile, index) => {
+                        streamedTiles.add(tile.id)
+                        actions.abortQuery({
+                            queryId: boardStream.queryId,
+                            queryStartTime: boardStream.startedAt,
+                            shortId: tile.insight.short_id,
+                            deferred: true,
+                            skipCancel: index > 0,
+                        })
+                        settleTile(tile, 'deferred')
+                    })
+                }
                 if (
+                    !boardStream &&
                     values.featureFlags[FEATURE_FLAGS.HOGQL_QUERY_SHARING] === true &&
                     values.placement === DashboardPlacement.Dashboard &&
                     !isSharedView() &&
@@ -6178,11 +6363,20 @@ export const dashboardLogic = kea<dashboardLogicType>([
                                 reportDashboardTileRefreshed(
                                     dashboardId,
                                     tile,
+                                    refreshedInsight.is_cached,
                                     urlFilters,
                                     urlVariables,
                                     Math.floor(performance.now() - startedAt),
                                     false,
-                                    undefined
+                                    undefined,
+                                    {
+                                        // Shared-query tiles skip the load queue and arrive on one open stream.
+                                        queueWaitMs: 0,
+                                        requestMs: Math.floor(performance.now() - startedAt),
+                                        dashboardV2Ui: values.dashboardV2Enabled,
+                                    },
+                                    undefined,
+                                    !!isAutomatic
                                 )
                                 settleTile(tile, refreshedInsight.is_cached ? 'cached' : 'refreshed')
                             }
@@ -6233,9 +6427,12 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     }
                 }
 
+                const fallbackRefresh: InsightTileRefresh = boardStream
+                    ? { ...tileRefresh, ...boardStream.fallback }
+                    : tileRefresh
                 const fetchSyncInsightFunctions = sortedTilesToRefresh
                     .filter((tile) => !streamedTiles.has(tile.id))
-                    .map((tile) => async () => settleTile(tile, await refreshInsightTile(tile, tileRefresh)))
+                    .map((tile) => async () => settleTile(tile, await refreshInsightTile(tile, fallbackRefresh)))
 
                 await Promise.all(fetchSyncInsightFunctions.map((fetchInsight) => fetchInsight()))
                 breakpoint()
@@ -6266,12 +6463,14 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     action: action,
                     force_refresh: !!forceRefresh,
                     refresh_duration_ms: refreshDurationMs,
+                    dashboard_v2_ui: values.dashboardV2Enabled,
                     total_tile_count: totalTileCount,
                     tiles_stale_count: tilesStaleCount,
                     tiles_deferred_count: staleTiles.length - tilesStaleCount,
                     tiles_refreshed_count: tilesRefreshedCount,
                     tiles_errored_count: tilesErroredCount,
                     tiles_aborted_count: tilesAbortedCount,
+                    ...boardStream?.refreshEventProperties,
                     ...tileGroupProps,
                     ...(filterChangeIsCurrent
                         ? {
@@ -6308,6 +6507,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     primary_interaction_id: dashboardQueryId,
                     time_to_see_data_ms: Math.floor(performance.now() - startTime),
                     api_response_bytes: responseBytes,
+                    dashboard_v2_ui: values.dashboardV2Enabled,
                     insights_fetched: sortedTilesToRefresh.length,
                     insights_fetched_cached: tilesRefreshedCachedCount,
                     ...tileGroupProps,
@@ -6498,6 +6698,57 @@ export const dashboardLogic = kea<dashboardLogicType>([
             cache.removedTileGroupKeys = new Set([...(cache.removedTileGroupKeys ?? []), groupKey])
             actions.setTileGroups(groups)
         },
+        refreshDeferredTiles: async (
+            { tileIds, forceRefresh, settings: deferredSettings, isAutomatic },
+            breakpoint
+        ) => {
+            const settings = deferredSettings ?? values.settingsForRefresh
+            const tiles = (values.insightTiles || []).filter(
+                (tile): tile is DashboardTile & { insight: InsightModel } => !!tile.insight && tileIds.includes(tile.id)
+            )
+            if (tiles.length === 0) {
+                return
+            }
+            const { refreshStatus } = values
+            actions.setRefreshTilesTotal(
+                (values.refreshTilesTotal ?? Object.keys(refreshStatus).length) +
+                    tiles.filter((tile) => !(tile.insight.short_id in refreshStatus)).length
+            )
+            // Queued before the card mounts, so it shows its loading state and does not start its own query.
+            // One tile at a time, so sibling tiles keep their loading and error states.
+            tiles.forEach((tile) => actions.setRefreshStatus(tile.insight.short_id, false, true))
+            // A cancelled refresh leaves its controller aborted, but a tile that scrolls in later still loads.
+            if (!cache.abortController || cache.abortController.signal.aborted) {
+                cache.abortController = new AbortController()
+            }
+            const tileRefresh: InsightTileRefresh = {
+                actions,
+                dashboardId: props.id,
+                currentTeamId: values.currentTeamId,
+                filters: withCompactMetricVariables(
+                    combineDashboardFilters(settings.filters, values.externalFilters),
+                    values.savedDashboardSettings.filters.metricVariables ?? []
+                ),
+                variables: settings.variables,
+                urlFilters: values.urlFilters,
+                forceRefresh,
+                isAutomatic,
+                settings,
+                signal: cache.abortController.signal,
+                ...insightTileQueues(cache, values.dashboardV2Enabled),
+                dashboardV2Ui: values.dashboardV2Enabled,
+                tileLoads: tileLoads(cache),
+            }
+            const scrolledIn = values.dashboardV2Enabled
+                ? await loadScrolledInTiles(cache, tiles, tileRefresh, {
+                      placement: values.placement,
+                      report: reportDashboardTileRefreshed,
+                      breakpoint,
+                  })
+                : null
+            const perTileRefresh = scrolledIn ? { ...tileRefresh, ...scrolledIn.fallback } : tileRefresh
+            await Promise.all((scrolledIn?.leftTiles ?? tiles).map((tile) => refreshInsightTile(tile, perTileRefresh)))
+        },
         refreshTileGroup: async ({ groupKey }) => {
             const { waitingTileRefresh: waiting, refreshStatus, widgetRefreshStatus } = values
             // A tile leaves the waiting list only once it loads, so one still loading must not load again.
@@ -6546,7 +6797,8 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 forceRefresh: waiting.forceRefresh,
                 settings: waiting.settings,
                 signal: cache.groupAbortController.signal,
-                queue: tileLoadQueue(cache),
+                ...insightTileQueues(cache, values.dashboardV2Enabled),
+                dashboardV2Ui: values.dashboardV2Enabled,
                 tileLoads: tileLoads(cache),
             }
             await Promise.all(
@@ -6686,6 +6938,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 if (!(await groupSaved) && values.dashboard?.id === dashboardId) {
                     // A tile moved somewhere else since it was added keeps that newer placement.
                     for (const tile of createdTiles) {
+                        // oxlint-disable-next-line react-doctor/js-index-maps
                         const currentTile = values.tiles.find((candidate) => candidate.id === tile.id)
                         if (currentTile && (currentTile.group_key ?? null) === groupKey) {
                             actions.setTileProperty(tile.id, { group_key: null })
@@ -6857,26 +7110,63 @@ export const dashboardLogic = kea<dashboardLogicType>([
         },
         resetInterval: () => {
             if (values.autoRefresh.enabled) {
-                // Refresh right now after enabling if we haven't refreshed recently
-                if (
-                    !values.itemsLoading &&
-                    values.lastDashboardRefresh &&
-                    values.lastDashboardRefresh.isBefore(now().subtract(values.autoRefresh.interval, 'seconds'))
-                ) {
+                const intervalMs = values.autoRefresh.interval * 1000
+                const insightIntervalMs = Math.max(intervalMs, DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES * 60_000)
+                const refreshEverything = (): void => {
+                    cache.lastAutoRefreshOfEverything = Date.now()
                     actions.refreshDashboardItems({
                         action: RefreshDashboardItemsAction.Refresh,
                         forceRefresh: true,
                         isAutomatic: true,
                     })
                 }
+                // Refresh right now after enabling if we haven't refreshed recently
+                if (
+                    !values.itemsLoading &&
+                    values.lastDashboardRefresh &&
+                    values.lastDashboardRefresh.isBefore(now().subtract(insightIntervalMs, 'milliseconds'))
+                ) {
+                    refreshEverything()
+                }
                 cache.disposables.add(() => {
                     const intervalId = window.setInterval(() => {
-                        actions.refreshDashboardItems({
-                            action: RefreshDashboardItemsAction.Refresh,
-                            forceRefresh: true,
-                            isAutomatic: true,
-                        })
-                    }, values.autoRefresh.interval * 1000)
+                        const sinceEverythingRefreshed =
+                            Date.now() -
+                            Math.max(
+                                cache.lastAutoRefreshOfEverything ?? 0,
+                                values.lastDashboardRefresh?.valueOf() ?? 0
+                            )
+                        // Half an interval of slack, so a timer that fires early does not skip a turn.
+                        if (
+                            intervalMs >= insightIntervalMs ||
+                            sinceEverythingRefreshed + intervalMs / 2 >= insightIntervalMs
+                        ) {
+                            refreshEverything()
+                        } else {
+                            const { refreshStatus } = values
+                            const idle = values.insightTiles.filter((tile) => {
+                                const status = refreshStatus[tile.insight!.short_id]
+                                return (
+                                    values.openMetricsTileIds.includes(tile.id) && !status?.loading && !status?.queued
+                                )
+                            })
+                            const tiles = values.dashboardV2Enabled
+                                ? tilesInViewForAutoRefresh(
+                                      dashboardV2Logic(props),
+                                      idle,
+                                      values.placement === DashboardPlacement.Dashboard && !isSharedView()
+                                  )
+                                : idle
+                            if (tiles.length > 0) {
+                                actions.refreshDeferredTiles(
+                                    tiles.map((tile) => tile.id),
+                                    true,
+                                    null,
+                                    true
+                                )
+                            }
+                        }
+                    }, intervalMs)
                     return () => clearInterval(intervalId)
                 }, 'autoRefreshInterval')
             }
@@ -6967,7 +7257,10 @@ export const dashboardLogic = kea<dashboardLogicType>([
             cache.disposables.dispose('stoppedTileLoadsReload')
             cache.stoppedTileLoadsSettled = undefined
         },
-        abortQuery: async ({ queryId, queryStartTime }) => {
+        abortQuery: async ({ queryId, queryStartTime, skipCancel }) => {
+            if (skipCancel) {
+                return
+            }
             const { currentTeamId, dashboardLoadData } = values
             try {
                 await api.insights.cancelQuery(queryId, currentTeamId ?? undefined)
@@ -7159,11 +7452,16 @@ export const dashboardLogic = kea<dashboardLogicType>([
             if (variableDefinition) {
                 const variable = { code_name: variableDefinition.code_name, variableId, value, isNull }
                 const variables = { ...values.currentDashboardSettings.variables }
+                // A missing draft key is the variable default in this logic, and the saved
+                // dashboard value on the refresh request. Drop the key only when those agree.
+                const variableDefault = {
+                    value: variableDefinition.default_value,
+                    isNull: variableDefinition.isNull,
+                }
+                const savedVariable = values.savedDashboardSettings.variables[variableId]
                 if (
-                    dashboardVariableValuesEqual(variable, {
-                        value: variableDefinition.default_value,
-                        isNull: variableDefinition.isNull,
-                    })
+                    dashboardVariableValuesEqual(variable, variableDefault) &&
+                    (!savedVariable || dashboardVariableValuesEqual(savedVariable, variableDefault))
                 ) {
                     delete variables[variableId]
                 } else {
@@ -7578,12 +7876,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 const parsedTileId = parseDashboardTileId(tileId)
                 actions.setTextTileId(parsedTileId)
                 actions.setButtonTileId(parsedTileId)
-            },
-            // The product analytics page shows a full dashboard at its own URL.
-            [urls.analyticsProductHome()]: (_params, searchParams, _hashParams, { method }) => {
-                if (method === 'POP' && values.dashboard && values.placement === DashboardPlacement.Dashboard) {
-                    restoreSettingsFromHistory(searchParams)
-                }
             },
         }
     }),

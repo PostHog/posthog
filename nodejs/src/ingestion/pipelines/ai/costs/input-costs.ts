@@ -75,6 +75,28 @@ export const resolveCacheReportingExclusive = (event: PluginEvent): boolean => {
     return provablyExclusive
 }
 
+const hasAnthropicCacheWriteBreakdown = (event: PluginEvent): boolean =>
+    hasNumericProperty(event, '$ai_cache_creation_5m_input_tokens') &&
+    hasNumericProperty(event, '$ai_cache_creation_1h_input_tokens')
+
+const anthropicCacheWriteTokens = (event: PluginEvent): number =>
+    hasAnthropicCacheWriteBreakdown(event)
+        ? numericProperty(event, '$ai_cache_creation_5m_input_tokens') +
+          numericProperty(event, '$ai_cache_creation_1h_input_tokens')
+        : numericProperty(event, '$ai_cache_creation_input_tokens')
+
+/** Prompt context tokens including cache; exclusive reporting leaves cache out of `$ai_input_tokens`. */
+export const contextInputTokens = (event: PluginEvent, exclusive: boolean): number => {
+    const inputTokens = numericProperty(event, '$ai_input_tokens')
+    if (!exclusive) {
+        return inputTokens
+    }
+    const cacheWriteTokens = matchProvider(event, 'anthropic')
+        ? anthropicCacheWriteTokens(event)
+        : numericProperty(event, '$ai_cache_creation_input_tokens')
+    return inputTokens + numericProperty(event, '$ai_cache_read_input_tokens') + cacheWriteTokens
+}
+
 /**
  * Clamp the residual text-token pool to zero when modality tokens are present
  * and the subtraction would push it negative. This guards against modality
@@ -148,12 +170,27 @@ const computeCachedAudioInputCost = (
     return bigDecimal.multiply(bigDecimal.multiply(cost.cost.prompt_token, 0.5), cachedAudioTokens)
 }
 
-export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost): string => {
+const computeCachedImageInputCost = (
+    event: PluginEvent,
+    cost: ResolvedModelCost,
+    cachedImageTokens: number
+): string => {
+    if (cachedImageTokens <= 0) {
+        return '0'
+    }
+    const multiplier = matchProvider(event, 'anthropic') ? 0.1 : 0.5
+    const rate =
+        cost.cost.input_image_cache ??
+        cost.cost.cache_read_token ??
+        bigDecimal.multiply(cost.cost.prompt_token, multiplier)
+    return bigDecimal.multiply(rate, cachedImageTokens)
+}
+
+export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost, exclusive: boolean): string => {
     if (!event.properties) {
         return '0'
     }
 
-    const exclusive = resolveCacheReportingExclusive(event)
     event.properties['$ai_cache_reporting_exclusive'] = exclusive
 
     const inputTokens = numericProperty(event, '$ai_input_tokens')
@@ -178,31 +215,27 @@ export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost):
     // Audio/image input tokens are reported by providers (OpenAI, Gemini) as a subset
     // of the total input token count. We bill them separately at modality rates and
     // subtract them from the text pool to avoid double-counting at the prompt rate.
-    // Split cached audio and images from their uncached portions. Cached audio
-    // has its own rate; cached images use the standard cache-read rate.
     const uncachedAudioInputTokens = audioInputTokens - cachedAudioInputTokens
     const uncachedImageInputTokens = imageInputTokens - cachedImageInputTokens
     const audioInputCost = computeAudioInputCost(event, cost, uncachedAudioInputTokens)
     const cachedAudioInputCost = computeCachedAudioInputCost(event, cost, cachedAudioInputTokens)
     const imageInputCost = computeImageInputCost(event, cost, uncachedImageInputTokens)
-    const modalityInputCost = bigDecimal.add(bigDecimal.add(audioInputCost, cachedAudioInputCost), imageInputCost)
+    const cachedImageInputCost = computeCachedImageInputCost(event, cost, cachedImageInputTokens)
+    const modalityInputCost = bigDecimal.add(
+        bigDecimal.add(audioInputCost, cachedAudioInputCost),
+        bigDecimal.add(imageInputCost, cachedImageInputCost)
+    )
     const hasModalityTokens = audioInputTokens > 0 || imageInputTokens > 0
 
-    // Cached image tokens use the standard cache-read rate, but remain part of
-    // image_input and must not also reduce the regular text-token pool.
+    // boffin: Cached image tokens leave the text cache pool so they are billed only once.
     const cachedTextTokens = cachedNonAudioTokens - cachedImageInputTokens
     const imageTokensToSubtract = exclusive ? uncachedImageInputTokens : imageInputTokens
 
     if (matchProvider(event, 'anthropic')) {
-        const aggregateCacheWriteTokens = numericProperty(event, '$ai_cache_creation_input_tokens')
         const cacheWrite5mTokens = numericProperty(event, '$ai_cache_creation_5m_input_tokens')
         const cacheWrite1hTokens = numericProperty(event, '$ai_cache_creation_1h_input_tokens')
-        const hasCacheWriteBreakdown =
-            hasNumericProperty(event, '$ai_cache_creation_5m_input_tokens') &&
-            hasNumericProperty(event, '$ai_cache_creation_1h_input_tokens')
-        const cacheWriteTokens = hasCacheWriteBreakdown
-            ? cacheWrite5mTokens + cacheWrite1hTokens
-            : aggregateCacheWriteTokens
+        const hasCacheWriteBreakdown = hasAnthropicCacheWriteBreakdown(event)
+        const cacheWriteTokens = anthropicCacheWriteTokens(event)
 
         const cacheWrite5mRate = cost.cost.cache_write_token ?? bigDecimal.multiply(cost.cost.prompt_token, 1.25)
         const cacheWrite1hRate =
@@ -219,8 +252,8 @@ export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost):
 
         const cacheReadCost =
             cost.cost.cache_read_token !== undefined
-                ? bigDecimal.multiply(cost.cost.cache_read_token, cachedNonAudioTokens)
-                : bigDecimal.multiply(bigDecimal.multiply(cost.cost.prompt_token, 0.1), cachedNonAudioTokens)
+                ? bigDecimal.multiply(cost.cost.cache_read_token, cachedTextTokens)
+                : bigDecimal.multiply(bigDecimal.multiply(cost.cost.prompt_token, 0.1), cachedTextTokens)
 
         const totalCacheCost = bigDecimal.add(writeCost, cacheReadCost)
         const baseUncachedTokens = exclusive
@@ -253,7 +286,7 @@ export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost):
 
     if (cost.cost.cache_read_token !== undefined) {
         // Use explicit cache read cost if available
-        cacheReadCost = bigDecimal.multiply(cost.cost.cache_read_token, cachedNonAudioTokens)
+        cacheReadCost = bigDecimal.multiply(cost.cost.cache_read_token, cachedTextTokens)
     } else {
         // Use default multiplier of 0.5 for all providers when cache_read_token is not defined
         const multiplier = 0.5
@@ -266,10 +299,7 @@ export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost):
             })
         }
 
-        cacheReadCost = bigDecimal.multiply(
-            bigDecimal.multiply(cost.cost.prompt_token, multiplier),
-            cachedNonAudioTokens
-        )
+        cacheReadCost = bigDecimal.multiply(bigDecimal.multiply(cost.cost.prompt_token, multiplier), cachedTextTokens)
     }
 
     const cacheWriteRate = cost.cost.cache_write_token ?? cost.cost.prompt_token

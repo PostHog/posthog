@@ -51,10 +51,19 @@ class OfflineEvalSuite:
     scorer_versions: Mapping[str, UUID]
     tags: tuple[str, ...] = ()
     experiment_options: ExperimentOptions = field(default_factory=lambda: ExperimentOptions())
+    # Set while the scorer versions are not registered in the destination project. An upload to it fails
+    # with this message; a run without an upload key, or one uploading to a local config, is unaffected.
+    upload_blocked_reason: str | None = None
 
     @classmethod
     def from_scorers(
-        cls, *, key: str, project_id: int, scorers: Mapping[str, OfflineScorer], tags: tuple[str, ...]
+        cls,
+        *,
+        key: str,
+        project_id: int,
+        scorers: Mapping[str, OfflineScorer],
+        tags: tuple[str, ...],
+        upload_blocked_reason: str | None = None,
     ) -> OfflineEvalSuite:
         return cls(
             key=key,
@@ -62,6 +71,7 @@ class OfflineEvalSuite:
             scorer_kinds={metric: scorer.kind for metric, scorer in scorers.items()},
             scorer_versions={metric: scorer.version for metric, scorer in scorers.items()},
             tags=tags,
+            upload_blocked_reason=upload_blocked_reason,
         )
 
 
@@ -193,6 +203,8 @@ class OfflineEvalSettings(BaseModel):
             if urlsplit(host).hostname not in LOOPBACK_HOSTS:
                 raise OfflineUploadError("POSTHOG_OFFLINE_EVAL_LOCAL_CONFIG requires a loopback upload host")
             local_config = LocalOfflineEvalConfig.load(local_config_path)
+        if local_config is None and suite.upload_blocked_reason is not None:
+            raise OfflineUploadError(suite.upload_blocked_reason)
         try:
             settings = cls(
                 host=host,

@@ -118,6 +118,21 @@ class IdentityProviderConfigQuerySet(models.QuerySet["IdentityProviderConfig"]):
     def oidc_for_email(self, email: str) -> "IdentityProviderConfigQuerySet":
         return self.filter(config_scope=ConfigScope.OIDC).with_verified_domain_for_email(email)
 
+    def oidc_for_issuer(self, issuer: str) -> "IdentityProviderConfigQuerySet":
+        normalized_issuer_url = models.Func(
+            "oidc_issuer_url", models.Value("/"), function="RTRIM", output_field=models.CharField()
+        )
+        return (
+            self.alias(normalized_issuer_url=normalized_issuer_url)
+            .filter(
+                has_verified_organization_domain_q(),
+                oidc_configured_q(),
+                config_scope=ConfigScope.OIDC,
+                normalized_issuer_url=issuer.rstrip("/"),
+            )
+            .distinct()
+        )
+
 
 class IdentityProviderConfigManager(models.Manager["IdentityProviderConfig"]):
     def get_queryset(self) -> IdentityProviderConfigQuerySet:

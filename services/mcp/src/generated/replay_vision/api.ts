@@ -389,9 +389,11 @@ export const VisionAlertsEventsListParams = () => zod.object({
 
 export const VisionAlertsEventsListQueryParams = () => zod.object({
     kind: zod
-        .enum(['check', 'disable', 'enable', 'reset', 'snooze', 'threshold_change', 'unsnooze'])
+        .enum(['check', 'reset', 'enable', 'disable', 'snooze', 'unsnooze', 'threshold_change'])
         .optional()
-        .describe('Narrow the history to one event kind.'),
+        .describe(
+            'Narrow the history to one event kind.\n\n\* `check` - Check\n\* `reset` - Reset\n\* `enable` - Enable\n\* `disable` - Disable\n\* `snooze` - Snooze\n\* `unsnooze` - Unsnooze\n\* `threshold_change` - Threshold change'
+        ),
     limit: zod.number().optional().describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
 })
@@ -420,6 +422,9 @@ export const VisionGroupsListParams = () => zod.object({
 })
 
 export const visionGroupsListQueryByVariantDefault = false
+export const visionGroupsListQueryDateFromMax = 64
+
+export const visionGroupsListQueryDateToMax = 64
 
 export const visionGroupsListQueryIncludeRoutineDefault = false
 export const visionGroupsListQueryLimitDefault = 20
@@ -440,6 +445,7 @@ export const VisionGroupsListQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionGroupsListQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -447,6 +453,7 @@ export const VisionGroupsListQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionGroupsListQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     include_routine: zod
@@ -498,6 +505,9 @@ export const VisionGroupsRetrieveParams = () => zod.object({
 })
 
 export const visionGroupsRetrieveQueryByVariantDefault = false
+export const visionGroupsRetrieveQueryDateFromMax = 64
+
+export const visionGroupsRetrieveQueryDateToMax = 64
 
 export const visionGroupsRetrieveQueryIncludeRoutineDefault = false
 
@@ -511,6 +521,7 @@ export const VisionGroupsRetrieveQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionGroupsRetrieveQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -518,6 +529,7 @@ export const VisionGroupsRetrieveQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionGroupsRetrieveQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     include_routine: zod
@@ -595,6 +607,18 @@ export const VisionObservationsRetrieveQueryParams = () => zod.object({
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
         ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
+        ),
     include_routine: zod
         .boolean()
         .optional()
@@ -662,18 +686,6 @@ export const VisionObservationsRetrieveQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -729,7 +741,7 @@ export const VisionObservationsLabelDestroyParams = () => zod.object({
 })
 
 /**
- * Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle.
+ * Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle.
  */
 export const VisionObservationsRetryCreateParams = () => zod.object({
     id: zod.string().describe('A UUID string identifying this replay observation.'),
@@ -764,6 +776,10 @@ export const VisionObservationsSearchRetrieveParams = () => zod.object({
         ),
 })
 
+export const visionObservationsSearchRetrieveQueryDateFromMax = 64
+
+export const visionObservationsSearchRetrieveQueryDateToMax = 64
+
 export const visionObservationsSearchRetrieveQueryLimitDefault = 20
 export const visionObservationsSearchRetrieveQueryLimitMax = 50
 
@@ -773,6 +789,7 @@ export const VisionObservationsSearchRetrieveQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionObservationsSearchRetrieveQueryDateFromMax)
         .optional()
         .describe(
             "Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, or `now`; values without an explicit offset are interpreted in the project's timezone."
@@ -780,6 +797,7 @@ export const VisionObservationsSearchRetrieveQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionObservationsSearchRetrieveQueryDateToMax)
         .optional()
         .describe(
             "Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, or `now` for the current time; omit it to query through the current time. Date-only values include the whole day, interpreted in the project's timezone."
@@ -815,7 +833,7 @@ export const VisionObservationsSearchRetrieveQueryParams = () => zod.object({
         .describe('Comma-separated monitor verdicts to keep, e.g. `yes,inconclusive`.'),
 })
 
-export const EnvironmentVisionQuotaRetrieveParams = () => zod.object({
+export const VisionQuotaRetrieveParams = () => zod.object({
     project_id: zod
         .string()
         .describe(
@@ -823,7 +841,7 @@ export const EnvironmentVisionQuotaRetrieveParams = () => zod.object({
         ),
 })
 
-export const EnvironmentVisionQuotaSpendSeriesRetrieveParams = () => zod.object({
+export const VisionQuotaSpendSeriesRetrieveParams = () => zod.object({
     project_id: zod
         .string()
         .describe(
@@ -967,19 +985,23 @@ export const VisionScannersListQueryParams = () => zod.object({
         .describe(
             'Filter by enabled state. Accepts `enabled`, `disabled`, a comma-separated list of both, or the boolean form `true`\/`false`. Omit to list every scanner.'
         ),
-    experiment_id: zod.string().optional().describe('Filter to scanners whose targeting watches the given experiment.'),
+    experiment_id: zod.string().optional().describe('Filter to scanners whose scope watches the given experiment.'),
     limit: zod.number().optional().describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
     order_by: zod
         .string()
         .optional()
         .describe(
-            'Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_month. Prefix with `-` for descending.'
+            'Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_period. Prefix with `-` for descending.'
         ),
     scanner_type: zod
         .string()
         .optional()
         .describe('Filter by scanner type (monitor, classifier, scorer, summarizer). Accepts a comma-separated list.'),
+    scope_kind: zod
+        .enum(['experiment'])
+        .optional()
+        .describe('Filter to scanners whose scope is of this kind.\n\n\* `experiment` - Experiment'),
     search: zod
         .string()
         .optional()
@@ -1011,12 +1033,36 @@ export const visionScannersCreateBodyTagsMax = 32
 
 export const visionScannersCreateBodyGoalMax = 2000
 
+export const visionScannersCreateBodyScannerConfigOneOnePromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneOneLengthDefault = `medium`
+
+export const visionScannersCreateBodyScannerConfigOneOneBalanceVariantsDefault = true
+export const visionScannersCreateBodyScannerConfigOneOneStartOnLaunchDefault = false
+export const visionScannersCreateBodyScannerConfigOneTwoPromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneThreePromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneThreeTagsMax = 100
+
+export const visionScannersCreateBodyScannerConfigOneThreeMultiLabelDefault = true
+export const visionScannersCreateBodyScannerConfigOneThreeAllowFreeformTagsDefault = false
+export const visionScannersCreateBodyScannerConfigOneFourPromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneFourLengthDefault = `medium`
+export const visionScannersCreateBodyScannerConfigOneFivePromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneFiveAllowInconclusiveDefault = false
 export const visionScannersCreateBodySamplingRateMin = 0
 export const visionScannersCreateBodySamplingRateMax = 1
 
 export const visionScannersCreateBodyCreditLimitMax = 2147483647
 
 export const visionScannersCreateBodyExperimentTargetingOneVariantMax = 400
+
+export const visionScannersCreateBodyScopeOneVariantsItemMax = 400
+
+export const visionScannersCreateBodyScopeOneVariantsMax = 128
 
 export const VisionScannersCreateBody = () => zod
     .object({
@@ -1069,9 +1115,109 @@ export const VisionScannersCreateBody = () => zod
                 "Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`."
             ),
         scanner_config: zod
-            .unknown()
+            .union([
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneOnePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersCreateBodyScannerConfigOneOneLengthDefault)
+                            .describe('How long each summary runs.'),
+                        experiment_id: zod
+                            .union([zod.number().min(1), zod.null()])
+                            .optional()
+                            .describe(
+                                "The experiment the scanner watches. Omitted when you can't view the experiment."
+                            ),
+                        variants: zod
+                            .union([zod.array(zod.string()).min(1), zod.null()])
+                            .optional()
+                            .describe('Variant keys to watch; null watches every variant.'),
+                        balance_variants: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneOneBalanceVariantsDefault)
+                            .describe(
+                                'Sample each watched variant about evenly instead of in proportion to its rollout.'
+                            ),
+                        start_on_launch: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneOneStartOnLaunchDefault)
+                            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+                    })
+                    .describe('`experiment`: summarizes how each watched variant of an experiment is experienced.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneTwoPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        scale: zod
+                            .object({
+                                min: zod.number().describe('Lowest score; must be below `max`.'),
+                                max: zod.number().describe('Highest score.'),
+                                label: zod
+                                    .union([zod.string(), zod.null()])
+                                    .optional()
+                                    .describe('What the score measures, e.g. `buying intent`.'),
+                            })
+                            .describe('The range scores fall in.'),
+                    })
+                    .describe('`scorer`: scores each session on a numeric scale.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneThreePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        tags: zod
+                            .array(zod.string())
+                            .min(1)
+                            .max(visionScannersCreateBodyScannerConfigOneThreeTagsMax)
+                            .describe(
+                                'The categories to pick from, unique after slugifying, each at most 100 characters.'
+                            ),
+                        multi_label: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneThreeMultiLabelDefault)
+                            .describe('Allow more than one category per session.'),
+                        allow_freeform_tags: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneThreeAllowFreeformTagsDefault)
+                            .describe('Let the model add its own tags alongside the fixed categories.'),
+                    })
+                    .describe('`classifier`: tags each session from a fixed set of categories.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneFourPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersCreateBodyScannerConfigOneFourLengthDefault)
+                            .describe('How long the summary runs.'),
+                    })
+                    .describe('`summarizer`: a free-text summary of each session.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneFivePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        allow_inconclusive: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneFiveAllowInconclusiveDefault)
+                            .describe(
+                                "Let the model answer `inconclusive` when the session can't settle the question."
+                            ),
+                    })
+                    .describe('`monitor`: an open-ended observation against the prompt.'),
+            ])
             .describe(
-                'Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`.'
+                'Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`.'
             ),
         sampling_rate: zod
             .number()
@@ -1080,13 +1226,6 @@ export const VisionScannersCreateBody = () => zod
             .optional()
             .describe(
                 '0..1 random downsample applied after the query matches. Defaults to 1.0 (no downsampling). Use exactly 0 to pause scanning; non-zero rates below 0.0001 (0.01%) are rejected as below the sampling precision.'
-            ),
-        sampling_mode: zod
-            .enum(['focused', 'balanced', 'comprehensive'])
-            .describe('\* `focused` - Focused\n\* `balanced` - Balanced\n\* `comprehensive` - Comprehensive')
-            .optional()
-            .describe(
-                'Quality pre-filter applied before random sampling. focused = top sessions only, balanced = drops the lowest-quality, comprehensive = no filter (default).\n\n\* `focused` - Focused\n\* `balanced` - Balanced\n\* `comprehensive` - Comprehensive'
             ),
         credit_limit: zod
             .number()
@@ -1150,6 +1289,59 @@ export const VisionScannersCreateBody = () => zod
             .describe(
                 "The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed."
             ),
+        scope: zod
+            .union([
+                zod
+                    .object({
+                        kind: zod
+                            .enum(['experiment'])
+                            .describe('\* `experiment` - Experiment')
+                            .describe(
+                                'The kind of scope. Only `experiment` exists today.\n\n\* `experiment` - Experiment'
+                            ),
+                        experiment_id: zod
+                            .number()
+                            .min(1)
+                            .describe('The experiment whose exposed sessions the scanner watches.'),
+                        variants: zod
+                            .array(zod.string().max(visionScannersCreateBodyScopeOneVariantsItemMax))
+                            .max(visionScannersCreateBodyScopeOneVariantsMax)
+                            .optional()
+                            .describe(
+                                'Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.'
+                            ),
+                        variants_source: zod
+                            .enum(['all_at_creation', 'user'])
+                            .describe(
+                                '\* `all_at_creation` - Every variant the experiment had when the scanner was made\n\* `user` - A subset someone picked'
+                            )
+                            .optional()
+                            .describe(
+                                "Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.\n\n\* `all_at_creation` - Every variant the experiment had when the scanner was made\n\* `user` - A subset someone picked"
+                            ),
+                        balance: zod
+                            .boolean()
+                            .optional()
+                            .describe(
+                                "Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true."
+                            ),
+                        start_on_launch: zod
+                            .boolean()
+                            .optional()
+                            .describe(
+                                'Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false.'
+                            ),
+                    })
+                    .describe(
+                        'An experiment scope: the sessions of people exposed to an experiment, labeled by variant.'
+                    ),
+                zod.null(),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead.'
+            ),
     })
     .describe('A Replay Vision scanner: its type, targeting query, and AI configuration.')
 
@@ -1187,12 +1379,36 @@ export const visionScannersPartialUpdateBodyTagsMax = 32
 
 export const visionScannersPartialUpdateBodyGoalMax = 2000
 
+export const visionScannersPartialUpdateBodyScannerConfigOneOnePromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneOneLengthDefault = `medium`
+
+export const visionScannersPartialUpdateBodyScannerConfigOneOneBalanceVariantsDefault = true
+export const visionScannersPartialUpdateBodyScannerConfigOneOneStartOnLaunchDefault = false
+export const visionScannersPartialUpdateBodyScannerConfigOneTwoPromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneThreePromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneThreeTagsMax = 100
+
+export const visionScannersPartialUpdateBodyScannerConfigOneThreeMultiLabelDefault = true
+export const visionScannersPartialUpdateBodyScannerConfigOneThreeAllowFreeformTagsDefault = false
+export const visionScannersPartialUpdateBodyScannerConfigOneFourPromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneFourLengthDefault = `medium`
+export const visionScannersPartialUpdateBodyScannerConfigOneFivePromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneFiveAllowInconclusiveDefault = false
 export const visionScannersPartialUpdateBodySamplingRateMin = 0
 export const visionScannersPartialUpdateBodySamplingRateMax = 1
 
 export const visionScannersPartialUpdateBodyCreditLimitMax = 2147483647
 
 export const visionScannersPartialUpdateBodyExperimentTargetingOneVariantMax = 400
+
+export const visionScannersPartialUpdateBodyScopeOneVariantsItemMax = 400
+
+export const visionScannersPartialUpdateBodyScopeOneVariantsMax = 128
 
 export const VisionScannersPartialUpdateBody = () => zod
     .object({
@@ -1247,10 +1463,110 @@ export const VisionScannersPartialUpdateBody = () => zod
                 "Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`."
             ),
         scanner_config: zod
-            .unknown()
+            .union([
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneOnePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneOneLengthDefault)
+                            .describe('How long each summary runs.'),
+                        experiment_id: zod
+                            .union([zod.number().min(1), zod.null()])
+                            .optional()
+                            .describe(
+                                "The experiment the scanner watches. Omitted when you can't view the experiment."
+                            ),
+                        variants: zod
+                            .union([zod.array(zod.string()).min(1), zod.null()])
+                            .optional()
+                            .describe('Variant keys to watch; null watches every variant.'),
+                        balance_variants: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneOneBalanceVariantsDefault)
+                            .describe(
+                                'Sample each watched variant about evenly instead of in proportion to its rollout.'
+                            ),
+                        start_on_launch: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneOneStartOnLaunchDefault)
+                            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+                    })
+                    .describe('`experiment`: summarizes how each watched variant of an experiment is experienced.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneTwoPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        scale: zod
+                            .object({
+                                min: zod.number().describe('Lowest score; must be below `max`.'),
+                                max: zod.number().describe('Highest score.'),
+                                label: zod
+                                    .union([zod.string(), zod.null()])
+                                    .optional()
+                                    .describe('What the score measures, e.g. `buying intent`.'),
+                            })
+                            .describe('The range scores fall in.'),
+                    })
+                    .describe('`scorer`: scores each session on a numeric scale.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneThreePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        tags: zod
+                            .array(zod.string())
+                            .min(1)
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneThreeTagsMax)
+                            .describe(
+                                'The categories to pick from, unique after slugifying, each at most 100 characters.'
+                            ),
+                        multi_label: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneThreeMultiLabelDefault)
+                            .describe('Allow more than one category per session.'),
+                        allow_freeform_tags: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneThreeAllowFreeformTagsDefault)
+                            .describe('Let the model add its own tags alongside the fixed categories.'),
+                    })
+                    .describe('`classifier`: tags each session from a fixed set of categories.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneFourPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneFourLengthDefault)
+                            .describe('How long the summary runs.'),
+                    })
+                    .describe('`summarizer`: a free-text summary of each session.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneFivePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        allow_inconclusive: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneFiveAllowInconclusiveDefault)
+                            .describe(
+                                "Let the model answer `inconclusive` when the session can't settle the question."
+                            ),
+                    })
+                    .describe('`monitor`: an open-ended observation against the prompt.'),
+            ])
             .optional()
             .describe(
-                'Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`.'
+                'Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`.'
             ),
         sampling_rate: zod
             .number()
@@ -1259,13 +1575,6 @@ export const VisionScannersPartialUpdateBody = () => zod
             .optional()
             .describe(
                 '0..1 random downsample applied after the query matches. Defaults to 1.0 (no downsampling). Use exactly 0 to pause scanning; non-zero rates below 0.0001 (0.01%) are rejected as below the sampling precision.'
-            ),
-        sampling_mode: zod
-            .enum(['focused', 'balanced', 'comprehensive'])
-            .describe('\* `focused` - Focused\n\* `balanced` - Balanced\n\* `comprehensive` - Comprehensive')
-            .optional()
-            .describe(
-                'Quality pre-filter applied before random sampling. focused = top sessions only, balanced = drops the lowest-quality, comprehensive = no filter (default).\n\n\* `focused` - Focused\n\* `balanced` - Balanced\n\* `comprehensive` - Comprehensive'
             ),
         credit_limit: zod
             .number()
@@ -1329,6 +1638,59 @@ export const VisionScannersPartialUpdateBody = () => zod
             .optional()
             .describe(
                 "The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed."
+            ),
+        scope: zod
+            .union([
+                zod
+                    .object({
+                        kind: zod
+                            .enum(['experiment'])
+                            .describe('\* `experiment` - Experiment')
+                            .describe(
+                                'The kind of scope. Only `experiment` exists today.\n\n\* `experiment` - Experiment'
+                            ),
+                        experiment_id: zod
+                            .number()
+                            .min(1)
+                            .describe('The experiment whose exposed sessions the scanner watches.'),
+                        variants: zod
+                            .array(zod.string().max(visionScannersPartialUpdateBodyScopeOneVariantsItemMax))
+                            .max(visionScannersPartialUpdateBodyScopeOneVariantsMax)
+                            .optional()
+                            .describe(
+                                'Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.'
+                            ),
+                        variants_source: zod
+                            .enum(['all_at_creation', 'user'])
+                            .describe(
+                                '\* `all_at_creation` - Every variant the experiment had when the scanner was made\n\* `user` - A subset someone picked'
+                            )
+                            .optional()
+                            .describe(
+                                "Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.\n\n\* `all_at_creation` - Every variant the experiment had when the scanner was made\n\* `user` - A subset someone picked"
+                            ),
+                        balance: zod
+                            .boolean()
+                            .optional()
+                            .describe(
+                                "Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true."
+                            ),
+                        start_on_launch: zod
+                            .boolean()
+                            .optional()
+                            .describe(
+                                'Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false.'
+                            ),
+                    })
+                    .describe(
+                        'An experiment scope: the sessions of people exposed to an experiment, labeled by variant.'
+                    ),
+                zod.null(),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead.'
             ),
     })
     .describe('A Replay Vision scanner: its type, targeting query, and AI configuration.')
@@ -1693,6 +2055,18 @@ export const VisionScannersObservationsListQueryParams = () => zod.object({
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
         ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
+        ),
     include_routine: zod
         .boolean()
         .optional()
@@ -1762,18 +2136,6 @@ export const VisionScannersObservationsListQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -1808,6 +2170,18 @@ export const VisionScannersObservationsRetrieveQueryParams = () => zod.object({
         .optional()
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
+        ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     include_routine: zod
         .boolean()
@@ -1876,18 +2250,6 @@ export const VisionScannersObservationsRetrieveQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -1901,6 +2263,8 @@ export const VisionScannersObservationsStatsRetrieveParams = () => zod.object({
         ),
     scanner_id: zod.string(),
 })
+
+export const visionScannersObservationsStatsRetrieveQueryRecentDaysDefault = 14
 
 export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.object({
     backfill_id: zod.string().optional().describe('Only observations dispatched by this backfill.'),
@@ -1921,6 +2285,18 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         .optional()
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
+        ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     include_routine: zod
         .boolean()
@@ -1948,10 +2324,8 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         ),
     recent_days: zod
         .number()
-        .optional()
-        .describe(
-            'Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14 when omitted.'
-        ),
+        .default(visionScannersObservationsStatsRetrieveQueryRecentDaysDefault)
+        .describe('Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14.'),
     recording_subject: zod
         .string()
         .optional()
@@ -1989,18 +2363,6 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -2056,7 +2418,12 @@ export const visionScannersScoutsCreateBodyConfigOneRepositoriesItemMax = 255
 
 export const visionScannersScoutsCreateBodyConfigOneRepositoriesMax = 10
 
-export const visionScannersScoutsCreateBodyConfigOneWriteScopesMax = 16
+export const visionScannersScoutsCreateBodyConfigOneWriteScopesMax = 17
+
+export const visionScannersScoutsCreateBodyConfigOneReportActionsMax = 2
+
+export const visionScannersScoutsCreateBodyConfigOneMaxReportActionsPerDayMin = 0
+export const visionScannersScoutsCreateBodyConfigOneMaxReportActionsPerDayMax = 20
 
 export const visionScannersScoutsCreateBodyConfigOnePrecheckQueryMax = 10000
 
@@ -2111,6 +2478,12 @@ export const VisionScannersScoutsCreateBody = () => zod
                     .describe(
                         "Optional model id this scout's runs are pinned to, e.g. `claude-opus-4-5`. Must be one of the platform's agent models; an invalid id is rejected with the available ones listed. Null keeps the default model, chosen by the platform. Early access: the pin can only be set on projects enrolled in the scout model preview, and only takes effect there. Set null to clear it."
                     ),
+                custom_image_id: zod
+                    .string()
+                    .nullish()
+                    .describe(
+                        "ID of a project-shared custom sandbox image this scout's runs start from. Null uses the project's default scout image, or the standard image when no default is set. Only the scout's author or a project admin can change it. Setting an image requires skill-authoring authorization (the `llm_skill:write` scope and skill editor access), since the image can supply agent instructions. An image that is missing or not ready at run time falls back to the standard image."
+                    ),
                 tags: zod
                     .array(zod.string())
                     .max(visionScannersScoutsCreateBodyConfigOneTagsMax)
@@ -2143,7 +2516,22 @@ export const VisionScannersScoutsCreateBody = () => zod
                     .max(visionScannersScoutsCreateBodyConfigOneWriteScopesMax)
                     .optional()
                     .describe(
-                        "Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run."
+                        "Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run."
+                    ),
+                report_actions: zod
+                    .array(zod.string())
+                    .max(visionScannersScoutsCreateBodyConfigOneReportActionsMax)
+                    .optional()
+                    .describe(
+                        "Report actions this scout may start on inbox reports, from `make_it_green` and `resolve_conflicts`. Empty by default. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run."
+                    ),
+                max_report_actions_per_day: zod
+                    .number()
+                    .min(visionScannersScoutsCreateBodyConfigOneMaxReportActionsPerDayMin)
+                    .max(visionScannersScoutsCreateBodyConfigOneMaxReportActionsPerDayMax)
+                    .optional()
+                    .describe(
+                        "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
                     ),
                 lifecycle_locked: zod
                     .boolean()
@@ -2332,7 +2720,7 @@ export const VisionScannersScoutsTemplatesListParams = () => zod.object({
 })
 
 /**
- * Per-variant readout for an experiment scanner: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
+ * Per-variant readout for a scanner that watches an experiment: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
  */
 export const VisionScannersVariantsListParams = () => zod.object({
     project_id: zod
@@ -2373,7 +2761,7 @@ export const VisionScannersDraftCreateBody = () => zod
             .max(visionScannersDraftCreateBodyMonthlyCreditBudgetMax)
             .optional()
             .describe(
-                'Credits a month to spend (1 credit = $0.01). The draft picks the `model`, then solves `sampling_mode` and `sampling_rate` so the projected spend lands on this number, and sets `credit_limit` to it as a hard cap. Ask the person for it rather than guessing. Required unless `free_only` is true, and not allowed with it.'
+                'Credits a month to spend (1 credit = $0.01). The draft picks the `model`, then solves `sampling_rate` so the projected spend lands on this number, and sets `credit_limit` to it as a hard cap. Ask the person for it rather than guessing. Required unless `free_only` is true, and not allowed with it.'
             ),
         free_only: zod
             .boolean()
@@ -2393,7 +2781,7 @@ export const VisionScannersDraftCreateBody = () => zod
             .unknown()
             .optional()
             .describe(
-                "A `RecordingsQuery` the person already chose, as the replay list holds it. The draft starts from it and never removes or widens it. When the goal asks for narrower recordings, the draft can AND its own page, event, action or cohort filters onto it. It keeps them only when the combined filter still matches recent recordings, returns them in `query_additions`, and sizes the sampling dials against the combined `query`. `experiment_exposure` becomes the scanner's experiment and variants, which the draft keeps as they are. `date_from`\/`date_to` are dropped, because a scanner's schedule owns time. `comment_text`, `hide_viewed_recordings` and in-session exposure are refused, because a scanner cannot apply them. A query with no filters starts from every new recording. Omit to let the draft pick the sessions."
+                "A `RecordingsQuery` the person already chose, as the replay list holds it. The draft starts from it and never removes or widens it. When the goal asks for narrower recordings, the draft can AND its own page, event, action or cohort filters onto it. It keeps them only when the combined filter still matches recent recordings, returns them in `query_additions`, and sizes the sampling rate against the combined `query`. `experiment_exposure` becomes the scanner's experiment and variants, which the draft keeps as they are. `date_from`\/`date_to` are dropped, because a scanner's schedule owns time. `comment_text`, `hide_viewed_recordings` and in-session exposure are refused, because a scanner cannot apply them. A query with no filters starts from every new recording. Omit to let the draft pick the sessions."
             ),
     })
     .describe("Body of POST \/vision\/scanners\/draft\/ — the user's goal, stated in their own words.")
@@ -2413,7 +2801,6 @@ export const visionScannersEstimateCreateBodySamplingRateDefault = 1
 export const visionScannersEstimateCreateBodySamplingRateMin = 0
 export const visionScannersEstimateCreateBodySamplingRateMax = 1
 
-export const visionScannersEstimateCreateBodySamplingModeDefault = `comprehensive`
 export const visionScannersEstimateCreateBodyModelDefault = `gemini-3-flash-preview`
 export const visionScannersEstimateCreateBodyExperimentTargetingOneVariantMax = 400
 
@@ -2427,13 +2814,6 @@ export const VisionScannersEstimateCreateBody = () => zod
             .max(visionScannersEstimateCreateBodySamplingRateMax)
             .default(visionScannersEstimateCreateBodySamplingRateDefault)
             .describe('0..1 downsample applied to matched sessions. Defaults to 1.0 (no downsampling).'),
-        sampling_mode: zod
-            .enum(['focused', 'balanced', 'comprehensive'])
-            .describe('\* `focused` - Focused\n\* `balanced` - Balanced\n\* `comprehensive` - Comprehensive')
-            .default(visionScannersEstimateCreateBodySamplingModeDefault)
-            .describe(
-                "Quality pre-filter applied to the matched-session count, mirroring the sweep's candidate query. Defaults to comprehensive (no filter).\n\n\* `focused` - Focused\n\* `balanced` - Balanced\n\* `comprehensive` - Comprehensive"
-            ),
         scanner_id: zod
             .string()
             .nullish()
@@ -2676,6 +3056,10 @@ export const VisionThemesListParams = () => zod.object({
         ),
 })
 
+export const visionThemesListQueryDateFromMax = 64
+
+export const visionThemesListQueryDateToMax = 64
+
 export const visionThemesListQueryLimitDefault = 20
 export const visionThemesListQueryLimitMax = 100
 
@@ -2688,6 +3072,7 @@ export const VisionThemesListQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionThemesListQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -2695,6 +3080,7 @@ export const VisionThemesListQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionThemesListQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     limit: zod
@@ -2732,10 +3118,15 @@ export const VisionThemesRetrieveParams = () => zod.object({
         ),
 })
 
+export const visionThemesRetrieveQueryDateFromMax = 64
+
+export const visionThemesRetrieveQueryDateToMax = 64
+
 export const VisionThemesRetrieveQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionThemesRetrieveQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -2743,6 +3134,7 @@ export const VisionThemesRetrieveQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionThemesRetrieveQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     scanner_id: zod

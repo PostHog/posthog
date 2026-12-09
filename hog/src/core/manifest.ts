@@ -1,4 +1,4 @@
-import { optionFlags, type CommandTree, type OptionSpec } from './command'
+import { isListed, optionFlags, type CommandTree, type OptionSpec } from './command'
 import { GLOBAL_OPTIONS } from './globals'
 import { kebabCase } from './text'
 
@@ -15,15 +15,19 @@ interface OptionEntry {
 export interface ManifestEntry {
     name: string
     description: string
-    available: boolean
-    arguments?: { name: string; description: string; required: boolean; variadic: boolean; stdin: boolean }[]
+    arguments?: {
+        name: string
+        description: string
+        required: boolean
+        variadic: boolean
+        stdin: boolean
+        choices?: readonly string[]
+    }[]
     options?: OptionEntry[]
     scopes?: readonly string[]
     // Set when the command fails in CI unless an agent runs it.
     refusesCI?: true
     examples?: readonly string[]
-    // The posthog-cli command to run instead, for commands hog doesn't have yet.
-    use?: string
 }
 
 function describeOptions(options: Readonly<Record<string, OptionSpec>>): OptionEntry[] {
@@ -47,20 +51,21 @@ export function describeCommands(tree: CommandTree, prefix = ''): ManifestEntry[
                     ...(node.guide ? describeCommands({ [name]: node.guide }, prefix) : []),
                     ...describeCommands(node.commands, path),
                 ]
-            case 'legacy':
-                return [{ name: path, description: node.description, available: false, use: node.use }]
             case 'command':
+                if (!isListed(node)) {
+                    return []
+                }
                 return [
                     {
                         name: path,
                         description: node.description,
-                        available: true,
                         arguments: Object.entries(node.args ?? {}).map(([argName, spec]) => ({
                             name: kebabCase(argName),
                             description: spec.description,
                             required: spec.optional !== true,
                             variadic: spec.variadic === true,
                             stdin: spec.stdin === true,
+                            choices: spec.choices,
                         })),
                         options: describeOptions(node.options ?? {}),
                         scopes: node.scopes ?? [],

@@ -9,7 +9,8 @@ class AdRollEndpointConfig:
     name: str
     # Path under https://services.adroll.com.
     path: str
-    primary_key: str = "eid"
+    # Composite when one row can repeat under several parents.
+    primary_keys: tuple[str, ...] = ("eid",)
     # Fan-out parent (campaigns/ads are fetched per advertisable EID).
     advertisable_scoped: bool = False
     parent_key: Optional[str] = None
@@ -53,6 +54,12 @@ ADROLL_ENDPOINTS: dict[str, AdRollEndpointConfig] = {
         name="users",
         path="/api/v1/organization/get_users",
     ),
+    # Categories a Web Contextual campaign's adgroups can target. The reference documents no row
+    # schema beyond "EIDs and keyword names"; adgroup targeting refers to a category by its EID.
+    "contextual_categories": AdRollEndpointConfig(
+        name="contextual_categories",
+        path="/api/v1/contextual_categories/get_all_contextual_categories",
+    ),
     "campaigns": AdRollEndpointConfig(
         name="campaigns",
         path="/api/v1/campaign/get_all",
@@ -78,6 +85,15 @@ ADROLL_ENDPOINTS: dict[str, AdRollEndpointConfig] = {
     "segments": AdRollEndpointConfig(
         name="segments",
         path="/api/v1/advertisable/get_segments",
+        advertisable_scoped=True,
+        parent_key="_advertisable_eid",
+    ),
+    # Dynamic creative templates an advertisable can use. Templates are shared across
+    # advertisables, so the same template EID comes back once per advertisable.
+    "dynamic_templates": AdRollEndpointConfig(
+        name="dynamic_templates",
+        path="/api/v1/dynamic_template/get_all_for_advertisable",
+        primary_keys=("eid", "_advertisable_eid"),
         advertisable_scoped=True,
         parent_key="_advertisable_eid",
     ),

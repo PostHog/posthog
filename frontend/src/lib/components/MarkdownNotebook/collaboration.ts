@@ -474,6 +474,7 @@ function mergeIdKeyedArrayPropValues(
 
     for (const localEntry of local) {
         const baseEntry = baseById.get(localEntry.id)
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const remoteEntry = remote.find((entry) => entry.id === localEntry.id)
 
         if (baseEntry && !remoteEntry) {
@@ -501,6 +502,7 @@ function mergeIdKeyedArrayPropValues(
 
         let insertIndex = merged.length
         for (let previousIndex = remoteIndex - 1; previousIndex >= 0; previousIndex--) {
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const anchorPosition = merged.findIndex((entry) => entry.id === remote[previousIndex].id)
             if (anchorPosition !== -1) {
                 insertIndex = anchorPosition + 1

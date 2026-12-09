@@ -2,18 +2,17 @@ import { useActions, useValues } from 'kea'
 
 import { LemonTabs } from '@posthog/lemon-ui'
 
-import { PayGateMini } from 'lib/components/PayGateMini/PayGateMini'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { AvailableFeature, SidePanelTab } from '~/types'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { AccessControlDefaultSettings } from './AccessControlDefaultSettings'
 import { AccessControlFilters } from './AccessControlFilters'
 import { accessControlsLogic } from './accessControlsLogic'
+import { AccessControlTabContainer } from './AccessControlTabContainer'
 import { AccessControlTable } from './AccessControlTable'
-import { GroupedAccessControlRuleModal } from './GroupedAccessControlRuleModal'
 import { getEntryId } from './helpers'
-import type { AccessControlsTab, ScopeType } from './types'
+import { QuillAccessControls } from './QuillAccessControls'
+import type { AccessControlSettingsEntry, AccessControlsTab, ScopeType } from './types'
 
 export function AccessControls({
     projectId,
@@ -23,6 +22,7 @@ export function AccessControls({
     tabsRightSlot?: React.ReactNode
 }): JSX.Element {
     const logic = accessControlsLogic({ projectId })
+    const serviceAccountsEnabled = useFeatureFlag('SERVICE_ACCOUNTS')
 
     const {
         activeTab,
@@ -38,106 +38,92 @@ export function AccessControls({
         canEdit,
         terraformDisabledReason,
         loading,
-        activePanelSubject,
         visibleResourceKeySet,
         filteredResourceKeySet,
-        accessDetailPanelEnabled,
-        ruleModalState,
+        openDetailSubject,
     } = useValues(logic)
 
-    const { setActiveTab, setSearchText, setFilters, openAccessDetailPanel, openRuleModal } = useActions(logic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
-    const { selectedTab, sidePanelOpen } = useValues(sidePanelStateLogic)
+    const { setActiveTab, setSearchText, setFilters, openAccessDetail } = useActions(logic)
+    const quillSurface = useQuillSurface()
 
-    const scopeType: ScopeType = activeTab === 'roles' ? 'role' : 'member'
+    const scopeType: ScopeType =
+        activeTab === 'roles' ? 'role' : activeTab === 'service_accounts' ? 'service_account' : 'member'
 
-    // Highlight the row whose detail is open in the side panel
-    const openInPanelId =
-        sidePanelOpen && selectedTab === SidePanelTab.AccessDetail && activePanelSubject?.scopeType === scopeType
-            ? activePanelSubject.subjectId
-            : null
+    const openInPanelId = openDetailSubject?.scopeType === scopeType ? openDetailSubject.subjectId : null
+
+    const onEdit = (entry: AccessControlSettingsEntry): void => {
+        openAccessDetail(scopeType, getEntryId(entry))
+    }
+
+    if (quillSurface) {
+        return (
+            <QuillAccessControls
+                projectId={projectId}
+                tabsRightSlot={tabsRightSlot}
+                selectedEntryId={openInPanelId}
+                onEdit={onEdit}
+            />
+        )
+    }
 
     return (
-        <>
-            <div className="space-y-4">
-                <LemonTabs
-                    activeKey={activeTab}
-                    onChange={setActiveTab}
-                    tabs={[
-                        { key: 'defaults' as AccessControlsTab, label: 'Defaults' },
-                        {
-                            key: 'roles' as AccessControlsTab,
-                            label: 'Roles',
-                            tooltip: !canUseRoles ? 'Requires role-based access' : undefined,
-                        },
-                        { key: 'members' as AccessControlsTab, label: 'Members' },
-                    ]}
-                    rightSlot={tabsRightSlot}
-                    rightSlotClassName="pr-0"
-                />
+        <div className="space-y-4">
+            <LemonTabs
+                activeKey={activeTab}
+                onChange={setActiveTab}
+                tabs={[
+                    { key: 'defaults' as AccessControlsTab, label: 'Defaults' },
+                    {
+                        key: 'roles' as AccessControlsTab,
+                        label: 'Roles',
+                        tooltip: !canUseRoles ? 'Requires role-based access' : undefined,
+                    },
+                    { key: 'members' as AccessControlsTab, label: 'Members' },
+                    ...(serviceAccountsEnabled
+                        ? [
+                              {
+                                  key: 'service_accounts' as AccessControlsTab,
+                                  label: 'Service accounts',
+                                  'data-attr': 'access-control-service-accounts-tab',
+                              },
+                          ]
+                        : []),
+                ]}
+                rightSlot={tabsRightSlot}
+                rightSlotClassName="pr-0"
+            />
 
-                <AccessControlTabContainer activeTab={activeTab}>
-                    {activeTab === 'defaults' ? (
-                        <AccessControlDefaultSettings projectId={projectId} />
-                    ) : (
-                        <div className="space-y-4">
-                            <AccessControlFilters
-                                activeTab={activeTab}
-                                searchText={searchText}
-                                setSearchText={setSearchText}
-                                filters={filters}
-                                setFilters={setFilters}
-                                roles={roles ?? []}
-                                members={allMembers}
-                                resources={resourcesWithProject}
-                                ruleOptions={ruleOptions}
-                                canUseRoles={canUseRoles}
-                            />
-                            <AccessControlTable
-                                activeTab={activeTab}
-                                entries={activeTab === 'roles' ? filteredRoles : filteredMembers}
-                                loading={loading}
-                                canEditAny={canEdit}
-                                cannotEditReason={terraformDisabledReason}
-                                visibleResources={visibleResourceKeySet}
-                                filteredResources={filteredResourceKeySet}
-                                selectedEntryId={openInPanelId}
-                                onEdit={(entry) => {
-                                    if (!accessDetailPanelEnabled) {
-                                        openRuleModal({ scopeType, entry, projectId })
-                                        return
-                                    }
-                                    openAccessDetailPanel(scopeType, getEntryId(entry))
-                                    openSidePanel(SidePanelTab.AccessDetail, `${scopeType}:${getEntryId(entry)}`)
-                                }}
-                            />
-                        </div>
-                    )}
-                </AccessControlTabContainer>
-            </div>
-
-            {ruleModalState && <GroupedAccessControlRuleModal state={ruleModalState} />}
-        </>
+            <AccessControlTabContainer activeTab={activeTab}>
+                {activeTab === 'defaults' ? (
+                    <AccessControlDefaultSettings projectId={projectId} />
+                ) : (
+                    <div className="space-y-4">
+                        <AccessControlFilters
+                            activeTab={activeTab}
+                            searchText={searchText}
+                            setSearchText={setSearchText}
+                            filters={filters}
+                            setFilters={setFilters}
+                            roles={roles ?? []}
+                            members={allMembers}
+                            resources={resourcesWithProject}
+                            ruleOptions={ruleOptions}
+                            canUseRoles={canUseRoles}
+                        />
+                        <AccessControlTable
+                            activeTab={activeTab}
+                            entries={activeTab === 'roles' ? filteredRoles : filteredMembers}
+                            loading={loading}
+                            canEditAny={canEdit}
+                            cannotEditReason={terraformDisabledReason}
+                            visibleResources={visibleResourceKeySet}
+                            filteredResources={filteredResourceKeySet}
+                            selectedEntryId={openInPanelId}
+                            onEdit={onEdit}
+                        />
+                    </div>
+                )}
+            </AccessControlTabContainer>
+        </div>
     )
-}
-
-function AccessControlTabContainer(props: { activeTab: AccessControlsTab; children?: React.ReactNode }): JSX.Element {
-    if (props.activeTab === 'roles') {
-        return (
-            <PayGateMini feature={AvailableFeature.ROLE_BASED_ACCESS} featureDetail="resource-access-controls-roles">
-                <PayGateMini feature={AvailableFeature.ACCESS_CONTROL} featureDetail="access-control-roles">
-                    {props.children}
-                </PayGateMini>
-            </PayGateMini>
-        )
-    }
-    if (props.activeTab === 'members') {
-        return (
-            <PayGateMini feature={AvailableFeature.ACCESS_CONTROL} featureDetail="access-control-members">
-                {props.children}
-            </PayGateMini>
-        )
-    }
-
-    return <>{props.children}</>
 }

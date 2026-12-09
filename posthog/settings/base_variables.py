@@ -33,6 +33,8 @@ ORGANIZATION_ACCESS_CACHE_ENABLED: bool = get_from_env(
 # Process-wide once applied in ready(), so keep it disable-able via env without a code revert.
 JSONFIELD_ORJSON_DECODE: bool = get_from_env("JSONFIELD_ORJSON_DECODE", True, type_cast=str_to_bool)
 STATIC_COLLECTION = get_from_env("STATIC_COLLECTION", False, type_cast=str_to_bool)
+# Only posthog.settings.connector_gateway turns this on. The worker has no database, Redis or GeoIP database.
+CONNECTOR_GATEWAY_WORKER = False
 DEMO: bool = get_from_env("DEMO", False, type_cast=str_to_bool)  # Whether this is a managed demo environment
 CLOUD_DEPLOYMENT: str | None = get_from_env(
     "CLOUD_DEPLOYMENT",
@@ -69,6 +71,7 @@ GITHUB_SECRET_ALERT_RELAY_URL: str | None = get_from_env("GITHUB_SECRET_ALERT_RE
 # PostHog's internal US project is also used by callers running in the EU region.
 POSTHOG_PROJECT_ID: int = get_from_env("POSTHOG_PROJECT_ID", 2, type_cast=int)
 POSTHOG_HOST: str = get_from_env("POSTHOG_HOST", "https://us.posthog.com")
+POSTHOG_USER_DELETION_API_KEY: str = get_from_env("POSTHOG_USER_DELETION_API_KEY", "")
 
 # Internal team on PostHog Cloud US that receives `$ai_generation` /
 # `$ai_embedding` events emitted by PostHog products (PostHog Desktop,
@@ -93,6 +96,17 @@ HOGTOWER_INTERNAL_SECRET: str | None = get_from_env("HOGTOWER_INTERNAL_SECRET", 
 # exchanged at. HOGLAKE_OAUTH_TOKEN_URL unset turns hoglake credentials off (501).
 HOGLAKE_PUBLIC_URL: str | None = get_from_env("HOGLAKE_PUBLIC_URL", optional=True)
 HOGLAKE_OAUTH_TOKEN_URL: str | None = get_from_env("HOGLAKE_OAUTH_TOKEN_URL", optional=True)
+# Gigahog holds each team's data imports in namespace `team_<id>` of the imports catalog, under the data path. The
+# writer exchanges its hogtower `hlw_` credential at the token URL for a token and an S3 session that cover one team.
+# Only organizations with the `managed-warehouse-gigahog-imports` flag write there.
+GIGAHOG_URL: str | None = get_from_env("GIGAHOG_URL", optional=True)
+GIGAHOG_API_DIRECT: bool = get_from_env("GIGAHOG_API_DIRECT", False, type_cast=str_to_bool)
+GIGAHOG_OAUTH_DIRECT: bool = get_from_env("GIGAHOG_OAUTH_DIRECT", False, type_cast=str_to_bool)
+GIGAHOG_IMPORTS_CATALOG: str | None = get_from_env("GIGAHOG_IMPORTS_CATALOG", optional=True)
+GIGAHOG_IMPORTS_DATA_PATH: str | None = get_from_env("GIGAHOG_IMPORTS_DATA_PATH", optional=True)
+GIGAHOG_IMPORTS_TOKEN_URL: str | None = get_from_env("GIGAHOG_IMPORTS_TOKEN_URL", optional=True)
+GIGAHOG_IMPORTS_CLIENT_ID: str | None = get_from_env("GIGAHOG_IMPORTS_CLIENT_ID", optional=True)
+GIGAHOG_IMPORTS_CLIENT_SECRET: str | None = get_from_env("GIGAHOG_IMPORTS_CLIENT_SECRET", optional=True)
 # Push each member's visible projects, with their warehouse access level, to hogtower, which
 # mints team-scoped hoglake tokens from its copy. Needs HOGTOWER_API_URL.
 HOGTOWER_MEMBER_TEAMS_PUSH_ENABLED: bool = get_from_env(

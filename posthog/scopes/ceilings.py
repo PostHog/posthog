@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 
-from . import checks, exposure, oauth
+from . import catalog, checks, exposure, oauth
 
 
 def filter_to_unprivileged_scopes(scopes: Iterable[object]) -> list[str]:
@@ -15,14 +15,9 @@ def filter_to_unprivileged_scopes(scopes: Iterable[object]) -> list[str]:
     on a user-consented token. Non-string entries are dropped too, so raw partner JSON is safe
     to pass straight in.
     """
-    seen: set[str] = set()
-    result: list[str] = []
-    for token in scopes:
-        if not isinstance(token, str) or token not in exposure.UNPRIVILEGED_SCOPES or token in seen:
-            continue
-        seen.add(token)
-        result.append(token)
-    return result
+    # Translated first, so metadata that still declares a renamed scope keeps it.
+    declared = catalog.translate_renamed_scopes(token for token in scopes if isinstance(token, str))
+    return [token for token in declared if token in exposure.UNPRIVILEGED_SCOPES]
 
 
 def filter_self_registered_ceiling(scopes: Iterable[object]) -> list[str]:
@@ -116,7 +111,8 @@ def scopes_within_ceiling(
 
     `allow_wildcard_under_empty_ceiling` is the only resolution difference between
     the callers: `/authorize` passes `True` to grandfather legacy `*` clients (the
-    PostHog Desktop CLI) until wildcard retirement; provisioning leaves it `False`
+    PostHog Desktop CLI) until wildcard retirement, but not for self-registered (DCR
+    or CIMD) clients, which were never part of that; provisioning leaves it `False`
     (the default) since it never granted wildcard, so an unseeded ceiling must not
     silently become one.
     """
@@ -191,6 +187,9 @@ def clamp_scopes_to_ceiling(
       `posthog/permissions.py`.
     - Under an empty ceiling, `*` is kept verbatim when the caller grandfathers it,
       because narrowing it there would strip the legacy client's full access.
+      Otherwise it resolves to the `UNPRIVILEGED_SCOPES` default, as it resolves to
+      an explicit ceiling. A verbatim `*` passes every non-internal scope check, so
+      it would also carry the privileged and hidden scopes that the default excludes.
     """
     always_allowed = set(requested) & oauth.ALWAYS_ALLOWED_SCOPES
     resource_requested = set(requested) - oauth.ALWAYS_ALLOWED_SCOPES
@@ -202,11 +201,12 @@ def clamp_scopes_to_ceiling(
         granted = (
             (ceiling - {"*"}) if "*" in resource_requested else (resource_requested & checks._with_read_halves(ceiling))
         )
+    elif allow_wildcard_under_empty_ceiling:
+        granted = resource_requested & (exposure.UNPRIVILEGED_SCOPES | {"*"})
+    elif "*" in resource_requested:
+        granted = set(exposure.UNPRIVILEGED_SCOPES)
     else:
-        allowed = (
-            exposure.UNPRIVILEGED_SCOPES | {"*"} if allow_wildcard_under_empty_ceiling else exposure.UNPRIVILEGED_SCOPES
-        )
-        granted = resource_requested & allowed
+        granted = resource_requested & exposure.UNPRIVILEGED_SCOPES
 
     return sorted(granted | always_allowed)
 
@@ -276,7 +276,7 @@ def narrow_scopes_to_ceiling(original: Iterable[str], app_scopes: Iterable[str])
     drop scopes that were valid when issued but fall outside a since-tightened
     ceiling, rather than refreshing the broader set forever.
 
-    - Empty `app_scopes` (no cap) is a no-op: returns `original` as a list.
+    - Empty `app_scopes` (no cap) returns `original` as a list, with renamed scopes translated.
     - A `*` token is left untouched (narrowing it would strip all resource
       access; `*` retirement is handled separately).
     - Otherwise returns the sorted intersection with the ceiling plus any
@@ -290,7 +290,7 @@ def narrow_scopes_to_ceiling(original: Iterable[str], app_scopes: Iterable[str])
     rejected again. It narrows to the empty list instead, leaving one stable
     token whose resource calls 403 by scope.
     """
-    original_list = list(original)
+    original_list = catalog.translate_renamed_scopes(original)
     ceiling = resolve_ceiling(app_scopes)
     if ceiling is None:
         return original_list

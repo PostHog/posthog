@@ -1,4 +1,4 @@
-"""Facade for the logs API's half of keeping both rows of a platform-owned logs alert in step.
+"""Facade for the logs API's writes of a logs alert the platform owns.
 
 Each call reads the logs row by id inside the caller's transaction, after the caller saved or locked it.
 """
@@ -7,7 +7,7 @@ from datetime import datetime
 from uuid import UUID
 
 from products.alerts_platform.backend.facade.contracts import Grouping
-from products.logs.backend import platform_cutover, platform_ownership
+from products.logs.backend import platform_ownership
 from products.logs.backend.alert_deletion import delete_alert
 from products.logs.backend.models import LogsAlertConfiguration
 from products.logs.backend.native_alerts import (
@@ -30,9 +30,9 @@ __all__ = [
     "native_alert_view",
     "native_alert_views",
     "on_created",
-    "on_updated",
     "owned_copy_alert_keys",
     "owned_copy_views",
+    "refuse_platform_only_settings",
     "update_native",
 ]
 
@@ -49,6 +49,7 @@ def on_created(
     grouping: Grouping | None = None,
     labels: dict[str, str] | None = None,
     annotations: dict[str, str] | None = None,
+    send_resolved: bool | None = None,
 ) -> bool:
     """Hands a new alert to the platform, with its copy grouped by `grouping` and carrying `labels` and `annotations`,
     unless its team keeps its alerts on logs. False when the alert stays with logs.
@@ -59,40 +60,22 @@ def on_created(
     """
     alert = _alert(team_id, alert_id)
     return alert is not None and platform_ownership.on_created(
-        alert, at, grouping=grouping, labels=labels, annotations=annotations
+        alert, at, grouping=grouping, labels=labels, annotations=annotations, send_resolved=send_resolved
     )
 
 
-def on_updated(
+def refuse_platform_only_settings(
     *,
-    team_id: int,
-    alert_id: UUID,
-    snooze_changed: bool,
-    grouping: Grouping | None = None,
-    labels: dict[str, str] | None = None,
-    annotations: dict[str, str] | None = None,
-    at: datetime | None = None,
+    grouping: Grouping | None,
+    labels: dict[str, str] | None,
+    annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> None:
-    """Writes an edit the logs API saved onto the platform's copy, with the grouping, labels and
-    annotations the edit set. A `grouping`, `labels` or `annotations` of None keeps the copy's own.
-    `at` is when the edit started, before its logs history row.
-
-    Raises `InvalidPlatformAlertEdit` when the platform's schema rejects the edit, or when the
-    alert cannot take the grouping, the labels or the annotations. Only an alert the platform owns can
-    take labels, annotations, or a grouping other than single.
-    """
-    alert = _alert(team_id, alert_id)
-    if alert is not None:
-        platform_ownership.on_updated(
-            alert,
-            snooze_changed=snooze_changed,
-            grouping=grouping,
-            labels=labels,
-            annotations=annotations,
-            at=at,
-        )
+    """Raises `InvalidPlatformAlertEdit` for a grouping other than single, labels, annotations or a resolve
+    turned off on an edit of an alert the logs stack owns. Only an alert the platform owns can take them."""
+    platform_ownership.refuse_platform_only_settings(grouping, labels, annotations, send_resolved)
 
 
 def creates_native_alert(team_id: int) -> bool:
     """Whether the team's next logs alert gets no logs row, so the platform alone keeps it."""
-    return platform_cutover.creates_native_alert(team_id)
+    return platform_ownership.creates_native_alert(team_id)

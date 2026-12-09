@@ -6,6 +6,7 @@ import { parseJSON } from '~/common/utils/json-parse'
 export interface RecordingIngestionOutputs<O extends string> {
     outputs: IngestionOutputs<O>
     produced(output: O): any[]
+    messages(output: O): IngestionOutputMessage[]
 }
 
 export function createRecordingIngestionOutputs<O extends string>(names: O[]): RecordingIngestionOutputs<O> {
@@ -27,6 +28,11 @@ export function createRecordingIngestionOutputs<O extends string>(names: O[]): R
     )
     return {
         outputs,
-        produced: (output) => messages.get(output)!.map((message) => parseJSON(message.value!.toString())),
+        produced: (output) =>
+            messages
+                .get(output)!
+                .flatMap((message) => message.value!.toString().split('\n'))
+                .map((row) => parseJSON(row)),
+        messages: (output) => messages.get(output)!,
     }
 }

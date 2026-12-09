@@ -1,7 +1,12 @@
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    ResponseAction,
+)
 
 # How an endpoint advances through pages:
 # - "token":  Jira's enhanced search returns an opaque ``nextPageToken`` (issues only).
@@ -21,6 +26,8 @@ CHANGELOG_PAGE_SIZE = 1000
 GROUP_PAGE_SIZE = 50
 # ``/project/{id}/version`` defaults to 50 and documents no maximum.
 VERSION_PAGE_SIZE = 50
+# ``/project/{id}/component`` defaults to 50 and documents no maximum.
+COMPONENT_PAGE_SIZE = 50
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,7 @@ class JiraEndpointConfig:
     page_size: int = DEFAULT_PAGE_SIZE
     default_incremental_field: Optional[str] = None
     fanout: Optional[DependentEndpointConfig] = None
+    response_actions: list[ResponseAction] = field(default_factory=list)
 
 
 def _datetime_field(name: str) -> IncrementalField:
@@ -102,11 +110,26 @@ JIRA_ENDPOINTS: dict[str, JiraEndpointConfig] = {
         primary_key=["id"],
         pagination="none",
     ),
+    "status_categories": JiraEndpointConfig(
+        name="status_categories",
+        path="/rest/api/3/statuscategory",
+        primary_key=["id"],
+        pagination="none",
+    ),
     "priorities": JiraEndpointConfig(
         name="priorities",
         path="/rest/api/3/priority",
         primary_key=["id"],
         pagination="none",
+    ),
+    "issue_link_types": JiraEndpointConfig(
+        name="issue_link_types",
+        path="/rest/api/3/issueLinkType",
+        primary_key=["id"],
+        pagination="none",
+        data_key="issueLinkTypes",
+        # A site with issue linking turned off answers 404, which means there are no link types.
+        response_actions=[{"status_code": 404, "action": "ignore"}],
     ),
     "resolutions": JiraEndpointConfig(
         name="resolutions",
@@ -165,6 +188,28 @@ JIRA_ENDPOINTS: dict[str, JiraEndpointConfig] = {
             include_from_parent=[],
             # Kanban boards answer 400 because they have no sprints. A board deleted after the
             # listing answers 404.
+            child_response_actions=[
+                {"status_code": 400, "action": "ignore"},
+                {"status_code": 404, "action": "ignore"},
+            ],
+        ),
+    ),
+    "epics": JiraEndpointConfig(
+        name="epics",
+        path="/rest/agile/1.0/board/{boardId}/epic",
+        # Like sprints, an epic is listed on every board whose filter matches it, so rows are
+        # deduplicated by id across boards.
+        primary_key=["id"],
+        pagination="offset",
+        data_key="values",
+        page_size=AGILE_PAGE_SIZE,
+        fanout=DependentEndpointConfig(
+            parent_name="boards",
+            resolve_param="boardId",
+            resolve_field="id",
+            include_from_parent=[],
+            # A board that does not support epics answers 400. A board deleted after the listing
+            # answers 404.
             child_response_actions=[
                 {"status_code": 400, "action": "ignore"},
                 {"status_code": 404, "action": "ignore"},
@@ -238,6 +283,23 @@ JIRA_ENDPOINTS: dict[str, JiraEndpointConfig] = {
         pagination="offset",
         data_key="values",
         page_size=VERSION_PAGE_SIZE,
+        fanout=DependentEndpointConfig(
+            parent_name="projects",
+            resolve_param="projectId",
+            resolve_field="id",
+            include_from_parent=[],
+            # A project deleted after the listing answers 404.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    "components": JiraEndpointConfig(
+        name="components",
+        # The paginated listing; ``/project/{id}/components`` returns every component in one response.
+        path="/rest/api/3/project/{projectId}/component",
+        primary_key=["id"],
+        pagination="offset",
+        data_key="values",
+        page_size=COMPONENT_PAGE_SIZE,
         fanout=DependentEndpointConfig(
             parent_name="projects",
             resolve_param="projectId",

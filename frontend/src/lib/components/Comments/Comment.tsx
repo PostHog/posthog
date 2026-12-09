@@ -29,8 +29,10 @@ import {
     getCommentText,
     getRecordingLinkInfo,
     isViewingRecording,
+    linkedSlackThreadImportNote,
     scopeSyncsToSlack,
 } from './commentUtils'
+import { confirmUnlinkSlackThread } from './LinkSlackThreadModal'
 import { sendCommentToSlackLogic } from './sendCommentToSlackLogic'
 
 export type CommentProps = {
@@ -126,14 +128,9 @@ const CommentBottomRow = ({ comment }: { comment: CommentType }): JSX.Element | 
 }
 
 const CommentEditingForm = ({ comment }: { comment: CommentType }): JSX.Element => {
-    const { editingComment, isSavingEditedComment, editingCommentRichContentEditor, isEditingCommentEmpty } =
-        useValues(commentsLogic)
-    const {
-        setEditingComment,
-        persistEditedComment,
-        setEditingCommentRichContentEditor,
-        onEditingCommentRichContentEditorUpdate,
-    } = useActions(commentsLogic)
+    const { editingComment, isSavingEditedComment, isEditingCommentEmpty } = useValues(commentsLogic)
+    const { setEditingComment, persistEditedComment, setEditingCommentRichContentEditor, syncEditingCommentDraft } =
+        useActions(commentsLogic)
 
     return (
         <div className="deprecated-space-y-2">
@@ -142,15 +139,7 @@ const CommentEditingForm = ({ comment }: { comment: CommentType }): JSX.Element 
                 // Seed from the in-progress edit so collapsing/expanding the thread mid-edit loses nothing
                 initialContent={editingComment?.rich_content ?? comment.rich_content}
                 onCreate={setEditingCommentRichContentEditor}
-                onUpdate={(isEmpty) => {
-                    if (editingCommentRichContentEditor && editingComment) {
-                        setEditingComment({
-                            ...editingComment,
-                            rich_content: editingCommentRichContentEditor.getJSON(),
-                        })
-                        onEditingCommentRichContentEditorUpdate(isEmpty)
-                    }
-                }}
+                onUpdate={syncEditingCommentDraft}
                 onPressCmdEnter={persistEditedComment}
                 disabled={isSavingEditedComment}
             />
@@ -182,7 +171,8 @@ const CommentEditingForm = ({ comment }: { comment: CommentType }): JSX.Element 
 
 const CommentTopRow = ({ comment }: { comment: CommentType }): JSX.Element => {
     const { disabledReasonFor, sendToSlackDisabledReasonFor } = useValues(commentsLogic)
-    const { deleteComment, setEditingComment, sendEmojiReaction, setReplyingComment } = useActions(commentsLogic)
+    const { deleteComment, setEditingComment, sendEmojiReaction, setReplyingComment, unlinkSlackThread } =
+        useActions(commentsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { openModal } = useActions(sendCommentToSlackLogic)
 
@@ -196,6 +186,10 @@ const CommentTopRow = ({ comment }: { comment: CommentType }): JSX.Element => {
         !comment.source_comment &&
         !fromSlack &&
         !slackThread
+    // The server says who can: whoever linked the thread, or an organization admin.
+    const canUnlink = !!featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC] && !!slackThread?.can_unlink
+
+    const confirmUnlink = (): void => confirmUnlinkSlackThread(() => unlinkSlackThread(comment))
 
     return (
         <div className="flex items-center justify-between gap-2">
@@ -259,6 +253,7 @@ const CommentTopRow = ({ comment }: { comment: CommentType }): JSX.Element => {
                                   },
                               ]
                             : []),
+                        canUnlink && { icon: <IconSlack />, label: 'Unlink Slack thread', onClick: confirmUnlink },
                         {
                             icon: <IconPencil />,
                             label: 'Edit',
@@ -294,6 +289,7 @@ const Comment = ({ comment }: { comment: CommentType }): JSX.Element => {
     const threadId = comment.source_comment ?? comment.id
     // Rendering markdown from tiptap JSON is not free - skip it on unrelated re-renders
     const text = useMemo(() => getCommentText(comment), [comment])
+    const importNote = linkedSlackThreadImportNote(comment)
 
     useEffect(() => {
         if (isHighlighted) {
@@ -347,9 +343,12 @@ const Comment = ({ comment }: { comment: CommentType }): JSX.Element => {
                                 <CommentEditingForm comment={comment} />
                             ) : (
                                 <div className={clsx(comment.completed_at && 'line-through text-secondary')}>
-                                    <LemonMarkdown lowKeyHeadings>{text}</LemonMarkdown>
+                                    <LemonMarkdown lowKeyHeadings disableImages>
+                                        {text}
+                                    </LemonMarkdown>
                                 </div>
                             )}
+                            {importNote ? <p className="m-0 mt-1 text-xs text-secondary">{importNote}</p> : null}
                         </div>
                     </div>
                     {!isEditing && <CommentBottomRow comment={comment} />}

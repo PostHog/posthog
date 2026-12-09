@@ -17,6 +17,7 @@ from posthog.models import Team
 
 from products.signals.backend.daily_limit import team_day_start
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalScoutRun
+from products.signals.backend.scout_experiments import EXPERIMENTS_PROPERTY, FEATURE_PROPERTY_PREFIX
 from products.signals.backend.scout_harness.tools.emit import (
     _assert_team_owns_run,
     _preflight_emit_gates,
@@ -72,6 +73,13 @@ class ReportAuthor(Protocol):
         ...
 
 
+# Run dimensions a report event copies from the run that wrote it. Every `$feature/<flag_key>` key is
+# copied too, so a report carries the experiment variants of its run.
+_RUN_METADATA_EVENT_KEYS = frozenset(
+    {"experiment_key", "experiment_variant", EXPERIMENTS_PROPERTY, "runtime", "model", "service_tier"}
+)
+
+
 @frozen
 class ScoutRunReportAuthor:
     run: SignalScoutRun
@@ -105,16 +113,9 @@ class ScoutRunReportAuthor:
         metadata = self.run.metadata or {}
         return {
             **{
-                key: metadata[key]
-                for key in (
-                    "experiment_key",
-                    "experiment_variant",
-                    "$feature/self-driving-banger-scout",
-                    "runtime",
-                    "model",
-                    "service_tier",
-                )
-                if key in metadata
+                key: value
+                for key, value in metadata.items()
+                if key in _RUN_METADATA_EVENT_KEYS or key.startswith(FEATURE_PROPERTY_PREFIX)
             },
             "skill_name": self.run.skill_name,
             "skill_version": self.run.skill_version,

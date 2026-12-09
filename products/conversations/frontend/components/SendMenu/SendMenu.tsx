@@ -1,13 +1,9 @@
-import { useEffect } from 'react'
-
 import { IconSend } from '@posthog/icons'
 import { LemonButton, LemonMenu, LemonMenuItem, Link } from '@posthog/lemon-ui'
 
-import type { TicketChannel, TicketStatus } from '../../types'
 import { getReplyDestination } from '../Channels/ChannelsTag'
 import { ReplyIcon } from '../ReplyIcon/ReplyIcon'
-
-const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const
+import { SEND_MENU_DIGITS, type SendMenuProps, useSendMenuShortcuts } from './useSendMenuShortcuts'
 
 export function SendMenu({
     visible,
@@ -20,71 +16,12 @@ export function SendMenu({
     channel,
     audience,
     statusLabel,
-    statusOptions = [],
+    statusOptions,
     disabledReason,
     loading,
     children,
-}: {
-    visible: boolean
-    onVisibilityChange: (visible: boolean) => void
-    onSend: (statusAfterSend?: TicketStatus) => void
-    onCancel: () => void
-    /** The composer the shortcuts belong to */
-    composerRef: React.RefObject<HTMLElement>
-    verb: string
-    isPrivate: boolean
-    channel?: TicketChannel
-    audience?: string
-    statusLabel?: string
-    statusOptions?: { value: TicketStatus; statusLabel: string }[]
-    disabledReason?: string | JSX.Element
-    loading: boolean
-    children: React.ReactNode
-}): JSX.Element {
-    const choices = statusOptions.slice(0, DIGITS.length)
-
-    // Capture phase, so the keys never reach the editor while the menu is open (Enter would add a line).
-    useEffect(() => {
-        if (!visible) {
-            return
-        }
-        const onKeyDown = (e: KeyboardEvent): void => {
-            // Keys confirm or move inside an IME composition, so leave them to the editor. Safari reports 229.
-            if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.keyCode === 229) {
-                return
-            }
-            const target = e.target as HTMLElement
-            const inMenu = !!target.closest('.SendMenu')
-            // Another focused control, like a ticket sidebar field, keeps its own keys.
-            if (!inMenu && target !== document.body && !composerRef.current?.contains(target)) {
-                return
-            }
-            if (e.key === 'Enter') {
-                // A focused row inside the menu answers to Enter itself.
-                if (inMenu && target.closest('button, a')) {
-                    return
-                }
-                e.preventDefault()
-                e.stopPropagation()
-                onSend()
-                return
-            }
-            if (e.key === 'Escape') {
-                e.preventDefault()
-                e.stopPropagation()
-                onCancel()
-                return
-            }
-            const index = DIGITS.indexOf(e.key as (typeof DIGITS)[number])
-            if (index !== -1 && choices[index]) {
-                e.preventDefault()
-                e.stopPropagation()
-                onSend(choices[index].value)
-            }
-        }
-        document.addEventListener('keydown', onKeyDown, true)
-        return () => document.removeEventListener('keydown', onKeyDown, true)
-    }, [visible, onSend, onCancel, choices, composerRef])
+}: SendMenuProps & { children: React.ReactNode }): JSX.Element {
+    const choices = useSendMenuShortcuts({ visible, statusOptions, onSend, onCancel, composerRef })
 
     const items: LemonMenuItem[] = [
         {
@@ -96,7 +33,7 @@ export function SendMenu({
         ...choices.map(
             (option, i): LemonMenuItem => ({
                 label: `${verb} and set ${option.statusLabel}`,
-                keyboardShortcut: [DIGITS[i]],
+                keyboardShortcut: [SEND_MENU_DIGITS[i]],
                 onClick: () => onSend(option.value),
             })
         ),

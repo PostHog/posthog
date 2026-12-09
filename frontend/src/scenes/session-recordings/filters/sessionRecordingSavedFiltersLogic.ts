@@ -18,11 +18,11 @@ import {
     SessionRecordingPlaylistType,
 } from '~/types'
 
-import { sessionRecordingPlaylistsRetrieve } from 'products/replay/frontend/generated/api'
+import { sessionRecordingPlaylistsRetrieve } from 'products/session_replay/frontend/generated/api'
 
 import { playerSettingsLogic } from '../player/playerSettingsLogic'
 import { playlistFiltersLogic } from '../playlist/playlistFiltersLogic'
-import { comparableRecordingFilters, deletePlaylist, stripSessionIds } from '../playlist/playlistUtils'
+import { deletePlaylist, stripSessionIds } from '../playlist/playlistUtils'
 import { isNewReplayLayout } from '../playlist/replayLayout'
 import type { ReplayLayout } from '../playlist/replayLayout'
 import { asUniversalFilters, getDefaultFilters } from '../playlist/sessionRecordingsPlaylistLogic'
@@ -135,9 +135,9 @@ export interface sessionRecordingSavedFiltersLogicActions {
     updatePlaylistSuccess: (
         playlists: {
             count: number
-            filters?: SavedSessionRecordingPlaylistsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: SavedSessionRecordingPlaylistsFilters | null
+            next?: string | null
+            previous?: string | null
             results: SessionRecordingPlaylistType[]
         },
         payload?: {
@@ -147,9 +147,9 @@ export interface sessionRecordingSavedFiltersLogicActions {
     ) => {
         playlists: {
             count: number
-            filters?: SavedSessionRecordingPlaylistsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: SavedSessionRecordingPlaylistsFilters | null
+            next?: string | null
+            previous?: string | null
             results: SessionRecordingPlaylistType[]
         }
         payload?: {
@@ -374,7 +374,7 @@ export const sessionRecordingSavedFiltersLogic = kea<sessionRecordingSavedFilter
             (s) => [s.appliedSavedFilter],
             (appliedSavedFilter: SessionRecordingPlaylistType | null): RecordingUniversalFilters | null => {
                 const universal = appliedSavedFilter ? asUniversalFilters(appliedSavedFilter.filters) : undefined
-                return universal ? comparableRecordingFilters({ ...getDefaultFilters(), ...universal }) : null
+                return universal ? stripSessionIds({ ...getDefaultFilters(), ...universal }) : null
             },
         ],
         paginationSavedFilters: [

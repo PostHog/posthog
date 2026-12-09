@@ -1,4 +1,4 @@
-"""The record that ties an imported Customer.io automation to its draft workflow."""
+"""The record that ties an imported automation to its draft workflow."""
 
 from dataclasses import asdict
 from uuid import UUID
@@ -9,23 +9,27 @@ from products.workflows.backend.facade.contracts import ImportNote, PreviousImpo
 from products.workflows.backend.facade.enums import HogFlowState, WorkflowImportSource
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.workflow_import import WorkflowImport
+from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 
 
-def previous_import(team: Team, source_id: str) -> PreviousImport:
-    record = (
-        WorkflowImport.objects.for_team(team.id)
-        .filter(source=WorkflowImportSource.CUSTOMERIO.value, source_id=source_id)
-        .first()
-    )
+def previous_import(
+    team: Team, source_id: str, source: WorkflowImportSource = WorkflowImportSource.CUSTOMERIO
+) -> PreviousImport:
+    record = WorkflowImport.objects.for_team(team.id).filter(source=source.value, source_id=source_id).first()
     flow = (
-        HogFlow.objects.filter(team_id=team.id, pk=record.hog_flow_id).only("id", "status", "created_by_id").first()
+        HogFlow.objects.filter(team_id=team.id, pk=record.hog_flow_id)
+        .only("id", "team_id", "status", "origin_product", "created_by_id")
+        .first()
         if record is not None and record.hog_flow_id
         else None
     )
     return PreviousImport(
         record_id=record.id if record else None,
         hog_flow_id=flow.id if flow else None,
-        hog_flow_is_draft=flow is not None and flow.status == HogFlowState.DRAFT.value,
+        # A broadcast that started sending stays the record of that send, even back in draft.
+        hog_flow_is_draft=flow is not None
+        and flow.status == HogFlowState.DRAFT.value
+        and not broadcast_is_locked(flow),
         hog_flow_created_by_id=flow.created_by_id if flow else None,
     )
 
@@ -39,12 +43,13 @@ def record_import(
     name: str,
     hog_flow_id: UUID,
     notes: tuple[ImportNote, ...],
+    source: WorkflowImportSource = WorkflowImportSource.CUSTOMERIO,
 ) -> None:
     stored_notes = [{**asdict(note), "level": note.level.value} for note in notes]
     if record_id is None:
         WorkflowImport.objects.create(
             team=team,
-            source=WorkflowImportSource.CUSTOMERIO.value,
+            source=source.value,
             source_id=source_id,
             source_name=name[:400],
             hog_flow_id=hog_flow_id,

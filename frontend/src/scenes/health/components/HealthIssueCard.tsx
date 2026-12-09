@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 
 import { IconSparkles } from '@posthog/icons'
 import { LemonButton, LemonTag } from '@posthog/lemon-ui'
@@ -6,9 +6,7 @@ import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 import { TZLabel } from 'lib/components/TZLabel'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { buildHealthIssuePrompt, kindToLabel, severityLabel, severityToTagType } from '../healthUtils'
 import { getIssueRenderer } from '../issueRenderers'
@@ -28,11 +26,11 @@ export const HealthIssueCard = ({
     onUndismiss: (id: string) => void
 }): JSX.Element => {
     const Renderer = getIssueRenderer(issue.kind)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
+
     const { featureFlags } = useValues(featureFlagLogic)
     const askAiEnabled = !!featureFlags[FEATURE_FLAGS.HEALTH_ASK_AI]
 
-    const askMax = (): void => openSidePanel(SidePanelTab.Max, `!${buildHealthIssuePrompt(issue)}`)
+    const askMax = (): void => void openAiPrompt(`${buildHealthIssuePrompt(issue)}`)
 
     return (
         <div className="px-4 py-3 bg-surface-primary">

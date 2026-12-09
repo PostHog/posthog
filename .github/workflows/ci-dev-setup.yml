@@ -29,7 +29,11 @@ jobs:
         steps:
             - name: Checkout code
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
+
+            - name: Free disk space
+              if: github.repository != 'PostHog/posthog'
+              run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
             - name: Install Flox
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -61,7 +65,6 @@ jobs:
 
                     echo "--- Node packages ---"
                     pnpm --filter=@posthog/frontend exec tsc --version
-                    pnpm --filter=@posthog/frontend exec tsgo --version
                   '
 
             - name: Check lockfile consistency

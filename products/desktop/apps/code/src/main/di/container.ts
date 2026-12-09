@@ -7,7 +7,6 @@ import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import { join } from "node:path";
 import { TypedContainer } from "@inversifyjs/strongly-typed";
 import { DEFAULT_GATEWAY_MODEL } from "@posthog/agent/gateway-models";
-import { getLlmGatewayUrl } from "@posthog/agent/posthog-api";
 import { AuthService } from "@posthog/core/auth/auth";
 import { AUTH_SERVICE } from "@posthog/core/auth/auth.module";
 import {
@@ -449,6 +448,9 @@ container.bind(AUTH_PROXY_AUTH).toDynamicValue((ctx) => ({
     ctx
       .get<AuthService>(MAIN_AUTH_SERVICE)
       .authenticatedFetch(fetch, url, init),
+  apiHost: async () =>
+    (await ctx.get<AuthService>(MAIN_AUTH_SERVICE).getValidAccessToken())
+      .apiHost,
 }));
 container
   .bind(GATEWAY_CREDENTIAL_SOURCE)
@@ -574,8 +576,6 @@ container.bind(LLM_GATEWAY_HOST).toDynamicValue((ctx) => {
     authenticatedFetch: (url: string, init?: RequestInit) =>
       auth().authenticatedFetch(fetch, url, init),
     fetch: (url: string, init?: RequestInit) => fetch(url, init),
-    messagesUrl: (apiHost: string) =>
-      `${getLlmGatewayUrl(apiHost)}/v1/messages`,
     usageUrl: desktopUsageUrl,
     defaultModel: DEFAULT_GATEWAY_MODEL,
   };
@@ -820,16 +820,6 @@ container
 container.bind(LOGS_SERVICE).toDynamicValue((ctx) => {
   const ws = ctx.get<WorkspaceClient>(MAIN_WORKSPACE_CLIENT);
   return {
-    fetchS3Logs: async (logUrl: string) => {
-      try {
-        const response = await fetch(logUrl);
-        if (response.status === 404) return null;
-        if (!response.ok) return null;
-        return await response.text();
-      } catch {
-        return null;
-      }
-    },
     readLocalLogs: (taskRunId: string) =>
       ws.localLogs.read.query({ taskRunId }),
     readLocalLogsCollapsed: (taskRunId: string) =>

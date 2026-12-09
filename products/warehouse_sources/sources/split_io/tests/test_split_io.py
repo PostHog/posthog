@@ -182,6 +182,26 @@ class TestGetRowsFanout:
             f"{BASE_URL}/environments/ws/ws-2",
         ]
 
+    @pytest.mark.parametrize(
+        "endpoint, payload, expected_url, expected_row",
+        [
+            ("large_segments", [{"id": "ls-1"}], f"{BASE_URL}/large-segments/ws/ws-1", {"id": "ls-1"}),
+            (
+                "rule_based_segments",
+                {"objects": [{"name": "internal"}]},
+                f"{BASE_URL}/rule-based-segments/ws/ws-1",
+                {"name": "internal"},
+            ),
+        ],
+    )
+    def test_unpaginated_segment_tables_read_one_request_per_workspace(
+        self, endpoint, payload, expected_url, expected_row
+    ):
+        result = _run(endpoint, [_resp(_offset_page([{"id": "ws-1"}], 0, 1)), _resp(payload)])
+
+        assert result.urls == [f"{BASE_URL}/workspaces?limit={PAGE_SIZE}", expected_url]
+        assert result.rows == [{**expected_row, "_workspace_id": "ws-1"}]
+
     def test_workspace_query_param_fanout(self):
         result = _run(
             "rollout_statuses",
@@ -306,6 +326,39 @@ class TestGetRowsNested:
             {"id": attribute_id, "_workspace_id": "ws-1", "_traffic_type_id": "tt-1"}
             for attribute_id in ("plan", "country")
         ]
+
+    @pytest.mark.parametrize(
+        "endpoint, child_payload, expected_child_url, expected_row",
+        [
+            (
+                "segments_in_environment",
+                _offset_page([{"name": "beta", "creationTime": 1}], 0, 1),
+                f"{BASE_URL}/segments/ws/ws-1/environments/e1?limit={PAGE_SIZE}",
+                {"name": "beta", "creationTime": 1, "_workspace_id": "ws-1", "_environment_id": "e1"},
+            ),
+            (
+                "large_segments_in_environment",
+                [{"id": "ls-1", "name": "big"}],
+                f"{BASE_URL}/large-segments/ws/ws-1/environments/e1",
+                {"id": "ls-1", "name": "big", "_workspace_id": "ws-1", "_environment_id": "e1"},
+            ),
+            (
+                "rule_based_segments_in_environment",
+                {"objects": [{"name": "internal", "rules": []}]},
+                f"{BASE_URL}/rule-based-segments/ws/ws-1/environments/e1",
+                {"name": "internal", "rules": [], "_workspace_id": "ws-1", "_environment_id": "e1"},
+            ),
+        ],
+    )
+    def test_environment_scoped_segment_tables(self, endpoint, child_payload, expected_child_url, expected_row):
+        result = _run(endpoint, [self._one_workspace(), _resp([{"id": "e1"}]), _resp(child_payload)])
+
+        assert result.urls == [
+            f"{BASE_URL}/workspaces?limit={PAGE_SIZE}",
+            f"{BASE_URL}/environments/ws/ws-1",
+            expected_child_url,
+        ]
+        assert result.rows == [expected_row]
 
     @pytest.mark.parametrize(
         "resume_state, expected_definition_urls",

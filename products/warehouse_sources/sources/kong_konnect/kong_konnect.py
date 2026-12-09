@@ -9,6 +9,7 @@ from structlog.types import FilteringBoundLogger
 from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
 from products.warehouse_sources.sources.kong_konnect.settings import (
+    AI_USAGE_EVENTS_LATE_ARRIVAL_WINDOW,
     CONTROL_PLANE_GROUP_CLUSTER_TYPE,
     CORE_ENTITY_PAGE_SIZE,
     DEFAULT_INITIAL_LOOKBACK_DAYS,
@@ -24,7 +25,10 @@ from products.warehouse_sources.sources.kong_konnect.settings import (
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    format_datetime,
     make_tracked_session,
+    parse_datetime_value,
+    resolve_incremental_start,
     retry_with_deadline,
 )
 
@@ -35,7 +39,7 @@ class KongKonnectRetryableError(Exception):
     pass
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class KongKonnectResumeConfig:
     # Bounds of the absolute time window this run is paging through. Pinned in resume state so a resumed
     # attempt re-issues the identical window and its offset stays meaningful — recomputing `end` as
@@ -43,6 +47,8 @@ class KongKonnectResumeConfig:
     start: str | None = None
     end: str | None = None
     offset: int = 0
+    # The `page[after]` cursor of the next AI usage events page, read with the same `start` filter.
+    page_after: str | None = None
 
 
 def _format_datetime(value: Any) -> str:
@@ -200,22 +206,35 @@ def _iter_page_number(
         page_number += 1
 
 
-def _next_page_after(data: dict[str, Any]) -> str | None:
-    # `meta.next` is a URI path such as `/v1/realms?page[after]=...`, so read the cursor out of it.
-    next_uri = (data.get("meta") or {}).get("next")
+def _next_page_params(data: dict[str, Any]) -> dict[str, str] | None:
+    # The next link is a URI path such as `/v1/realms?page[after]=...`, so read its query out of it.
+    # Identity lists put it at `meta.next`, and AI Cost Management lists at `meta.page.next`.
+    meta = data.get("meta") or {}
+    next_uri = meta.get("next") or (meta.get("page") or {}).get("next")
     if not next_uri:
         return None
-    values = parse_qs(urlparse(next_uri).query).get("page[after]")
-    return values[0] if values else None
+    params = {key: values[0] for key, values in parse_qs(urlparse(next_uri).query).items() if values}
+    return params if params.get("page[after]") else None
+
+
+def _next_page_after(data: dict[str, Any]) -> str | None:
+    params = _next_page_params(data)
+    return params["page[after]"] if params else None
 
 
 def _iter_cursor(
     session: requests.Session,
     url: str,
+    sort: str | None,
     logger: FilteringBoundLogger,
     allow_not_found: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
-    params: dict[str, Any] = {"page[size]": LIST_PAGE_SIZE}
+    # The next link can carry parameters the service pinned for the whole list, such as the
+    # `evaluated_at` of budget balances, so each page sends them on.
+    base_params: dict[str, Any] = {"page[size]": LIST_PAGE_SIZE}
+    if sort:
+        base_params["sort"] = sort
+    params = base_params
     while True:
         data = _get_json(session, url, params, logger, allow_not_found=allow_not_found)
         if data is None:
@@ -225,10 +244,10 @@ def _iter_cursor(
         if rows:
             yield rows
 
-        page_after = _next_page_after(data)
-        if not page_after:
+        next_params = _next_page_params(data)
+        if not next_params:
             break
-        params = {"page[size]": LIST_PAGE_SIZE, "page[after]": page_after}
+        params = {**base_params, **next_params}
 
 
 def _iter_control_planes(
@@ -315,7 +334,7 @@ def _iter_list(
     allow_not_found: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
     if endpoint_config.kind == "cursor":
-        return _iter_cursor(session, url, logger, allow_not_found=allow_not_found)
+        return _iter_cursor(session, url, endpoint_config.sort, logger, allow_not_found=allow_not_found)
     return _iter_page_number(session, url, endpoint_config.sort, logger, allow_not_found=allow_not_found)
 
 
@@ -362,7 +381,86 @@ def get_lookup_rows(
         pages = _iter_top_level(session, region, endpoint_config, logger, resumable_source_manager)
 
     for rows in pages:
-        yield [_without_fields(row, endpoint_config.excluded_fields) for row in rows]
+        rows = [_without_fields(row, endpoint_config.excluded_fields) for row in rows]
+        if endpoint == "ai_budget_balances":
+            rows = [_with_budget_key(row) for row in rows]
+        yield rows
+
+
+def _with_budget_key(balance: dict[str, Any]) -> dict[str, Any]:
+    # `budget` is a reference object. The balance of a budget without `each` has a null `value`, and an
+    # empty string keeps the primary key non-null.
+    value = balance.get("value")
+    return {
+        **balance,
+        "budget_id": (balance.get("budget") or {}).get("id"),
+        "value": "" if value is None else value,
+    }
+
+
+def get_ai_usage_events(
+    api_token: str,
+    region: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[KongKonnectResumeConfig],
+    should_use_incremental_field: bool = False,
+    db_incremental_field_last_value: Any = None,
+    lookback_days: int = DEFAULT_INITIAL_LOOKBACK_DAYS,
+) -> Iterator[list[dict[str, Any]]]:
+    endpoint_config = KONG_KONNECT_ENDPOINTS["ai_usage_events"]
+    url = f"{_get_base_url(region, endpoint_config.api_version)}{endpoint_config.path}"
+    session = make_tracked_session(headers=_get_headers(api_token), redact_values=(api_token,))
+
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    page_after: str | None
+    if resume is not None and resume.start and resume.end and resume.page_after:
+        start, end, page_after = resume.start, resume.end, resume.page_after
+    else:
+        # Events newer than the run's start wait for the next run, so a busy account cannot keep the
+        # newest page ahead of the reader.
+        end = format_datetime(datetime.now(UTC))
+        start = format_datetime(
+            resolve_incremental_start(
+                should_use_incremental_field,
+                db_incremental_field_last_value,
+                default=timedelta(days=lookback_days),
+                lookback=AI_USAGE_EVENTS_LATE_ARRIVAL_WINDOW,
+            )
+        )
+        page_after = None
+
+    end_at = parse_datetime_value(end)
+    base_params: dict[str, Any] = {
+        "filter[time][gte]": start,
+        "sort": endpoint_config.sort,
+        "page[size]": LIST_PAGE_SIZE,
+    }
+    while True:
+        params = {**base_params, "page[after]": page_after} if page_after else base_params
+        data = _get_json(session, url, params, logger)
+        if data is None:
+            return
+        page_rows = data.get("data") or []
+        # Rows arrive in ascending `time`, so the first row at or past `end` closes the run.
+        rows = [row for row in page_rows if _before(row.get("time"), end_at)]
+        page_after = _next_page_after(data) if len(rows) == len(page_rows) else None
+
+        if page_after:
+            resumable_source_manager.save_state(KongKonnectResumeConfig(start=start, end=end, page_after=page_after))
+        if rows:
+            yield rows
+        elif page_after:
+            # A page can come back short or empty when it reaches the service's byte budget.
+            resumable_source_manager.safe_point()
+
+        if not page_after:
+            break
+
+
+def _before(value: Any, end_at: datetime | None) -> bool:
+    moment = parse_datetime_value(value)
+    # A row without a readable time is kept, because it cannot be placed after the bound.
+    return moment is None or end_at is None or moment < end_at
 
 
 def validate_credentials(api_token: str, region: str) -> bool:
@@ -513,6 +611,16 @@ def kong_konnect_source(
     def items() -> Iterator[list[dict[str, Any]]]:
         if endpoint_config.kind == "metrics":
             return get_daily_service_metrics(
+                api_token=api_token,
+                region=region,
+                logger=logger,
+                resumable_source_manager=resumable_source_manager,
+                should_use_incremental_field=should_use_incremental_field,
+                db_incremental_field_last_value=db_incremental_field_last_value,
+                lookback_days=lookback_days,
+            )
+        if endpoint_config.kind == "usage_events":
+            return get_ai_usage_events(
                 api_token=api_token,
                 region=region,
                 logger=logger,

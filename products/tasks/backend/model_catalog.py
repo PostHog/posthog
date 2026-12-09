@@ -5,7 +5,9 @@ which runtime adapter, model, and reasoning effort it uses, the model each adapt
 back to when a run pins none, and what each model costs relative to the rest. Every
 surface that offers or validates a selection derives from here:
 
-- the backend, through ``products.tasks.backend.temporal.process_task.utils``;
+- the backend, for which models a product offers, the default models and the slider rungs. It reads a
+  model's adapter, name, reasoning efforts and cost from the AI gateway listing instead, through
+  ``products.tasks.backend.logic.services.model_catalogue``;
 - the web composer and settings, through ``products/tasks/frontend/modelCatalog.generated.ts``;
 - the desktop app and its agent, through ``@posthog/agent-contracts/model-catalog``.
 
@@ -21,6 +23,7 @@ import and the Celery and settings machinery behind it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 CLAUDE = "claude"
@@ -37,6 +40,11 @@ OPENAI = "openai"
 PROVIDER_BY_RUNTIME_ADAPTER: dict[str, str] = {
     CLAUDE: ANTHROPIC,
     CODEX: OPENAI,
+}
+
+API_SHAPE_BY_RUNTIME_ADAPTER: dict[str, str] = {
+    CLAUDE: "anthropic-messages",
+    CODEX: "openai-responses",
 }
 
 LOW = "low"
@@ -154,28 +162,34 @@ class CatalogModel:
     supports_1m_context: bool = False
     supports_fast_mode: bool = False
     retired: bool = False
+    context_window: int = 0
 
 
 # Rates a model family lists at. Sources, checked 2026-09-17: Anthropic and OpenAI publish
 # theirs; the models PostHog serves through Cloudflare, Baseten and Modal are quoted at what
-# the gateway bills, pinned in
-# `services/llm-gateway/src/llm_gateway/rate_limiting/model_cost_overrides.py`.
+# the AI gateway (PostHog/ai-gateway) bills.
 _GLM_COST = ModelCost(1.4, 4.4)
 _GLM_FLASH_COST = ModelCost(0.15, 0.5)
 _KIMI_COST = ModelCost(3, 15)
+_KIMI_K31_PRO_COST = ModelCost(2, 10)
 _DEEPSEEK_COST = ModelCost(0.13, 0.26)
+_DEEPSEEK_V4_1_FLASH_COST = ModelCost(0.3, 1.2)
 _DEEPSEEK_V4_1_FLASH_FAST_COST = ModelCost(0.6, 2.4)
 _OPUS_COST = ModelCost(5, 25)
 _OPUS_5_5_COST = ModelCost(4, 20)
 _FABLE_COST = ModelCost(10, 50)
 _FABLE_5_2_COST = ModelCost(8, 40)
 _SONNET_COST = ModelCost(2, 10)
+_HAIKU_5_5_COST = ModelCost(
+    0.1, 0.5, long_context=LongContextCost(above_input_tokens=100_000, input_per_mtok=0.5, output_per_mtok=2.5)
+)
 _SONNET_4_COST = ModelCost(3, 15)
 _GPT_PRO_COST = ModelCost(5, 30)
 _GPT_MID_COST = ModelCost(2.5, 15)
 _GPT_LIGHT_COST = ModelCost(1, 6)
 _GPT_FRONTIER_COST = ModelCost(10, 50)
 _GPT_6_SOL_COST = ModelCost(2, 10)
+_GPT_6_2_ASTRA_COST = ModelCost(8, 40)
 _GPT_6_1_SOL_COST = ModelCost(
     2,
     10,
@@ -192,17 +206,49 @@ MODELS: tuple[CatalogModel, ...] = (
     # GLM 5.2 is Cloudflare-served and driven through the `claude` adapter: the LLM gateway
     # exposes it over its Anthropic-Messages surface and translates the `@cf/` id upstream,
     # so the `anthropic` provider is the intended routing rather than a direct Anthropic call.
-    CatalogModel("@cf/zai-org/glm-5.2", CLAUDE, _GLM, label="GLM-5.2", cost=_GLM_COST, retired=True),
-    CatalogModel("zai-org/glm-5.2", CLAUDE, _GLM, label="GLM-5.2", cost=_GLM_COST, retired=True),
-    CatalogModel("zai-org/glm-5.3", CLAUDE, _GLM, label="GLM-5.3", cost=_GLM_COST),
-    CatalogModel("zai-org/glm-5.3-flash", CLAUDE, _GLM, label="GLM-5.3 Flash", cost=_GLM_FLASH_COST),
-    CatalogModel("moonshotai/kimi-k3", CLAUDE, _NO_EFFORT, label="Kimi K3", cost=_KIMI_COST),
+    CatalogModel(
+        "@cf/zai-org/glm-5.2", CLAUDE, _GLM, label="GLM-5.2", cost=_GLM_COST, retired=True, context_window=262_144
+    ),
+    CatalogModel(
+        "zai-org/glm-5.2", CLAUDE, _GLM, label="GLM-5.2", cost=_GLM_COST, retired=True, context_window=262_144
+    ),
+    CatalogModel("zai-org/glm-5.3", CLAUDE, _GLM, label="GLM-5.3", cost=_GLM_COST, context_window=1_000_000),
+    CatalogModel(
+        "zai-org/glm-5.3-flash", CLAUDE, _GLM, label="GLM-5.3 Flash", cost=_GLM_FLASH_COST, context_window=1_000_000
+    ),
+    CatalogModel(
+        "moonshotai/kimi-k3",
+        CLAUDE,
+        _NO_EFFORT,
+        label="Kimi K3",
+        cost=_KIMI_COST,
+        retired=True,
+        context_window=1_048_576,
+    ),
+    CatalogModel(
+        "moonshotai/kimi-k3.1-pro",
+        CLAUDE,
+        _NO_EFFORT,
+        label="Kimi K3.1 Pro",
+        cost=_KIMI_K31_PRO_COST,
+        context_window=1_048_576,
+    ),
     CatalogModel(
         "deepseek-ai/deepseek-v4-flash-0731",
         CLAUDE,
         _NO_EFFORT,
         label="DeepSeek V4 Flash",
         cost=_DEEPSEEK_COST,
+        context_window=1_048_000,
+        retired=True,
+    ),
+    CatalogModel(
+        "deepseek-ai/deepseek-v4.1-flash-1017",
+        CLAUDE,
+        _NO_EFFORT,
+        label="DeepSeek V4.1 Flash",
+        cost=_DEEPSEEK_V4_1_FLASH_COST,
+        context_window=1_048_000,
     ),
     CatalogModel(
         "deepseek-ai/deepseek-v4.1-flash-1017-fast",
@@ -210,9 +256,10 @@ MODELS: tuple[CatalogModel, ...] = (
         _NO_EFFORT,
         label="DeepSeek V4.1 Flash Fast",
         cost=_DEEPSEEK_V4_1_FLASH_FAST_COST,
+        context_window=1_048_000,
     ),
-    CatalogModel("claude-opus-4-5", CLAUDE, _STANDARD, cost=_OPUS_COST, retired=True),
-    CatalogModel("claude-opus-4-6", CLAUDE, _THROUGH_MAX, cost=_OPUS_COST, retired=True),
+    CatalogModel("claude-opus-4-5", CLAUDE, _STANDARD, cost=_OPUS_COST, retired=True, context_window=200_000),
+    CatalogModel("claude-opus-4-6", CLAUDE, _THROUGH_MAX, cost=_OPUS_COST, retired=True, context_window=1_000_000),
     CatalogModel(
         "claude-opus-4-7",
         CLAUDE,
@@ -221,6 +268,7 @@ MODELS: tuple[CatalogModel, ...] = (
         supports_1m_context=True,
         supports_fast_mode=True,
         retired=True,
+        context_window=1_000_000,
     ),
     CatalogModel(
         "claude-opus-4-8",
@@ -229,6 +277,7 @@ MODELS: tuple[CatalogModel, ...] = (
         cost=_OPUS_COST,
         supports_1m_context=True,
         supports_fast_mode=True,
+        context_window=1_000_000,
     ),
     CatalogModel(
         "claude-opus-5",
@@ -237,6 +286,7 @@ MODELS: tuple[CatalogModel, ...] = (
         cost=_OPUS_COST,
         supports_1m_context=True,
         supports_fast_mode=True,
+        context_window=1_000_000,
     ),
     CatalogModel(
         "claude-opus-5-5",
@@ -245,12 +295,24 @@ MODELS: tuple[CatalogModel, ...] = (
         cost=_OPUS_5_5_COST,
         supports_1m_context=True,
         supports_fast_mode=True,
+        context_window=1_000_000,
     ),
-    CatalogModel("claude-fable-5", CLAUDE, _EXTENDED, cost=_FABLE_COST, supports_1m_context=True),
-    CatalogModel("claude-fable-5-1", CLAUDE, _EXTENDED, cost=_FABLE_COST, supports_1m_context=True),
-    CatalogModel("claude-fable-5-2", CLAUDE, _EXTENDED, cost=_FABLE_5_2_COST, supports_1m_context=True),
-    CatalogModel("claude-sonnet-5-5", CLAUDE, _EXTENDED, cost=_SONNET_COST, supports_1m_context=True),
-    CatalogModel("claude-sonnet-5", CLAUDE, _EXTENDED, cost=_SONNET_COST, supports_1m_context=True),
+    CatalogModel(
+        "claude-fable-5", CLAUDE, _EXTENDED, cost=_FABLE_COST, supports_1m_context=True, context_window=1_000_000
+    ),
+    CatalogModel(
+        "claude-fable-5-1", CLAUDE, _EXTENDED, cost=_FABLE_COST, supports_1m_context=True, context_window=1_000_000
+    ),
+    CatalogModel(
+        "claude-fable-5-2", CLAUDE, _EXTENDED, cost=_FABLE_5_2_COST, supports_1m_context=True, context_window=1_000_000
+    ),
+    CatalogModel(
+        "claude-sonnet-5-5", CLAUDE, _EXTENDED, cost=_SONNET_COST, supports_1m_context=True, context_window=1_000_000
+    ),
+    CatalogModel(
+        "claude-sonnet-5", CLAUDE, _EXTENDED, cost=_SONNET_COST, supports_1m_context=True, context_window=1_000_000
+    ),
+    CatalogModel("claude-haiku-5-5", CLAUDE, _STANDARD, cost=_HAIKU_5_5_COST, context_window=1_000_000),
     CatalogModel(
         "claude-sonnet-4-6",
         CLAUDE,
@@ -258,21 +320,26 @@ MODELS: tuple[CatalogModel, ...] = (
         cost=_SONNET_4_COST,
         supports_1m_context=True,
         retired=True,
+        context_window=1_000_000,
     ),
     # No cost: the gateway does not serve bare `gpt-5` to a task run, so there is no rate
     # anyone can check it against.
-    CatalogModel("gpt-5", CODEX, _STANDARD),
-    CatalogModel("gpt-5.5", CODEX, (*_STANDARD, XHIGH), cost=_GPT_PRO_COST),
-    CatalogModel("gpt-5.6-sol", CODEX, _THROUGH_MAX, cost=_GPT_PRO_COST),
-    CatalogModel("gpt-5.6-terra", CODEX, _THROUGH_MAX, cost=_GPT_MID_COST),
-    CatalogModel("gpt-5.6-luna", CODEX, _THROUGH_MAX, cost=_GPT_LIGHT_COST),
-    CatalogModel("gpt-6-astra", CODEX, _THROUGH_MAX, cost=_GPT_FRONTIER_COST),
-    CatalogModel("gpt-6-sol", CODEX, _THROUGH_MAX, cost=_GPT_6_SOL_COST),
-    CatalogModel("gpt-6.1-sol", CODEX, _THROUGH_MAX, cost=_GPT_6_1_SOL_COST),
-    # Only ReviewHog's arm-set trial pins it. `retired` is the catalog's state for a model no picker offers
+    CatalogModel("gpt-5", CODEX, _STANDARD, context_window=400_000),
+    CatalogModel("gpt-5.5", CODEX, (*_STANDARD, XHIGH), cost=_GPT_PRO_COST, context_window=1_050_000),
+    CatalogModel("gpt-5.6-sol", CODEX, _THROUGH_MAX, cost=_GPT_PRO_COST, context_window=1_050_000),
+    CatalogModel("gpt-5.6-terra", CODEX, _THROUGH_MAX, cost=_GPT_MID_COST, context_window=1_050_000),
+    CatalogModel("gpt-5.6-luna", CODEX, _THROUGH_MAX, cost=_GPT_LIGHT_COST, context_window=1_050_000),
+    CatalogModel("gpt-6-astra", CODEX, _THROUGH_MAX, cost=_GPT_FRONTIER_COST, context_window=1_050_000),
+    CatalogModel("gpt-6-sol", CODEX, _THROUGH_MAX, cost=_GPT_6_SOL_COST, context_window=1_050_000),
+    CatalogModel("gpt-6.1-sol", CODEX, _THROUGH_MAX, cost=_GPT_6_1_SOL_COST, context_window=1_050_000),
+    CatalogModel("gpt-6.2-sol", CODEX, _THROUGH_MAX, cost=_GPT_6_SOL_COST, context_window=1_050_000),
+    CatalogModel("gpt-6.2-astra", CODEX, _THROUGH_MAX, cost=_GPT_6_2_ASTRA_COST, context_window=1_050_000),
+    # Only ReviewHog's arm-set trial and the first-report model experiment pin it. `retired` is the catalog's state for a model no picker offers
     # that still runs when pinned, which keeps it out of the Slack picker too, since that picker ignores access flags.
-    CatalogModel("gpt-6.1-terra", CODEX, _THROUGH_MAX, cost=_GPT_6_1_TERRA_COST, retired=True),
-    CatalogModel("gpt-6-luna", CODEX, _THROUGH_MAX, cost=_GPT_6_LUNA_COST),
+    CatalogModel(
+        "gpt-6.1-terra", CODEX, _THROUGH_MAX, cost=_GPT_6_1_TERRA_COST, retired=True, context_window=1_050_000
+    ),
+    CatalogModel("gpt-6-luna", CODEX, _THROUGH_MAX, cost=_GPT_6_LUNA_COST, context_window=1_050_000),
 )
 
 # Depths a whole model family exposes, used when no exact id matches. OpenAI ships
@@ -283,6 +350,8 @@ FAMILY_REASONING_EFFORTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (CODEX, "gpt-6-astra", _THROUGH_MAX),
     (CODEX, "gpt-6-sol", _THROUGH_MAX),
     (CODEX, "gpt-6.1-sol", _THROUGH_MAX),
+    (CODEX, "gpt-6.2-sol", _THROUGH_MAX),
+    (CODEX, "gpt-6.2-astra", _THROUGH_MAX),
     (CODEX, "gpt-6-luna", _THROUGH_MAX),
     (CODEX, "gpt-5.6", _THROUGH_MAX),
     (CODEX, "gpt-5.5", (*_STANDARD, XHIGH)),
@@ -300,7 +369,7 @@ FALLBACK_REASONING_EFFORTS_BY_RUNTIME_ADAPTER: dict[str, tuple[str, ...]] = {
 # choice can improve without rewriting anything stored.
 DEFAULT_MODEL_BY_RUNTIME_ADAPTER: dict[str, str] = {
     CLAUDE: "claude-sonnet-5-5",
-    CODEX: "gpt-6.1-sol",
+    CODEX: "gpt-6.2-sol",
 }
 
 
@@ -328,10 +397,10 @@ CAPABILITY_LADDER_BY_RUNTIME_ADAPTER: dict[str, tuple[CapabilityNotch, ...]] = {
     ),
     CODEX: (
         CapabilityNotch("gpt-6-luna", LOW),
-        CapabilityNotch("gpt-6-sol", LOW),
-        CapabilityNotch("gpt-6-sol", MEDIUM),
-        CapabilityNotch("gpt-6-sol", HIGH),
-        CapabilityNotch("gpt-6-sol", XHIGH),
+        CapabilityNotch("gpt-6.2-sol", LOW),
+        CapabilityNotch("gpt-6.2-sol", MEDIUM),
+        CapabilityNotch("gpt-6.2-sol", HIGH),
+        CapabilityNotch("gpt-6.2-sol", XHIGH),
         CapabilityNotch("gpt-6-astra", MAX),
     ),
 }
@@ -367,6 +436,11 @@ def runtime_adapter_for_model(model_id: str | None) -> str | None:
     return model.runtime_adapter if model else None
 
 
+def runtime_adapter_for_api_shapes(api_shapes: Iterable[str]) -> str | None:
+    served = set(api_shapes)
+    return next((adapter for adapter, shape in API_SHAPE_BY_RUNTIME_ADAPTER.items() if shape in served), None)
+
+
 def serves_model(runtime_adapter: str, model_id: str | None) -> bool:
     """Whether this adapter drives the model, whichever spelling the caller sends.
 
@@ -394,9 +468,20 @@ def normalize_model_id(model_id: str) -> str:
     return normalized
 
 
+def gateway_model_id(model_id: str) -> str:
+    return normalize_model_id(model_id).removeprefix("@cf/")
+
+
 def is_anthropic_served_model(model_id: str | None) -> bool:
     """Whether Anthropic's API may serve this model, so its server can run the auto mode classifier checks."""
     return normalize_model_id(model_id or "").startswith("claude-")
+
+
+_VERSION_SEGMENT = re.compile(r"-\d[\d.]*(?=-|$)")
+
+
+def model_line(model_id: str) -> str:
+    return _VERSION_SEGMENT.sub("", normalize_model_id(model_id))
 
 
 def access_flag_for_model(model_id: str) -> str | None:
@@ -496,15 +581,12 @@ def _baseline_cost() -> ModelCost:
     return baseline
 
 
-def cost_multiplier_for(model_id: str) -> tuple[float, bool] | None:
+def cost_multiplier_for(cost: ModelCost, baseline: ModelCost | None = None) -> tuple[float, bool]:
     """This model's per-token cost relative to the baseline, and whether it is approximate.
 
     Input and output rarely scale together, so one multiplier is the mean of both ratios.
     """
-    cost = cost_for_model(model_id)
-    if cost is None:
-        return None
-    baseline = _baseline_cost()
+    baseline = baseline or _baseline_cost()
     input_ratio = cost.input_per_mtok / baseline.input_per_mtok
     output_ratio = cost.output_per_mtok / baseline.output_per_mtok
     spread = abs(input_ratio - output_ratio) / max(input_ratio, output_ratio)
@@ -527,13 +609,14 @@ def cost_multiplier_label(model_id: str) -> str | None:
     Resolved here so the web composer, the Slack picker and the desktop app cannot quote one
     model differently.
     """
-    resolved = cost_multiplier_for(model_id)
-    if resolved is None:
-        return None
-    multiplier, approximate = resolved
-    base_label = f"{'≈' if approximate else ''}{_format_multiplier(multiplier)}×"
     cost = cost_for_model(model_id)
-    return f"{base_label} base" if cost and cost.long_context else base_label
+    return None if cost is None else cost_multiplier_label_for_cost(cost)
+
+
+def cost_multiplier_label_for_cost(cost: ModelCost, baseline: ModelCost | None = None) -> str:
+    multiplier, approximate = cost_multiplier_for(cost, baseline)
+    base_label = f"{'≈' if approximate else ''}{_format_multiplier(multiplier)}×"
+    return f"{base_label} base" if cost.long_context else base_label
 
 
 def format_cost_rates(cost: ModelCost) -> str:
@@ -575,6 +658,14 @@ def reasoning_efforts_for(runtime_adapter: str, model_id: str) -> tuple[str, ...
     return FALLBACK_REASONING_EFFORTS_BY_RUNTIME_ADAPTER.get(runtime_adapter, ())
 
 
+def reasoning_efforts_from_provider(model_id: str, provider_efforts: Iterable[str]) -> tuple[str, ...]:
+    listed = set(provider_efforts)
+    efforts = tuple(effort for effort in _THROUGH_MAX if effort in listed)
+    if XHIGH in listed and is_anthropic_served_model(model_id):
+        return (*efforts, ULTRACODE)
+    return efforts
+
+
 __all__ = [
     "ANTHROPIC",
     "CAPABILITY_LADDER_BY_RUNTIME_ADAPTER",
@@ -596,14 +687,19 @@ __all__ = [
     "cost_for_model",
     "cost_multiplier_for",
     "cost_multiplier_label",
+    "cost_multiplier_label_for_cost",
     "format_cost_rates",
     "is_offered_model",
     "label_for_model",
+    "model_line",
     "models_for_runtime_adapter",
     "normalize_model_id",
     "display_name_for_model",
     "format_model_id",
+    "gateway_model_id",
     "reasoning_efforts_for",
+    "reasoning_efforts_from_provider",
+    "runtime_adapter_for_api_shapes",
     "runtime_adapter_for_model",
     "serves_model",
     "supports_1m_context",

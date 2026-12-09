@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
@@ -133,6 +134,45 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         # Verify inputs are preserved - only url was provided in custom_inputs
         assert function_action["config"]["inputs"] == {"url": {"value": "https://custom.example.com"}}
+
+    @parameterized.expand(
+        [
+            ("flat_list", [{"key": "plan", "value": "pro", "operator": "exact", "type": "person"}]),
+            (
+                "filter_groups",
+                {
+                    "type": "OR",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [{"key": "plan", "value": "pro", "operator": "exact", "type": "person"}],
+                        },
+                        {
+                            "type": "AND",
+                            "values": [{"key": "plan", "value": "enterprise", "operator": "exact", "type": "person"}],
+                        },
+                    ],
+                },
+            ),
+        ]
+    )
+    def test_template_creation_keeps_a_branch_condition(self, _name: str, properties: list | dict) -> None:
+        hog_flow_data = self._create_hog_flow_data()
+        hog_flow_data["actions"].append(
+            {
+                "id": "branch",
+                "name": "Branch",
+                "type": "conditional_branch",
+                "config": {"conditions": [{"filters": {"properties": properties}}]},
+            }
+        )
+
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flow_templates", hog_flow_data, format="json")
+
+        assert response.status_code == 201, response.json()
+        template = HogFlowTemplate.objects.get(pk=response.json()["id"])
+        branch = next(action for action in template.actions if action["type"] == "conditional_branch")
+        assert branch["config"]["conditions"][0]["filters"]["properties"] == properties
 
     def _template_with_secret_inputs(self, secret: str) -> dict[str, Any]:
         inputs = {"url": {"value": "https://custom.example.com"}, "api_key": {"value": secret}}
@@ -315,7 +355,14 @@ class TestHogFlowTemplateAPI(APIBaseTest):
             ("missing_template", "function", "missing", "actions__1__template_id", "Template not found"),
             # A trigger kind sent as a step type skipped both the template check and secret stripping.
             ("trigger_kind_as_step_type", "webhook", "template-test-defaults", "actions__1__type", "Unsupported"),
-            ("sandbox_email_step", "email_sandbox", "template-test-defaults", "actions__1__type", "sandbox sender"),
+            (
+                "sandbox_email_step",
+                "email_sandbox",
+                "template-test-defaults",
+                "actions__1__type",
+                "PostHog test sender",
+            ),
+            ("ab_test_step", "ab_test", "template-test-defaults", "actions__1__type", "A/B test step"),
         ]
     )
     def test_template_action_validation(
@@ -437,6 +484,30 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         template_ids = [t["id"] for t in response.json()["results"]]
         assert global_template_id in template_ids
+
+    @parameterized.expand([("step_available", [], True), ("step_gated", ["template-posthog-classify"], False)])
+    def test_template_with_a_gated_step_is_served_only_when_the_team_has_the_step(
+        self, _name: str, hidden_step_ids: list[str], expected_listed: bool
+    ) -> None:
+        clear_template_cache()
+        gated_template_id = next(
+            template["id"]
+            for template in load_global_templates()
+            if any(action["config"].get("template_id") == "template-posthog-classify" for action in template["actions"])
+        )
+
+        with patch(
+            "products.workflows.backend.services.hog_flow_templates.hidden_gated_template_ids",
+            return_value=hidden_step_ids,
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates?limit=200")
+
+            retrieve_response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates/{gated_template_id}")
+
+        assert response.status_code == 200
+        template_ids = [t["id"] for t in response.json()["results"]]
+        assert (gated_template_id in template_ids) is expected_listed
+        assert retrieve_response.status_code == (200 if expected_listed else 404)
 
     def test_cannot_read_other_team_template(self):
         """Test that users cannot read team templates from other teams"""
@@ -607,7 +678,8 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         file_template_ids = {t["id"] for t in file_templates}
         file_template_names = {t["name"] for t in file_templates}
 
-        response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates")
+        with patch("products.workflows.backend.services.hog_flow_templates.hidden_gated_template_ids", return_value=[]):
+            response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates")
         assert response.status_code == 200
 
         api_results = response.json()["results"]

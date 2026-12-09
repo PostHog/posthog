@@ -47,8 +47,10 @@ from products.signals.backend.personal_ranking.config import (
 from products.signals.backend.personal_ranking.inbox_activity import read_inbox_activity
 from products.signals.backend.personal_ranking.logic import (
     RETRYABLE_FALLBACK_REASONS,
+    BuildTrigger,
     input_hash,
     latest_row,
+    matches_row,
     may_call_model,
     model_order_reason,
     normalize_focus,
@@ -204,6 +206,7 @@ def _start_build(
     seen: PersonalInboxRanking | None,
     current_hash: str | None,
     check_first: bool = False,
+    trigger: BuildTrigger = "on_demand",
 ) -> BuildStart | PersonalInboxRanking:
     """Queue one background build, unless one is already running for the person or the buckets refuse it.
 
@@ -222,7 +225,7 @@ def _start_build(
         if _spend_build(team.id, user.id, config, calls_model=calls_model) is not None:
             cache.delete(lock_key)
             return "rate_limited"
-        build_personal_inbox_ranking.delay(team.id, user.id, focus, limit, check_first)
+        build_personal_inbox_ranking.delay(team.id, user.id, focus, limit, check_first, trigger)
         return "started"
     except Exception as error:
         # A broker or cache failure must not fail the read, which still has a list to serve.
@@ -231,6 +234,30 @@ def _start_build(
             with suppress(Exception):
                 cache.delete(lock_key)
         return "failed"
+
+
+def start_inbox_load_build(team: Team, user: User) -> bool:
+    """Queue a build for a person who loads the inbox with no stored list. True when a build is queued or running.
+
+    The page load does not gather the candidates, so the task compares the inputs first and spends the shared daily
+    limit only when the build calls the model.
+    """
+    config = config_for_user(read_config(), user.id)
+    if not config.enabled:
+        return False
+    start = _start_build(
+        team,
+        user,
+        config,
+        None,
+        list_limit(config, None),
+        calls_model=False,
+        seen=None,
+        current_hash=None,
+        check_first=True,
+        trigger="inbox_load",
+    )
+    return start in ("started", "running")
 
 
 def _row_stored_since(
@@ -404,16 +431,14 @@ def serve_personal_ranking(
         stored = stored_candidates(team, user, row.candidate_ids or ())
         # The limit the list was built with, so a read with another limit does not mark it stale.
         built_limit = list_limit(config, (row.result or {}).get("limit"))
-        stale = (
-            input_hash(
-                stored,
-                config=config,
-                limit=built_limit,
-                activity_summary_version=summary_version,
-                focus=None,
-                inbox_activity=inbox_activity,
-            )
-            != row.input_hash
+        stale = not matches_row(
+            row,
+            stored,
+            config=config,
+            limit=built_limit,
+            activity_summary_version=summary_version,
+            focus=None,
+            inbox_activity=inbox_activity,
         )
         return _serve_row(row, stored, limit=limit, cached=cached, stale=stale, building=False)
 
@@ -469,7 +494,19 @@ def serve_personal_ranking(
     latest = latest_row(team, user)
     retryable = latest is not None and latest.fallback_reason in RETRYABLE_FALLBACK_REASONS
     # An old list that matches needs no build. A failed build can still succeed, so it gets a new one when old.
-    current = latest is not None and latest.input_hash == current_hash and (fresh(latest) or not retryable)
+    current = (
+        latest is not None
+        and matches_row(
+            latest,
+            candidates,
+            config=config,
+            limit=limit,
+            activity_summary_version=summary_version,
+            focus=focus,
+            inbox_activity=inbox_activity,
+        )
+        and (fresh(latest) or not retryable)
+    )
     gather_ms = _elapsed_ms(gather_started)
     # A row stored after this read started also answers a refresh.
     stored_since_start = latest is not None and (started_with is None or latest.id != started_with.id)

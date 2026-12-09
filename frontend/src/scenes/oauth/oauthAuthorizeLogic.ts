@@ -1,5 +1,16 @@
 import { decode } from 'he'
-import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    beforeUnmount,
+    connect,
+    kea,
+    listeners,
+    path,
+    reducers,
+    selectors,
+} from 'kea'
 import { forms } from 'kea-forms'
 import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
 import { loaders } from 'kea-loaders'
@@ -7,8 +18,12 @@ import { router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
-import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
+import {
+    type ReauthenticationPrompt,
+    timeSensitiveAuthenticationLogic,
+} from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { awaitReauthentication } from 'lib/logic/apiStatusLogic'
 import {
     IDENTITY_SCOPES,
     buildOAuthScopeRows,
@@ -37,11 +52,22 @@ import type {
 
 import { create as createOrganization } from 'products/platform_features/frontend/generated/api'
 
+import { LazyOAuthConnectSetupStep } from './setupStep/LazyOAuthConnectSetupStep'
+
 export type OAuthAuthorizationFormValues = {
     scoped_organizations: string[]
     scoped_teams: number[]
     access_type: 'all' | 'organizations' | 'teams'
 }
+
+// pinned: values of the `exit` property on `oauth_setup_step_redirected`
+export type OAuthSetupStepExit = 'hog_setup' | 'github' | 'no_codebase' | 'skip' | 'timeout'
+
+// The application's own authorization request can expire while the person stays on the step.
+export const SETUP_STEP_TIMEOUT_MS = 5 * 60 * 1000
+
+// pinned: the same client properties the auth screens put on their events
+export type OAuthClientEventProperties = { oauth_client_name: string | null; oauth_client_id: string | null }
 
 const grantReachesSelection = (access: OAuthGrantAccess | null, selection: OAuthAuthorizationFormValues): boolean => {
     if (!access) {
@@ -118,8 +144,19 @@ export const describeOAuthError = (data: unknown): string | null => {
     return ['The application sent an incorrect authorization request.', ...sentences].join(' ')
 }
 
+// pinned: API error code from TimeSensitiveActionPermission
+const SENSITIVE_ACTION_REQUIRED_REAUTH = 'sensitive_action_required_reauth'
+
+export function oauthReauthenticationPrompt(appName: string): ReauthenticationPrompt {
+    return {
+        title: `Confirm it's you to connect ${appName}`,
+        description: `Connecting ${appName} gives it lasting access to your PostHog account. Sign in again to confirm it's you.`,
+    }
+}
+
 const oauthAuthorize = async (
-    values: OAuthAuthorizationFormValues & { allow: boolean; scopes: string[] }
+    values: OAuthAuthorizationFormValues & { allow: boolean; scopes: string[] },
+    appName: string
 ): Promise<OAuthAuthorizeResult | null> => {
     // Not kea-router's `searchParams`: it JSON-parses object-like values and coerces numbers
     // and booleans, and its own `location.search` is re-encoded from those. RFC 6749 A.5 allows
@@ -152,6 +189,11 @@ const oauthAuthorize = async (
         }
         return null
     } catch (error: any) {
+        if (error?.code === SENSITIVE_ACTION_REQUIRED_REAUTH) {
+            // The person closed the sign-in prompt. The form is still there, so the next click retries.
+            lemonToast.error(`Confirm it's you to connect ${appName}. Select Authorize to try again.`)
+            throw error
+        }
         const detail =
             error?.detail ||
             describeOAuthError(error?.data) ||
@@ -173,6 +215,7 @@ export interface oauthAuthorizeLogicValues {
     alreadyGrantedScopes: string[]
     appName: string
     authorizationComplete: boolean
+    connectSetupStepEnabled: boolean
     consentResourceScopes: string[]
     earlierGrantAccess: OAuthGrantAccess | null
     earlierGrantScopes: string[]
@@ -181,6 +224,7 @@ export interface oauthAuthorizeLogicValues {
     filteredTeams: TeamBasicType[] | null
     identityScopeRows: OAuthScopeRow[]
     isCanceling: boolean
+    isContinuingAfterReauthentication: boolean
     isMcpResource: boolean
     isOauthAuthorizationSubmitting: boolean
     isOauthAuthorizationValid: boolean
@@ -199,6 +243,9 @@ export interface oauthAuthorizeLogicValues {
     oauthAuthorizationTouched: boolean
     oauthAuthorizationTouches: Record<string, boolean>
     oauthAuthorizationValidationErrors: DeepPartialMap<OAuthAuthorizationFormValues, ValidationErrorType>
+    oauthClientEventProperties: OAuthClientEventProperties
+    reauthenticationDismissed: boolean
+    reauthenticationRequired: boolean
     redirectDomain: string
     redirectUrl: string
     requiredAccessLevel: 'organization' | 'team' | null
@@ -209,6 +256,8 @@ export interface oauthAuthorizeLogicValues {
     scopes: string[]
     scopesWereDefaulted: boolean
     selectedOrganization: string | null
+    setupStepExit: OAuthSetupStepExit | null
+    setupStepVisible: boolean
     showCreateProject: boolean
     showOauthAuthorizationErrors: boolean
     sortedTeams: TeamBasicType[] | null
@@ -217,12 +266,21 @@ export interface oauthAuthorizeLogicValues {
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface oauthAuthorizeLogicActions {
+    setReauthenticationPrompt: (prompt: ReauthenticationPrompt | null) => {
+        prompt: ReauthenticationPrompt | null
+    } // timeSensitiveAuthenticationLogic
     cancel: () => {}
+    continueAfterReauthentication: () => {
+        value: true
+    }
     createNewOrganization: (name: string) => {
         name: string
     }
     createNewProject: (name: string) => {
         name: string
+    }
+    leaveSetupStep: (exit: OAuthSetupStepExit) => {
+        exit: OAuthSetupStepExit
     }
     loadAllTeams: () => any
     loadAllTeamsFailure: (
@@ -253,6 +311,9 @@ export interface oauthAuthorizeLogicActions {
     ) => {
         oauthApplication: OAuthApplicationPublicMetadata | null
         payload?: any
+    }
+    reauthenticate: () => {
+        value: true
     }
     resetOauthAuthorization: (values?: OAuthAuthorizationFormValues) => {
         values?: OAuthAuthorizationFormValues
@@ -291,6 +352,9 @@ export interface oauthAuthorizeLogicActions {
     }
     setOauthAuthorizationValues: (values: DeepPartial<OAuthAuthorizationFormValues>) => {
         values: DeepPartial<OAuthAuthorizationFormValues>
+    }
+    setReauthenticationDismissed: (dismissed: boolean) => {
+        dismissed: boolean
     }
     setRedirecting: (redirectUrl: string) => {
         redirectUrl: string
@@ -331,6 +395,9 @@ export interface oauthAuthorizeLogicActions {
     setTeamHint: (teamId: number | null) => {
         teamId: number | null
     }
+    showSetupStep: () => {
+        value: true
+    }
     submitOauthAuthorization: () => {
         value: boolean
     }
@@ -355,6 +422,9 @@ export interface oauthAuthorizeLogicActions {
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface oauthAuthorizeLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
+        oauthClientEventProperties: (
+            oauthApplication: OAuthApplicationPublicMetadata | null
+        ) => OAuthClientEventProperties
         appName: (oauthApplication: OAuthApplicationPublicMetadata | null) => string
         allOrganizations: (user: UserType | null) => OrganizationBasicType[]
         sortedTeams: (
@@ -372,7 +442,11 @@ export interface oauthAuthorizeLogicMeta {
             oauthAuthorization: OAuthAuthorizationFormValues
         ) => string[]
         identityScopeRows: (scopes: string[], appName: string, alreadyGrantedScopes: string[]) => OAuthScopeRow[]
-        isStepUp: (alreadyGrantedScopes: string[]) => boolean
+        isStepUp: (
+            alreadyGrantedScopes: string[],
+            scopeRows: OAuthScopeRow[],
+            identityScopeRows: OAuthScopeRow[]
+        ) => boolean
         requiredScopeLevels: (oauthApplication: OAuthApplicationPublicMetadata | null) => Map<string, RequiredLevel>
         alreadyGrantedScopeLevels: (alreadyGrantedScopes: string[]) => Map<string, RequiredLevel>
         consentResourceScopes: (
@@ -409,6 +483,8 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
     path(['oauth', 'authorize']),
     connect(() => ({
         values: [userLogic, ['user']],
+        // Connecting mounts the logic, which the sign-in prompt needs before this page can open it.
+        actions: [timeSensitiveAuthenticationLogic, ['setReauthenticationPrompt']],
     })),
     actions({
         setScopes: (scopes: string[]) => ({ scopes }),
@@ -432,6 +508,11 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         setNewProjectLoading: (loading: boolean) => ({ loading }),
         createNewOrganization: (name: string) => ({ name }),
         setNewOrganizationLoading: (loading: boolean) => ({ loading }),
+        reauthenticate: true,
+        setReauthenticationDismissed: (dismissed: boolean) => ({ dismissed }),
+        continueAfterReauthentication: true,
+        showSetupStep: true,
+        leaveSetupStep: (exit: OAuthSetupStepExit) => ({ exit }),
     }),
     loaders({
         allTeams: [
@@ -467,17 +548,61 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             },
         ],
     }),
-    listeners(({ values, actions }) => ({
+    listeners(({ values, actions, cache }) => ({
+        loadOAuthApplicationSuccess: () => {
+            actions.setReauthenticationPrompt(oauthReauthenticationPrompt(values.appName))
+        },
+        showSetupStep: () => {
+            cache.disposables.add(
+                () => {
+                    const timer = window.setTimeout(() => actions.leaveSetupStep('timeout'), SETUP_STEP_TIMEOUT_MS)
+                    return () => window.clearTimeout(timer)
+                },
+                'setupStepTimeout',
+                // A long GitHub install happens in another tab, so the timer has to run while this one is hidden.
+                { pauseOnPageHidden: false }
+            )
+        },
+        leaveSetupStep: () => {
+            cache.disposables.dispose('setupStepTimeout')
+            actions.submitOauthAuthorization()
+        },
+        setRedirecting: () => {
+            if (values.setupStepExit !== null) {
+                posthog.capture(
+                    'oauth_setup_step_redirected',
+                    { ...values.oauthClientEventProperties, exit: values.setupStepExit },
+                    // The page leaves for the application right after this, which would drop a batched event.
+                    { transport: 'sendBeacon' }
+                )
+            }
+        },
+        reauthenticate: async () => {
+            actions.setReauthenticationDismissed(false)
+            if (await awaitReauthentication()) {
+                actions.continueAfterReauthentication()
+            } else {
+                actions.setReauthenticationDismissed(true)
+            }
+        },
+        continueAfterReauthentication: () => {
+            // The authorize URL holds the whole request. Loading it again with a recent sign-in lets the
+            // server issue the code and redirect to the app, so nothing the app sent is lost.
+            window.location.reload()
+        },
         cancel: async () => {
             actions.setCanceling(true)
             try {
-                const result = await oauthAuthorize({
-                    scoped_organizations: values.oauthAuthorization.scoped_organizations,
-                    scoped_teams: values.oauthAuthorization.scoped_teams,
-                    access_type: values.oauthAuthorization.access_type,
-                    allow: false,
-                    scopes: values.scopes,
-                })
+                const result = await oauthAuthorize(
+                    {
+                        scoped_organizations: values.oauthAuthorization.scoped_organizations,
+                        scoped_teams: values.oauthAuthorization.scoped_teams,
+                        access_type: values.oauthAuthorization.access_type,
+                        allow: false,
+                        scopes: values.scopes,
+                    },
+                    values.appName
+                )
                 if (result) {
                     location.href = result.redirectTo
                 }
@@ -622,10 +747,36 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 setRedirecting: () => true,
             },
         ],
+        reauthenticationDismissed: [
+            false,
+            {
+                setReauthenticationDismissed: (_, { dismissed }) => dismissed,
+            },
+        ],
+        isContinuingAfterReauthentication: [
+            false,
+            {
+                continueAfterReauthentication: () => true,
+            },
+        ],
         redirectUrl: [
             '',
             {
                 setRedirecting: (_, { redirectUrl }) => redirectUrl,
+            },
+        ],
+        setupStepVisible: [
+            false,
+            {
+                showSetupStep: () => true,
+                // Nothing was granted, so the person goes back to the consent form, where the error shows.
+                submitOauthAuthorizationFailure: () => false,
+            },
+        ],
+        setupStepExit: [
+            null as OAuthSetupStepExit | null,
+            {
+                leaveSetupStep: (_, { exit }) => exit,
             },
         ],
         selectedOrganization: [
@@ -752,14 +903,24 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                         : undefined,
             }),
             submit: async (values: OAuthAuthorizationFormValues) => {
+                const { connectSetupStepEnabled, setupStepExit } = oauthAuthorizeLogic.values
+                // The grant happens when the person leaves the step, not before it. The authorization code
+                // is short-lived, and connecting GitHub during the step can outlast it.
+                if (connectSetupStepEnabled && setupStepExit === null) {
+                    actions.showSetupStep()
+                    return
+                }
                 // The scope rows only describe resource scopes, so they would drop the EMA scope.
                 const emaIssuerConsent = oauthAuthorizeLogic.values.emaIssuerConsent
                 const scopes = emaIssuerConsent ? [emaIssuerConsent.scope] : oauthAuthorizeLogic.values.effectiveScopes
-                const result = await oauthAuthorize({
-                    ...values,
-                    allow: true,
-                    scopes,
-                })
+                const result = await oauthAuthorize(
+                    {
+                        ...values,
+                        allow: true,
+                        scopes,
+                    },
+                    oauthAuthorizeLogic.values.appName
+                )
                 if (!result) {
                     return
                 }
@@ -780,9 +941,18 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
     selectors(() => ({
         // The server sets this flag once for the page, so no action changes it.
         accessControlsApply: [() => [], (): boolean => getAppContext()?.oauth_consent_access_controls_apply === true],
+        connectSetupStepEnabled: [() => [], (): boolean => getAppContext()?.oauth_connect_setup_step === true],
+        reauthenticationRequired: [() => [], (): boolean => getAppContext()?.oauth_reauthentication_required === true],
         emaIssuerConsent: [
             () => [],
             (): OAuthEmaIssuerConsent | null => getAppContext()?.oauth_ema_issuer_consent ?? null,
+        ],
+        oauthClientEventProperties: [
+            (s) => [s.oauthApplication],
+            (oauthApplication: OAuthApplicationPublicMetadata | null): OAuthClientEventProperties => ({
+                oauth_client_name: oauthApplication?.name ?? null,
+                oauth_client_id: oauthApplication?.client_id ?? null,
+            }),
         ],
         appName: [
             (s) => [s.oauthApplication],
@@ -850,8 +1020,10 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 identityScopeRows(scopes, appName, alreadyGrantedScopes),
         ],
         isStepUp: [
-            (s) => [s.alreadyGrantedScopes],
-            (alreadyGrantedScopes: string[]): boolean => alreadyGrantedScopes.length > 0,
+            (s) => [s.alreadyGrantedScopes, s.scopeRows, s.identityScopeRows],
+            (alreadyGrantedScopes: string[], scopeRows: OAuthScopeRow[], identityRows: OAuthScopeRow[]): boolean =>
+                alreadyGrantedScopes.length > 0 &&
+                [...scopeRows, ...identityRows].some((row) => !row.alreadyGranted || row.minLevel !== row.maxLevel),
         ],
         requiredScopeLevels: [
             (s) => [s.oauthApplication],
@@ -1014,7 +1186,8 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 })
             }
             actions.loadOAuthApplication()
-            if (!emaIssuerConsent) {
+            // The sign-in-again page reloads before it needs any project.
+            if (!emaIssuerConsent && !values.reauthenticationRequired) {
                 actions.loadAllTeams()
             }
 
@@ -1034,5 +1207,16 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         return {
             '/oauth/authorize': handleAuthorize,
         }
+    }),
+    afterMount(({ actions, values }) => {
+        if (values.reauthenticationRequired) {
+            actions.reauthenticate()
+        }
+        if (values.connectSetupStepEnabled) {
+            void LazyOAuthConnectSetupStep.preload()
+        }
+    }),
+    beforeUnmount(({ actions }) => {
+        actions.setReauthenticationPrompt(null)
     }),
 ])

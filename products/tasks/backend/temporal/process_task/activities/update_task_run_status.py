@@ -62,6 +62,8 @@ class UpdateTaskRunStatusInput:
     last_agent_heartbeat_at: Optional[str] = None
     seconds_since_last_agent_heartbeat: Optional[float] = None
     sandbox_backend: Optional[str] = None
+    failed_activity_type: Optional[str] = None
+    failed_activity_retry_state: Optional[str] = None
 
 
 def _terminal_state_updates(input: UpdateTaskRunStatusInput, marker: str) -> dict[str, bool]:
@@ -142,7 +144,11 @@ def update_task_run_status(input: UpdateTaskRunStatusInput) -> None:
                 or (input.status == TaskRun.Status.CANCELLED and task_run.environment == TaskRun.Environment.CLOUD)
             ):
                 task_run.completed_at = timezone.now()
-            task_run.save(update_fields=["status", "error_message", "completed_at", "updated_at"])
+            update_fields = ["status", "error_message", "completed_at", "updated_at"]
+            if input.status == TaskRun.Status.IN_PROGRESS:
+                task_run.agent_status = None
+                update_fields.append("agent_status")
+            task_run.save(update_fields=update_fields)
     except TaskRun.DoesNotExist:
         # The row was hard-deleted mid-run (team/org deletion cascades bypass the model
         # delete() guards). Nothing can ever terminalize this run again, so fail the
@@ -322,6 +328,8 @@ def _capture_terminal_analytics(task_run: TaskRun, input: UpdateTaskRunStatusInp
                     "error_type": input.error_type or "unspecified",
                     "duration_seconds": task_run._duration_seconds(),
                     "termination_reason": termination_reason,
+                    "failed_activity_type": input.failed_activity_type,
+                    "failed_activity_retry_state": input.failed_activity_retry_state,
                     **relay_state,
                     **(
                         {"sandbox_backend": input.sandbox_backend}

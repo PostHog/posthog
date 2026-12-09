@@ -116,4 +116,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "omitted_representative_count": "Number of attempts in the group that are not in representatives.",
         },
     },
+    "job_attempt_logs": {
+        "description": (
+            "One row per persisted log line of a Depot CI job attempt, with the context of its run, workflow, "
+            "job, and step. Lines that Depot persists after a sync appear when a later sync reads the run again."
+        ),
+        "docs_url": "https://depot.dev/docs/api/ci/reference",
+        "columns": {
+            "run_id": "Unique identifier of the Depot CI run.",
+            "run_created_at": "Time the run was created, as an RFC 3339 timestamp.",
+            "workflow_id": "Unique identifier of the workflow within the run.",
+            "workflow_name": "Name of the workflow.",
+            "workflow_path": "Path of the workflow file in the repository.",
+            "job_id": "Unique identifier of the job.",
+            "job_key": "Key of the job, as workflow file and job ID.",
+            "attempt_id": "Unique identifier of the job attempt that wrote the line.",
+            "attempt": "Attempt number of the job.",
+            "step_key": "Depot-assigned key of the workflow step that wrote the line. Empty for lines outside a step.",
+            "step_id": "Step ID from the step's id key in the workflow file. Empty when not set.",
+            "step_name": "Step name from the step's name key in the workflow file. Empty when not set.",
+            "stream": "Output stream of the line: 0 for stdout, 1 for stderr.",
+            "line_number": "Line number within the emitting stream.",
+            "timestamp_ms": "Time the line was logged, as Unix epoch milliseconds.",
+            "logged_at": "Time the line was logged, in UTC.",
+            "body": "Content of the log line, without a trailing newline.",
+        },
+    },
 }

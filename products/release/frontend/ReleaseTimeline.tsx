@@ -112,7 +112,7 @@ function TrackLanesContent({
                     <ReleaseRolloutBar
                         steps={steps}
                         scale={scale}
-                        color={STAGE_COLOR[row.stage]}
+                        color={STAGE_COLOR.flag}
                         top={26}
                         height={20}
                         stickyOffset={stickyOffset}
@@ -158,7 +158,7 @@ function TrackLanesContent({
                     <ReleaseTrackLane
                         key={lane.key}
                         lane={lane}
-                        color={STAGE_COLOR[row.stage]}
+                        color={STAGE_COLOR.flag}
                         scale={scale}
                         stickyOffset={stickyOffset}
                     />
@@ -181,6 +181,7 @@ const TrackLanes = memo(
         previous.track.row === next.track.row &&
         previous.track.steps === next.track.steps &&
         laneKeys(previous.track) === laneKeys(next.track) &&
+        // oxlint-disable-next-line react-doctor/js-length-check-first
         laneSteps(previous.track).every((steps, index) => steps === laneSteps(next.track)[index])
 )
 

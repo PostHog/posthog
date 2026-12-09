@@ -160,6 +160,7 @@ ORDER BY week
 
 A PR's current CI status is the latest run per `(head_sha, workflow_name)`.
 This is the one place where the head SHA is the correct key.
+Read `status` and `conclusion` as one tuple. `argMax` skips a NULL argument, so two separate `argMax` calls can read them from different runs.
 
 ```sql
 WITH prs AS (<PR base>),
@@ -167,11 +168,10 @@ runs AS (<workflow runs base>),
 ci AS (
     SELECT
         head_sha,
-        countIf(s = 'completed' AND c IN ('failure', 'timed_out', 'startup_failure', 'stale')) AS failing
+        countIf(tupleElement(latest, 1) = 'completed'
+            AND tupleElement(latest, 2) IN ('failure', 'timed_out', 'startup_failure', 'stale')) AS failing
     FROM (
-        SELECT head_sha, workflow_name,
-            argMax(status, run_started_at) AS s,
-            argMax(conclusion, run_started_at) AS c
+        SELECT head_sha, workflow_name, argMax(tuple(status, conclusion), run_started_at) AS latest
         FROM runs
         GROUP BY head_sha, workflow_name
     )

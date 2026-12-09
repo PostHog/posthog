@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api.query_access_check import QUERY_GATE_METRIC
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
     _assert_every_shareable_resource_is_gated,
@@ -666,6 +667,29 @@ class TestSharing(APIBaseTest):
             return MagicMock()
 
         patched_exporter_task.side_effect = add_content_location_on_task_run
+
+    @parameterized.expand(["insights", "dashboards"])
+    @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
+    def test_shared_preview_ignores_exports_with_selected_filters(self, type: str, _exporter: Mock) -> None:
+        target = self.insight if type == "insights" else self.dashboard
+        ExportedAsset.objects.create(
+            team=self.team,
+            insight=self.insight if type == "insights" else None,
+            dashboard=self.dashboard if type == "dashboards" else None,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            export_context={"filters_override": {"date_from": "-90d"}},
+            content_location="selected-filters.png",
+            created_by=self.user,
+        )
+        share_response = self.client.patch(
+            f"/api/projects/{self.team.id}/{type}/{target.pk}/sharing", {"enabled": True}
+        )
+
+        response = self.client.get(f"/shared/{share_response.json()['access_token']}.png")
+
+        assert response.status_code == 302
+        assert response["Location"] == "/static/blank-dashboard-hog.png"
+        assert ExportedAsset.objects.count() == 2
 
     @parameterized.expand(["insights", "dashboards"])
     @patch("products.exports.backend.models.exported_asset.object_storage.get_presigned_url")
@@ -1629,6 +1653,35 @@ class TestExportCacheKeyFlow(APIBaseTest):
     sharing_config: SharingConfiguration
     exported_asset: ExportedAsset
 
+    @parameterized.expand([("render", True), ("shared", False)])
+    @patch("posthog.caching.calculate_results.calculate_for_query_based_insight")
+    @mock_exporter_template
+    def test_dashboard_export_uses_selected_filters_without_saving_them(
+        self, _name: str, is_renderer: bool, mock_calculate: MagicMock
+    ) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="Export filters", filters={"date_from": "-7d"})
+        DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+        self._calculated_result(mock_calculate)
+        selected_filters = {"date_from": "-90d", "date_to": "2026-01-01"}
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            dashboard=dashboard,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            export_context={"filters_override": selected_filters},
+        )
+        share = SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+        url = f"/exporter?token={get_render_access_token(asset)}" if is_renderer else f"/shared/{share.access_token}"
+        separator = "&" if is_renderer else "?"
+        response = self.client.get(f"{url}{separator}filters_override={quote(json.dumps(selected_filters))}")
+        assert response.status_code == 200
+        assert _exported_data(response)["dashboard"]["filters"] == (
+            selected_filters if is_renderer else {"date_from": "-7d"}
+        )
+        exported_query = _exported_data(response)["dashboard"]["tiles"][0]["insight"]["query"]
+        assert exported_query["source"]["after"] == ("-90d" if is_renderer else "-7d")
+        dashboard.refresh_from_db()
+        assert dashboard.filters == {"date_from": "-7d"}
+
     @classmethod
     def setUpTestData(cls) -> None:
         super().setUpTestData()
@@ -2161,8 +2214,8 @@ class TestSharingResourceEditChecks(APIBaseTest):
     def test_gate_fails_closed_for_a_resource_with_no_edit_check(self, _mock_user_access_control):
         sharing = Mock(spec=SharingConfiguration)
         for field_name in SharingConfiguration.shareable_resource_fields():
-            setattr(sharing, field_name, None)
-        sharing.interviewee_context = Mock()
+            setattr(sharing, f"{field_name}_id", None)
+        sharing.interviewee_context_id = 1
         sharing.team = self.team
 
         request = Mock(method="PATCH", data={})
@@ -2497,18 +2550,60 @@ class TestSharingPublishGate(APIBaseTest):
         assert "denied_warehouse_table" in str(response.json())
         assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
-    def test_system_table_denial_blocks_publishing(self):
-        AccessControl.objects.create(team=self.team, resource="dashboard", access_level="none")
-        self.insight.query = {
-            "kind": "DataTableNode",
-            "source": {"kind": "HogQLQuery", "query": "SELECT id FROM system.dashboards"},
-        }
+    @parameterized.expand(
+        [
+            ("system_table_denied", "dashboard", "none", "SELECT id FROM system.dashboards", "system.dashboards"),
+            ("logs_denied", "logs", "none", "SELECT body FROM logs", "logs"),
+            ("logs_allowed", "logs", "viewer", "SELECT body FROM logs", None),
+            ("tracing_denied", "tracing", "none", "SELECT name FROM posthog.trace_spans", "posthog.trace_spans"),
+            ("tracing_allowed", "tracing", "viewer", "SELECT name FROM posthog.trace_spans", None),
+            ("metrics_denied", "metrics", "none", "SELECT * FROM posthog.metric_samples", "posthog.metric_samples"),
+            ("metrics_allowed", "metrics", "viewer", "SELECT * FROM posthog.metric_samples", None),
+        ]
+    )
+    def test_table_access_denial_blocks_publishing(
+        self, _name: str, resource: str, access_level: str, sql: str, denied_table: str | None
+    ):
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+        self.insight.query = {"kind": "DataTableNode", "source": {"kind": "HogQLQuery", "query": sql}}
         self.insight.save()
 
         response = self._enable_sharing("insight")
 
+        if denied_table is None:
+            assert response.status_code == status.HTTP_200_OK, response.content
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert denied_table in str(response.json())
+            assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
+    @parameterized.expand(
+        [
+            ("source_kind_set", {"kind": "HogQLQuery"}, "validated"),
+            ("source_kind_omitted", {}, "validated"),
+            ("upgrade_fails", {"kind": "HogQLQuery", "values": {"x": {"kind": []}}}, "raw_fallback"),
+        ]
+    )
+    def test_data_visualization_source_is_gated_as_execution_resolves_it(
+        self, _name: str, source_fields: dict, lookup: str
+    ):
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.insight.query = {
+            "kind": "DataVisualizationNode",
+            "source": {**source_fields, "query": "SELECT body FROM logs"},
+        }
+        self.insight.save()
+        metrics_client = MagicMock()
+
+        with patch("posthog.api.query_access_check.posthoganalytics.default_client", metrics_client):
+            response = self._enable_sharing("insight")
+
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        assert "system.dashboards" in str(response.json())
+        assert "logs" in str(response.json())
+        assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+        metrics_client.metrics.count.assert_any_call(
+            QUERY_GATE_METRIC, 1, attributes={"lookup": lookup, "outcome": "denied"}
+        )
 
     @parameterized.expand([("denied",), ("allowed",)])
     def test_runner_level_resource_access_gates_publishing(self, case: str):

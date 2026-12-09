@@ -37,6 +37,7 @@ const SAVE_ERROR = 'Could not save this property. Review the value and try again
 const definition: CustomPropertyDefinitionApi = {
     id: 'property-1',
     name: 'Plan',
+    key: null,
     display_type: 'text',
     target_type: 'account',
     is_canonical: false,

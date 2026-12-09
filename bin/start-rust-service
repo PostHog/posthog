@@ -81,7 +81,7 @@ case "$RS_SVC" in
     SQLX_QUERY_LEVEL=${SQLX_QUERY_LEVEL:-warn}
     export RUST_LOG=debug,sqlx::query=$SQLX_QUERY_LEVEL,rdkafka=warn
     export RUST_BACKTRACE=1
-    export ADDRESS=0.0.0.0:3309 # avoid port conflict in local dev (3308 is used by llm-gateway)
+    export ADDRESS=0.0.0.0:3309
     export KAFKA_INGESTION_PRODUCER_METADATA_BROKER_LIST="$DEFAULT_KAFKA"
     export CAPTURE_OUTPUT_ANALYTICS_MAIN_TOPIC=events_plugin_ingestion_ai
     export REDIS_URL="$DEFAULT_REDIS"
@@ -243,6 +243,21 @@ case "$RS_SVC" in
     export FLAGS_V4_RESPONSE_ENABLED=${FLAGS_V4_RESPONSE_ENABLED:-true}
     ;;
 
+  flags-cache-builder)
+    export RUST_LOG=info,rdkafka=warn
+    export RUST_BACKTRACE=1
+    export KAFKA_HOSTS="$DEFAULT_KAFKA"
+    export READ_DATABASE_URL="${READ_DATABASE_URL:-$DEFAULT_PG}"
+    export FLAGS_REDIS_URL=${FLAGS_REDIS_URL:-redis://redis7:6379/1}
+    # Django writes the S3 copy of each entry to the local object storage, so the builder must write there too.
+    export OBJECT_STORAGE_BUCKET="${OBJECT_STORAGE_BUCKET:-posthog}"
+    export OBJECT_STORAGE_ENDPOINT="${OBJECT_STORAGE_ENDPOINT:-http://objectstorage:19000}"
+    export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-object_storage_root_user}"
+    export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-object_storage_root_password}"
+    export METRICS_PORT=9110
+    export DEV_RUST_CARGO_FEATURES=feature-flags/flags-cache-builder
+    ;;
+
   hypercache-server)
     export RUST_LOG=debug
     export RUST_BACKTRACE=1
@@ -301,6 +316,13 @@ case "$RS_SVC" in
     export ROUTER_URL=http://127.0.0.1:50054
     export ETCD_ENDPOINTS=http://localhost:2379
     export ETCD_PREFIX=/personhog/
+    export PERSON_TABLE=posthog_person
+    export PERSON_DISTINCT_ID_TABLE=posthog_persondistinctid
+    export FF_HASH_KEY_OVERRIDE_TABLE=posthog_featureflaghashkeyoverride
+    export LIFECYCLE_OP_TABLE=lifecycle_op
+    export LIFECYCLE_OP_PERSON_TABLE=lifecycle_op_person
+    export PERSON_PUBLISH_OUTBOX_TABLE=person_publish_outbox
+    export LIFECYCLE_OUTBOX_ENABLED=true
     export METRICS_PORT=9108
     ;;
 
@@ -310,6 +332,12 @@ case "$RS_SVC" in
     export RUST_BACKTRACE=1
     # Same database and table set as personhog-identity: it drains the outbox identity writes.
     export PRIMARY_DATABASE_URL="${PRIMARY_DATABASE_URL:-postgres://posthog:posthog@${PGHOST:-db}:${PGPORT:-5432}/posthog_persons}"
+    export PERSON_TABLE=posthog_person
+    export PERSON_DISTINCT_ID_TABLE=posthog_persondistinctid
+    export FF_HASH_KEY_OVERRIDE_TABLE=posthog_featureflaghashkeyoverride
+    export LIFECYCLE_OP_TABLE=lifecycle_op
+    export LIFECYCLE_OP_PERSON_TABLE=lifecycle_op_person
+    export PERSON_PUBLISH_OUTBOX_TABLE=person_publish_outbox
     export KAFKA_HOSTS="${KAFKA_HOSTS:-localhost:9092}"
     # The topic has no default; locally the ClickHouse Kafka table reads the Node name.
     export PERSON_DISTINCT_ID_TOPIC="${PERSON_DISTINCT_ID_TOPIC:-clickhouse_person_distinct_id}"
@@ -361,6 +389,8 @@ case "$RS_SVC" in
     export GRPC_ADDRESS=127.0.0.1:50054
     export REPLICA_URL=http://127.0.0.1:50051
     export ROUTER_MODE=leader
+    export IDENTITY_ENABLED=true
+    export IDENTITY_URL=http://127.0.0.1:50055
     export ETCD_ENDPOINTS=http://localhost:2379
     export ETCD_PREFIX=/personhog/
     export BACKEND_TIMEOUT_MS=5000
@@ -381,9 +411,7 @@ case "$RS_SVC" in
     export POD_NAME=127.0.0.1
     export KAFKA_HOSTS="${KAFKA_HOSTS:-localhost:9092}"
     export FALLBACK_DATABASE_URL="postgres://posthog:posthog@${PGHOST:-localhost}:${PGPORT:-5432}/posthog_persons"
-    # Pair with the identity service's and the writer's default table, or
-    # leader cache misses read a table the identity never wrote.
-    export FALLBACK_TABLE="${FALLBACK_TABLE:-personhog_person_tmp}"
+    export FALLBACK_TABLE="${FALLBACK_TABLE:-posthog_person}"
     export METRICS_PORT=9102
     ;;
 
@@ -395,10 +423,40 @@ case "$RS_SVC" in
     export ETCD_ENDPOINTS=http://localhost:2379
     export ETCD_PREFIX=/personhog/
     export KAFKA_CONSUMER_GROUP=personhog-writer
+    export PG_TARGET_TABLE=posthog_person
     export FLUSH_INTERVAL_MS=5000
     export FLUSH_BUFFER_SIZE=1000
     export BUFFER_CAPACITY=50000
     export METRICS_PORT=9103
+    ;;
+
+  personhog-changelog-relay)
+    export RUST_LOG=debug,rdkafka=warn
+    export RUST_BACKTRACE=1
+    export KAFKA_HOSTS="${KAFKA_HOSTS:-localhost:9092}"
+    export OUTPUT_KAFKA_HOSTS="${OUTPUT_KAFKA_HOSTS:-localhost:9092}"
+    export ETCD_ENDPOINTS=http://localhost:2379
+    export ETCD_PREFIX=/personhog/
+    export METRICS_PORT=9111
+    ;;
+
+  ingestion-consumer)
+    # One process per topic: the caller names the topic, the group, the
+    # workers and the port.
+    : "${INGESTION_CONSUMER_CONSUME_TOPIC:?set INGESTION_CONSUMER_CONSUME_TOPIC}"
+    : "${INGESTION_CONSUMER_GROUP_ID:?set INGESTION_CONSUMER_GROUP_ID}"
+    : "${WORKER_ADDRESSES:?set WORKER_ADDRESSES}"
+    : "${BIND_PORT:?set BIND_PORT}"
+    export RUST_LOG=info,rdkafka=warn
+    export RUST_BACKTRACE=1
+    export KAFKA_HOSTS="$DEFAULT_KAFKA"
+    export KAFKA_CONSUMER_AUTO_OFFSET_RESET=earliest
+    # A worker serves its gRPC stream on its HTTP port plus this offset.
+    export INGESTION_WORKER_GRPC_PORT_OFFSET=100
+    export CONSUMER_PARTITION_BUDGET_EVENTS=10000
+    export CONSUMER_PARTITION_BUDGET_BYTES=33554432
+    export CONSUMER_IN_FLIGHT_EVENTS=100000
+    export CONSUMER_IN_FLIGHT_BYTES=67108864
     ;;
 
   *)
@@ -421,7 +479,7 @@ cd rust
 sleep 1
 while true; do
   if ! ps -p ${RS_PID:-} &>/dev/null; then
-    cargo run --bin "$RS_SVC" &
+    cargo run --bin "$RS_SVC" ${DEV_RUST_CARGO_FEATURES:+--features "$DEV_RUST_CARGO_FEATURES"} &
     export RS_PID=$!
     echo -e "\n\033[47m>>\033[0m Restarted '$RS_SVC' with PID $RS_PID\n"
   fi

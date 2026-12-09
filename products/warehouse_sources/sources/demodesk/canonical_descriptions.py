@@ -42,6 +42,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "timeZone": "IANA time zone of the user.",
         },
     },
+    "groups": {
+        "description": "A company group that controls which meetings and recordings its members can see. Personal groups are not listed.",
+        "docs_url": "https://demodesk.com/api/docs/index.html",
+        "columns": {
+            "id": "Internal group id.",
+            "name": "Name of the group.",
+            "visibility": "Visibility of the group: restricted, or shared (contains every user of the company).",
+            "default": "Whether this is the default General group of the company.",
+            "recordingAccess": "Whose recordings the members can see in addition to the group's own: own_group, selected_groups, or all_groups. Null for shared groups.",
+            "recordingAccessGroupIds": "Ids of the other groups whose recordings the members can see. Only filled when recordingAccess is selected_groups.",
+            "createdAt": "When the group was created.",
+            "updatedAt": "When the group was last changed.",
+        },
+    },
     "recordings": {
         "description": "A meeting recording with its processing state and access level.",
         "docs_url": "https://demodesk.com/api/docs/index.html",

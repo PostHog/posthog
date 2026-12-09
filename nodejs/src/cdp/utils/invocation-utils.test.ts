@@ -271,6 +271,7 @@ describe('Invocation utils', () => {
             }
             const before = {
                 legacy: await inputsErrors('legacy'),
+                config: await inputsErrors('config'),
                 data: await inputsErrors('data'),
                 drift: await inputsErrors('drift'),
                 bug: await inputsErrors('bug'),
@@ -311,7 +312,8 @@ describe('Invocation utils', () => {
             const results = await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())
 
             expect(results.invocations).toHaveLength(0)
-            expect(await inputsErrors('legacy')).toBe(before.legacy + 2)
+            expect(await inputsErrors('legacy')).toBe(before.legacy + 1)
+            expect(await inputsErrors('config')).toBe(before.config + 1)
             expect(await inputsErrors('data')).toBe(before.data + 1)
             expect(await inputsErrors('drift')).toBe(before.drift + 1)
             expect(await inputsErrors('bug')).toBe(before.bug + 1)

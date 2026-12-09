@@ -30,6 +30,12 @@ class TestWritesonicSource:
             ("platforms", False),
             ("websites", False),
             ("prompts", False),
+            ("content_optimize_pages", False),
+            ("content_optimize_issues", False),
+            ("content_optimize_recommendations", False),
+            ("content_optimize_issues_summary", False),
+            ("content_optimize_scanned_urls", False),
+            ("seo_audit_issues", False),
         ]
     )
     def test_incremental_capability_per_endpoint(self, name, incremental):

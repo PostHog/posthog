@@ -58,6 +58,49 @@ def test_insert_with_http_client():
         sync_execute("DROP TABLE IF EXISTS _test_http_insert")
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("use_http", [pytest.param(True, id="http"), pytest.param(False, id="native")])
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param(
+            [
+                {"name": "events", "note": None, "count": 3, "ratio": None, "flag": True},
+                {"name": 'it\'s "quoted"\n', "note": "ünïcødé ✓", "count": -1, "ratio": 0.5, "flag": False},
+            ],
+            [("events", None, 3, None, 1), ('it\'s "quoted"\n', "ünïcødé ✓", -1, 0.5, 0)],
+            id="mixed-values",
+        ),
+        pytest.param([], [], id="empty-table"),
+    ],
+)
+def test_sync_execute_sends_external_tables_on_either_transport(settings, use_http, data, expected):
+    settings.CLICKHOUSE_USE_HTTP = use_http
+    external_tables = [
+        {
+            "name": "_test_external",
+            "structure": [
+                ("name", "String"),
+                ("note", "Nullable(String)"),
+                ("count", "Int64"),
+                ("ratio", "Nullable(Float64)"),
+                ("flag", "UInt8"),
+            ],
+            "data": data,
+        },
+        {"name": "_test_external_other", "structure": [("id", "Int64")], "data": [{"id": 7}]},
+    ]
+
+    rows = sync_execute(
+        "SELECT name, note, count, ratio, flag FROM _test_external ORDER BY count DESC",
+        external_tables=external_tables,
+    )
+    other = sync_execute("SELECT id FROM _test_external_other", external_tables=external_tables)
+
+    assert [tuple(row) for row in rows] == expected
+    assert [tuple(row) for row in other] == [(7,)]
+
+
 def test_connection_pool_creation_without_offline_cluster(settings):
     settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = None
 
@@ -244,7 +287,9 @@ def test_read_password_uses_static_only_for_an_armed_user_with_an_expired_token(
     assert creds.read_password() == (password if expect_static else token)
 
 
-@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.SIGNALS, ClickHouseUser.EXPERIMENTS])
+@pytest.mark.parametrize(
+    "user", [ClickHouseUser.COHORTS, ClickHouseUser.SIGNALS, ClickHouseUser.EXPERIMENTS, ClickHouseUser.WEB_ANALYTICS]
+)
 def test_password_file_env_registers_file_backed_user(monkeypatch, tmp_path, user):
     token = tmp_path / "cohorts-token"
     token.write_text("cohorts-token-value")
@@ -280,7 +325,7 @@ def test_signals_development_credentials_do_not_mask_deployment_config(
     assert (creds.user if creds else None) == expected_user
 
 
-@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.EXPERIMENTS])
+@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.EXPERIMENTS, ClickHouseUser.WEB_ANALYTICS])
 def test_unregistered_dedicated_user_falls_back_to_default(monkeypatch, user):
     default_creds = ClickHouseCredentials(user="default", password="default-password")
     monkeypatch.setattr(connection, "__user_dict", {ClickHouseUser.DEFAULT: default_creds})
@@ -305,29 +350,45 @@ def test_deletion_executor_credentials_do_not_fall_back_to_default(monkeypatch):
         get_clickhouse_creds(ClickHouseUser.DELETION_EXECUTOR)
 
 
-def test_file_backed_pool_is_stable_across_credential_rotation(settings, monkeypatch, tmp_path):
+def _file_backed_workload_user(settings, monkeypatch, path, workload):
+    if workload in (Workload.LOGS, Workload.METRICS):
+        settings.CLICKHOUSE_LOGS_CLUSTER_USER = settings.CLICKHOUSE_METRICS_CLUSTER_USER = "cluster-user"
+        settings.CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE = settings.CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE = str(path)
+        monkeypatch.setattr(
+            connection, "__user_dict", {ClickHouseUser.DEFAULT: ClickHouseCredentials(user="default", password="x")}
+        )
+    else:
+        _file_backed_default(monkeypatch, path)
+
+
+_TOKEN_WORKLOADS = [Workload.ONLINE, Workload.LOGS, Workload.METRICS]
+
+
+@pytest.mark.parametrize("workload", _TOKEN_WORKLOADS)
+def test_file_backed_pool_is_stable_across_credential_rotation(settings, monkeypatch, tmp_path, workload):
     settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = None
     token = tmp_path / "token"
     token.write_text("tok-0")
-    _file_backed_default(monkeypatch, token)
+    _file_backed_workload_user(settings, monkeypatch, token, workload)
 
-    pool = get_pool(Workload.ONLINE)
+    pool = get_pool(workload)
     assert isinstance(pool, RefreshingChPool)
 
     token.write_text("tok-1")  # rotate the projected token in place
-    assert get_pool(Workload.ONLINE) is pool
+    assert get_pool(workload) is pool
     assert make_ch_pool.cache_info().currsize == 1
 
 
-def test_get_http_kwargs_reads_file_backed_credential_fresh(monkeypatch, tmp_path):
+@pytest.mark.parametrize("workload", _TOKEN_WORKLOADS)
+def test_get_http_kwargs_reads_file_backed_credential_fresh(settings, monkeypatch, tmp_path, workload):
     token = tmp_path / "token"
     token.write_text("tok-0")
-    _file_backed_default(monkeypatch, token)
+    _file_backed_workload_user(settings, monkeypatch, token, workload)
 
-    assert get_http_kwargs(Workload.ONLINE)["password"] == "tok-0"
+    assert get_http_kwargs(workload)["password"] == "tok-0"
 
     token.write_text("tok-1")  # a rotation must reach the short-lived HTTP client, not a value cached at build
-    assert get_http_kwargs(Workload.ONLINE)["password"] == "tok-1"
+    assert get_http_kwargs(workload)["password"] == "tok-1"
 
 
 def test_get_client_from_pool_http_branch_sends_fresh_token(settings, monkeypatch, tmp_path):

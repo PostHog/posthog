@@ -2,8 +2,8 @@
 name: debugging-mcp-analytics
 description: >
   Debug, support, and build PostHog MCP Analytics — product analytics for MCP
-  servers (the `@posthog/mcp` and `posthog.mcp` SDKs plus the mcp_analytics
-  product). Use when MCP analytics data looks wrong or missing ("events aren't
+  servers (the TypeScript, Python, Go, Ruby and Rust SDKs plus the
+  mcp_analytics product). Use when MCP analytics data looks wrong or missing ("events aren't
   showing", "intent clusters are empty", "sessions are missing", "per-tool
   numbers look wrong"), when writing queries over `$mcp_*` events by hand, or
   when doing feature work on the SDKs, the dashboard and its query runners, the
@@ -26,7 +26,8 @@ The differentiator is **intent**: not "ran `query_run` 14 times" but "was trying
 churn cohort". Explicit non-goal: this does **not** replace LLM analytics / AI observability
 — generation traces, prompt/response, and token cost belong there.
 
-Status: **beta**, TypeScript and Python SDKs shipped, available to every project.
+Status: **generally available** since 2026-12-01, with supported SDKs for TypeScript, Python, Go,
+Ruby and Rust, available to every project.
 PostHog dogfoods it — its own MCP server instruments itself, and that data drives the
 dashboard. Public tracking: mega-issue **PostHog/posthog#64016**, which is the live source
 for roadmap and customer wishlist.
@@ -86,7 +87,7 @@ These are the failure modes that produce a plausible-looking answer rather than 
    `$exception`.** `$exception` can be disabled, isn't emitted when no error value is passed,
    and never matched new-SDK events — so querying it returns nothing rather than failing.
 3. **Dash the in-progress bucket.** Every time-bucketed chart zero-fills and marks the final
-   incomplete interval via `products/mcp_analytics/frontend/timeBuckets.ts` (`resolveWindow`,
+   incomplete interval via `frontend/src/lib/utils/timeBuckets.ts` (`resolveWindow`,
    `normalizeBucket`, `buildBucketKeys`, `lastBucketIsInProgress`). Omit it and a partial
    period reads as a real decline.
 4. **`harness` is derived, and its logic lives only in**
@@ -159,7 +160,7 @@ before writing queries or changing what gets captured.
 
 ### Governed metric first
 
-When debugging an MCP failure-rate headline, call `posthog:metric-list` before the dedicated analysis skills, typed tools, or hand-written HogQL and look for `mcp_tool_call_fail_pct`. Run an approved, non-drifted match with `posthog:data-catalog-metric-run` as the canonical headline. Use the paths below only for requested tool, harness, or time breakdowns after that run, and label those breakdowns noncanonical. If no governed metric matches, state that the catalog has no match and label the derived rate noncanonical.
+When debugging an MCP failure-rate headline, call `posthog:metric-list` with `search` set to `mcp_tool_call_fail_pct, mcp tool failure rate` before the dedicated analysis skills, typed tools, or hand-written HogQL and look for `mcp_tool_call_fail_pct`. Run an approved, non-drifted match with `posthog:data-catalog-metric-run` as the canonical headline. Use the paths below only for requested tool, harness, or time breakdowns after that run, and label those breakdowns noncanonical. If no governed metric matches, state that the catalog has no match and label the derived rate noncanonical.
 
 **Prefer the dedicated analysis skills** over hand-written HogQL; they already encode the
 exec-mode and harness handling that Hard rules 1 and 4 describe:
@@ -178,11 +179,12 @@ exec-mode and harness handling that Hard rules 1 and 4 describe:
 tools. They are declared in `products/mcp_analytics/mcp/tools.yaml`.
 
 **Harness** is the friendly label for the calling client (Claude Code, Cursor, ChatGPT,
-Windsurf, and ~30 other buckets). It is resolved at query time only, with no stored column:
+Windsurf, and ~50 other buckets). It is resolved at query time only, with no stored column:
 `mcp_harness.py::HARNESS_TOKEN_SQL` picks the strongest available signal in priority order,
 over exactly three properties — the ones the SDK schemas can emit
 (`$mcp_vendor_client`, with the legacy non-`$` `mcp_vendor_client` coalesced for historical
-rows -> Claude Code user-agent surface -> Grok and Kimchi user-agents -> `$mcp_client_name` -> generic
+rows -> Claude Code user-agent surface -> PostHog Wizard user-agent -> the user-agents in
+`_UA_FIRST_PRODUCTS` (Grok, Kimchi, Devin, …) -> `$mcp_client_name` -> generic
 user-agent token, both from `$mcp_client_user_agent`), then
 `harness_label_sql()` buckets it (or `harness_label_or_token_sql()`, which names an
 unrecognized client verbatim instead of collapsing it into "Other" — use it for ranked

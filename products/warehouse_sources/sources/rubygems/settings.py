@@ -61,6 +61,16 @@ RUBYGEMS_ENDPOINTS: dict[str, RubyGemsEndpointConfig] = {
         description="Every gem whose latest version depends on a configured gem, from "
         "GET /api/v1/gems/{name}/reverse_dependencies.json.",
     ),
+    "owner_gems": RubyGemsEndpointConfig(
+        name="owner_gems",
+        # One gem can belong to several owners of configured gems, so the owner is part of the key.
+        # The id is used rather than the handle because a user can rename their handle.
+        primary_keys=["owner_id", "name"],
+        # One extra request per distinct owner on top of the per-gem owners requests.
+        should_sync_default=False,
+        description="Every gem owned by any owner of a configured gem, one row per owner and gem, from "
+        "GET /api/v1/owners/{id}/gems.json.",
+    ),
     "latest_gems": RubyGemsEndpointConfig(
         name="latest_gems",
         primary_keys=["name"],

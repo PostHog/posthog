@@ -131,4 +131,33 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "alreadyInWorkspace": "Whether the post is already in the workspace's monitored mentions.",
         },
     },
+    "agency_workspaces": {
+        "description": "Client workspaces of the agency that the API key belongs to, with the mention usage, limit overrides and flex pricing settings of each workspace. Needs an agency master API key.",
+        "docs_url": "https://octolens.com/docs/api-reference/agency/list-agency-workspaces",
+        "columns": {
+            "organizationId": "Workspace id.",
+            "name": "Workspace name.",
+            "plan": "Subscription plan of the workspace. Null if there is no plan.",
+            "count": "Mentions the workspace consumed in the current usage period.",
+            "countFrom": "Start of the current usage period.",
+            "countResetAt": "When the usage counter resets.",
+            "createdAt": "When the workspace was created.",
+            "mentionsLimitOverride": "Mention limit set for this workspace by the agency. Null if the workspace uses the default limit.",
+            "keywordsLimitOverride": "Keyword limit set for this workspace by the agency. Null if the workspace uses the default limit.",
+            "flexPricingEnabled": "Whether usage-based (flex) pricing is on for the workspace.",
+            "flexPricingBudgetCents": "Flex pricing budget of the workspace, in cents.",
+        },
+    },
+    "agency_workspace_members": {
+        "description": "Current members of each client workspace of the agency, one row per workspace and member. Needs an agency master API key.",
+        "docs_url": "https://octolens.com/docs/api-reference/agency/list-workspace-members",
+        "columns": {
+            "organizationId": "Id of the workspace the member belongs to.",
+            "userId": "User id of the member.",
+            "email": "Email of the member.",
+            "firstName": "First name, if set on the profile.",
+            "lastName": "Last name, if set on the profile.",
+            "role": "Role of the member in the workspace.",
+        },
+    },
 }

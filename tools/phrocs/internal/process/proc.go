@@ -109,11 +109,13 @@ type Metrics struct {
 
 // Snapshot is a point-in-time view of a process suitable for serialization.
 type Snapshot struct {
-	Name     string `json:"process"`
-	Status   string `json:"status"`
-	PID      int    `json:"pid"`
-	Ready    bool   `json:"ready"`
-	ExitCode *int   `json:"exit_code"`
+	Name   string `json:"process"`
+	Status string `json:"status"`
+	PID    int    `json:"pid"`
+	Ready  bool   `json:"ready"`
+	// Without a ready pattern a process counts as ready as soon as it runs.
+	HasReadyCheck bool `json:"has_ready_check"`
+	ExitCode      *int `json:"exit_code"`
 
 	StartedAt        time.Time  `json:"started_at"`
 	ReadyAt          *time.Time `json:"ready_at,omitempty"`
@@ -157,8 +159,9 @@ type Process struct {
 	metricsEnabled atomic.Bool
 	sampleMu       sync.Mutex
 
-	restartCount int // consecutive rapid autorestarts since the last healthy run
-	startGen     int // incremented by every start, so a spawn can tell that a newer start replaced it
+	restartCount int  // consecutive rapid autorestarts since the last healthy run
+	startGen     int  // incremented by every start, so a spawn can tell that a newer start replaced it
+	awaitingDeps bool // pending, but not spawned until its depends_on processes are ready
 }
 
 // SetLogDir enables per-process log file teeing. When non-empty, Start opens
@@ -221,8 +224,13 @@ func (s Status) IsStandby() bool {
 	return s == StatusStandby
 }
 
+// IsRunning reports whether the process has a child that is starting or running.
+// A process that waits on its dependencies shows as pending but has no child, so
+// a manual start can still reach it.
 func (p *Process) IsRunning() bool {
-	return p.Status().IsRunning()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.status.IsRunning() && !p.awaitingDeps
 }
 
 func (p *Process) SetMetricsEnabled(on bool) {
@@ -386,9 +394,10 @@ func (p *Process) LastSnapshot() Snapshot {
 	defer p.mu.Unlock()
 
 	snap := Snapshot{
-		Name:   p.Name,
-		Status: p.status.String(),
-		Ready:  p.status == StatusRunning,
+		Name:          p.Name,
+		Status:        p.status.String(),
+		Ready:         p.status == StatusRunning,
+		HasReadyCheck: p.readyPattern != nil,
 	}
 	if p.cmd != nil && p.cmd.Process != nil {
 		snap.ExitCode = p.exitCode
@@ -519,23 +528,57 @@ func (p *Process) buildCmd() *exec.Cmd {
 	return cmd
 }
 
+type startKind int
+
+const (
+	startManual startKind = iota
+	startAutoRestart
+	// Spawns only if the process still waits on its dependencies, because a
+	// manual start or a stop replaces the wait.
+	startAfterDeps
+)
+
 func (p *Process) Start(send func(tea.Msg)) error {
-	return p.startInternal(send, false)
+	return p.startInternal(send, startManual)
 }
 
-// startInternal starts the process. isAutoRestart distinguishes a backoff-driven
+// awaitDeps shows the process as pending before it spawns, so `phrocs wait`
+// does not count it as ready while its dependencies start.
+func (p *Process) awaitDeps(deps []*Process, send func(tea.Msg)) {
+	p.mu.Lock()
+	p.status = StatusPending
+	p.awaitingDeps = true
+	p.mu.Unlock()
+	send(StatusMsg{Name: p.Name, Status: StatusPending})
+	names := make([]string, len(deps))
+	for i, d := range deps {
+		names[i] = d.Name
+	}
+	p.writeNotice(fmt.Sprintf("[phrocs] waiting for %s to be ready\r\n", strings.Join(names, ", ")), send)
+}
+
+func (p *Process) isAwaitingDeps() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.awaitingDeps
+}
+
+// startInternal starts the process. kind distinguishes a backoff-driven
 // restart (which keeps the running crash count) from a manual start (which
 // resets it — the user has presumably fixed whatever was crashing). Passing it
 // as a parameter keeps the decision inside the same lock acquisition, avoiding a
-// race with a concurrent manual start.
-func (p *Process) startInternal(send func(tea.Msg), isAutoRestart bool) error {
+// race with a concurrent manual start or stop.
+func (p *Process) startInternal(send func(tea.Msg), kind startKind) error {
 	p.mu.Lock()
+	switch {
+	case p.awaitingDeps:
+		p.awaitingDeps = false
 	// A second start while pending would orphan the first child and its ports.
-	if p.status.IsRunning() {
+	case kind == startAfterDeps || p.status.IsRunning():
 		p.mu.Unlock()
 		return nil
 	}
-	if !isAutoRestart {
+	if kind != startAutoRestart {
 		p.restartCount = 0
 	}
 	p.startGen++
@@ -856,7 +899,7 @@ func (p *Process) scheduleRestart(cmd *exec.Cmd, attempt int, send func(tea.Msg)
 		return
 	}
 
-	_ = p.startInternal(send, true)
+	_ = p.startInternal(send, startAutoRestart)
 }
 
 // restartBackoffFor returns the exponential backoff delay for a given 1-based
@@ -1068,6 +1111,7 @@ func (p *Process) Stop() {
 		p.stdinPipe = nil
 	}
 	p.status = StatusStopped
+	p.awaitingDeps = false
 	cmd := p.cmd
 	waitDone := p.waitDone
 	p.mu.Unlock()

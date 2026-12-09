@@ -132,6 +132,33 @@ describe('HogFunctionMonitoringService', () => {
         ])
     })
 
+    it('counts an unverified sender under its own Prometheus label and keeps email_failed in app metrics', async () => {
+        const counted = async (metricName: string): Promise<number> =>
+            (await register.getSingleMetric('cdp_hog_function_metric')!.get()).values.find(
+                (v) => v.labels.metric_kind === 'email' && v.labels.metric_name === metricName
+            )?.value ?? 0
+        const failedBefore = await counted('email_failed')
+        const unverifiedBefore = await counted('email_sender_unverified')
+
+        service.queueAppMetric(
+            metric({
+                metric_kind: 'email',
+                metric_name: 'email_failed',
+                prometheus_metric_name: 'email_sender_unverified',
+            }),
+            'hog_flow'
+        )
+        service.queueAppMetric(metric({ metric_kind: 'email', metric_name: 'email_failed' }), 'hog_flow')
+
+        expect({
+            failed: (await counted('email_failed')) - failedBefore,
+            unverified: (await counted('email_sender_unverified')) - unverifiedBefore,
+        }).toEqual({ failed: 1, unverified: 1 })
+        const rows = await flushedRows()
+        expect(rows).toEqual([expect.objectContaining({ metric_kind: 'email', metric_name: 'email_failed', count: 2 })])
+        expect(rows.every((row) => !('prometheus_metric_name' in row))).toBe(true)
+    })
+
     const producerConfig = {
         LOGS_INTERNAL_INGESTION_SIGNING_KEYS: 'key',
         LOGS_INTERNAL_PRODUCER_URL: 'http://capture-logs.test/i/v1/logs',
@@ -177,6 +204,36 @@ describe('HogFunctionMonitoringService', () => {
             .filter((row) => row.log_source === 'hog_function')
             .map((row) => row.message)
         expect(messages).toEqual([hidden ? HIDDEN_OUTPUT_MESSAGE : 'Request failed: echoed report payload'])
+    })
+
+    it('scrubs credentials from the copy sent to the logs product and keeps the team log_entries whole', async () => {
+        const fetchMock = jest.mocked(internalFetch).mockResolvedValue({ status: 200, dump: jest.fn() } as any)
+        const logEntries = jest.fn().mockResolvedValue(undefined)
+        const output = (produce: jest.Mock): any => ({
+            produce,
+            queueMessages: jest.fn().mockResolvedValue(undefined),
+            checkHealth: jest.fn().mockResolvedValue(undefined),
+            checkTopicExists: jest.fn().mockResolvedValue(undefined),
+        })
+        const separateOutputs = new IngestionOutputs<MonitoringOutput>({
+            [APP_METRICS_OUTPUT]: output(jest.fn().mockResolvedValue(undefined)),
+            [LOG_ENTRIES_OUTPUT]: output(logEntries),
+        })
+        service = new HogFunctionMonitoringService(separateOutputs, internalLogsProducer(), new Set(['hog_flow']))
+        service.queueLogs(
+            [{ ...log(2), message: "Event: 'https://user:pw@example.com/p?personal_api_key=phx_fake&event=signup'" }],
+            'hog_flow'
+        )
+
+        await service.flush()
+        await service.stop()
+
+        const stored = logEntries.mock.calls.map(([message]) => parseJSON(message.value.toString()).message)
+        expect(stored).toEqual(["Event: 'https://user:pw@example.com/p?personal_api_key=phx_fake&event=signup'"])
+        const body = parseJSON(fetchMock.mock.calls[0][1]!.body as string) as any
+        expect(body.resourceLogs[0].scopeLogs[0].logRecords.map((r: any) => r.body.stringValue)).toEqual([
+            "Event: 'https://example.com/p?personal_api_key=[REDACTED]&event=signup'",
+        ])
     })
 
     it('sends accepted logs to the logs product with the log entry timestamps, and drains them on stop', async () => {

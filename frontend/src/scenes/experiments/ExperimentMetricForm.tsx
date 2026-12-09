@@ -47,6 +47,25 @@ import {
 
 import { ExperimentMetricValueFormatSection } from 'products/experiments/frontend/components/ExperimentMetricValueFormatSection'
 import { ExperimentQuantileMetricFields } from 'products/experiments/frontend/components/ExperimentQuantileMetricFields'
+import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
+import {
+    EXPOSURE_DEFAULT_EVENT,
+    getActivationConfig,
+    isDefaultExposureConfig,
+} from 'products/experiments/frontend/exposureContract'
+import {
+    metricSourcesToSeries,
+    seriesToMetricConfig,
+    seriesToMetricSource,
+    toQuantileSource,
+} from 'products/experiments/frontend/metricQueryUtils'
+import {
+    getAllowedMathTypes,
+    getDefaultExperimentMetric,
+    getEventCountQuery,
+    getExposureConfigDisplayName,
+    getMathAvailability,
+} from 'products/experiments/frontend/utils'
 import { WarehouseNativeMetricFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeMetricFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -63,16 +82,6 @@ import {
     ExperimentRatioMetricOutlierHandling,
 } from './ExperimentMetricOutlierHandling'
 import { ExperimentMetricThreshold, isThresholdAvailableForMath } from './ExperimentMetricThreshold'
-import { EXPOSURE_DEFAULT_EVENT, getActivationConfig, isDefaultExposureConfig } from './exposureContract'
-import { metricSourcesToSeries, seriesToMetricConfig, seriesToMetricSource, toQuantileSource } from './metricQueryUtils'
-import { commonActionFilterProps } from './Metrics/Selectors'
-import {
-    getAllowedMathTypes,
-    getDefaultExperimentMetric,
-    getEventCountQuery,
-    getExposureConfigDisplayName,
-    getMathAvailability,
-} from './utils'
 
 export function getExposureCriteriaLabel(
     exposureCriteria: ExperimentExposureCriteria | undefined,

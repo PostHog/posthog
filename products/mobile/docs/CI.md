@@ -5,7 +5,8 @@ Three GitHub Actions workflows cover the app. They install the independent `prod
 ## Mobile CI
 
 `.github/workflows/mobile-ci.yml` is a reusable workflow. `pr-housekeeping.yml` calls it on every pull request, and `mobile-release.yml` calls it for each release commit.
-Direct pushes to `master` that match the workflow's paths only install dependencies and warm the pnpm store cache. They do not repeat validation.
+On direct pushes to `master` that match the workflow's paths, the app job warms the pnpm store cache.
+The replay job checks the committed bundle against the source that produced it. Release validation uses the same pinned replay check.
 
 A `changes` job reads the pull request diff and selects the mobile checks.
 
@@ -45,7 +46,9 @@ Details:
 
 - The checkout includes the mobile app and its imported generated Signals and Error Tracking API types. Keep new runtime dependencies inside the mobile workspace.
 - pnpm comes from `packageManager` in `products/mobile/package.json`, not from the repo root.
-- Node comes from `products/mobile/.node-version`. Keep it equal to the repo's `.nvmrc` and to `node` in `eas.json`.
+- Node comes from `products/mobile/.node-version`.
+  `eas.json` repeats it for EAS builds, as it repeats the pnpm version in `packageManager`.
+  `pnpm release:test` fails when a pair differs, and Renovate updates both files of a pair in one PR.
 - The pnpm store cache is keyed on `products/mobile/pnpm-lock.yaml`. Pull requests only restore it. Pushes to `master` save it.
 - Generated API type changes do not trigger a separate cache-warming run on `master`; they do not change the mobile dependencies.
 - Change detection uses the existing paths-filter GitHub App. Both reusable-workflow callers pass `GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY` by name. The workflow creates a token with pull-request read access only for same-repository PRs; fork and Dependabot PRs use `GITHUB_TOKEN` because they do not receive the app secret. No credential value belongs in the repository.
@@ -54,9 +57,24 @@ Details:
 - After this workflow reaches `master`, ask a repository administrator through `@PostHog/team-devex` to add `mobile-ci / Mobile CI Pass` to the `master` ruleset's required status checks with GitHub Actions as its source. Keep the other required checks. YAML comments do not configure repository rules.
 - The release workflow calls Mobile CI on the merged commit. A push has no pull request diff to filter, so the checks always run there.
 
-`@cvolzer3` owns both mobile app trees and all mobile workflow files in `CODEOWNERS`, including release requests, release tooling and the public OTA certificate.
-
 The simulator demo flows do not run in CI. Run them locally before you merge a change to a screen. See [TESTING.md](TESTING.md#demo-flows-before-you-merge) and the `/running-mobile-demo-flows` skill.
+
+### Mobile rebuild acknowledgement
+
+The **Mobile Rebuild / Native rebuild acknowledged** check flags changes to build configuration, dependencies, packaging, native source and iOS extension targets. It compares the production EAS build and submission profiles, including inherited settings. Preview-only profile edits pass this check. For image assets, CI compares production iOS and Android fingerprints using the base branch's tooling. Changes to other asset types require acknowledgement.
+
+When the check finds a possible rebuild or cannot verify native inputs, it fails and a PR comment tags `@PostHog/team-mobile-app`. Anyone with repository write access, including the PR author, can acknowledge the current commit.
+
+1. Copy the `/ack-mobile-rebuild <head-sha>` command from the bot comment or check summary and post it as a separate PR comment.
+2. Select **Re-run failed jobs** on the workflow run. The check reads the comment and passes for that commit.
+
+If the check flags a later commit, repeat both steps with the new command. Acknowledgement clears this check only. Building the app, approving the PR and approving a production deployment are separate steps.
+
+If the comparison job itself fails, the bot tags the Mobile App team with a link to the failed run. Check the error and select **Re-run failed jobs** so CI can finish the comparison.
+
+The app's `product.yaml` and `.github/owners.yaml` route optional Mobile App reviews for app code, mobile workflows, build configuration and release tooling. DevEx approval is required for changes to the acknowledgement gate and its tests.
+
+A repository administrator must add **Mobile Rebuild / Native rebuild acknowledged** from GitHub Actions to the `master` ruleset as part of the ownership rollout. Update the branch of any open PR that lacks the check so it picks up the new workflow.
 
 ## Mobile Build
 

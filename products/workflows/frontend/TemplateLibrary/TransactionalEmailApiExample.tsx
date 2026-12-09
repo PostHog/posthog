@@ -7,7 +7,8 @@ import { LemonSegmentedButton, Link } from '@posthog/lemon-ui'
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { apiHostOrigin } from 'lib/utils/apiHost'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
+
+import { transactionalEmailKeyUrl } from '../Transactional/sendFromCode/useSendFromCodeTarget'
 
 type SnippetLanguage = 'api' | 'node' | 'python'
 
@@ -18,8 +19,8 @@ const LANGUAGE_OPTIONS: { value: SnippetLanguage; label: string; 'data-attr': st
 ]
 
 const INSTALL_COMMANDS: Partial<Record<SnippetLanguage, string>> = {
-    node: 'npm install posthog-node@^5.61.2',
-    python: 'pip install "posthog>=7.81.2"',
+    node: 'npm install posthog-node@6',
+    python: 'pip install posthog~=8.0',
 }
 
 export function TransactionalEmailApiExample({
@@ -116,8 +117,7 @@ print(result.id)`,
             </p>
             <ul className="list-disc pl-6 mb-0 flex flex-col gap-1">
                 <li>
-                    Authenticate with a{' '}
-                    <Link to={urls.settings('environment-secret-api-keys')}>project secret API key</Link> that has the{' '}
+                    Authenticate with a <Link to={transactionalEmailKeyUrl}>project secret API key</Link> that has the{' '}
                     <code>transactional_email:write</code> scope. Keep it on your server in{' '}
                     <code>POSTHOG_PROJECT_SECRET_API_KEY</code>.
                 </li>
@@ -130,7 +130,7 @@ print(result.id)`,
                     address is used.
                 </li>
                 <li>
-                    The idempotency key makes a retry safe. A send with the same key within 24 hours returns the first
+                    The idempotency key makes a retry safe. A send with the same key within 7 days returns the first
                     send's message ID instead of sending the email again.
                 </li>
             </ul>

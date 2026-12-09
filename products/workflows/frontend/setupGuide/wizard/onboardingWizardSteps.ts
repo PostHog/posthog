@@ -2,7 +2,7 @@ import { combineUrl } from 'kea-router'
 
 import { urls } from 'scenes/urls'
 
-import type { WorkflowsConfig } from '~/types'
+import type { TeamWorkflowsConfigApi } from '~/generated/core/api.schemas'
 
 import {
     MAX_FREQUENCY_CAP_MESSAGES,
@@ -37,6 +37,7 @@ export const ONBOARDING_WIZARD_TAB = 'onboarding'
 export const BLANK_START_ID = 'blank'
 /** The `template_id` the finished event reports when a data suggestion created the workflow. */
 export const DATA_SUGGESTION_START_ID = 'data_suggestion'
+export const AI_BUILDER_START_ID = 'posthog_ai'
 
 // pinned: URL value and analytics property value of the wizard events - renaming breaks dashboards
 export const WIZARD_ENTRIES = [
@@ -45,6 +46,7 @@ export const WIZARD_ENTRIES = [
     'automation_empty_state',
     'automation_banner',
     'broadcasts_empty_state',
+    'broadcast_audience_suggestions',
 ] as const
 export type WizardEntry = (typeof WIZARD_ENTRIES)[number]
 
@@ -259,7 +261,7 @@ export function sendingRulesToSave(
     holdHours: number | null,
     engagementEvents: boolean,
     canEdit: boolean
-): WorkflowsConfig | null {
+): TeamWorkflowsConfigApi | null {
     // The backend lets only project admins change any part of workflows_config.
     if (!canEdit) {
         return null

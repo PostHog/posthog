@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from products.signals.backend.activity_summary.tick import (
     ActivitySummaryTickWorkflow,
     capture_activity_summary_tick_activity,
@@ -14,6 +16,7 @@ from products.signals.backend.anomaly_scores.tick import (
     plan_anomaly_scoring_tick_activity,
     score_anomaly_insight_activity,
 )
+from products.signals.backend.github_readiness import check_report_github_readiness_activity
 from products.signals.backend.personal_ranking.tick import (
     PersonalRankingTickWorkflow,
     build_personal_ranking_pair_activity,
@@ -81,6 +84,13 @@ from products.signals.backend.temporal.buffer import (
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
 )
+from products.signals.backend.temporal.buffer_backlog import (
+    can_replay_signal_backlog_activity,
+    check_signal_backlog_activity,
+    delete_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+)
 from products.signals.backend.temporal.custom_agent import CustomSignalAgentWorkflow, run_custom_signal_agent_activity
 from products.signals.backend.temporal.deletion import SignalReportDeletionWorkflow
 from products.signals.backend.temporal.drop_telemetry import capture_signal_dropped_activity
@@ -113,6 +123,11 @@ from products.signals.backend.temporal.inbox_notification import (
     send_report_github_comments_activity,
     send_report_inbox_notifications_activity,
 )
+from products.signals.backend.temporal.monitor_pr import (
+    MonitorPRWorkflow,
+    fail_monitored_pr_activity,
+    research_monitored_pr_activity,
+)
 from products.signals.backend.temporal.monitoring_assessment import (
     MonitoringAssessmentWorkflow,
     exhaust_monitoring_assessment_activity,
@@ -143,6 +158,7 @@ from products.signals.backend.temporal.spend import (
     confirm_signal_spend_activity,
     update_signal_spend_activity,
 )
+from products.signals.backend.temporal.spend_cleanup import SignalSpendCleanupWorkflow, delete_expired_spend_activity
 from products.signals.backend.temporal.summary import (
     SignalReportSummaryWorkflow,
     check_report_quota_gate_activity,
@@ -164,7 +180,11 @@ from products.signals.backend.temporal.summary import (
     revert_report_to_candidate_activity,
 )
 
+if TYPE_CHECKING:
+    from posthog.temporal.common.registration import ActivityDefinition
+
 WORKFLOWS = [
+    MonitorPRWorkflow,
     MonitoringAssessmentWorkflow,
     UpdateSignalSpendWorkflow,
     GenerateScoutRubricsWorkflow,
@@ -172,6 +192,7 @@ WORKFLOWS = [
     TeamSignalGroupingWorkflow,
     TeamSignalGroupingV2Workflow,
     SignalGroupingRecordCleanupWorkflow,
+    SignalSpendCleanupWorkflow,
     BufferSignalsWorkflow,
     SignalEmitterWorkflow,
     SignalReportSummaryWorkflow,
@@ -190,9 +211,12 @@ WORKFLOWS = [
     SignalReportInboxNotificationWorkflow,
 ]
 
-ACTIVITIES = [
+ACTIVITIES: list[ActivityDefinition] = [
+    research_monitored_pr_activity,
+    fail_monitored_pr_activity,
     assigned_signal_ids_activity,
     delete_expired_grouping_records_activity,
+    delete_expired_spend_activity,
     check_signals_ai_consent_activity,
     discard_signal_batches_activity,
     poll_monitoring_assessment_activity,
@@ -227,6 +251,11 @@ ACTIVITIES = [
     emit_eval_signal_activity,
     fetch_report_contexts_activity,
     flush_signals_to_s3_activity,
+    can_replay_signal_backlog_activity,
+    check_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+    delete_signal_backlog_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
     fetch_signal_type_examples_activity,
@@ -273,6 +302,7 @@ ACTIVITIES = [
     safety_filter_activity,
     select_repository_activity,
     github_optional_pilot_activity,
+    check_report_github_readiness_activity,
     soft_delete_report_signals_activity,
     verify_match_specificity_activity,
     wait_for_signal_in_clickhouse_activity,
@@ -286,7 +316,7 @@ SELF_DRIVING_WORKFLOWS = [
     AnomalyScoringTickWorkflow,
     AnomalyScoringDueListRefreshWorkflow,
 ]
-SELF_DRIVING_ACTIVITIES = [
+SELF_DRIVING_ACTIVITIES: list[ActivityDefinition] = [
     score_inbox_reports_activity,
     plan_activity_summary_tick_activity,
     update_activity_summary_pair_activity,

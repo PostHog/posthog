@@ -14,15 +14,23 @@ import fs from 'node:fs/promises'
 
 export const ZOD_CORE_FILE = /[\\/]zod[\\/]v4[\\/]core[\\/]core\.js$/
 
-const DEFAULT_CONFIG = 'export const globalConfig = {};'
+// zod 4.6 keeps its config on `globalThis`, so the declaration differs by version and a lockfile can hold both.
+const CONFIG_REWRITES = [
+    ['export const globalConfig = {};', 'export const globalConfig = { jitless: true };'],
+    [
+        'export const globalConfig = globalThis.__zod_globalConfig;',
+        'export const globalConfig = Object.assign(globalThis.__zod_globalConfig, { jitless: true });',
+    ],
+]
 
 export function withJitlessZod(source, filePath) {
-    const contents = source.replace(DEFAULT_CONFIG, 'export const globalConfig = { jitless: true };')
-    if (contents === source) {
+    const rewrite = CONFIG_REWRITES.find(([declaration]) => source.includes(declaration))
+    if (!rewrite) {
         // zod changed its config declaration upstream. Fail the build rather than ship the JIT compiler.
-        throw new Error(`zod-jitless: no '${DEFAULT_CONFIG}' found in ${filePath}`)
+        const known = CONFIG_REWRITES.map(([declaration]) => `'${declaration}'`).join(' or ')
+        throw new Error(`zod-jitless: neither ${known} found in ${filePath}`)
     }
-    return contents
+    return source.replace(...rewrite)
 }
 
 export function zodJitlessEsbuildPlugin() {

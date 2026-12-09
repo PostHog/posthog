@@ -3,6 +3,7 @@ import fnmatch
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import requests
 
@@ -11,7 +12,6 @@ from posthog.egress.limiter.policies import Priority
 
 COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 NULL_COMMIT_SHA = "0" * 40
-GITHUB_API_URL = "https://api.github.com"
 GITHUB_EGRESS_SOURCE = "knowledge_writer"
 DIFF_FILE_HEADER_PATTERN = re.compile(r"^diff --git a/\S+ b/(\S+)$")
 MAX_READ_PAGES = 8
@@ -27,6 +27,7 @@ class MergedPullRequest:
     number: int
     title: str
     url: str
+    author_login: str | None
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,7 @@ class PersonalTokenGitHub:
     ) -> requests.Response:
         return github_request(
             method,
-            f"{GITHUB_API_URL}{path}",
+            path,
             source=GITHUB_EGRESS_SOURCE,
             headers={**(headers or {}), "Authorization": f"Bearer {self.token}"},
             priority=priority or Priority.NORMAL,
@@ -156,7 +157,16 @@ def merged_pull_request(listed: Mapping[str, Any], commit_sha: str) -> MergedPul
         number=listed["number"],
         title=listed["title"],
         url=listed["html_url"],
+        author_login=human_author_login(listed),
     )
+
+
+def human_author_login(listed: Mapping[str, Any]) -> str | None:
+    author = listed.get("user") or {}
+    login = author.get("login")
+    if author.get("type") == "Bot" or not isinstance(login, str) or not login:
+        return None
+    return login
 
 
 def read_pull_request(github: GitHubReader, repository: str, pull_request_number: int) -> dict[str, Any]:
@@ -242,9 +252,12 @@ def read_page_sources(
 ) -> dict[str, str]:
     page_text_by_key: dict[str, str] = {}
     for page_key, source_path in list(source_path_by_key.items())[:MAX_READ_PAGES]:
+        contents_path = repository_contents_path(docs_repository, source_path)
+        if contents_path is None:
+            continue
         response = read_github_or_none(
             github,
-            f"/repos/{docs_repository}/contents/{source_path}",
+            contents_path,
             endpoint="/repos/{owner}/{repo}/contents/{path}",
             params={"ref": docs_commit_sha} if docs_commit_sha else None,
             headers={"Accept": "application/vnd.github.raw"},
@@ -253,3 +266,9 @@ def read_page_sources(
             continue
         page_text_by_key[page_key] = response.text[:MAX_PAGE_SOURCE_CHARACTERS]
     return page_text_by_key
+
+
+def repository_contents_path(repository: str, path: str) -> str | None:
+    if ".." in path.split("/"):
+        return None
+    return f"/repos/{repository}/contents/{quote(path, safe='/')}"

@@ -8,8 +8,8 @@ from posthog.hogql.database.models import (
     EventsRetentionTable,
     FieldOrTable,
     IntegerDatabaseField,
+    StringArrayDatabaseField,
     StringDatabaseField,
-    Table,
     UUIDDatabaseField,
 )
 
@@ -151,45 +151,7 @@ web_preaggregated_base_aggregation_fields = {
 }
 
 
-class WebPreAggregatedStatsTable(Table):
-    description: str = (
-        "Pre-aggregated daily web analytics stats bucketed by dimensions (path, device, geo, UTM, etc.), "
-        "used internally by the web analytics product. Metric columns are AggregateFunction states that must be merged."
-    )
-    fields: dict[str, FieldOrTable] = {
-        **web_preaggregated_base_fields,
-        **web_preaggregated_base_aggregation_fields,
-        **SHARED_SCHEMA_FIELDS,
-        **WEB_STATS_SPECIFIC_FIELDS,
-    }
-
-    def to_printed_clickhouse(self, context):
-        return "web_pre_aggregated_stats"
-
-    def to_printed_hogql(self):
-        return "web_pre_aggregated_stats"
-
-
-class WebPreAggregatedBouncesTable(Table):
-    description: str = (
-        "Pre-aggregated daily web analytics session metrics (bounce rate and session duration) bucketed by dimensions, "
-        "used internally by the web analytics product. Metric columns are AggregateFunction states that must be merged."
-    )
-    fields: dict[str, FieldOrTable] = {
-        **web_preaggregated_base_fields,
-        **web_preaggregated_base_aggregation_fields,
-        **SHARED_SCHEMA_FIELDS,
-        **WEB_BOUNCES_SPECIFIC_FIELDS,
-    }
-
-    def to_printed_clickhouse(self, context):
-        return "web_pre_aggregated_bounces"
-
-    def to_printed_hogql(self):
-        return "web_pre_aggregated_bounces"
-
-
-# The dimensional precompute tables mirror the v2 schema but carry an extra `job_id`
+# The dimensional precompute tables carry the fixed web dimensions plus a `job_id`
 # (the precomputation framework writes one generation per job). Reads filter
 # `job_id IN (ready ids)` to dedup the ReplacingMergeTree generations.
 WEB_DIMENSIONAL_SPECIFIC_FIELDS = {
@@ -205,7 +167,7 @@ WEB_DIMENSIONAL_SPECIFIC_FIELDS = {
 
 class WebStatsDimensionalPreAggregatedTable(EventsRetentionTable):
     description: str = (
-        "Precomputation-framework successor to web_pre_aggregated_stats: same dimensions plus a job_id "
+        "Pre-aggregated web analytics stats bucketed by fixed dimensions, with a job_id "
         "generation column, used internally by the web analytics product. Metric columns are AggregateFunction "
         "states that must be merged, and reads must filter job_id to READY jobs to avoid double-counting."
     )
@@ -231,9 +193,22 @@ class WebStatsDimensionalPreAggregatedTable(EventsRetentionTable):
         return "web_stats_dimensional_preaggregated"
 
 
+WEB_BOUNCES_DIMENSIONAL_SPECIFIC_FIELDS = {
+    "session_hosts": StringArrayDatabaseField(
+        name="session_hosts",
+        description="Every host the session viewed, sorted, with '' for events without a host. `host` is one of them.",
+    ),
+    "bounce_eligible_sessions_state": DatabaseField(
+        name="bounce_eligible_sessions_state",
+        description="AggregateFunction state for the sessions with a non-NULL bounce value, the bounce rate "
+        "denominator; merge with sumMerge to read.",
+    ),
+}
+
+
 class WebBouncesDimensionalPreAggregatedTable(EventsRetentionTable):
     description: str = (
-        "Precomputation-framework successor to web_pre_aggregated_bounces: same dimensions plus a job_id "
+        "Pre-aggregated web analytics session metrics bucketed by fixed dimensions, with a job_id "
         "generation column, used internally by the web analytics product. Metric columns are AggregateFunction "
         "states that must be merged, and reads must filter job_id to READY jobs to avoid double-counting."
     )
@@ -250,6 +225,7 @@ class WebBouncesDimensionalPreAggregatedTable(EventsRetentionTable):
         **SHARED_SCHEMA_FIELDS,
         **WEB_BOUNCES_SPECIFIC_FIELDS,
         **WEB_DIMENSIONAL_SPECIFIC_FIELDS,
+        **WEB_BOUNCES_DIMENSIONAL_SPECIFIC_FIELDS,
     }
 
     def to_printed_clickhouse(self, context):

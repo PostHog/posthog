@@ -130,6 +130,23 @@ class TestWizardInstallViewSet(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
 
+    @parameterized.expand(["oauth", "id_jag"])
+    def test_agent_reads_cloud_runs_with_wizard_run_read(self, credential: str) -> None:
+        run_id = self._start(idempotency_key="status-scope").json()["run_id"]
+        if credential == "oauth":
+            self._authenticate_oauth("wizard_run:read")
+        else:
+            self.client.logout()
+            self.client.credentials(
+                HTTP_AUTHORIZATION=f"Bearer {id_jag_access_token(self.user, self.organization, 'wizard_run:read')}"
+            )
+
+        runs_url = f"/api/projects/{self.team.id}/wizard/runs/"
+        run = self.client.get(f"{runs_url}{run_id}/").json()
+        self.assertEqual(run["environment"], "cloud")
+        self.assertEqual(self.client.get(runs_url).json()["results"], [run])
+        self.assertEqual(self.client.get(self._url(run_id)).status_code, status.HTTP_403_FORBIDDEN)
+
     def test_disabled_cloud_execution_hides_both_endpoints(self) -> None:
         run_id = self._start(idempotency_key="before-cloud-off").json()["run_id"]
 

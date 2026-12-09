@@ -13,6 +13,7 @@ import { REPORT_AI_PANEL } from '~/layout/ai/aiPanelIds'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { SidePanelTab } from '~/types'
@@ -130,34 +131,11 @@ describe('inboxTaskKickoffLogic', () => {
                 },
             })
             initKeaTests()
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true })
             logic = inboxTaskKickoffLogic()
             logic.mount()
         })
 
         afterEach(() => logic.unmount())
-
-        it.each([false, undefined])('does not launch report AI when access is %s', async (access) => {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]: true,
-                ...(access === undefined ? {} : { [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: access }),
-            })
-            await expectLogic(logic, () => {
-                logic.actions.openReportCheckMetricSuggestion(report, { id: 'check-1' } as SignalReportCheckApi)
-                logic.actions.openReportDiscussion(report, 'https://example.com/report')
-                logic.actions.warmReportDiscussion(report)
-                logic.actions.discussReport(report, 'https://example.com/report', 'Explain the fix')
-                logic.actions.implementReport(report, undefined, 'detail_pane')
-                logic.actions.createPrFromReport(report)
-            }).toFinishAllListeners()
-            expect(createdTasks).toEqual([])
-            expect(startedRuns).toEqual([])
-            expect(warmRequests).toEqual([])
-            expect(logic.values.reportChatContext).toBeNull()
-            expect(logic.values.isCreatingPr).toBe(false)
-            expect(logic.values.isDiscussing).toBe(false)
-        })
 
         it.each([
             { enabled: true, legacyEnabled: true },
@@ -171,7 +149,6 @@ describe('inboxTaskKickoffLogic', () => {
                     ...(legacyEnabled ? ['signals-report-checks-replace'] : []),
                 ],
                 {
-                    [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
                     'signals-report-checks-replace': legacyEnabled,
                     ...(enabled === undefined ? {} : { [FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]: enabled }),
                 }
@@ -207,27 +184,32 @@ describe('inboxTaskKickoffLogic', () => {
             expect(logic.values.reportDiscussionIntent).toBeNull()
         })
 
-        it.each([false, true])('shows the repository error without a picker (access mounted: %s)', async (mounted) => {
+        it.each([false, true])('asks for a repository before the request (access mounted: %s)', async (mounted) => {
             const toast = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
             const reportWithoutRepository = { ...report, repo_slug: null }
             const access = reportGithubAccessLogic({ report: reportWithoutRepository })
             const unmount = mounted ? access.mount() : undefined
+            let taskRequests = 0
             useMocks({
                 post: {
-                    '/api/projects/:team/tasks/': () => [
-                        400,
-                        {
-                            code: 'report_implementation_repository_unresolved',
-                            detail: 'Select a repository to continue.',
-                        },
-                    ],
+                    '/api/projects/:team/tasks/': () => {
+                        taskRequests += 1
+                        return [
+                            400,
+                            {
+                                code: 'report_implementation_repository_unresolved',
+                                detail: 'Select a repository to continue.',
+                            },
+                        ]
+                    },
                 },
             })
             try {
                 await expectLogic(logic, () =>
                     logic.actions.createPrFromReport(reportWithoutRepository)
                 ).toFinishAllListeners()
-                expect(toast).toHaveBeenCalledWith('Select a repository to continue.')
+                expect(taskRequests).toBe(mounted ? 0 : 1)
+                expect(toast.mock.calls).toEqual(mounted ? [] : [['Select a repository to continue.']])
                 expect(startedRuns).toHaveLength(0)
             } finally {
                 unmount?.()
@@ -338,6 +320,53 @@ describe('inboxTaskKickoffLogic', () => {
             expect(humanTexts()).toEqual(['Explain the recommendation'])
         })
 
+        it.each(['create', 'run'] as const)('treats leaving the report mid-kickoff as a cancel (%s)', async (phase) => {
+            const toastError = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
+            const capture = jest.spyOn(posthog, 'capture')
+            capture.mockClear()
+            let requestStarted = (): void => {}
+            const started = new Promise<void>((resolve) => {
+                requestStarted = resolve
+            })
+            let releaseCreate = (): void => {}
+            const createGate = new Promise<void>((resolve) => {
+                releaseCreate = resolve
+            })
+            useMocks({
+                post: {
+                    '/api/projects/:team/tasks/': async ({ request }) => {
+                        createdTasks.push((await request.json()) as Record<string, unknown>)
+                        requestStarted()
+                        if (phase === 'create') {
+                            await createGate
+                        }
+                        return [201, { id: 'report-task' }]
+                    },
+                },
+            })
+            onRunRequest = () => logic.unmount()
+            try {
+                const kickoff = logic.asyncActions.discussReport(
+                    report,
+                    'https://example.com/report',
+                    'Explain the recommendation'
+                )
+                if (phase === 'create') {
+                    await started
+                    logic.unmount()
+                    releaseCreate()
+                }
+                await kickoff
+
+                expect(toastError).not.toHaveBeenCalled()
+                const completed = capture.mock.calls.filter(([event]) => event === INBOX_EVENTS.REPORT_ACTION_COMPLETED)
+                expect(completed).toEqual([])
+            } finally {
+                toastError.mockRestore()
+                capture.mockRestore()
+            }
+        })
+
         it('warms a repo-less sandbox for the report when Ask AI opens, and only once per report', async () => {
             warmResponse = { task_id: 'warm-task', run_id: 'warm-run' }
 
@@ -361,6 +390,25 @@ describe('inboxTaskKickoffLogic', () => {
                 runId: 'warm-run',
             })
             expect(cancelledRuns).toHaveLength(0)
+        })
+
+        it.each([
+            [
+                'a billing-limit 429',
+                0,
+                429,
+                { type: 'billing_limit', code: 'fake_limit_code', error: 'Limit reached.' },
+            ],
+            ['a 500', 1, 500, { detail: 'Server error.' }],
+        ])('captures a report warm that failed with %s %i times', async (_, expectedReports, status, body) => {
+            useMocks({ post: { '/api/projects/:team/tasks/warm/': () => [status, body] } })
+
+            await expectLogic(logic, () => {
+                logic.actions.openReportDiscussion(report, 'https://example.com/report')
+            }).toFinishAllListeners()
+
+            expect(posthog.captureException).toHaveBeenCalledTimes(expectedReports)
+            expect(logic.values.reportWarmLease).toBeNull()
         })
 
         it.each(['implementation', 'discussion'] as const)(
@@ -434,43 +482,64 @@ describe('inboxTaskKickoffLogic', () => {
         })
 
         it.each([
-            ['report_implementation_repository_unresolved', true],
-            ['invalid_input', false],
-            ['permission_denied', false],
-        ])('offers repository recovery only for an unresolved repository (%s)', async (code, expected) => {
-            useMocks({
-                get: {
-                    '/api/projects/:team/integrations/': {
-                        results: [{ id: 1, kind: 'github', installation_status: 'connected' }],
-                        next: null,
-                    },
-                },
-            })
-            const reportWithoutRepository = { ...report, repo_slug: null }
-            const access = reportGithubAccessLogic({ report: reportWithoutRepository })
-            const unmount = access.mount()
-            try {
-                await waitFor(() => expect(access.values.loading).toBe(false))
+            ['report_implementation_repository_unresolved', false, true],
+            ['report_implementation_repository_unresolved', true, false],
+            ['invalid_input', false, false],
+            ['permission_denied', false, false],
+        ])(
+            'offers repository recovery only for an unresolved repository (%s, left report: %s)',
+            async (code, leavesReport, expected) => {
+                const toast = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
                 useMocks({
-                    post: {
-                        '/api/projects/:team/tasks/': () => [
-                            400,
-                            { type: 'validation_error', code, attr: 'repository', detail: 'The request failed.' },
-                        ],
+                    get: {
+                        '/api/projects/:team/integrations/': {
+                            results: [{ id: 1, kind: 'github', installation_status: 'connected' }],
+                            next: null,
+                        },
                     },
                 })
-                await expectLogic(logic, () =>
-                    logic.actions.createPrFromReport(reportWithoutRepository)
-                ).toFinishAllListeners()
+                const reportWithRepository = { ...report, repo_slug: 'example/app' }
+                const access = reportGithubAccessLogic({ report: reportWithRepository })
+                let unmount: (() => void) | null = access.mount()
+                const unmountAccess = (): void => {
+                    unmount?.()
+                    unmount = null
+                }
+                try {
+                    await waitFor(() => expect(access.values.loading).toBe(false))
+                    expect(access.values.repositoryRequired).toBe(false)
+                    useMocks({
+                        post: {
+                            '/api/projects/:team/tasks/': () => {
+                                if (leavesReport) {
+                                    unmountAccess()
+                                }
+                                return [
+                                    400,
+                                    {
+                                        type: 'validation_error',
+                                        code,
+                                        attr: 'repository',
+                                        detail: 'The request failed.',
+                                    },
+                                ]
+                            },
+                        },
+                    })
+                    await expectLogic(logic, () =>
+                        logic.actions.createPrFromReport(reportWithRepository)
+                    ).toFinishAllListeners()
 
-                expect(access.values.repositoryRequired).toBe(expected)
-                expect(startedRuns).toHaveLength(0)
-                expect(logic.values.isCreatingPr).toBe(false)
-                expect(logic.values.activeCreation).toBeNull()
-            } finally {
-                unmount()
+                    expect(toast.mock.calls).toEqual(expected ? [] : [['The request failed.']])
+                    expect(access.isMounted() && access.values.repositoryRequired).toBe(expected)
+                    expect(startedRuns).toHaveLength(0)
+                    expect(logic.values.isCreatingPr).toBe(false)
+                    expect(logic.values.activeCreation).toBeNull()
+                } finally {
+                    unmountAccess()
+                }
             }
-        })
+        )
 
         it.each([201, 503])('saves the repository before task creation (status %i)', async (status) => {
             const selections: Record<string, unknown>[] = []
@@ -816,6 +885,28 @@ describe('inboxTaskKickoffLogic', () => {
             })
         })
 
+        it('refreshes Recent so the AI panel header shows the new task title', async () => {
+            // Recent lists whatever tasks the server has; the new one exists only once the kickoff created it.
+            useMocks({
+                get: {
+                    '/api/projects/:team/tasks/': () => [
+                        200,
+                        { results: createdTasks.map((task) => ({ id: 'report-task', title: task.title })), count: 0 },
+                    ],
+                },
+            })
+            const recent = todaySpacesLogic()
+            recent.mount()
+            await expectLogic(recent).toDispatchActions(['loadRecentTasksSuccess']).toFinishAllListeners()
+            expect(recent.values.allRecentItems).toEqual([])
+
+            await expectLogic(logic, () => logic.actions.createPrFromReport(report)).toFinishAllListeners()
+            await expectLogic(recent).toFinishAllListeners()
+
+            expect(recent.values.allRecentItems).toMatchObject([{ id: 'report-task', title: report.title }])
+            recent.unmount()
+        })
+
         it('keeps the optimistic stream when View task opens the run already shown in the panel', () => {
             const panel = runnerPanelLogic({ panelId: REPORT_AI_PANEL_ID })
             panel.actions.setActiveCreation({
@@ -883,8 +974,6 @@ describe('inboxTaskKickoffLogic', () => {
             // featureFlagLogic persists to localStorage, which jsdom keeps across tests.
             localStorage.clear()
             initKeaTests()
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true })
             featureFlagLogic.mount()
             logic = inboxTaskKickoffLogic()
             logic.mount()

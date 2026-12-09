@@ -304,7 +304,7 @@ class Survey(FileSystemSyncMixin, RootTeamMixin, UUIDTModel):
     # The SDK does not read this field — base text is always the rendering fallback when no translation matches.
     base_language = models.CharField(max_length=20, default="en")
     # Translations for multi-language support
-    # Format: { [languageCode]: { name: string, description: string, thankYouMessageHeader: string, thankYouMessageDescription: string, thankYouMessageCloseButtonText: string, introScreenHeader: string, introScreenDescription: string, introScreenButtonText: string, backButtonText: string, ... } }
+    # Format: { [languageCode]: { name: string, description: string, thankYouMessageHeader: string, thankYouMessageDescription: string, thankYouMessageCloseButtonText: string, introScreenHeader: string, introScreenDescription: string, introScreenButtonText: string, backButtonText: string, skipButtonText: string, ... } }
     # Language codes must be canonical BCP-47-ish strings (e.g. "es", "es-MX"). Aliases like "english" or "default" are rejected by the API.
     translations = models.JSONField(blank=True, null=True)
 
@@ -461,6 +461,11 @@ def ensure_question_ids(instance):
     for question in instance.questions:
         if not question.get("id"):
             question["id"] = str(uuid.uuid4())
+
+
+# The fields update_survey_iterations derives from start_date. A save that names start_date in
+# update_fields must name these too, or the derived schedule never reaches the database.
+ITERATION_SCHEDULE_FIELDS = ["iteration_start_dates", "current_iteration", "current_iteration_start_date"]
 
 
 def update_survey_iterations(sender, instance, *args, **kwargs):

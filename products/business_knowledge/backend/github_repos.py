@@ -79,9 +79,18 @@ class GithubReposError(Exception):
     """User-safe failure. The message is shown to the caller."""
 
 
+class NoRepositoriesSelected(GithubReposError):
+    """The project has not selected any repository for business knowledge."""
+
+
 class RepositoryHitKind(models.TextChoices):
     PATH = "path", "Path"
     README = "readme", "Readme"
+
+
+class RepositoryVisibility(models.TextChoices):
+    PUBLIC = "public", "Public"
+    PRIVATE = "private", "Private"
 
 
 class RepositoryCacheStatus(models.TextChoices):
@@ -143,7 +152,7 @@ def connection_status(team: Team) -> dict[str, Any]:
     repos = _repo_names(config.github_repos) if config is not None else []
     integration = _integration_for(team.id, integration_id) if integration_id is not None else None
     if integration is None:
-        return {"connected": False, "integration_id": None, "integration_name": "", "repos": []}
+        return {"connected": False, "integration_id": None, "integration_name": "", "repos": [], "repo_visibility": []}
     account = integration.config.get("account", {}) if isinstance(integration.config, dict) else {}
     name = account.get("name", "") if isinstance(account, dict) else ""
     return {
@@ -151,7 +160,29 @@ def connection_status(team: Team) -> dict[str, Any]:
         "integration_id": integration.id,
         "integration_name": name if isinstance(name, str) else "",
         "repos": repos,
+        "repo_visibility": _repo_visibility(integration, repos),
     }
+
+
+def _repo_visibility(integration: IntegrationRecord, repos: list[str]) -> list[dict[str, str]]:
+    # A cache read only, so the status endpoint never waits on GitHub. Repositories cached before
+    # GitHub's `private` flag was stored have no entry, and the UI shows no label for them.
+    listed = GitHubIntegration(
+        integration, source="business_knowledge", priority=Priority.NORMAL
+    ).list_all_cached_repositories(allow_refresh=False)
+    private_by_name = {
+        item["full_name"].lower(): item["private"]
+        for item in listed
+        if isinstance(item, dict) and isinstance(item.get("full_name"), str) and isinstance(item.get("private"), bool)
+    }
+    return [
+        {
+            "full_name": full_name,
+            "visibility": RepositoryVisibility.PRIVATE if private_by_name[full_name] else RepositoryVisibility.PUBLIC,
+        }
+        for full_name in repos
+        if full_name in private_by_name
+    ]
 
 
 def connect_github(team: Team, integration_id: int) -> dict[str, Any]:
@@ -199,14 +230,14 @@ def search_repositories(
     repo: str | None,
     library_id: UUID | None = None,
 ) -> RepositorySearchOutcome:
-    integration, allowed = _require_allowlist(team)
+    try:
+        integration, allowed = _require_allowlist(team)
+    except NoRepositoriesSelected:
+        # Agents call this on every project that has the tool, so an unset feature is an empty answer, not a failure.
+        return _empty_search(team, user, library_id)
     allowed = _restrict_to_library(team, allowed, library_id, repo)
     if not allowed:
-        outcome = RepositorySearchOutcome(hits=[], repositories=[])
-        _capture_tool(
-            team, user, "search", 0, [], result_chars=_serialized_chars(outcome), library_scoped=library_id is not None
-        )
-        return outcome
+        return _empty_search(team, user, library_id)
     targets = _targets(allowed, repo)
     terms = search_terms(query)
     if not terms:
@@ -223,6 +254,14 @@ def search_repositories(
         states,
         result_chars=_serialized_chars(outcome),
         library_scoped=library_id is not None,
+    )
+    return outcome
+
+
+def _empty_search(team: Team, user: User | SyntheticUser, library_id: UUID | None) -> RepositorySearchOutcome:
+    outcome = RepositorySearchOutcome(hits=[], repositories=[])
+    _capture_tool(
+        team, user, "search", 0, [], result_chars=_serialized_chars(outcome), library_scoped=library_id is not None
     )
     return outcome
 
@@ -344,7 +383,7 @@ def search_terms(query: str) -> list[str]:
 def _require_allowlist(team: Team) -> tuple[IntegrationRecord, list[str]]:
     integration_id, allowed = selected_repositories(team)
     if integration_id is None or not allowed:
-        raise GithubReposError("No GitHub repositories are selected for business knowledge.")
+        raise NoRepositoriesSelected("No GitHub repositories are selected for business knowledge.")
     integration = _integration_for(team.id, integration_id)
     if integration is None:
         raise GithubReposError("GitHub installation not found on this project.")

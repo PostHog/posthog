@@ -2,6 +2,8 @@ import { DateTime } from 'luxon'
 import { Summary } from 'prom-client'
 import { gunzip, gzip } from 'zlib'
 
+import { escapeString } from '@posthog/hogvm'
+
 import { parseJSON } from '~/common/utils/json-parse'
 import { sanitizeForUTF8 } from '~/common/utils/strings'
 import { UUIDT, castTimestampOrNow, clickHouseTimestampToDateTime } from '~/common/utils/utils'
@@ -54,19 +56,28 @@ export function isConvertibleClickHouseEvent(event: unknown): event is RawClickH
     )
 }
 
+// ClickHouse stores these columns as JSON strings. A test invocation's sample event is written by a person
+// or an agent, who often sends them as objects instead.
+function parseJsonColumn(value: unknown): Record<string, any> {
+    if (!value) {
+        return {}
+    }
+    return typeof value === 'string' ? parseJSON(value) : (value as Record<string, any>)
+}
+
 // that we can keep to as a contract
 export function convertToHogFunctionInvocationGlobals(
     event: RawClickHouseEvent,
     team: Team,
     siteUrl: string
 ): HogFunctionInvocationGlobals {
-    const properties = event.properties ? parseJSON(event.properties) : {}
+    const properties = parseJsonColumn(event.properties)
     const projectUrl = `${siteUrl}/project/${team.id}`
 
     let person: HogFunctionInvocationGlobals['person']
 
     if (event.person_id) {
-        const personProperties = event.person_properties ? parseJSON(event.person_properties) : {}
+        const personProperties = parseJsonColumn(event.person_properties)
         const personDisplayName = getPersonDisplayName(team, event.distinct_id, personProperties)
 
         person = {
@@ -438,10 +449,17 @@ export const redactSensitiveValues = (message: string, sensitiveValues?: string[
         if (typeof sensitiveValue !== 'string' || !sensitiveValue) {
             return
         }
-        variants.add(sensitiveValue)
         // Logged objects are JSON-encoded, which escapes quotes, backslashes and newlines, so a secret
         // such as a PEM private key no longer matches its raw form inside the message.
-        variants.add(JSON.stringify(sensitiveValue).slice(1, -1))
+        const jsonEncoded = JSON.stringify(sensitiveValue).slice(1, -1)
+        // Hog prints a string inside a list or dict with its own escaping, which an interpolated
+        // response body carries into a message.
+        const hogPrinted = escapeString(sensitiveValue).slice(1, -1)
+        for (const form of [sensitiveValue, jsonEncoded, hogPrinted]) {
+            variants.add(form)
+            // A thrown Hog error prints its message with each `'` escaped as `\'`.
+            variants.add(form.replaceAll("'", "\\'"))
+        }
     })
     if (!variants.size) {
         return message

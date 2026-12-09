@@ -23,6 +23,7 @@ from products.warehouse_sources.backend.facade.models import ExternalDataSource
 from products.warehouse_sources.backend.facade.source_management import SourceSchema
 from products.warehouse_sources.backend.presentation.views.destination_links import EMPTY_SET_MESSAGE
 
+from .helpers import SourceTypePausedAPIError
 from .schema_operations import ExternalDataSourceSchemaOperationsMixin
 from .source_setup import ExternalDataSourceCreateCreatedVia, ExternalDataSourceSetupMixin
 
@@ -140,6 +141,9 @@ class ExternalDataSourceMigrationApplyMixin(ExternalDataSourceSetupMixin, Extern
                 destination_ids=data.get("destination_ids"),
                 webhook_tables=lambda: planned.planned if planned else (),
             )
+        except SourceTypePausedAPIError as error:
+            migrations.fail_migration_item(self.team_id, item.id, str(error.detail))
+            raise
         except Exception:
             migrations.fail_migration_item(self.team_id, item.id, "Creating the source failed unexpectedly.")
             raise
@@ -173,5 +177,10 @@ class ExternalDataSourceMigrationApplyMixin(ExternalDataSourceSetupMixin, Extern
             *(
                 f"Fivetran skips columns of `{name}` that PostHog would still read, so it stays off."
                 for name in planned.kept_off
+            ),
+            *(
+                f"`{name}` has no primary key, so PostHog syncs the whole table each time. "
+                "To sync only changed rows, choose a primary key in the table's sync settings and switch it to incremental."
+                for name in planned.keyless
             ),
         ]

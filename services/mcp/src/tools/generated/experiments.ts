@@ -12,6 +12,7 @@ import {
 import { castStringToInt, normalizeParamAliases } from '@/tools/cast-helpers'
 import hooks_experimentCreate from '@/tools/experiments/createExperimentHooks'
 import hooks_experimentGet from '@/tools/experiments/getExperimentHooks'
+import hooks_experimentLaunch from '@/tools/experiments/launchExperimentHooks'
 import hooks_experimentList from '@/tools/experiments/listExperimentsHooks'
 import hooks_experimentUpdate from '@/tools/experiments/updateExperimentHooks'
 import hooks_experimentArchive from '@/tools/featureFlags/conditionIdHooks'
@@ -238,7 +239,6 @@ const ExperimentCreateSchema = () => {
     return ExperimentsCreateBody.omit({
         start_date: true,
         end_date: true,
-        feature_flag_rule_id: true,
         parameters: true,
         excluded_variants: true,
         secondary_metrics: true,
@@ -256,11 +256,13 @@ const ExperimentCreateSchema = () => {
         repository: true,
         primary_metrics_ordered_uuids: true,
         secondary_metrics_ordered_uuids: true,
-        only_count_matured_users: true,
         update_feature_flag_params: true,
         version: true,
         original_experiment: true,
     }).extend({
+        only_count_matured_users: ExperimentsCreateBody.shape['only_count_matured_users'].describe(
+            'The "Require completed conversion or retention window" setting. When true, metrics leave out participants whose conversion or retention window hasn\'t elapsed yet. Metrics without a window are unaffected. Omit to use the project\'s default.'
+        ),
         feature_flag: ExperimentsCreateBody.shape['feature_flag'].describe(
             'Variant split, rollout scope, payloads, and experience continuity for the auto-created feature flag, in the flag\'s own filters shape. This is the canonical input for flag config. If the user mentions a specific percentage, load the configuring-experiment-rollout skill and clarify before setting these values. Set filters.multivariate.variants (each with key and rollout_percentage; percentages must sum to 100) to customize the variant split. Set filters.groups to a single group [{"properties": [], "rollout_percentage": N}] (0-100) to control the overall fraction of users entering the experiment. Default: 50/50 control/test, 100% rollout. Omit this parameter entirely when feature_flag_key refers to a pre-existing flag: the experiment links to that flag as-is and explicit config is rejected. No specific variant key is required. The analysis baseline defaults to the variant keyed `control` (lowercase) when present, else the first variant; override with stats_config.baseline_variant_key. Convention: when the user describes variants as "A/B", "old/new", "original/redesign", or any other natural-language pair without naming explicit keys, key the baseline `control` and keep their wording in the variant `name`. When the user asks for specific keys, use them as-is and put the baseline first.'
         ),
@@ -293,6 +295,9 @@ const experimentCreate = (): ToolBase<ReturnType<typeof ExperimentCreateSchema>,
                 if (params.feature_flag !== undefined) {
                     body['feature_flag'] = params.feature_flag
                 }
+                if (params.feature_flag_rule_id !== undefined) {
+                    body['feature_flag_rule_id'] = params.feature_flag_rule_id
+                }
                 if (params.holdout_id !== undefined) {
                     body['holdout_id'] = params.holdout_id
                 }
@@ -307,6 +312,9 @@ const experimentCreate = (): ToolBase<ReturnType<typeof ExperimentCreateSchema>,
                 }
                 if (params.allow_unknown_events !== undefined) {
                     body['allow_unknown_events'] = params.allow_unknown_events
+                }
+                if (params.only_count_matured_users !== undefined) {
+                    body['only_count_matured_users'] = params.only_count_matured_users
                 }
                 if (params.tags !== undefined) {
                     body['tags'] = params.tags
@@ -336,6 +344,7 @@ const experimentCreate = (): ToolBase<ReturnType<typeof ExperimentCreateSchema>,
                     'running_time_calculation',
                     'parameters.variant_notes',
                     'parameters.variant_screenshot_media_ids',
+                    'only_count_matured_users',
                     'metrics',
                     'metrics_secondary',
                     'conclusion',
@@ -777,31 +786,34 @@ const experimentLaunch = (): ToolBase<ReturnType<typeof ExperimentLaunchSchema>,
     withUiApp('experiment', {
         name: 'experiment-launch',
         schema: ExperimentLaunchSchema(),
-        handler: async (context: Context, params: z.infer<ReturnType<typeof ExperimentLaunchSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const result = await context.api.request<Schemas.Experiment>({
-                method: 'POST',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/experiments/${encodeURIComponent(String(params.id))}/launch/`,
-            })
-            const filtered = pickResponseFields(result, [
-                'id',
-                'name',
-                'description',
-                'type',
-                'feature_flag_key',
-                'status',
-                'archived',
-                'start_date',
-                'end_date',
-                'created_at',
-                'parameters',
-                'metrics',
-                'metrics_secondary',
-                'conclusion',
-                'conclusion_comment',
-            ]) as typeof result
-            return await withPostHogUrl(context, filtered, `/experiments/${filtered.id}`)
-        },
+        handler: withToolHooks(
+            hooks_experimentLaunch,
+            async (context: Context, params: z.infer<ReturnType<typeof ExperimentLaunchSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const result = await context.api.request<Schemas.Experiment>({
+                    method: 'POST',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/experiments/${encodeURIComponent(String(params.id))}/launch/`,
+                })
+                const filtered = pickResponseFields(result, [
+                    'id',
+                    'name',
+                    'description',
+                    'type',
+                    'feature_flag_key',
+                    'status',
+                    'archived',
+                    'start_date',
+                    'end_date',
+                    'created_at',
+                    'parameters',
+                    'metrics',
+                    'metrics_secondary',
+                    'conclusion',
+                    'conclusion_comment',
+                ]) as typeof result
+                return await withPostHogUrl(context, filtered, `/experiments/${filtered.id}`)
+            }
+        ),
     })
 
 const ExperimentListSchema = () => {
@@ -1216,10 +1228,13 @@ const experimentSavedMetricsList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/experiment_saved_metrics/`,
             query: {
+                created_by_id: params.created_by_id,
                 event: params.event,
                 limit: params.limit,
+                metric_type: params.metric_type,
                 offset: params.offset,
                 search: params.search,
+                tags: params.tags,
             },
         })
         const filtered = {
@@ -1545,18 +1560,20 @@ const ExperimentUpdateSchema = () => {
                     repository: true,
                     primary_metrics_ordered_uuids: true,
                     secondary_metrics_ordered_uuids: true,
-                    only_count_matured_users: true,
                     version: true,
                     original_experiment: true,
                 }).shape
             )
             .extend({
                 id: z.preprocess(castStringToInt, ExperimentsPartialUpdateParams.shape['id']),
+                only_count_matured_users: ExperimentsPartialUpdateBody.shape['only_count_matured_users'].describe(
+                    "When true, metrics leave out participants whose conversion or retention window hasn't elapsed yet. Stored as false with a warehouse-native exposure."
+                ),
                 feature_flag: ExperimentsPartialUpdateBody.shape['feature_flag'].describe(
-                    "Variant split, rollout scope, payloads, and experience continuity for the linked feature flag, in the flag's own filters shape. This is the canonical input for flag config. Set filters.multivariate.variants (each with key and rollout_percentage; percentages must sum to 100; the analysis baseline defaults to the variant keyed 'control' when present, else the first variant — except web experiments, which must keep a variant keyed 'control') to change the variant split. Set filters.groups to a single group [{\"properties\": [], \"rollout_percentage\": N}] (0-100) to change the overall rollout. Config this object omits is preserved from the flag's current state. On a running experiment this requires update_feature_flag_params=true (see rule 1: warn the user first)."
+                    'Flag variants, rollout, and payloads. Omitted settings are preserved. Running experiments require confirmation and update_feature_flag_params=true.'
                 ),
                 running_time_calculation: ExperimentsPartialUpdateBody.shape['running_time_calculation'].describe(
-                    "Persist a running-time / sample-size plan onto the experiment (the planning target shown in the experiment's running-time panel). Object with optional keys: minimum_detectable_effect (percentage, e.g. 20 for a 20% lift), recommended_sample_size (total across all variants), recommended_running_time (days), and exposure_estimate_config."
+                    "Persist the experiment's sample size, detectable effect, and planned running time."
                 ),
                 saved_metrics_ids: SavedMetricsAttachSchema.optional(),
                 variant_notes: ExperimentVariantNotesSchema.optional(),
@@ -1619,6 +1636,9 @@ const experimentUpdate = (): ToolBase<ReturnType<typeof ExperimentUpdateSchema>,
                 if (params.conclusion_comment !== undefined) {
                     body['conclusion_comment'] = params.conclusion_comment
                 }
+                if (params.only_count_matured_users !== undefined) {
+                    body['only_count_matured_users'] = params.only_count_matured_users
+                }
                 if (params.update_feature_flag_params !== undefined) {
                     body['update_feature_flag_params'] = params.update_feature_flag_params
                 }
@@ -1651,6 +1671,7 @@ const experimentUpdate = (): ToolBase<ReturnType<typeof ExperimentUpdateSchema>,
                     'parameters.variant_notes',
                     'parameters.variant_screenshot_media_ids',
                     'excluded_variants',
+                    'only_count_matured_users',
                     'metrics',
                     'metrics_secondary',
                     'saved_metrics.*.id',

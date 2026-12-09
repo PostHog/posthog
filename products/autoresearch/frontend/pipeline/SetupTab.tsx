@@ -1,8 +1,9 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonButton, LemonInput, LemonSelect, LemonSkeleton } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonSelect, LemonSkeleton, Link } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
+import { urls } from 'scenes/urls'
 
 import { autoresearchPipelineLogic } from '../autoresearchPipelineLogic'
 import {
@@ -12,6 +13,7 @@ import {
     ProjectLimitsApi,
     ResearchIntervalDaysEnumApi,
 } from '../generated/api.schemas'
+import { budgetResetDate } from '../trainingBudgetLogic'
 import {
     MAX_ITERATIONS_PER_RUN,
     MIN_ITERATIONS_PER_RUN,
@@ -197,7 +199,12 @@ function ProjectUsage({ limits }: { limits: ProjectLimitsApi }): JSX.Element {
     return (
         <p className="text-xs text-secondary mb-0" data-attr="autoresearch-project-limits">
             This project has used {limits.training_runs_used} of its daily limit of {limits.max_training_runs_per_day}{' '}
-            training runs, and has {limits.live_pipelines} of {limits.max_live_pipelines} active models.
+            training runs, and has {limits.live_pipelines} of {limits.max_live_pipelines} active models. This month it
+            has spent ${limits.training_spend_usd.toFixed(2)} of its ${limits.max_training_spend_usd_per_month} training
+            budget, which resets on {budgetResetDate(limits)}.{' '}
+            <Link to={urls.autoresearch()} data-attr="autoresearch-setup-change-training-budget">
+                Change the budget
+            </Link>
         </p>
     )
 }

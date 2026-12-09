@@ -1,4 +1,4 @@
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -12,14 +12,18 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.tag import Tag
 from posthog.models.tagged_item import TaggedItem
 from posthog.paging import PageRequest
+from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG
 
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.customer_analytics.backend.facade import (
     api as facade,
     contracts,
@@ -37,7 +41,8 @@ from products.customer_analytics.backend.models import (
 )
 from products.customer_analytics.backend.models.account import AccountProperties
 from products.customer_analytics.backend.models.team_scoped_test_base import TeamScopedTestMixin
-from products.customer_analytics.backend.test.factories import create_account
+from products.customer_analytics.backend.test.factories import create_account, saved_query_columns
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight
 
@@ -107,7 +112,7 @@ class TestCustomerAnalyticsFacade(BaseTest):
         ResourceNotebook.objects.create(notebook=notebook, account=account)
 
         data = facade.get_account_context_data(
-            self.team.id, account_id=str(account.id), user_access_control=self._uac()
+            self.team.id, account_id=str(account.id), subject=Subject(user_id=self.user.pk)
         )
 
         assert isinstance(data, contracts.AccountContextData)
@@ -118,27 +123,32 @@ class TestCustomerAnalyticsFacade(BaseTest):
 
     def test_get_account_context_data_missing(self):
         assert (
-            facade.get_account_context_data(self.team.id, external_id="missing", user_access_control=self._uac())
+            facade.get_account_context_data(self.team.id, external_id="missing", subject=Subject(user_id=self.user.pk))
             is None
         )
 
-    def test_get_account_context_data_denied_object_level_returns_none(self):
+    @parameterized.expand([("object",), ("resource",)])
+    def test_get_account_context_data_denied_returns_none(self, restriction):
         account = create_account(team_id=self.team.id, name="Acme Corp", external_id="acme-123")
-        uac = MagicMock()
-        uac.check_access_level_for_resource.return_value = True
-        uac.filter_queryset_by_access_level.side_effect = lambda qs: qs.none()
-
-        assert (
-            facade.get_account_context_data(self.team.id, account_id=str(account.id), user_access_control=uac) is None
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "limited-account@example.com", "testtest")
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=user)
+        AccessControl.objects.create(
+            team=self.team,
+            organization_member=membership,
+            resource="account" if restriction == "object" else "customer_analytics",
+            resource_id=str(account.id) if restriction == "object" else None,
+            access_level="none",
         )
 
-    def test_get_account_context_data_denied_resource_level_returns_none(self):
-        account = create_account(team_id=self.team.id, name="Acme Corp", external_id="acme-123")
-        uac = MagicMock()
-        uac.check_access_level_for_resource.return_value = False
-
         assert (
-            facade.get_account_context_data(self.team.id, account_id=str(account.id), user_access_control=uac) is None
+            facade.get_account_context_data(
+                self.team.id,
+                account_id=str(account.id),
+                subject=Subject(user_id=user.pk),
+            )
+            is None
         )
 
     @parameterized.expand(
@@ -756,7 +766,10 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         super().setUp()
         saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
         self.view = saved_query_model.objects.create(
-            team=self.team, name="billing_view", columns={"org_id": {}, "mrr": {}}
+            team=self.team,
+            name="billing_view",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
         )
         self.definition = CustomPropertyDefinition.objects.create(team=self.team, name="MRR")
 
@@ -874,6 +887,210 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         else:
             mock_app.send_task.assert_not_called()
 
+    def _access_without_warehouse_view(
+        self, resource: str = "warehouse_objects", resource_id: str | None = None
+    ) -> contracts.CustomPropertyAccess:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "no-warehouse@example.com", "testtest")
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=user)
+        AccessControl.objects.create(
+            team=self.team,
+            organization_member=membership,
+            resource=resource,
+            resource_id=resource_id,
+            access_level="none",
+        )
+        return contracts.CustomPropertyAccess(subject=Subject(user_id=user.pk))
+
+    def test_create_account_source_on_a_view_the_caller_cannot_see_reads_as_not_found(self):
+        with pytest.raises(facade.CustomPropertySourceValidationError, match="not found"):
+            self._create(access=self._access_without_warehouse_view())
+
+        assert not CustomPropertySource.objects.for_team(self.team.id).exists()
+
+    def _view_with_restricted_table(self, sql: str) -> tuple[Any, contracts.CustomPropertyAccess]:
+        credential = apps.get_model("warehouse_sources", "DataWarehouseCredential").objects.create(
+            access_key="key", access_secret="secret", team=self.team
+        )
+        table = apps.get_model("warehouse_sources", "DataWarehouseTable").objects.create(
+            name="restricted_billing",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="s3://bucket/restricted/*",
+            columns={"org_id": "String", "mrr": "String"},
+        )
+        view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="view_over_restricted",
+            query={"kind": "HogQLQuery", "query": sql},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        return view, self._access_without_warehouse_view(resource="warehouse_table", resource_id=str(table.id))
+
+    def test_create_account_source_requires_access_to_the_tables_the_view_reads(self):
+        view, access = self._view_with_restricted_table("select org_id, mrr from restricted_billing")
+
+        with patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True), pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=view.id, access=access)
+
+        assert not CustomPropertySource.objects.for_team(self.team.id).exists()
+
+    def _create_view(self, name: str, sql: str, columns: tuple[str, ...] = ("org_id", "mrr")) -> Any:
+        return apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name=name,
+            query={"kind": "HogQLQuery", "query": sql},
+            columns=saved_query_columns(list(columns)),
+        )
+
+    def test_create_account_source_refuses_a_view_that_reads_the_catalog_through_another_view(self):
+        self._create_view(
+            "catalog_view", "select table_name as org_id, column_name as mrr from system.information_schema.columns"
+        )
+        view = self._create_view("via_catalog", "select org_id, mrr from catalog_view")
+        access = contracts.CustomPropertyAccess(subject=Subject(user_id=self.user.pk))
+
+        with pytest.raises(facade.CustomPropertySourceValidationError, match="built when the query runs"):
+            self._create(saved_query_id=view.id, access=access)
+
+    @parameterized.expand(
+        [
+            ("columns_the_table_has", "select 'acme' as body", ("body",), "select body as org_id, body as mrr"),
+            (
+                "columns_the_table_lacks",
+                "select 'acme' as org_id, '10' as mrr",
+                ("org_id", "mrr"),
+                "select org_id, mrr",
+            ),
+        ]
+    )
+    def test_create_account_source_refuses_a_view_reading_a_view_named_like_a_table_the_caller_cannot_read(
+        self, _name, inner_sql, inner_columns, outer_select
+    ):
+        self._create_view("logs", inner_sql, columns=inner_columns)
+        view = self._create_view("via_logs", f"{outer_select} from logs")
+        access = self._access_without_warehouse_view(resource="logs")
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=view.id, access=access)
+
+    def test_create_account_source_refuses_a_view_named_like_a_table_the_caller_cannot_read(self):
+        logs_named_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="logs",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_without_warehouse_view(resource="logs")
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=logs_named_view.id, access=access)
+
+    def test_create_account_source_refuses_a_view_whose_name_resolves_to_another_table(self):
+        events_named_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="events",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = contracts.CustomPropertyAccess(subject=Subject(user_id=self.user.pk))
+
+        with pytest.raises(facade.CustomPropertySourceValidationError, match="Rename the view"):
+            self._create(saved_query_id=events_named_view.id, access=access)
+
+    def test_create_account_source_requires_the_query_read_scope(self):
+        access = contracts.CustomPropertyAccess(
+            subject=Subject(user_id=self.user.pk), missing_scopes=frozenset({contracts.CUSTOM_PROPERTY_QUERY_SCOPE})
+        )
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(access=access)
+
+    def _access_with_property_denied(self, property_name: str) -> contracts.CustomPropertyAccess:
+        access = self._access_without_warehouse_view(resource="logs")
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=create_property_definition(team_id=self.team.pk, name=property_name).id,
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user__email="no-warehouse@example.com").id,
+        )
+        return access
+
+    def test_create_account_source_checks_masked_properties_in_a_project_opted_in_to_the_new_events_table(self):
+        events_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="events_view",
+            query={
+                "kind": "HogQLQuery",
+                "query": "select distinct_id as org_id, properties['private%2Evalue'] as mrr from events",
+            },
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_with_property_denied("private.value")
+
+        with (
+            patch("posthog.models.event.new_events_schema.project_opted_in_to_new_events_table", return_value=True),
+            pytest.raises(facade.ResourceForbiddenError),
+        ):
+            self._create(saved_query_id=events_view.id, access=access)
+
+    @parameterized.expand(
+        [
+            ("reads_the_property", "select distinct_id as org_id, properties.secret_field as mrr from events", True),
+            ("skips_the_property", "select distinct_id as org_id, event as mrr from events", False),
+        ]
+    )
+    def test_create_account_source_checks_properties_masked_for_the_caller(self, _name, sql, expect_denied):
+        events_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="events_view",
+            query={"kind": "HogQLQuery", "query": sql},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_with_property_denied("secret_field")
+
+        if not expect_denied:
+            self._create(saved_query_id=events_view.id, access=access)
+            return
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=events_view.id, access=access)
+
+    @parameterized.expand(
+        [
+            ("column_change", True, {"source_column": "org_id"}, True),
+            ("column_change_while_disabled", False, {"source_column": "org_id"}, True),
+            ("disable_and_column_change", True, {"is_enabled": False, "source_column": "org_id"}, True),
+            ("reenable", False, {"is_enabled": True}, True),
+            ("disable", True, {"is_enabled": False}, False),
+        ]
+    )
+    def test_update_account_source_requires_view_access_to_read_it(
+        self, _name, initially_enabled, fields, expect_denied
+    ):
+        source = self._create(is_enabled=initially_enabled)
+        access = self._access_without_warehouse_view()
+
+        if not expect_denied:
+            facade.update_custom_property_source(
+                team_id=self.team.id, source_id=source.id, fields=fields, access=access
+            )
+            assert CustomPropertySource.objects.for_team(self.team.id).get(id=source.id).is_enabled is False
+            return
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            facade.update_custom_property_source(
+                team_id=self.team.id, source_id=source.id, fields=fields, access=access
+            )
+        stored = CustomPropertySource.objects.for_team(self.team.id).get(id=source.id)
+        assert (stored.is_enabled, stored.source_column) == (initially_enabled, "mrr")
+
     def test_external_batch_rejects_source_backed_definition(self):
         self._create()
         create_account(team_id=self.team.id, name="Acme", external_id="acme")
@@ -886,13 +1103,13 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         assert result.values is None
 
     def test_get_definition_carries_source(self):
-        uac = UserAccessControl(user=self.user, team=self.team)
-        view = facade.get_custom_property_definition(self.team.id, self.definition.id, user_access_control=uac)
+        access = contracts.CustomPropertyAccess(subject=Subject(user_id=self.user.pk))
+        view = facade.get_custom_property_definition(self.team.id, self.definition.id, access=access)
         assert view is not None
         assert view.source is None
 
         source = self._create()
-        view = facade.get_custom_property_definition(self.team.id, self.definition.id, user_access_control=uac)
+        view = facade.get_custom_property_definition(self.team.id, self.definition.id, access=access)
         assert view is not None
         assert view.source is not None
         assert view.source.id == source.id

@@ -629,13 +629,11 @@ class RedshiftQueryStreamTransformer:
 
         async for record_batch in record_batches:
             for record in record_batch.select(self.table_columns).to_pylist():
-                for json_column in self.known_json_columns:
-                    if record.get(json_column, None) is None:
-                        continue
-
-                    record[json_column] = json.dumps(
-                        remove_escaped_whitespace_recursive(record[json_column]), ensure_ascii=False
-                    )
+                for column, value in record.items():
+                    if column not in self.known_json_columns:
+                        record[column] = remove_nul_bytes_recursive(value)
+                    elif value is not None:
+                        record[column] = json.dumps(remove_escaped_whitespace_recursive(value), ensure_ascii=False)
 
                 chunk = await self.mogrify_record(record)
 
@@ -713,6 +711,30 @@ def remove_escaped_whitespace_recursive(value):
             return value
 
 
+def remove_nul_bytes_recursive(value: typing.Any) -> typing.Any:
+    """Remove all NUL (0x00) characters from strings in given value.
+
+    psycopg refuses to quote a string that contains a NUL character and raises a
+    `DataError`, because PostgreSQL text fields cannot store it. Redshift has the same
+    limitation. JSON columns do not need this, as `json.dumps` escapes NUL as `\\u0000`.
+    """
+    match value:
+        case str(s):
+            return s.replace("\x00", "")
+
+        case [*sequence]:
+            return type(value)(remove_nul_bytes_recursive(sequence_value) for sequence_value in sequence)
+
+        case set(elements):
+            return {remove_nul_bytes_recursive(element) for element in elements}
+
+        case {**mapping}:
+            return {remove_nul_bytes_recursive(k): remove_nul_bytes_recursive(v) for k, v in mapping.items()}
+
+        case value:
+            return value
+
+
 def _ensure_curly_brackets_array(v: list[typing.Any]) -> str:
     """Convert list to PostgreSQL array literal format with proper escaping.
 
@@ -744,6 +766,7 @@ class CSVStreamTransformer:
         escape_char: str | None = "\\",
         line_terminator: str = "\n",
         quoting: typing.Literal[0, 1, 2, 3, 4, 5] = csv.QUOTE_NONE,
+        single_null_as_blank_line: bool = False,
         include_inserted_at: bool = False,
         max_file_size_bytes: int = 0,
     ):
@@ -753,6 +776,7 @@ class CSVStreamTransformer:
         self.escape_char = escape_char
         self.line_terminator = line_terminator
         self.quoting = quoting
+        self.single_null_as_blank_line = single_null_as_blank_line
         self.include_inserted_at = include_inserted_at
         self.max_file_size_bytes = max_file_size_bytes
 
@@ -798,11 +822,15 @@ class CSVStreamTransformer:
             lineterminator=self.line_terminator,
         )
 
-        rows = []
+        is_single_column = len(column_names) == 1
         for record in record_batch.select(column_names).to_pylist():
-            rows.append({k: _ensure_curly_brackets_array(v) if isinstance(v, list) else v for k, v in record.items()})
+            if is_single_column and self.single_null_as_blank_line and record[column_names[0]] is None:
+                text_wrapper.write(self.line_terminator)
+            else:
+                writer.writerow(
+                    {k: _ensure_curly_brackets_array(v) if isinstance(v, list) else v for k, v in record.items()}
+                )
 
-        writer.writerows(rows)
         text_wrapper.flush()
 
         return buffer.getvalue()
@@ -906,6 +934,14 @@ class SchemaTransformer:
         self.table = table
         self.extra_compatible_types = extra_compatible_types
         self.raise_on_incompatible = raise_on_incompatible
+        self._seen_warnings: set[tuple[str | pa.DataType, ...]] = set()
+
+    def _warn_once(self, event: str, **fields: str | pa.DataType) -> None:
+        key = (event, *fields.values())
+        if key in self._seen_warnings:
+            return
+        self._seen_warnings.add(key)
+        logger.warning(event, table=self.table.fully_qualified_name, **fields)
 
     async def iter(
         self,
@@ -930,20 +966,11 @@ class SchemaTransformer:
             try:
                 field = self.table[field_name]
             except KeyError:
-                logger.warning(
-                    "Field missing in target",
-                    name=field_name,
-                    table=self.table.fully_qualified_name,
-                )
+                self._warn_once("Field missing in target", name=field_name)
                 continue
 
             if field.name != field_name:
-                logger.warning(
-                    "Field aliased",
-                    field=field.name,
-                    alias=field.alias,
-                    table=self.table.fully_qualified_name,
-                )
+                self._warn_once("Field aliased", field=field.name, alias=field.alias)
             new_field_names.append(field.name)
 
             if array.type == field.data_type:
@@ -959,12 +986,11 @@ class SchemaTransformer:
                 if self.raise_on_incompatible:
                     raise IncompatibleTypesError(field, array.type)
 
-                logger.warning(
+                self._warn_once(
                     "Detected incompatible types",
                     field=field.name,
                     source_type=array.type,
                     field_type=field.data_type,
-                    table=self.table.fully_qualified_name,
                 )
                 arrays.append(array)
 

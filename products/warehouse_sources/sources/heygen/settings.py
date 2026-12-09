@@ -34,6 +34,10 @@ ENDPOINTS: dict[str, HeyGenEndpoint] = {
     ),
     "templates": HeyGenEndpoint(path="templates", scope="templates:read"),
     "lipsyncs": HeyGenEndpoint(path="lipsyncs", scope="lipsync:read"),
+    "ai_clipping": HeyGenEndpoint(path="ai-clipping", sort_mode="desc", scope="ai_clipping:read"),
+    "hyperframes_renders": HeyGenEndpoint(
+        path="hyperframes/renders", primary_key="render_id", sort_mode="desc", scope="hyperframes:read"
+    ),
     "audio_voices": HeyGenEndpoint(
         path="models/audio/voices",
         primary_key="voice_id",

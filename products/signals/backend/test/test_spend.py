@@ -42,6 +42,7 @@ from products.ml_inference.backend.facade.contracts import DecisionResult, NoulA
 from products.signals.backend.emission.pipeline import check_actionability
 from products.signals.backend.emission.registry import SignalEmitterOutput
 from products.signals.backend.facade.api import emit_signal
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.llm_spend import generate_with_spend
 from products.signals.backend.models import SignalReport, SignalReportTask, SignalScoutRun, SignalSpend
 from products.signals.backend.pricing import cost_to_spend
@@ -51,6 +52,7 @@ from products.signals.backend.signal_metadata import fetch_signals_for_report_sy
 from products.signals.backend.spend import (
     SignalSpendUpdate,
     begin_report_spend,
+    close_expired_recovery_spend,
     complete_signal_pipeline,
     complete_task_spend,
     finish_report_spend,
@@ -279,6 +281,10 @@ class TestSignalSpend(BaseTest):
         implementation_kind: str | None = None,
         mode: str = "background",
     ) -> TaskRun:
+        if task is not None:
+            task.runs.filter(status__in=[TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS]).update(
+                status=TaskRun.Status.COMPLETED
+            )
         task = task or Task.objects.create(
             team=self.team,
             title="Example research",
@@ -353,7 +359,12 @@ class TestSignalSpend(BaseTest):
         with patch(
             "products.tasks.backend.logic.services.gateway_usage._fetch_gateway_cost",
             new=AsyncMock(
-                return_value=GatewayRequestCost(model="model-a", provider="provider-a", cost_microusd=cost - previous)
+                return_value=GatewayRequestCost(
+                    model="model-a",
+                    provider="provider-a",
+                    cost_microusd=cost - previous,
+                    standard_cost_microusd=cost - previous,
+                )
                 if cost is not None
                 else None
             ),
@@ -714,7 +725,11 @@ class TestSignalSpend(BaseTest):
 
         with patch(
             "products.tasks.backend.logic.services.gateway_usage._fetch_gateway_cost",
-            new=AsyncMock(return_value=GatewayRequestCost(model="model", provider="provider", cost_microusd=123)),
+            new=AsyncMock(
+                return_value=GatewayRequestCost(
+                    model="model", provider="provider", cost_microusd=61, standard_cost_microusd=123
+                )
+            ),
         ):
             with (
                 connection.execute_wrapper(refuse_owner_write),
@@ -743,8 +758,7 @@ class TestSignalSpend(BaseTest):
         assert all(query["sql"].startswith("SELECT") and "FOR UPDATE" not in query["sql"] for query in queries)
         self._refresh_task_spend(team_id=self.team.id, run_id=str(run.id))
         begin_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
-        with self.assertRaises(ValueError):
-            record_llm_spend(token_cost_microusd=100, team_id=self.team.id, signal_id=driver, stage="grouping")
+        record_llm_spend(token_cost_microusd=100, team_id=self.team.id, signal_id=driver, stage="grouping")
         complete_signal_pipeline(team_id=self.team.id, signal_id=driver)
         assert (
             list(SignalSpend.objects.for_team(self.team.id).filter(signal_id=driver).order_by("id").values()) == before
@@ -763,6 +777,55 @@ class TestSignalSpend(BaseTest):
         finish_report_spend(team_id=self.team.id, signal_id=driver, report_id=report_id)
         spend = SignalSpend.objects.for_team(self.team.id).get(signal_id=driver)
         self.assertIsNotNone(spend.finalized_at)
+
+    def test_suspended_research_keeps_its_owner_until_research_resumes(self) -> None:
+        driver, newer = str(uuid4()), str(uuid4())
+        report = SignalReport.objects.create(
+            team=self.team,
+            triggering_signal_id=driver,
+            status=SignalReport.Status.CANDIDATE,
+            research_blocked_reason="not_connected",
+            research_blocked_at=timezone.now(),
+        )
+        begin_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
+        finish_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
+
+        assert SignalSpend.objects.for_team(self.team.id).get(signal_id=driver).finalized_at is None
+        assert report_triggering_signal(team_id=self.team.id, report_id=str(report.id)) == driver
+
+        begin_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=str(uuid4()), billing_exempt=True)
+        assert report_triggering_signal(team_id=self.team.id, report_id=str(report.id)) == driver
+        begin_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=newer)
+
+        report.refresh_from_db()
+        assert SignalSpend.objects.for_team(self.team.id).get(signal_id=driver).finalized_at is not None
+        assert str(report.triggering_signal_id) == newer
+
+    def test_suspended_research_that_never_resumes_is_closed_without_billing(self) -> None:
+        expired, recent = str(uuid4()), str(uuid4())
+        for driver, blocked_for in [
+            (expired, SIGNAL_BACKLOG_WINDOW + timedelta(hours=1)),
+            (recent, timedelta(hours=1)),
+        ]:
+            report = SignalReport.objects.create(
+                team=self.team,
+                triggering_signal_id=driver,
+                status=SignalReport.Status.CANDIDATE,
+                research_blocked_reason="not_connected",
+                research_blocked_at=timezone.now() - blocked_for,
+            )
+            begin_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
+            finish_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
+
+        close_expired_recovery_spend()
+
+        closed = {
+            driver: SignalSpend.objects.for_team(self.team.id)
+            .filter(signal_id=driver, finalized_at__isnull=False, billing_exempt=True)
+            .exists()
+            for driver in (expired, recent)
+        }
+        assert closed == {expired: True, recent: False}
 
     def test_task_cost_updates_spend_synchronously_without_publishing(self) -> None:
         driver = str(uuid4())
@@ -830,7 +893,9 @@ class TestSignalSpend(BaseTest):
             assert owner.finalized_at is None
             self.temporal.start_workflow.assert_not_called()
             fetch.reset_mock()
-            fetch.return_value = GatewayRequestCost(model="example", provider="example", cost_microusd=123_456)
+            fetch.return_value = GatewayRequestCost(
+                model="example", provider="example", cost_microusd=61_728, standard_cost_microusd=123_456
+            )
             self._complete_task_spend(team_id=self.team.id, run_id=str(run.id))
             fetch.assert_awaited_once_with("pending-request")
         if scout:
@@ -956,7 +1021,11 @@ class TestSignalSpend(BaseTest):
         assert spend.finalized_at is None
         with patch(
             "products.tasks.backend.logic.services.gateway_usage._fetch_gateway_cost",
-            new=AsyncMock(return_value=GatewayRequestCost(model="example", provider="example", cost_microusd=123_456)),
+            new=AsyncMock(
+                return_value=GatewayRequestCost(
+                    model="example", provider="example", cost_microusd=123_456, standard_cost_microusd=123_456
+                )
+            ),
         ):
             settle_scout_spend(team_id=self.team.id, run_id=str(run.id))
         spend = SignalSpend.objects.for_team(self.team.id).get(scout_run=scout)
@@ -1013,7 +1082,13 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
             patch(
                 "products.signals.backend.llm_spend.fetch_gateway_cost",
                 new=AsyncMock(
-                    side_effect=[None, None, GatewayRequestCost(model="model", provider="provider", cost_microusd=cost)]
+                    side_effect=[
+                        None,
+                        None,
+                        GatewayRequestCost(
+                            model="model", provider="provider", cost_microusd=cost, standard_cost_microusd=cost
+                        ),
+                    ]
                     if cost is not None
                     else [None]
                 ),
@@ -1094,6 +1169,45 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
         assert receipt.accounting_failed is True
         assert receipt.llm_failed_stages == ["actionability"]
 
+    @parameterized.expand([("priced", True), ("unpriced", False)])
+    async def test_generation_on_finalized_spend_keeps_response_and_totals(self, _name: str, use_gateway: bool) -> None:
+        driver = str(uuid4())
+
+        def finalize() -> SignalSpend:
+            record_llm_spend(token_cost_microusd=100_000, team_id=self.team.id, signal_id=driver, stage="grouping")
+            complete_signal_pipeline(team_id=self.team.id, signal_id=driver)
+            return SignalSpend.objects.for_team(self.team.id).get(signal_id=driver)
+
+        before = await database_sync_to_async(finalize)()
+        assert before.finalized_at is not None
+        response = Mock(_request_id="generation-1")
+        generate = AsyncMock(return_value=response)
+        with patch(
+            "products.signals.backend.llm_spend.fetch_gateway_cost",
+            new=AsyncMock(
+                return_value=GatewayRequestCost(
+                    model="model", provider="provider", cost_microusd=12_345, standard_cost_microusd=12_345
+                )
+            ),
+        ):
+            priced = await generate_with_spend(
+                generate(),
+                gateway=AIGatewayConfig(url="https://gateway.example.com/v1", api_key="test-key")
+                if use_gateway
+                else None,
+                team_id=self.team.id,
+                signal_id=driver,
+                stage="query_generation",
+            )
+        assert priced.response is response
+        generate.assert_awaited_once()
+        after = await database_sync_to_async(lambda: SignalSpend.objects.for_team(self.team.id).get(signal_id=driver))()
+        assert (after.spend, after.finalized_at, after.llm_failed_stages) == (
+            before.spend,
+            before.finalized_at,
+            before.llm_failed_stages,
+        )
+
     @parameterized.expand(
         [(gateway, failure) for gateway in (True, False) for failure in ("timeout", "transport", "cancelled")]
     )
@@ -1145,7 +1259,9 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
                 patch(
                     "products.signals.backend.llm_spend.fetch_gateway_cost",
                     new=AsyncMock(
-                        return_value=GatewayRequestCost(model="model", provider="provider", cost_microusd=123)
+                        return_value=GatewayRequestCost(
+                            model="model", provider="provider", cost_microusd=123, standard_cost_microusd=123
+                        )
                     ),
                 ),
                 self.assertRaises(json.JSONDecodeError if failure == "invalid_json" else APIResponseValidationError),
@@ -1163,8 +1279,7 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
         assert spend.llm_failed_stages == (["safety"] if failure == "invalid_json" else [])
         assert spend.accounting_failed is (failure == "invalid_json")
 
-    @parameterized.expand([("gateway",), ("legacy",)])
-    async def test_parallel_generations_record_every_attempt_for_the_explicit_owner(self, mode: str) -> None:
+    async def test_parallel_generations_record_every_attempt_for_the_explicit_owner(self) -> None:
         drivers = [str(uuid4()), str(uuid4())]
         attempts: dict[str, int] = {}
 
@@ -1206,15 +1321,17 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
 
         with (
             override_settings(
-                AI_GATEWAY_URL="" if mode == "legacy" else "https://gateway.example.com/v1",
-                AI_GATEWAY_API_KEY="" if mode == "legacy" else "phs_test",
-                LLM_GATEWAY_URL="https://legacy.example.com",
-                LLM_GATEWAY_API_KEY="test-key",
+                AI_GATEWAY_URL="https://gateway.example.com/v1",
+                AI_GATEWAY_API_KEY="phs_test",
             ),
             patch("httpx.AsyncHTTPTransport.handle_async_request", new=AsyncMock(side_effect=respond)),
             patch(
                 "products.signals.backend.llm_spend.fetch_gateway_cost",
-                new=AsyncMock(return_value=GatewayRequestCost(model="model", provider="provider", cost_microusd=123)),
+                new=AsyncMock(
+                    return_value=GatewayRequestCost(
+                        model="model", provider="provider", cost_microusd=61, standard_cost_microusd=123
+                    )
+                ),
             ),
         ):
             results = await asyncio.gather(call(drivers[0], "request-a"), call(drivers[1], "request-b"))
@@ -1223,10 +1340,10 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
         rows = await database_sync_to_async(lambda: list(SignalSpend.objects.for_team(self.team.id).values()))()
         assert await database_sync_to_async(
             lambda: signal_spend_totals(team_id=self.team.id, signal_ids=drivers)
-        )() == {drivers[0]: 0.0246 if mode == "gateway" else 0, drivers[1]: 0.0123 if mode == "gateway" else 0}
+        )() == {drivers[0]: 0.0246, drivers[1]: 0.0123}
         assert len(rows) == 2
         assert {str(row["signal_id"]) for row in rows} == set(drivers)
-        assert all(row["accounting_failed"] is (mode != "gateway") for row in rows)
+        assert all(row["accounting_failed"] is False for row in rows)
 
     @parameterized.expand(
         [
@@ -1268,7 +1385,9 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
                 patch(
                     "products.signals.backend.llm_spend.fetch_gateway_cost",
                     new=AsyncMock(
-                        return_value=GatewayRequestCost(model="model", provider="provider", cost_microusd=123)
+                        return_value=GatewayRequestCost(
+                            model="model", provider="provider", cost_microusd=123, standard_cost_microusd=123
+                        )
                     ),
                 ),
                 patch("products.signals.backend.system_one_decision.get_client", return_value=FakeRedis()),
@@ -1285,7 +1404,6 @@ class TestSignalSpendGenerations(NonAtomicBaseTest):
                         self.team.id,
                         output,
                         "Is this actionable? {description}",
-                        gateway_mode=True,
                         system_one_prompt=bundled_prompt("example-prompt", "policy", "Actionable?", 0.9),
                     )
                     is request_id_available

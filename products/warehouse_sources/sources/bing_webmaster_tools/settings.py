@@ -75,10 +75,12 @@ ENDPOINT_CONFIGS: dict[str, BingWebmasterToolsEndpoint] = {
     "page_query_stats": BingWebmasterToolsEndpoint(
         method="GetPageQueryStats",
         primary_keys=["site_url", "page", "date", "query"],
-        # One API call per top page of every site, so it stays opt-in.
+        # One API call per top page of every site (capped at `MAX_PAGE_QUERY_STATS_PAGES`), so it
+        # stays opt-in.
         should_sync_default=False,
         description=(
-            "Traffic statistics for each search query that led to each of the site's top pages: "
+            "Traffic statistics for each search query that led to each of the site's 100 pages with the "
+            "most clicks: "
             "impressions, clicks, and average positions. Bing updates this data weekly and retains "
             "about six months."
         ),
@@ -97,6 +99,20 @@ ENDPOINT_CONFIGS: dict[str, BingWebmasterToolsEndpoint] = {
         primary_keys=["site_url", "url"],
         incremental_fields=[],
         description="The site's pages that have inbound links, with the number of inbound links Bing found for each.",
+    ),
+    "url_links": BingWebmasterToolsEndpoint(
+        method="GetUrlLinks",
+        primary_keys=["site_url", "page", "url", "anchor_text"],
+        incremental_fields=[],
+        # Walks GetLinkCounts (up to `MAX_URL_LINKS_RANKING_PAGES` pages) to rank the site's pages, then
+        # sends one call per page of results for each top linked page (capped at `MAX_URL_LINKS_PAGES`
+        # pages, `MAX_URL_LINKS_RESULT_PAGES` result pages each), so it stays opt-in.
+        should_sync_default=False,
+        description=(
+            "The pages that link to each of the site's 100 pages with the most inbound links, with the "
+            "anchor text of each link. For each page, Bing returns links in pages of results, and the "
+            "source reads up to 10 of them."
+        ),
     ),
 }
 

@@ -8,7 +8,8 @@ import { Spinner, Tooltip } from '@posthog/lemon-ui'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
-import { HogFlowPropertyFilters } from '../filters/HogFlowFilters'
+import { workflowLogic } from '../../workflowLogic'
+import { ConditionFilters, HogFlowConditionFilters } from '../filters/HogFlowConditionFilters'
 import { useHogFlowBranchSelection } from '../HogFlowBranchSelection'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
 import { HogFlow, HogFlowAction } from '../types'
@@ -16,11 +17,6 @@ import { batchTriggerLogic } from './batchTriggerLogic'
 import { StepSchemaErrors } from './components/StepSchemaErrors'
 import { HogFlowBranchCard } from './HogFlowBranchCard'
 import { getBranchRemovalDisabledReason, isCountableCondition, removeBranchEdge, useNameInputs } from './utils'
-
-type ConditionFilters = Extract<
-    HogFlowAction,
-    { type: 'conditional_branch' }
->['config']['conditions'][number]['filters']
 
 function ConditionAudienceEstimate({
     actionId,
@@ -31,11 +27,12 @@ function ConditionAudienceEstimate({
     index: number
     filters: ConditionFilters
 }): JSX.Element | null {
+    const properties = filters?.properties
     // Counting persons, not sends, so this deliberately skips the email dedup the batch trigger applies.
     const { blastRadius, blastRadiusLoading, blastRadiusError } = useValues(
         batchTriggerLogic({
             id: `${actionId}-condition-${index}`,
-            filters: { properties: filters?.properties ?? [] },
+            filters: { properties: Array.isArray(properties) ? properties : [] },
         })
     )
 
@@ -74,6 +71,9 @@ export function StepConditionalBranchConfiguration({
     const conditions = action.config.conditions ?? []
 
     const { edgesByActionId } = useValues(hogFlowEditorLogic)
+    const { triggerAction } = useValues(workflowLogic)
+    // Other trigger types start the run with a synthetic event, so its properties are not worth pointing at.
+    const readsTriggerEvent = triggerAction?.config.type === 'event' || triggerAction?.config.type === 'internal-event'
     const { setWorkflowAction, setWorkflowActionEdges } = useActions(hogFlowEditorLogic)
     const { setSelectedBranch } = useHogFlowBranchSelection()
 
@@ -136,7 +136,10 @@ export function StepConditionalBranchConfiguration({
     return (
         <div className="flex flex-col gap-3">
             <StepSchemaErrors />
-            <p className="mb-0 text-secondary">Conditions run from top to bottom. The first match sets the path.</p>
+            <p className="mb-0 text-secondary">
+                Conditions run from top to bottom. The first match sets the path.
+                {readsTriggerEvent && ' Event properties are read from the event that triggered the workflow.'}
+            </p>
             {conditions.map((condition, index) => {
                 return (
                     <HogFlowBranchCard
@@ -159,9 +162,8 @@ export function StepConditionalBranchConfiguration({
                             )
                         }
                     >
-                        <HogFlowPropertyFilters
+                        <HogFlowConditionFilters
                             filtersKey={`condition-branch-condition-${action.id}-${index}`}
-                            includeCohorts
                             filters={condition.filters ?? {}}
                             setFilters={(filters) =>
                                 setConditions(
@@ -170,7 +172,6 @@ export function StepConditionalBranchConfiguration({
                                     )
                                 )
                             }
-                            typeKey={`workflow-trigger-${index}`}
                         />
                     </HogFlowBranchCard>
                 )

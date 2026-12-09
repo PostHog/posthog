@@ -26,8 +26,9 @@ We also have a growing collection of Rust services that handle performance-criti
 - property-defs-rs – extracts and infers property definitions from events
 - hook services – manages webhooks with high performance
 - hogvm – evaluates HogQL bytecode via a stack machine implementation
-- personhog-replica – serves person data over gRPC, backed by PostgreSQL
-- personhog-router – routes person data requests to replica instances via gRPC
+- personhog-replica – serves person reads over gRPC, backed by PostgreSQL
+- personhog-router and personhog-router-leader – route person requests to the replica, leader and identity services
+- personhog-leader, personhog-identity, personhog-writer, personhog-publisher and personhog-changelog-relay – own person writes, merges and deletes, and publish person changes. Every local stack runs them, because Django deletes persons through the leader
 
 These components rely on a few external services:
 
@@ -37,6 +38,7 @@ These components rely on a few external services:
 - PostgreSQL – for storing ordinary data (users, projects, saved insights)
 - Redis – for caching and inter-service communication
 - Zookeeper – for coordinating Kafka and ClickHouse clusters
+- etcd – coordination for PersonHog services
 
 When spinning up an instance of PostHog for development, we recommend the following hybrid configuration:
 
@@ -168,7 +170,7 @@ To get PostHog running in a dev environment:
    > Note on connection errors: If you see connection errors on `hogli start`, ensure the following entry exists in `/etc/hosts`:
    >
    > ```text
-   > 127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage seaweedfs temporal
+   > 127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage temporal
    > ```
 
 This is it – you should be seeing the PostHog app at <a href="http://localhost:8010" target="_blank">http://localhost:8010</a>.
@@ -179,7 +181,11 @@ You can now change PostHog in any way you want. See [Project structure](./projec
 
 By default, `hogli start` runs a minimal set of services (enough for product analytics). To customize which services start, run `hogli dev:setup` which lets you select intents based on the products you're working on. Your choices are saved and used automatically by `hogli start`.
 
-The session replay video export worker builds a Docker image on its first start, then reuses the cached image. It runs in development mode to accept Django's default development key. The launcher translates HTTP loopback storage URLs to `host.docker.internal`, preserving optional ports and paths. It maps that hostname to Docker's host gateway so the container can reach host object storage on native Linux too. A worker startup failure returns a nonzero exit code.
+The session replay video export worker builds a Docker image on its first start, then reuses the cached image. It runs in development mode to accept Django's default development key. The launcher translates HTTP loopback storage URLs to the `objectstorage` compose service, preserving optional ports and paths, because object storage listens on host loopback only. A worker startup failure returns a nonzero exit code.
+
+Development uses one SeaweedFS service, `objectstorage`, for general object storage and session replay. For local development, open the app at the host in `SITE_URL` so presigned images use the same site. The default app URL is `http://localhost:8010` and presigned links use `http://localhost:19000`. If you set `SITE_URL=http://127.0.0.1:8010`, `hogli start` defaults the signing endpoint to `http://127.0.0.1:19000`. Set `CADDY_HOST=http://127.0.0.1:8000` in the same environment so the dev proxy serves that host.
+
+For a custom app origin or reverse proxy, set `SITE_URL` to the browser-facing app URL and `OBJECT_STORAGE_PUBLIC_ENDPOINT` to the browser-facing storage URL on the same site. Set `OBJECT_STORAGE_ALLOWED_ORIGINS` to the exact app origins as a comma-separated list before starting the stack. An explicit `OBJECT_STORAGE_PUBLIC_ENDPOINT` in your shell or `.env.local` overrides the signing default.
 
 ### Setting environment variables
 
@@ -281,8 +287,11 @@ Then start the stack again with `hogli up`.
 You might see `get_mempolicy: Operation not permitted` in the ClickHouse logs. This is harmless and can be ignored. To verify ClickHouse started properly, run `docker exec -it posthog-clickhouse-1 bash` then `clickhouse-client --query "SELECT 1"`.
 
 **ClickHouse system log tables missing locally**
-The dev stack mounts `docker/clickhouse/config.d/dev-system-logs.xml`, which turns off `query_views_log`, `metric_log` and `asynchronous_metric_log` to keep an idle ClickHouse quiet. `query_log`, `query_thread_log`, `text_log` and `trace_log` stay on.
+The dev stack mounts `docker/clickhouse/config.d/dev-system-logs.xml`, which turns off `query_views_log`, `metric_log` and `asynchronous_metric_log` to keep an idle ClickHouse quiet. `query_log`, `query_thread_log`, `text_log` and `trace_log` stay on. It also mounts `dev-idle-polling.xml`, which slows idle Kafka fetches and collects asynchronous metrics once a minute, so the instance status page can show values that are up to a minute old.
 To profile with the other tables, remove the `dev-system-logs.xml` line from the `clickhouse` volumes in `docker-compose.dev.yml` and run `hogli up` again.
+
+**ClickHouse container stopped by itself**
+`hogli watch` stops the local ClickHouse after 30 minutes without use when no `hogli start` stack runs. Tests start it again on their own. To start it by hand, run `hogli watch --ensure clickhouse`. See [background housekeeping](./flox-multi-instance-workflow#background-housekeeping-hogli-watch) for the settings.
 
 **Database migration errors**
 If you see `fe_sendauth: no password supplied`, set `DATABASE_URL=postgres://posthog:posthog@localhost:5432/posthog` and ensure containers are running. On ARM machines, you may also hit `psycopg2` errors – see [this comment](https://github.com/psycopg/psycopg2/issues/1216#issuecomment-820556849) for fixes.
@@ -324,6 +333,9 @@ If you get `Configuration property "enable.ssl.certificate.verification" not sup
 
 **pyproject.toml parse warnings**
 When running `uv sync`, you may see a `Failed to parse` warning related to `pyproject.toml`. This is usually harmless – if you see the `Activate with:` line at the end, your environment was created successfully.
+
+**Still stuck?**
+PostHog employees can ask in #team-devex, or run `hogli devex:feedback -c bug "<what broke>"` so the team sees it.
 
 ## Option 2: Developing with Coder workspaces (PostHog employees only)
 
@@ -483,6 +495,8 @@ To connect to ClickHouse using a tool like DataGrip or PyCharm, use these connec
 
 If you cannot access the Django admin <http://localhost:8000/admin/>, it could be that your local user is not set up as a staff user. You can connect to the database, find your `posthog_user` and set `is_staff` to `true`. This should make the admin page accessible.
 
+Only a user with an `@posthog.com` email address can be staff. On a local instance, saving a staff user with another email address fails, and so does logging in as that user.
+
 ## Extra: Sending emails
 
 Emails are configured in `posthog/emails.py`.
@@ -587,12 +601,17 @@ The repository includes a `.mcp.json` configuration file in the repo root that r
 2. Open the PostHog repository in your AI tool
 3. The phrocs MCP server is available automatically when `hogli start` is running
 
+The server is the `phrocs mcp` subcommand. `.mcp.json` starts it through `tools/phrocs/mcp.sh`, which rebuilds phrocs from your checkout when Go is available and otherwise uses the phrocs on your `PATH`. Without Go, install a phrocs release that includes the `mcp` subcommand (`brew upgrade phrocs`).
+
 ### Available tools
 
-The MCP server provides two tools:
+The MCP server provides these tools:
 
-- **get_process_status** – Returns process status including PID, running state, readiness, and real-time metrics (CPU, memory, threads)
-- **get_process_logs** – Retrieves recent log lines from a process's in-memory buffer, with optional grep filtering
+- **get_process_status** – Summarizes every process in one line each, failed ones first with their last output line. Ask for full detail to get timings and metrics (CPU, memory, threads)
+- **get_process_logs** – Retrieves recent output of a process's current run, with optional grep filtering
+- **wait_ready** – Waits until one or all processes are ready, one crashes, or a timeout passes
+- **start_process**, **stop_process**, **restart_process** – Start, stop or restart a process
+- **send_keys** – Types into a running process, for example to answer a prompt
 
 ### Example usage
 

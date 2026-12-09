@@ -128,7 +128,7 @@ export const RESPONDENT_EMAIL_TOKEN = '{person.properties.email}'
 export const RESPONDENT_DETAILS_LINE = `${RESPONDENT_NAME_TOKEN} · ${RESPONDENT_EMAIL_TOKEN}`
 export const SURVEY_STATUS_TOKEN = `{event.event == 'survey dismissed' ? (event.properties['${SurveyEventProperties.SURVEY_PARTIALLY_COMPLETED}'] ? 'Dismissed after a partial response' : 'Dismissed before completion') : 'Completed response'}`
 
-function getResponseToken(questionId: string): string {
+export function getResponseToken(questionId: string): string {
     return `{event.properties['${getSurveyIdBasedResponseKey(questionId)}']}`
 }
 
@@ -136,14 +136,32 @@ export function getQuestionLabel(question: SurveyQuestionForNotification, index:
     return question.question?.trim() || `Question ${index + 1}`
 }
 
-function getQuestionLine(question: SurveyQuestionForNotification, index: number): string {
-    return `- ${getQuestionLabel(question, index)}: ${getResponseToken(question.id!)}`
+function escapeHogTemplateLiteral(text: string): string {
+    return text.replace(/[\\{]/g, '\\$&')
+}
+
+function getQuestionLabelLiteral(question: SurveyQuestionForNotification, index: number): string {
+    return escapeHogTemplateLiteral(getQuestionLabel(question, index))
+}
+
+type QuestionWithResponseToken = SurveyQuestionForNotification & { id: string }
+
+function collectsResponses<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
+    return !!question.id && question.type !== SurveyQuestionType.Link
+}
+
+const QUESTION_ID_WITH_RESPONSE_TOKEN = '[\\w.-]+'
+
+export function hasResponseToken<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
+    return collectsResponses(question) && new RegExp(`^${QUESTION_ID_WITH_RESPONSE_TOKEN}$`).test(question.id)
+}
+
+function getQuestionLine(question: QuestionWithResponseToken, index: number): string {
+    return `- ${getQuestionLabelLiteral(question, index)}: ${getResponseToken(question.id)}`
 }
 
 export function getDefaultSurveyMessage(questions: SurveyQuestionForNotification[] = []): string {
-    const exampleQuestions = questions
-        .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
-        .slice(0, MAX_EXAMPLE_QUESTIONS)
+    const exampleQuestions = questions.filter(hasResponseToken).slice(0, MAX_EXAMPLE_QUESTIONS)
 
     return [
         `*Survey update on ${SURVEY_NAME_TOKEN}*`,
@@ -156,7 +174,7 @@ export function getDefaultSurveyMessage(questions: SurveyQuestionForNotification
 }
 
 export function appendQuestionToken(value: string, question: SurveyQuestionForNotification, index: number): string {
-    if (!question.id) {
+    if (!hasResponseToken(question)) {
         return value
     }
 
@@ -223,7 +241,7 @@ function buildSlackBlocks(message: string, includeButtons: boolean): Record<stri
     ]
 }
 
-function buildWebhookBodyTemplate(questions: SurveyQuestionForNotification[]): Record<string, unknown> {
+export function buildWebhookBodyTemplate(questions: SurveyQuestionForNotification[]): Record<string, unknown> {
     return {
         event: {
             name: SURVEY_EVENT_TOKEN,
@@ -239,12 +257,10 @@ function buildWebhookBodyTemplate(questions: SurveyQuestionForNotification[]): R
             email: RESPONDENT_EMAIL_TOKEN,
             url: '{person.url}',
         },
-        responses: questions
-            .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
-            .map((question, index) => ({
-                question: getQuestionLabel(question, index),
-                answer: getResponseToken(question.id!),
-            })),
+        responses: questions.filter(hasResponseToken).map((question, index) => ({
+            question: getQuestionLabelLiteral(question, index),
+            answer: getResponseToken(question.id),
+        })),
     }
 }
 
@@ -496,7 +512,7 @@ function getSurveyResponseKeysInOrder(value: unknown): string[] {
 
     const collectKeys = (candidate: unknown): void => {
         if (typeof candidate === 'string') {
-            const responseKeyRegex = /\$survey_response_[^'"\]\s,}:]+/g
+            const responseKeyRegex = new RegExp(`\\$survey_response_${QUESTION_ID_WITH_RESPONSE_TOKEN}`, 'g')
             for (const match of candidate.matchAll(responseKeyRegex)) {
                 const key = match[0]
                 if (!seenKeys.has(key)) {
@@ -534,23 +550,24 @@ function replaceSurveyResponseKeys(
     unmappedResponseKeys: Set<string>
 ): string {
     let nextValue = value
-    for (const [sourceKey, targetKey] of responseKeyMap) {
-        nextValue = nextValue.replaceAll(sourceKey, targetKey)
-    }
     for (const sourceKey of unmappedResponseKeys) {
         nextValue = nextValue.replace(
-            new RegExp(`\\{event\\.properties\\[['"]${escapeRegExp(sourceKey)}['"]\\]\\}`, 'g'),
+            new RegExp(`(?<!\\\\)\\{event\\.properties\\[['"]${escapeRegExp(sourceKey)}['"]\\]\\}`, 'g'),
             ''
         )
-        nextValue = nextValue.replaceAll(sourceKey, '')
     }
-    return nextValue
+    const anySourceKey = [...responseKeyMap.keys(), ...unmappedResponseKeys].map(escapeRegExp).join('|')
+    return nextValue.replace(
+        new RegExp(`^(${anySourceKey})$|(['"])(${anySourceKey})\\2`, 'g'),
+        (_, wholeValueKey, quote = '', quotedKey) =>
+            `${quote}${responseKeyMap.get(wholeValueKey ?? quotedKey) ?? ''}${quote}`
+    )
 }
 
 export function remapSurveyResponseProperties<T>(value: T, survey: SurveyNotificationContext): T {
     const targetResponseKeys = survey.questions
-        .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
-        .map((question) => getSurveyIdBasedResponseKey(question.id!))
+        .filter(collectsResponses)
+        .map((question) => (hasResponseToken(question) ? getSurveyIdBasedResponseKey(question.id) : undefined))
     const sourceResponseKeys = getSurveyResponseKeysInOrder(value)
     const responseKeyMap = new Map<string, string>()
     const unmappedResponseKeys = new Set<string>()
@@ -1049,20 +1066,20 @@ export interface surveyNotificationModalLogicActions {
             | {
                   appearance: SurveyAppearance | null
                   archived: boolean
-                  base_language?: string | null | undefined
+                  base_language?: string | null
                   conditions: SurveyDisplayConditions | null
-                  current_iteration?: number | null | undefined
+                  current_iteration?: number | null
                   description: string
-                  enable_iframe_embedding?: boolean | null | undefined
-                  enable_partial_responses?: boolean | null | undefined
+                  enable_iframe_embedding?: boolean | null
+                  enable_partial_responses?: boolean | null
                   end_date: string | null
-                  form_content?: Record<string, unknown> | null | undefined
-                  headline_response_count?: number | null | undefined
-                  headline_summary?: string | null | undefined
+                  form_content?: Record<string, unknown> | null
+                  headline_response_count?: number | null
+                  headline_summary?: string | null
                   id: 'new'
-                  iteration_count?: number | null | undefined
-                  iteration_frequency_days?: number | null | undefined
-                  iteration_start_dates?: string[] | undefined
+                  iteration_count?: number | null
+                  iteration_frequency_days?: number | null
+                  iteration_start_dates?: string[]
                   linked_flag: FeatureFlagBasicType | null
                   linked_flag_id: number | null
                   name: string
@@ -1072,32 +1089,30 @@ export interface surveyNotificationModalLogicActions {
                       | MultipleSurveyQuestion
                       | RatingSurveyQuestion
                   )[]
-                  response_sampling_interval?: number | null | undefined
-                  response_sampling_interval_type?: string | null | undefined
-                  response_sampling_limit?: number | null | undefined
-                  response_sampling_start_date?: string | null | undefined
+                  response_sampling_interval?: number | null
+                  response_sampling_interval_type?: string | null
+                  response_sampling_limit?: number | null
+                  response_sampling_start_date?: string | null
                   responses_limit: number | null
-                  schedule?: SurveySchedule | null | undefined
+                  schedule?: SurveySchedule | null
                   start_date: string | null
                   targeting_flag: FeatureFlagBasicType | null
-                  targeting_flag_filters?: FeatureFlagFilters | undefined
-                  translations?:
-                      | Record<
-                            string,
-                            {
-                                backButtonText?: string | undefined
-                                introScreenButtonText?: string | undefined
-                                introScreenDescription?: string | undefined
-                                introScreenHeader?: string | undefined
-                                name?: string | undefined
-                                submitButtonText?: string | undefined
-                                thankYouMessageCloseButtonText?: string | undefined
-                                thankYouMessageDescription?: string | undefined
-                                thankYouMessageHeader?: string | undefined
-                            }
-                        >
-                      | null
-                      | undefined
+                  targeting_flag_filters?: FeatureFlagFilters
+                  translations?: Record<
+                      string,
+                      {
+                          backButtonText?: string
+                          introScreenButtonText?: string
+                          introScreenDescription?: string
+                          introScreenHeader?: string
+                          name?: string
+                          skipButtonText?: string
+                          submitButtonText?: string
+                          thankYouMessageCloseButtonText?: string
+                          thankYouMessageDescription?: string
+                          thankYouMessageHeader?: string
+                      }
+                  > | null
                   type: SurveyType
                   user_access_level: AccessControlLevel
               },
@@ -1109,20 +1124,20 @@ export interface surveyNotificationModalLogicActions {
             | {
                   appearance: SurveyAppearance | null
                   archived: boolean
-                  base_language?: string | null | undefined
+                  base_language?: string | null
                   conditions: SurveyDisplayConditions | null
-                  current_iteration?: number | null | undefined
+                  current_iteration?: number | null
                   description: string
-                  enable_iframe_embedding?: boolean | null | undefined
-                  enable_partial_responses?: boolean | null | undefined
+                  enable_iframe_embedding?: boolean | null
+                  enable_partial_responses?: boolean | null
                   end_date: string | null
-                  form_content?: Record<string, unknown> | null | undefined
-                  headline_response_count?: number | null | undefined
-                  headline_summary?: string | null | undefined
+                  form_content?: Record<string, unknown> | null
+                  headline_response_count?: number | null
+                  headline_summary?: string | null
                   id: 'new'
-                  iteration_count?: number | null | undefined
-                  iteration_frequency_days?: number | null | undefined
-                  iteration_start_dates?: string[] | undefined
+                  iteration_count?: number | null
+                  iteration_frequency_days?: number | null
+                  iteration_start_dates?: string[]
                   linked_flag: FeatureFlagBasicType | null
                   linked_flag_id: number | null
                   name: string
@@ -1132,32 +1147,30 @@ export interface surveyNotificationModalLogicActions {
                       | MultipleSurveyQuestion
                       | RatingSurveyQuestion
                   )[]
-                  response_sampling_interval?: number | null | undefined
-                  response_sampling_interval_type?: string | null | undefined
-                  response_sampling_limit?: number | null | undefined
-                  response_sampling_start_date?: string | null | undefined
+                  response_sampling_interval?: number | null
+                  response_sampling_interval_type?: string | null
+                  response_sampling_limit?: number | null
+                  response_sampling_start_date?: string | null
                   responses_limit: number | null
-                  schedule?: SurveySchedule | null | undefined
+                  schedule?: SurveySchedule | null
                   start_date: string | null
                   targeting_flag: FeatureFlagBasicType | null
-                  targeting_flag_filters?: FeatureFlagFilters | undefined
-                  translations?:
-                      | Record<
-                            string,
-                            {
-                                backButtonText?: string | undefined
-                                introScreenButtonText?: string | undefined
-                                introScreenDescription?: string | undefined
-                                introScreenHeader?: string | undefined
-                                name?: string | undefined
-                                submitButtonText?: string | undefined
-                                thankYouMessageCloseButtonText?: string | undefined
-                                thankYouMessageDescription?: string | undefined
-                                thankYouMessageHeader?: string | undefined
-                            }
-                        >
-                      | null
-                      | undefined
+                  targeting_flag_filters?: FeatureFlagFilters
+                  translations?: Record<
+                      string,
+                      {
+                          backButtonText?: string
+                          introScreenButtonText?: string
+                          introScreenDescription?: string
+                          introScreenHeader?: string
+                          name?: string
+                          skipButtonText?: string
+                          submitButtonText?: string
+                          thankYouMessageCloseButtonText?: string
+                          thankYouMessageDescription?: string
+                          thankYouMessageHeader?: string
+                      }
+                  > | null
                   type: SurveyType
                   user_access_level: AccessControlLevel
               }

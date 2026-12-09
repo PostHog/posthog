@@ -1,7 +1,6 @@
 import type { GuidanceRule } from '../rule-schema'
 
 export const MCP_GUIDANCE_REPLAY_VISION_FLAG = 'mcp-guidance-replay-vision'
-export const MCP_GUIDANCE_SQL_SCHEMA_FLAG = 'mcp-guidance-sql-schema'
 export const MCP_GUIDANCE_SQL_TYPED_RUNNER_FLAG = 'mcp-guidance-sql-typed-runner'
 
 const TYPED_RUNNER_TOOLS = [
@@ -38,8 +37,7 @@ const rules: GuidanceRule[] = [
         trigger: {
             tool: 'execute-sql',
             argPath: 'query',
-            argPattern:
-                /\b(raw_)?session_replay_(events|features)\b|\bconsole_logs_log_entries\b|\bsystem\.session_recordings\b/i,
+            argPattern: /\b(raw_)?session_replay_events\b|\bconsole_logs_log_entries\b|\bsystem\.session_recordings\b/i,
             outcome: 'any',
             presets: ['user'],
         },
@@ -65,7 +63,6 @@ const rules: GuidanceRule[] = [
     },
     {
         id: 'sql-failures-to-schema',
-        flag: MCP_GUIDANCE_SQL_SCHEMA_FLAG,
         trigger: {
             tool: 'execute-sql',
             outcome: 'error',

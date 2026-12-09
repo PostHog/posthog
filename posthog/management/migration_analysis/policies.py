@@ -12,11 +12,11 @@ from typing import Any, Optional
 
 from django.conf import settings
 from django.db import migrations, models
-from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.state import ProjectState
 
 from posthog.dataclasses import frozen
 from posthog.management.migration_analysis.operations import is_unmanaged_model
+from posthog.management.migration_analysis.utils import disk_loader, state_before_migration
 from posthog.management.migration_autodetector import PostHogAutodetector
 from posthog.products import is_product_module
 
@@ -43,6 +43,15 @@ def _without_sql_comments(sql: str) -> str:
     The result is only ever searched, never run, so a stripped string literal costs nothing.
     """
     return _SQL_COMMENT.sub(" ", sql)
+
+
+@frozen
+class _HotTableLock:
+    """An operation that locks a hot table. A new FK locks it as the parent, which still lets reads through."""
+
+    op: Any
+    table: str
+    is_fk: bool
 
 
 @frozen
@@ -129,6 +138,13 @@ class MigrationPolicy(ABC):
             List of violation messages (empty if compliant)
         """
         pass
+
+    def review_notes(self, migration) -> list[str]:
+        """Risks this policy allows but a person still has to look at.
+
+        Each note raises the migration to Needs Review, so the Migration risk check does not pass it as safe.
+        """
+        return []
 
 
 class UUIDPrimaryKeyPolicy(MigrationPolicy):
@@ -588,6 +604,36 @@ class HotTableAlterPolicy(MigrationPolicy):
             return []
 
         violations = []
+        for lock in self._hot_table_locks(migration):
+            if lock.is_fk:
+                violations.append(self._fk_violation(lock.op, lock.table, label))
+            else:
+                violations.append(self._violation(lock.op, lock.table, label))
+        return violations
+
+    def review_notes(self, migration) -> list[str]:
+        if not is_posthog_app(migration.app_label, migration):
+            return []
+
+        label = f"{migration.app_label}.{migration.name}"
+        if label not in self._acknowledged_migrations():
+            return []
+
+        notes = []
+        for lock in self._hot_table_locks(migration):
+            # A new FK takes SHARE ROW EXCLUSIVE on the parent, which queues writes but lets reads through.
+            blocked = "every write" if lock.is_fk else "every query"
+            notes.append(
+                f"⚠️ ACKNOWLEDGED: {lock.op.__class__.__name__} in {label} locks {lock.table}, which is used on virtually "
+                "every request. The acknowledgment allows the lock, it does not make it safe: while the lock "
+                f"request waits, {blocked} on the table waits behind it, and each deploy retry repeats that "
+                "wait. Deploy it in a low-traffic window agreed with #team-infrastructure."
+            )
+        return notes
+
+    def _hot_table_locks(self, migration) -> list[_HotTableLock]:
+        """Each operation in the migration that locks a hot table."""
+        locks = []
         for op in _descend(migration.operations):
             # Unmanaged models (managed=False) map external tables - Django emits no DDL and
             # no FK constraint, so they can't take the hot-table lock this policy gates.
@@ -595,12 +641,12 @@ class HotTableAlterPolicy(MigrationPolicy):
                 continue
             fk_table = self._fk_target_hot_table(op)
             if fk_table:
-                violations.append(self._fk_violation(op, fk_table, label))
+                locks.append(_HotTableLock(op=op, table=fk_table, is_fk=True))
                 continue
             table = self._hot_table_target(op, migration.app_label)
             if table:
-                violations.append(self._violation(op, table, label))
-        return violations
+                locks.append(_HotTableLock(op=op, table=table, is_fk=False))
+        return locks
 
     def _acknowledged_migrations(self) -> set[str]:
         if not self.ACKNOWLEDGMENTS_FILE.exists():
@@ -757,41 +803,12 @@ class HotTableAlterPolicy(MigrationPolicy):
 # Registry of all PostHog policies
 _HOT_TABLES = {"posthog_team", "posthog_user", "posthog_organization", "posthog_project"}
 
-# Passing no connection keeps this off the database, so the policy still runs in CI against a
-# schema that does not exist yet.
-_loader: Optional[MigrationLoader] = None
-
-
-def _disk_loader() -> Optional[MigrationLoader]:
-    global _loader
-    if _loader is None:
-        try:
-            _loader = MigrationLoader(None)
-        except Exception:
-            return None
-    return _loader
-
 
 class _StatePolicy(MigrationPolicy):
     """Base for policies that read Django state as it stands before a migration."""
 
     def _state_before(self, migration) -> Any:
-        loader = _disk_loader()
-        if loader is None:
-            return None
-        node = (migration.app_label, migration.name)
-        try:
-            # Django resolves swappable and __first__ sentinels while it builds the graph, so
-            # asking for the node beats replaying migration.dependencies, which still holds
-            # the raw sentinels that project_state cannot take as nodes.
-            return loader.project_state(node, at_end=False)
-        except Exception:
-            pass
-        try:
-            return loader.project_state([parent.key for parent in loader.graph.node_map[node].parents])
-        except Exception:
-            # A migration the graph cannot place is not this policy's problem to report.
-            return None
+        return state_before_migration(migration)
 
     def _table_of(self, model_state, app_label: str, model_name: str) -> str:
         return model_state.options.get("db_table") or f"{app_label}_{model_name}"
@@ -816,7 +833,7 @@ class _StatePolicy(MigrationPolicy):
         constraint while the model keeps db_constraint=False, so the state flag alone does not
         prove the database is free of one.
         """
-        loader = _disk_loader()
+        loader = disk_loader()
         if loader is None:
             return False
         model_name = model_state.name.lower()
@@ -934,7 +951,7 @@ class OrphanedForeignKeyPolicy(_StatePolicy):
         the destination's, against the same db_table. Only the relations the destination
         actually declares survive, so the match is per column rather than per table.
         """
-        loader = _disk_loader()
+        loader = disk_loader()
         if loader is None:
             return set()
         try:

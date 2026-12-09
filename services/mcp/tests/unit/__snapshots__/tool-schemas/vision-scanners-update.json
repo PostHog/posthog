@@ -235,11 +235,6 @@
             },
             "type": "object"
         },
-        "sampling_mode": {
-            "description": "Quality pre-filter applied before random sampling. focused = top sessions only, balanced = drops the lowest-quality, comprehensive = no filter (default).\n\n* `focused` - Focused\n* `balanced` - Balanced\n* `comprehensive` - Comprehensive",
-            "enum": ["focused", "balanced", "comprehensive"],
-            "type": "string"
-        },
         "sampling_rate": {
             "description": "0..1 random downsample applied after the query matches. Defaults to 1.0 (no downsampling). Use exactly 0 to pause scanning; non-zero rates below 0.0001 (0.01%) are rejected as below the sampling precision.",
             "maximum": 1,
@@ -247,12 +242,217 @@
             "type": "number"
         },
         "scanner_config": {
-            "description": "Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`."
+            "anyOf": [
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "balance_variants": {
+                            "description": "Sample each watched variant about evenly instead of in proportion to its rollout.",
+                            "type": "boolean"
+                        },
+                        "experiment_id": {
+                            "description": "The experiment the scanner watches.",
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                        },
+                        "length": {
+                            "description": "How long the summary runs.",
+                            "enum": ["short", "medium", "long"],
+                            "type": "string"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "start_on_launch": {
+                            "description": "Save disabled on a draft experiment and turn on when it launches.",
+                            "type": "boolean"
+                        },
+                        "variants": {
+                            "anyOf": [
+                                {
+                                    "items": {
+                                        "type": "string"
+                                    },
+                                    "minItems": 1,
+                                    "type": "array"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Variant keys to watch; null watches every variant."
+                        }
+                    },
+                    "required": ["prompt", "experiment_id"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "scale": {
+                            "additionalProperties": false,
+                            "description": "The range scores fall in.",
+                            "properties": {
+                                "label": {
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "What the score measures, e.g. `buying intent`."
+                                },
+                                "max": {
+                                    "description": "Highest score.",
+                                    "type": "number"
+                                },
+                                "min": {
+                                    "description": "Lowest score; must be below `max`.",
+                                    "type": "number"
+                                }
+                            },
+                            "required": ["min", "max"],
+                            "type": "object"
+                        }
+                    },
+                    "required": ["prompt", "scale"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "allow_freeform_tags": {
+                            "description": "Let the model add its own tags alongside the fixed categories.",
+                            "type": "boolean"
+                        },
+                        "multi_label": {
+                            "description": "Allow more than one category per session. Defaults to true.",
+                            "type": "boolean"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "tags": {
+                            "description": "The categories to pick from, unique after slugifying.",
+                            "items": {
+                                "maxLength": 100,
+                                "type": "string"
+                            },
+                            "maxItems": 100,
+                            "minItems": 1,
+                            "type": "array"
+                        }
+                    },
+                    "required": ["prompt", "tags"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "length": {
+                            "description": "How long the summary runs.",
+                            "enum": ["short", "medium", "long"],
+                            "type": "string"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        }
+                    },
+                    "required": ["prompt"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "allow_inconclusive": {
+                            "description": "Let the model answer `inconclusive` when the session can't settle the question.",
+                            "type": "boolean"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        }
+                    },
+                    "required": ["prompt"],
+                    "type": "object"
+                }
+            ],
+            "description": "The configuration that replaces the scanner's current one, shaped by its `scanner_type`. It is not merged, so send every key you want to keep."
         },
         "scanner_type": {
             "description": "What the scanner does: monitor, classifier, scorer, or summarizer.\n\n* `monitor` - Monitor\n* `classifier` - Classifier\n* `scorer` - Scorer\n* `summarizer` - Summarizer\n* `experiment` - Experiment",
             "enum": ["monitor", "classifier", "scorer", "summarizer", "experiment"],
             "type": "string"
+        },
+        "scope": {
+            "anyOf": [
+                {
+                    "description": "An experiment scope: the sessions of people exposed to an experiment, labeled by variant.",
+                    "properties": {
+                        "balance": {
+                            "description": "Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true.",
+                            "type": "boolean"
+                        },
+                        "experiment_id": {
+                            "description": "The experiment whose exposed sessions the scanner watches.",
+                            "minimum": 1,
+                            "type": "number"
+                        },
+                        "kind": {
+                            "description": "The kind of scope. Only `experiment` exists today.\n\n* `experiment` - Experiment",
+                            "enum": ["experiment"],
+                            "type": "string"
+                        },
+                        "start_on_launch": {
+                            "description": "Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false.",
+                            "type": "boolean"
+                        },
+                        "variants": {
+                            "description": "Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.",
+                            "items": {
+                                "maxLength": 400,
+                                "type": "string"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                        },
+                        "variants_source": {
+                            "description": "Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.\n\n* `all_at_creation` - Every variant the experiment had when the scanner was made\n* `user` - A subset someone picked",
+                            "enum": ["all_at_creation", "user"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["kind", "experiment_id"],
+                    "type": "object"
+                },
+                {
+                    "type": "null"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead."
         },
         "tags": {
             "description": "Organizational tags for this scanner. Distinct from a classifier's categories in scanner_config. Tags cannot contain commas.",

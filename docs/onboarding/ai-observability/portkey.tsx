@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -31,14 +34,14 @@ export const getPortkeySteps = (ctx: OnboardingComponentsContext): StepDefinitio
                                 language: 'bash',
                                 file: 'Python',
                                 code: dedent`
-                                    pip install "posthog<8" openai portkey-ai
+                                    pip install posthog~=8.0 openai portkey-ai
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'Node',
                                 code: dedent`
-                                    npm install @posthog/ai@8 posthog-node@5 openai portkey-ai
+                                    npm install @posthog/ai@8 posthog-node@6 openai portkey-ai
                                 `,
                             },
                         ]}
@@ -195,7 +198,7 @@ export const getPortkeySteps = (ctx: OnboardingComponentsContext): StepDefinitio
                                         start = time.time()
                                         result = run_tool(call.function.name, json.loads(call.function.arguments))
 
-                                        posthog.capture(
+                                        posthog.capture_ai(
                                             distinct_id="user_123",
                                             event="$ai_span",
                                             properties={
@@ -218,7 +221,7 @@ export const getPortkeySteps = (ctx: OnboardingComponentsContext): StepDefinitio
                                       const start = Date.now()
                                       const result = await runTool(call.function.name, JSON.parse(call.function.arguments))
 
-                                      posthog.capture({
+                                      posthog.captureAi({
                                         distinctId: 'user_123',
                                         event: '$ai_span',
                                         properties: {

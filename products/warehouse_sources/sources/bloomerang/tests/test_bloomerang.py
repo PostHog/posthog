@@ -206,6 +206,21 @@ class TestBloomerangSourceTransport:
         assert result.rows[0]["LastModifiedDate"] == "2026-01-02T00:00:00Z"
         assert "AuditTrail" not in result.rows[0]
 
+    @parameterized.expand(
+        [
+            ("token_present", {"PaymentMethodToken": "tok_fake_0001"}),
+            ("token_null", {"PaymentMethodToken": None}),
+            ("token_absent", {}),
+        ]
+    )
+    def test_wallet_items_never_carry_the_payment_method_token(self, _name: str, token: dict[str, Any]) -> None:
+        row = {"Id": 1, "AccountId": 42, "Type": "CreditCard", "CreditCardLastFour": "4242", **token}
+        result = self._driver().run("WalletItems", [_response([row], total_filtered=1)])
+
+        assert result.raised is None
+        assert result.paths == ["/v2/walletitems"]
+        assert result.rows == [{"Id": 1, "AccountId": 42, "Type": "CreditCard", "CreditCardLastFour": "4242"}]
+
     def test_relationships_fan_out_reads_every_child_page_and_skips_missing_parents(self) -> None:
         child_first_page = [{"Id": i, "AccountId1": 102} for i in range(1, 51)]
         result = self._driver().run(
@@ -280,6 +295,69 @@ class TestBloomerangSourceTransport:
         assert result.paths == ["/v2/constituents", "/v2/constituent/152/relationships"]
         assert result.params("skip") == ["50", "0"]
         assert result.rows == [{"Id": 7, "ConstituentId": 152}]
+
+    def test_users_reads_active_then_inactive_users_across_pages(self) -> None:
+        result = self._driver().run(
+            "Users",
+            [
+                _response([{"Id": i, "IsActive": True} for i in range(1, 51)], total_filtered=51),
+                _response([{"Id": 51, "IsActive": True}], total_filtered=51),
+                _response([{"Id": 90, "IsActive": False}], total_filtered=1),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/v2/users"] * 3
+        assert result.params("isActive") == ["true", "true", "false"]
+        assert result.params("skip") == ["0", "50", "0"]
+        assert [row["Id"] for row in result.rows] == [*range(1, 52), 90]
+        assert result.saved_states == [
+            BloomerangResumeConfig(next_offset=50, param_variant=0),
+            BloomerangResumeConfig(next_offset=0, param_variant=1),
+        ]
+
+    @parameterized.expand(
+        [
+            (
+                "mid_active_pass",
+                BloomerangResumeConfig(next_offset=50, param_variant=0),
+                ["true", "false"],
+                ["50", "0"],
+            ),
+            ("start_of_inactive_pass", BloomerangResumeConfig(next_offset=0, param_variant=1), ["false"], ["0"]),
+            ("mid_inactive_pass", BloomerangResumeConfig(next_offset=50, param_variant=1), ["false"], ["50"]),
+        ]
+    )
+    def test_users_resumes_at_saved_pass_and_offset(
+        self,
+        _name: str,
+        resume_state: BloomerangResumeConfig,
+        expected_is_active: list[str],
+        expected_skip: list[str],
+    ) -> None:
+        result = self._driver().run(
+            "Users",
+            [_response([{"Id": 7}], total_filtered=1) for _ in expected_skip],
+            resume_state=resume_state,
+        )
+
+        assert result.raised is None
+        assert result.params("isActive") == expected_is_active
+        assert result.params("skip") == expected_skip
+
+    def test_users_empty_active_pass_still_reads_inactive_users(self) -> None:
+        result = self._driver().run(
+            "Users",
+            [
+                _response([], total_filtered=0),
+                _response([{"Id": 90, "IsActive": False}], total_filtered=1),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.params("isActive") == ["true", "false"]
+        assert [row["Id"] for row in result.rows] == [90]
+        assert result.saved_states == []
 
     @parameterized.expand(
         [

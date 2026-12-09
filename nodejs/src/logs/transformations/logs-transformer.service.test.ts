@@ -152,6 +152,76 @@ describe('LogsTransformerService', () => {
         )
     })
 
+    it.each([
+        [
+            'matching records only',
+            {
+                type: 'AND',
+                values: [{ type: 'AND', values: [{ key: 'service.name', operator: 'exact', value: 'auth-api' }] }],
+            },
+            ['[REDACTED]', 'jane@example.com'],
+            { succeeded: 1, filtered: 1 },
+        ],
+        [
+            'no records and fails for an invalid group',
+            { type: 'AND', values: 'bad' },
+            ['jane@example.com', 'jane@example.com'],
+            { failed: 2 },
+        ],
+        [
+            'no records and fails for a leafless group with a null child',
+            { type: 'AND', values: [null] },
+            ['jane@example.com', 'jane@example.com'],
+            { failed: 2 },
+        ],
+        [
+            'no records and fails for an empty group next to a real filter',
+            {
+                type: 'AND',
+                values: [
+                    { type: 'OR', values: [] },
+                    { type: 'AND', values: [{ key: 'service.name', operator: 'exact', value: 'auth-api' }] },
+                ],
+            },
+            ['jane@example.com', 'jane@example.com'],
+            { failed: 2 },
+        ],
+        [
+            'records missing the field of a negated condition',
+            {
+                type: 'AND',
+                values: [
+                    { type: 'AND', values: [{ key: 'env', operator: 'is_not', value: 'prod', type: 'log_attribute' }] },
+                ],
+            },
+            ['[REDACTED]', '[REDACTED]'],
+            { succeeded: 2 },
+        ],
+        [
+            'every record for an empty group',
+            { type: 'AND', values: [{ type: 'AND', values: [] }] },
+            ['[REDACTED]', '[REDACTED]'],
+            { succeeded: 2 },
+        ],
+    ])('filter_group transforms %s', async (_name, filterGroup, expectedBodies, expectedMetrics) => {
+        setFunctions([
+            await createFunction(
+                `
+                let rec := record
+                rec.body := replaceAll(rec.body, 'jane@example.com', '[REDACTED]')
+                return rec
+            `,
+                { filters: { filter_group: filterGroup } }
+            ),
+        ])
+        const records = [createRecord({ service_name: 'auth-api' }), createRecord({ service_name: 'billing' })]
+
+        await service.transformRecords(TEAM_ID, records)
+
+        expect(records.map((r) => r.body)).toEqual(expectedBodies.map((b) => `user ${b} logged in`))
+        expect(Object.fromEntries(queuedMetrics().map((m) => [m.metric_name, m.count]))).toEqual(expectedMetrics)
+    })
+
     it('chains transformations in order, each seeing the previous mutation', async () => {
         setFunctions([
             await createFunction(`
@@ -264,6 +334,52 @@ describe('LogsTransformerService', () => {
         const secondMessage = [createRecord()]
         await service.transformRecords(TEAM_ID, secondMessage, budget)
         expect(secondMessage[0].attributes!['posthog.transformations_skipped']).toBe('"budget"')
+    })
+
+    it('charges filter matching to the batch budget even when no record matches', async () => {
+        const leaves = Array.from({ length: 200 }, (_, i) => ({
+            key: 'message',
+            operator: 'icontains',
+            value: `x${i}y`,
+        }))
+        setFunctions([
+            await createFunction('return record', {
+                filters: { filter_group: { type: 'AND', values: [{ type: 'OR', values: leaves }] } },
+            }),
+        ])
+        const budget = new TransformationBatchBudget(0.0001)
+        const body = 'a'.repeat(100_000)
+
+        await service.transformRecords(TEAM_ID, [createRecord({ body })], budget)
+        expect(budget.usedMs).toBeGreaterThan(0)
+
+        const secondMessage = [createRecord({ body })]
+        await service.transformRecords(TEAM_ID, secondMessage, budget)
+        expect(secondMessage[0].attributes!['posthog.transformations_skipped']).toBe('"budget"')
+    })
+
+    it('rechecks the budget between functions on the same record', async () => {
+        const leaves = Array.from({ length: 200 }, (_, i) => ({
+            key: 'message',
+            operator: 'icontains',
+            value: `x${i}y`,
+        }))
+        setFunctions([
+            await createFunction('return record', {
+                filters: { filter_group: { type: 'AND', values: [{ type: 'OR', values: leaves }] } },
+            }),
+            await createFunction(`
+                let rec := record
+                rec.attributes.step := 'two'
+                return rec
+            `),
+        ])
+        const records = [createRecord({ body: 'a'.repeat(100_000) })]
+
+        await service.transformRecords(TEAM_ID, records, new TransformationBatchBudget(0.0001))
+
+        expect(records[0].attributes!['posthog.transformations_skipped']).toBe('"budget"')
+        expect(records[0].attributes!.step).toBeUndefined()
     })
 
     it('resolves static input templates once and applies them', async () => {

@@ -26,12 +26,13 @@ use crate::flags::flag_models::{
     FlagPropertyGroup,
 };
 use crate::flags::flag_operations::flags_require_db_preparation;
+use crate::flags::flag_request::KnownAbsentProperties;
 use crate::handler::canonical_log::{install_rayon_canonical_log, take_rayon_canonical_log};
 use crate::handler::with_canonical_log;
 use crate::metrics::consts::{
     DB_PERSON_AND_GROUP_PROPERTIES_READS_COUNTER, FLAG_BATCH_EVALUATION_COUNTER,
     FLAG_BATCH_EVALUATION_TIME, FLAG_BATCH_SIZE, FLAG_COHORT_SOURCE_COUNTER,
-    FLAG_CONDITION_SKIPPED_COUNTER, FLAG_DB_PROPERTIES_FETCH_TIME,
+    FLAG_CONDITION_SKIPPED_COUNTER, FLAG_DB_PREP_DURATION_MS, FLAG_DB_PROPERTIES_FETCH_TIME,
     FLAG_EVALUATE_ALL_CONDITIONS_TIME, FLAG_EVALUATION_ERROR_COUNTER, FLAG_EVALUATION_TIME,
     FLAG_EXPERIENCE_CONTINUITY_OPTIMIZED, FLAG_EXPERIENCE_CONTINUITY_REQUESTS_COUNTER,
     FLAG_GET_MATCH_TIME, FLAG_GROUP_CACHE_FETCH_TIME, FLAG_GROUP_DB_FETCH_TIME,
@@ -44,6 +45,7 @@ use crate::properties::property_models::{PropertyFilter, PropertyType};
 use crate::rayon_dispatcher::RayonDispatcher;
 use crate::utils::deadline::before_deadline;
 use crate::utils::graph_utils::PrecomputedDependencyGraph;
+use crate::utils::token_log::redact_secret_keys;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -53,6 +55,7 @@ use common_types::{PersonId, TeamId};
 use futures::future::Either;
 use rayon::prelude::*;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -86,6 +89,59 @@ impl HashKeyOverrideLookupResult {
             Self::Found(overrides) => (Some(overrides), false),
             Self::NotNeeded => (None, false),
             Self::Failed => (None, true),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum EvaluationStatePreparation {
+    NotNeeded,
+    Prepared,
+    Failed,
+}
+
+impl EvaluationStatePreparation {
+    fn failed(self) -> bool {
+        match self {
+            Self::Failed => true,
+            Self::NotNeeded | Self::Prepared => false,
+        }
+    }
+}
+
+/// The `needs` label of [`FLAG_DB_PREP_DURATION_MS`].
+#[derive(Debug, Clone, Copy)]
+enum DbPrepNeeds {
+    Overrides,
+    Evaluation,
+    Both,
+}
+
+impl DbPrepNeeds {
+    fn of(
+        hash_key_lookup: &HashKeyOverrideLookupResult,
+        state_preparation: EvaluationStatePreparation,
+    ) -> Option<Self> {
+        use EvaluationStatePreparation as Preparation;
+        use HashKeyOverrideLookupResult as Lookup;
+
+        match (hash_key_lookup, state_preparation) {
+            (Lookup::NotNeeded, Preparation::NotNeeded) => None,
+            (Lookup::Found(_) | Lookup::Failed, Preparation::NotNeeded) => Some(Self::Overrides),
+            (Lookup::NotNeeded, Preparation::Prepared | Preparation::Failed) => {
+                Some(Self::Evaluation)
+            }
+            (Lookup::Found(_) | Lookup::Failed, Preparation::Prepared | Preparation::Failed) => {
+                Some(Self::Both)
+            }
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Overrides => "overrides",
+            Self::Evaluation => "evaluation",
+            Self::Both => "both",
         }
     }
 }
@@ -482,6 +538,7 @@ pub struct FeatureFlagMatcher {
     /// When false, realtime cohorts are treated as non-members.
     enable_realtime_cohort_evaluation: bool,
     use_explicit_exact_matching: bool,
+    null_counts_as_not_set: bool,
     membership_stamp_policy: MembershipStampPolicy,
     /// Cohort definitions preloaded from the flags hypercache.
     /// When present, scoped to only the cohorts referenced by flags (including transitive deps),
@@ -492,6 +549,9 @@ pub struct FeatureFlagMatcher {
     detailed_analysis: bool,
     /// Whether to only use person properties from request payload, ignoring database properties.
     only_use_override_person_properties: bool,
+    /// Property keys the request lists as known absent. The merged property maps drop them, and
+    /// filters on them match as absent whether or not the stored properties were fetched.
+    known_absent: Arc<KnownAbsentProperties>,
     /// Team timezone used to interpret naive datetime filter values (IS_DATE_* and
     /// relative dates), so flag evaluation matches HogQL/ClickHouse cohort behavior.
     /// Parsed once per request and reused across every property comparison.
@@ -639,7 +699,7 @@ impl HashKeyOverrideLookup {
                         Err(e) => {
                             error!(
                                     "Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}",
-                                    self.team_id, self.distinct_id, e
+                                    self.team_id, redact_secret_keys(&self.distinct_id), e
                                 );
                             (None, true)
                         }
@@ -705,7 +765,7 @@ impl HashKeyOverrideLookup {
     /// Returns a tuple containing:
     /// - Option<HashMap<String, String>>: The hash key overrides if successfully retrieved, None if there was an error
     /// - bool: Whether there was an error during processing (true = error occurred)
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn process_hash_key_override(
         &self,
         hash_key: String,
@@ -727,7 +787,7 @@ impl HashKeyOverrideLookup {
             Err(e) => {
                 error!(
                     "Failed to check if hash key override should be written for team {} distinct_id {}: {:?}",
-                    self.team_id, self.distinct_id, e
+                    self.team_id, redact_secret_keys(&self.distinct_id), e
                 );
                 inc(
                     FLAG_EVALUATION_ERROR_COUNTER,
@@ -744,7 +804,7 @@ impl HashKeyOverrideLookup {
             if self.skip_writes {
                 tracing::debug!(
                     team_id = self.team_id,
-                    distinct_id = %self.distinct_id,
+                    distinct_id = %redact_secret_keys(&self.distinct_id),
                     "SKIP_WRITES: skipping hash key override write to PostgreSQL"
                 );
             } else {
@@ -761,7 +821,7 @@ impl HashKeyOverrideLookup {
                 )
                 .await
                 {
-                    error!("Failed to set feature flag hash key overrides for team {} distinct_id {} hash_key {}: {:?}", self.team_id, self.distinct_id, hash_key, e);
+                    error!("Failed to set feature flag hash key overrides for team {} distinct_id {} hash_key {}: {:?}", self.team_id, redact_secret_keys(&self.distinct_id), redact_secret_keys(&hash_key), e);
                     inc(
                         FLAG_EVALUATION_ERROR_COUNTER,
                         &[("reason".to_string(), e.evaluation_error_code())],
@@ -812,7 +872,7 @@ impl HashKeyOverrideLookup {
         {
             Ok(overrides) => (Some(overrides), false),
             Err(e) => {
-                error!("Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}", self.team_id, self.distinct_id, e);
+                error!("Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}", self.team_id, redact_secret_keys(&self.distinct_id), e);
                 inc(
                     FLAG_EVALUATION_ERROR_COUNTER,
                     &[("reason".to_string(), e.evaluation_error_code())],
@@ -853,10 +913,12 @@ impl FeatureFlagMatcher {
             filtered_out_flag_ids: HashSet::new(),
             enable_realtime_cohort_evaluation: false,
             use_explicit_exact_matching: false,
+            null_counts_as_not_set: false,
             membership_stamp_policy: MembershipStampPolicy::default(),
             preloaded_cohorts: None,
             detailed_analysis: false,
             only_use_override_person_properties: false,
+            known_absent: Arc::default(),
             timezone: Tz::UTC,
             now: Utc::now(),
             persons_db_deadline: None,
@@ -914,6 +976,16 @@ impl FeatureFlagMatcher {
         self
     }
 
+    pub fn with_null_counts_as_not_set(mut self, enable: bool) -> Self {
+        self.null_counts_as_not_set = enable;
+        self
+    }
+
+    fn property_matching_context(&self) -> PropertyMatchingContext {
+        PropertyMatchingContext::new(self.timezone, self.use_explicit_exact_matching)
+            .with_null_counts_as_not_set(self.null_counts_as_not_set)
+    }
+
     pub fn with_membership_stamp_policy(mut self, policy: MembershipStampPolicy) -> Self {
         self.membership_stamp_policy = policy;
         self
@@ -926,6 +998,11 @@ impl FeatureFlagMatcher {
 
     pub fn with_only_use_override_person_properties(mut self, only_use_override: bool) -> Self {
         self.only_use_override_person_properties = only_use_override;
+        self
+    }
+
+    pub fn with_known_absent_properties(mut self, known_absent: KnownAbsentProperties) -> Self {
+        self.known_absent = Arc::new(known_absent);
         self
     }
 
@@ -948,7 +1025,7 @@ impl FeatureFlagMatcher {
     /// ## Returns
     ///
     /// * `FlagsResponse` - The result containing flag evaluations and any errors.
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id, flags_len = feature_flags.flags.len()))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id), flags_len = feature_flags.flags.len()))]
     #[allow(clippy::too_many_arguments)]
     pub async fn evaluate_all_feature_flags(
         &mut self,
@@ -1134,7 +1211,7 @@ impl FeatureFlagMatcher {
             target_properties,
             cohorts,
             cached_matches,
-            PropertyMatchingContext::new(self.timezone, self.use_explicit_exact_matching),
+            self.property_matching_context(),
         )
     }
 
@@ -1288,13 +1365,14 @@ impl FeatureFlagMatcher {
         // when both are polled is the one the canonical log records. It does not order timers: a
         // property fetch that wakes just after the deadline can still record its operation first.
         let mut db_prep_flags_map = HashMap::new();
-        let (hash_key_lookup, db_prep_errors) = tokio::join!(
+        let db_prep_started = Instant::now();
+        let (hash_key_lookup, (group_type_mapping_failed, state_preparation)) = tokio::join!(
             biased;
             hash_key_lookup,
             async {
-                let group_type_mapping_errors =
+                let group_type_mapping_failed =
                     self.initialize_group_type_mappings_if_needed(&flags).await;
-                let db_prep_errors = self
+                let state_preparation = self
                     .prepare_evaluation_state_if_needed(
                         &flags,
                         &overrides.person_property_overrides,
@@ -1302,11 +1380,24 @@ impl FeatureFlagMatcher {
                         &mut db_prep_flags_map,
                     )
                     .await;
-                group_type_mapping_errors | db_prep_errors
+                (group_type_mapping_failed, state_preparation)
             },
         );
+        let db_prep_duration = db_prep_started.elapsed();
+        let db_prep_needs = DbPrepNeeds::of(&hash_key_lookup, state_preparation);
         let (hash_key_overrides, hash_key_lookup_failed) = hash_key_lookup.into_parts();
-        errors_while_computing_flags |= hash_key_lookup_failed | db_prep_errors;
+        let db_prep_failed =
+            hash_key_lookup_failed | group_type_mapping_failed | state_preparation.failed();
+        if let Some(needs) = db_prep_needs {
+            metrics::histogram!(
+                FLAG_DB_PREP_DURATION_MS,
+                "source" => "postgres",
+                "needs" => needs.as_str(),
+                "outcome" => if db_prep_failed { "error" } else { "success" }
+            )
+            .record(db_prep_duration.as_secs_f64() * 1000.0);
+        }
+        errors_while_computing_flags |= db_prep_failed;
 
         // Handle hash key override errors by creating error responses for flags that need experience continuity
         if hash_key_lookup_failed {
@@ -1363,20 +1454,33 @@ impl FeatureFlagMatcher {
     }
 
     /// Prepares evaluation state for flags that require database properties.
-    /// Returns true if there were errors during preparation.
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn prepare_evaluation_state_if_needed(
         &mut self,
         flags: &[&FeatureFlag],
         person_property_overrides: &Option<HashMap<String, Value>>,
         group_property_overrides: &Option<HashMap<String, HashMap<String, Value>>>,
         evaluated_flags_map: &mut HashMap<String, FlagDetails>,
-    ) -> bool {
+    ) -> EvaluationStatePreparation {
+        let empty_overrides = HashMap::new();
+        let overrides = person_property_overrides
+            .as_ref()
+            .unwrap_or(&empty_overrides);
+        // A known-absent key counts as supplied, because evaluation never reads its stored value.
+        // `flags_require_db_preparation` checks only key presence, so the null placeholders never
+        // reach matching.
+        let supplied_person_properties = if self.known_absent.person.is_empty() {
+            Cow::Borrowed(overrides)
+        } else {
+            let mut supplied = overrides.clone();
+            for key in &self.known_absent.person {
+                supplied.entry(key.clone()).or_insert(Value::Null);
+            }
+            Cow::Owned(supplied)
+        };
         let flags_requiring_db_preparation = flags_require_db_preparation(
             flags,
-            person_property_overrides
-                .as_ref()
-                .unwrap_or(&HashMap::new()),
+            &supplied_person_properties,
             &self.filtered_out_flag_ids,
             &|filter, effective_aggregation| {
                 self.group_filter_needs_db_prep(
@@ -1389,7 +1493,7 @@ impl FeatureFlagMatcher {
 
         if flags_requiring_db_preparation.is_empty() || self.only_use_override_person_properties {
             self.flag_evaluation_state.skip_person_properties();
-            return false;
+            return EvaluationStatePreparation::NotNeeded;
         }
         with_canonical_log(|log| log.outcome_marks.mark_needs_persons());
 
@@ -1397,14 +1501,14 @@ impl FeatureFlagMatcher {
             .prepare_flag_evaluation_state(flags_requiring_db_preparation.as_slice())
             .await
         {
-            Ok(_) => false,
+            Ok(_) => EvaluationStatePreparation::Prepared,
             Err(e) => {
                 self.handle_db_preparation_error(
                     &flags_requiring_db_preparation,
                     &e,
                     evaluated_flags_map,
                 );
-                true
+                EvaluationStatePreparation::Failed
             }
         }
     }
@@ -1424,7 +1528,9 @@ impl FeatureFlagMatcher {
 
         error!(
             "Error preparing flag evaluation state for team {} distinct_id {}: {:?}",
-            self.team_id, self.distinct_id, error
+            self.team_id,
+            redact_secret_keys(&self.distinct_id),
+            error
         );
 
         let reason = error.evaluation_error_code();
@@ -1444,7 +1550,7 @@ impl FeatureFlagMatcher {
     /// Sequential: borrows flags by reference (zero-copy).
     /// Parallel: moves owned flags into a rayon task via oneshot channel.
     #[allow(clippy::too_many_arguments)]
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn evaluate_flags_in_level(
         &mut self,
         flags: Vec<FeatureFlag>,
@@ -1586,10 +1692,7 @@ impl FeatureFlagMatcher {
                         Some(&self.flag_evaluation_state.flag_evaluation_results),
                         Some(&self.flag_evaluation_state.failed_flag_ids),
                         Some(&cohort_matches),
-                        PropertyMatchingContext::new(
-                            self.timezone,
-                            self.use_explicit_exact_matching,
-                        ),
+                        self.property_matching_context(),
                     )
                 } else {
                     FlagDetails::create(flag, flag_match)
@@ -1603,7 +1706,7 @@ impl FeatureFlagMatcher {
                 match e {
                     FlagError::DependencyNotFound(dependency_type, dependency_id) => warn!(
                         "Feature flag '{}' targeting deleted {} with id {} for distinct_id '{}': {:?}",
-                        flag.key, dependency_type, dependency_id, self.distinct_id, e
+                        flag.key, dependency_type, dependency_id, redact_secret_keys(&self.distinct_id), e
                     ),
                     // The failed dependency already logged its own error.
                     FlagError::DependencyFailed(dependency_id) => debug!(
@@ -1617,7 +1720,7 @@ impl FeatureFlagMatcher {
                     ),
                     _ => error!(
                         "Error evaluating feature flag '{}' for distinct_id '{}': {:?}",
-                        flag.key, self.distinct_id, e
+                        flag.key, redact_secret_keys(&self.distinct_id), e
                     ),
                 }
 
@@ -1644,6 +1747,19 @@ impl FeatureFlagMatcher {
         let group_type = index_to_type_map.get(&group_type_index)?;
         let group_overrides = group_property_overrides?;
         group_overrides.get(group_type)
+    }
+
+    /// The keys the request lists as known absent for the group type at this index.
+    fn known_absent_group_keys(
+        &self,
+        group_type_index: GroupTypeIndex,
+    ) -> Option<&HashSet<String>> {
+        if self.known_absent.groups.is_empty() {
+            return None;
+        }
+        let mapping = self.group_type_mapping.mapping()?;
+        let group_type = mapping.group_indexes_to_types().get(&group_type_index)?;
+        self.known_absent.groups.get(group_type)
     }
 
     /// Builds merged group properties (DB + overrides) keyed by group type index for
@@ -2233,7 +2349,24 @@ impl FeatureFlagMatcher {
             {
                 PersonProperties::Complete(map)
             }
-            Some(map) if person_property_overrides.is_some() => PersonProperties::Partial(map),
+            Some(map) if person_property_overrides.is_some() => {
+                // A partial map is complete for this config when every predicate key is present
+                // or known absent. `Complete` and `Partial` differ only for missing keys.
+                let covered =
+                    config
+                        .rules
+                        .iter()
+                        .flat_map(|rule| &rule.targeting)
+                        .all(|predicate| {
+                            map.contains_key(&predicate.key)
+                                || self.known_absent.person.contains(&predicate.key)
+                        });
+                if covered {
+                    PersonProperties::Complete(map)
+                } else {
+                    PersonProperties::Partial(map)
+                }
+            }
             _ => PersonProperties::Unavailable,
         };
         let evaluation = Evaluator::new(config).evaluate(&EvaluationContext {
@@ -2241,6 +2374,7 @@ impl FeatureFlagMatcher {
             properties,
             timezone: self.timezone,
             use_explicit_exact_matching: self.use_explicit_exact_matching,
+            null_counts_as_not_set: self.null_counts_as_not_set,
             now: self.now,
         })?;
         // `/flags?v=2` reports these v1 reasons; `/flags?v=4` reports the evaluator's own code.
@@ -2408,10 +2542,7 @@ impl FeatureFlagMatcher {
                         filter,
                         props,
                         partial_props,
-                        PropertyMatchingContext::new(
-                            self.timezone,
-                            self.use_explicit_exact_matching,
-                        ),
+                        self.property_matching_context(),
                     )
                     .unwrap_or(false)
                     {
@@ -2573,9 +2704,15 @@ impl FeatureFlagMatcher {
         if !self.has_usable_group_key(group_type) {
             return false;
         }
-        !group_property_overrides
+        let supplied = group_property_overrides
             .and_then(|overrides| overrides.get(group_type))
             .is_some_and(|group_overrides| group_overrides.contains_key(&filter.key))
+            || self
+                .known_absent
+                .groups
+                .get(group_type)
+                .is_some_and(|keys| keys.contains(&filter.key));
+        !supplied
     }
 
     /// Whether a filter must be matched with `partial_props`, i.e. treat an absent key as
@@ -2584,14 +2721,17 @@ impl FeatureFlagMatcher {
     ///
     /// This is only true when the relevant property source was never fetched. Fetched and
     /// deliberately-skipped property maps are authoritative, so an absent key there
-    /// genuinely means the property is unset.
+    /// genuinely means the property is unset. A key the request lists as known absent is
+    /// unset whatever the fetch state.
     fn filter_needs_partial_props(
         &self,
         filter: &PropertyFilter,
         property_context: &PropertyContext,
     ) -> bool {
         if filter.prop_type != PropertyType::Group {
-            return self.flag_evaluation_state.person_properties_pending();
+            let known_absent = filter.prop_type == PropertyType::Person
+                && self.known_absent.person.contains(&filter.key);
+            return !known_absent && self.flag_evaluation_state.person_properties_pending();
         }
 
         // A group filter with no resolvable group type index can't be routed to a group
@@ -2626,7 +2766,12 @@ impl FeatureFlagMatcher {
             return false;
         }
 
-        self.flag_evaluation_state.group_properties_pending(gti)
+        let known_absent = self
+            .known_absent
+            .groups
+            .get(group_type)
+            .is_some_and(|keys| keys.contains(&filter.key));
+        !known_absent && self.flag_evaluation_state.group_properties_pending(gti)
     }
 
     /// Checks if a condition requires person/group properties to evaluate.
@@ -2689,6 +2834,7 @@ impl FeatureFlagMatcher {
     }
 
     /// Gets group properties by merging DB properties with overrides (overrides take precedence).
+    /// Keys the request lists as known absent for this group type are removed.
     fn get_group_properties(
         &self,
         group_type_index: GroupTypeIndex,
@@ -2703,11 +2849,17 @@ impl FeatureFlagMatcher {
             merged_properties.extend(overrides.iter_owned());
         }
 
-        // Return all merged properties
+        if let Some(known_absent) = self.known_absent_group_keys(group_type_index) {
+            for key in known_absent {
+                merged_properties.remove(key);
+            }
+        }
+
         Ok(merged_properties)
     }
 
     /// Gets person properties by merging DB properties with overrides (overrides take precedence).
+    /// Keys the request lists as known absent are removed.
     fn get_person_properties(
         &self,
         property_overrides: Option<&HashMap<String, Value>>,
@@ -2734,15 +2886,27 @@ impl FeatureFlagMatcher {
             merged_properties.extend(overrides.iter_owned());
         }
 
+        // Listed keys are removed before and after each synthesis step. A listed key then never
+        // feeds a later step, even when an earlier step recreates it, as the `$os_name` alias
+        // recreates `$os` before `$initial_os` is filled.
+        let remove_known_absent = |properties: &mut HashMap<String, Value>| {
+            for key in &self.known_absent.person {
+                properties.remove(key);
+            }
+        };
+        remove_known_absent(&mut merged_properties);
+
         // Mirror $os <-> $os_name so a condition keyed on either matches when the
         // person row carries only one of them (web reports $os, mobile $os_name).
         // Runs before initial-property population so an aliased $os can backfill $initial_os.
         populate_os_aliases(&mut merged_properties);
+        remove_known_absent(&mut merged_properties);
 
         // Populate missing $initial_ properties from their non-initial counterparts.
         // DB $initial_ values are preserved; this only fills in missing ones from
         // the merged properties (which may come from DB or request overrides).
         populate_missing_initial_properties(&mut merged_properties);
+        remove_known_absent(&mut merged_properties);
 
         Ok(merged_properties)
     }
@@ -3061,7 +3225,9 @@ impl FeatureFlagMatcher {
             Err(e) => {
                 error!(
                     "Error fetching properties for team {} distinct_id {}: {:?}",
-                    self.team_id, self.distinct_id, e
+                    self.team_id,
+                    redact_secret_keys(&self.distinct_id),
+                    e
                 );
                 db_fetch_timer.label("outcome", "error").fin();
                 return Err(e);

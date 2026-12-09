@@ -35,7 +35,7 @@ from posthog.hogql.flag_called_warnings import (
     flag_called_missing_field_warning,
 )
 from posthog.hogql.metadata import get_hogql_metadata
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.taxonomy_validation import MAX_SUGGESTED_NAMES
 
 from posthog.api.services.query import process_query_model
@@ -363,6 +363,87 @@ class TestMetadata(ClickhouseTestMixin, APIBaseTest):
                     }
                 ],
             },
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "three_sources",
+                "label",
+                "(SELECT 1 AS label) AS a CROSS JOIN (SELECT 2 AS label) AS b CROSS JOIN (SELECT 3 AS label) AS c",
+                "a.label, b.label, c.label",
+                "c.label",
+            ),
+            (
+                "quoted_names",
+                "`display name`",
+                "(SELECT 1 AS `display name`) AS `left side` CROSS JOIN (SELECT 2 AS `display name`) AS right_side",
+                "`left side`.`display name`, right_side.`display name`",
+                "`left side`.`display name`",
+            ),
+            (
+                "reserved_field",
+                "`null`",
+                "(SELECT 1 AS `null`) AS a CROSS JOIN (SELECT 2 AS `null`) AS b",
+                "`a`.`null`, `b`.`null`",
+                "`a`.`null`",
+            ),
+        ]
+    )
+    @override_settings(DEBUG=False)
+    def test_metadata_marks_the_ambiguous_field_and_names_its_sources(
+        self, _label: str, field: str, sources: str, alternatives: str, qualified: str
+    ):
+        query = f"SELECT {field} FROM {sources}"
+        metadata = self._select(query)
+
+        self.assertFalse(metadata.isValid)
+        self.assertFalse(metadata.internalError)
+        [error] = metadata.errors
+        self.assertEqual((error.start, error.end), (7, 7 + len(field)))
+        self.assertIn(f"({alternatives}). Use a qualified field name.", error.message)
+        self.assertTrue(self._select(f"SELECT {qualified} FROM {sources}").isValid)
+
+    @override_settings(DEBUG=False)
+    def test_metadata_keeps_ambiguous_field_error_when_suggestion_parser_fails(self):
+        query = "SELECT label FROM (SELECT 1 AS label) AS a CROSS JOIN (SELECT 2 AS label) AS b"
+
+        def fail_on_suggestion(expr, *args, **kwargs):
+            if expr in ("a.label", "b.label"):
+                raise RuntimeError("Parser unavailable")
+            return parse_expr(expr, *args, **kwargs)
+
+        with patch("posthog.hogql.parser.parse_expr", side_effect=fail_on_suggestion):
+            metadata = self._select(query)
+
+        self.assertFalse(metadata.internalError)
+        [error] = metadata.errors
+        self.assertEqual(query[error.start : error.end], "label")
+        self.assertIn("(`a`.`label`, `b`.`label`). Use a qualified field name.", error.message)
+
+    @parameterized.expand(
+        [
+            (
+                "unnamed",
+                "(SELECT 1 AS x) CROSS JOIN (SELECT 2 AS x)",
+                "",
+            ),
+            (
+                "explicit_and_generated",
+                "(SELECT 1 AS x) AS __join_1 CROSS JOIN (SELECT 2 AS x) CROSS JOIN (SELECT 3 AS x) AS named",
+                " (__join_1.x, named.x)",
+            ),
+        ]
+    )
+    @override_settings(DEBUG=False)
+    def test_metadata_offers_only_user_written_aliases_for_ambiguous_unnamed_joins(
+        self, _label: str, sources: str, alternatives: str
+    ):
+        [error] = self._select(f"SELECT x FROM {sources}").errors
+        self.assertEqual(
+            error.message,
+            f"Ambiguous query. Found multiple sources for field: x{alternatives}. "
+            "Give unnamed sources an alias, then use a qualified field name.",
         )
 
     @parameterized.expand(
@@ -1069,8 +1150,9 @@ class TestMetadata(ClickhouseTestMixin, APIBaseTest):
         metadata = self._expr("is_identified", "persons")
         self.assertEqual(metadata.isValid, True)
 
+    @parameterized.expand(["missing", "matching", "different"])
     @patch("posthog.hogql.metadata.Database.create_for")
-    def test_metadata_resolves_database_from_connection_id(self, mock_create_for):
+    def test_metadata_resolves_database_from_connection_id(self, supplied_catalog: str, mock_create_for):
         source = ExternalDataSource.objects.create(
             source_id="selected-upstream-source",
             connection_id="selected-connection",
@@ -1081,18 +1163,32 @@ class TestMetadata(ClickhouseTestMixin, APIBaseTest):
             access_method=ExternalDataSource.AccessMethod.DIRECT,
         )
 
-        get_hogql_metadata(
+        connection_database = Database(include_posthog_tables=False)
+        connection_database._connection_id = str(source.id)
+        mock_create_for.return_value = connection_database
+        database = None
+        if supplied_catalog != "missing":
+            database = Database(include_posthog_tables=False)
+            database._connection_id = str(source.id) if supplied_catalog == "matching" else str(self.organization.id)
+
+        metadata = get_hogql_metadata(
             query=HogQLMetadata(
                 kind="HogQLMetadata",
                 language=HogLanguage.HOG_QL,
                 query="SELECT 1",
                 response=None,
                 connectionId=str(source.id),
+                freshSources=True,
             ),
             team=self.team,
             user=self.user,
+            database=database,
         )
 
+        self.assertTrue(metadata.isValid, metadata.errors)
+        if supplied_catalog == "matching":
+            self.assertEqual(mock_create_for.call_count, 0)
+            return
         self.assertEqual(mock_create_for.call_count, 1)
         self.assertEqual(mock_create_for.call_args.kwargs["team"], self.team)
         self.assertEqual(mock_create_for.call_args.kwargs["user"], self.user)

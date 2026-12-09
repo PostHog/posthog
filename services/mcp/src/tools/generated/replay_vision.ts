@@ -5,8 +5,10 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/replay_vision/api'
 import { withUiApp } from '@/resources/ui-apps'
 import {
+    ScannerConfigInputSchema,
     ScannerEstimateRecordingsFilterSchema,
     ScannerRecordingsFilterSchema,
+    ScannerUpdateConfigInputSchema,
     ScannerUpdateRecordingsFilterSchema,
 } from '@/schema/tool-inputs'
 import { castBooleanToString } from '@/tools/cast-helpers'
@@ -451,6 +453,8 @@ const visionObservationsGet = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 group: params.group,
+                highlight_category: params.highlight_category,
+                highlight_group: params.highlight_group,
                 include_routine: params.include_routine,
                 labeled: params.labeled,
                 max_score: params.max_score,
@@ -464,8 +468,6 @@ const visionObservationsGet = (): ToolBase<
                 triggered_by: params.triggered_by,
                 variant: params.variant,
                 verdict: params.verdict,
-                watch_category: params.watch_category,
-                watch_group: params.watch_group,
             },
         })
         return withAgentNote(
@@ -964,7 +966,10 @@ const visionScannersCounts = (): ToolBase<
 
 const VisionScannersCreateSchema = () => {
     const VisionScannersCreateBody = orvalSchemas.VisionScannersCreateBody()
-    return VisionScannersCreateBody.extend({ query: ScannerRecordingsFilterSchema })
+    return VisionScannersCreateBody.extend({
+        query: ScannerRecordingsFilterSchema,
+        scanner_config: ScannerConfigInputSchema,
+    })
 }
 
 const visionScannersCreate = (): ToolBase<
@@ -1003,9 +1008,6 @@ const visionScannersCreate = (): ToolBase<
         if (params.sampling_rate !== undefined) {
             body['sampling_rate'] = params.sampling_rate
         }
-        if (params.sampling_mode !== undefined) {
-            body['sampling_mode'] = params.sampling_mode
-        }
         if (params.credit_limit !== undefined) {
             body['credit_limit'] = params.credit_limit
         }
@@ -1026,6 +1028,9 @@ const visionScannersCreate = (): ToolBase<
         }
         if (params.experiment_targeting !== undefined) {
             body['experiment_targeting'] = params.experiment_targeting
+        }
+        if (params.scope !== undefined) {
+            body['scope'] = params.scope
         }
         if (params.query !== undefined) {
             body['query'] = params.query
@@ -1156,9 +1161,6 @@ const visionScannersEstimate = (): ToolBase<
         const body: Record<string, unknown> = {}
         if (params.sampling_rate !== undefined) {
             body['sampling_rate'] = params.sampling_rate
-        }
-        if (params.sampling_mode !== undefined) {
-            body['sampling_mode'] = params.sampling_mode
         }
         if (params.scanner_id !== undefined) {
             body['scanner_id'] = params.scanner_id
@@ -1349,6 +1351,7 @@ const visionScannersList = (): ToolBase<
                 offset: params.offset,
                 order_by: params.order_by,
                 scanner_type: params.scanner_type,
+                scope_kind: params.scope_kind,
                 search: params.search,
                 tags: params.tags,
             },
@@ -1381,6 +1384,8 @@ const visionScannersObservationsGet = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 group: params.group,
+                highlight_category: params.highlight_category,
+                highlight_group: params.highlight_group,
                 include_routine: params.include_routine,
                 labeled: params.labeled,
                 max_score: params.max_score,
@@ -1394,8 +1399,6 @@ const visionScannersObservationsGet = (): ToolBase<
                 triggered_by: params.triggered_by,
                 variant: params.variant,
                 verdict: params.verdict,
-                watch_category: params.watch_category,
-                watch_group: params.watch_group,
             },
         })
         return withAgentNote(
@@ -1430,6 +1433,8 @@ const visionScannersObservationsList = (): ToolBase<
                     date_from: params.date_from,
                     date_to: params.date_to,
                     group: params.group,
+                    highlight_category: params.highlight_category,
+                    highlight_group: params.highlight_group,
                     include_routine: params.include_routine,
                     labeled: params.labeled,
                     limit: params.limit,
@@ -1445,8 +1450,6 @@ const visionScannersObservationsList = (): ToolBase<
                     triggered_by: params.triggered_by,
                     variant: params.variant,
                     verdict: params.verdict,
-                    watch_category: params.watch_category,
-                    watch_group: params.watch_group,
                 },
             })
             return withTextProjection(
@@ -1495,6 +1498,8 @@ const visionScannersObservationsStats = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 group: params.group,
+                highlight_category: params.highlight_category,
+                highlight_group: params.highlight_group,
                 include_routine: params.include_routine,
                 labeled: params.labeled,
                 max_score: params.max_score,
@@ -1508,8 +1513,6 @@ const visionScannersObservationsStats = (): ToolBase<
                 triggered_by: params.triggered_by,
                 variant: params.variant,
                 verdict: params.verdict,
-                watch_category: params.watch_category,
-                watch_group: params.watch_group,
             },
         })
         return withAgentNote(
@@ -1707,7 +1710,10 @@ const VisionScannersUpdateSchema = () => {
     const VisionScannersPartialUpdateParams = orvalSchemas.VisionScannersPartialUpdateParams()
     return VisionScannersPartialUpdateParams.omit({ project_id: true })
         .extend(VisionScannersPartialUpdateBody.shape)
-        .extend({ query: ScannerUpdateRecordingsFilterSchema.optional() })
+        .extend({
+            query: ScannerUpdateRecordingsFilterSchema.optional(),
+            scanner_config: ScannerUpdateConfigInputSchema.optional(),
+        })
 }
 
 const visionScannersUpdate = (): ToolBase<ReturnType<typeof VisionScannersUpdateSchema>, Schemas.ReplayScanner> => ({
@@ -1743,9 +1749,6 @@ const visionScannersUpdate = (): ToolBase<ReturnType<typeof VisionScannersUpdate
         if (params.sampling_rate !== undefined) {
             body['sampling_rate'] = params.sampling_rate
         }
-        if (params.sampling_mode !== undefined) {
-            body['sampling_mode'] = params.sampling_mode
-        }
         if (params.credit_limit !== undefined) {
             body['credit_limit'] = params.credit_limit
         }
@@ -1766,6 +1769,9 @@ const visionScannersUpdate = (): ToolBase<ReturnType<typeof VisionScannersUpdate
         }
         if (params.experiment_targeting !== undefined) {
             body['experiment_targeting'] = params.experiment_targeting
+        }
+        if (params.scope !== undefined) {
+            body['scope'] = params.scope
         }
         if (params.query !== undefined) {
             body['query'] = params.query

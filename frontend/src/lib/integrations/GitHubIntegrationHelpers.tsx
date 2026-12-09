@@ -41,7 +41,9 @@ import { githubIntegrationLogic } from './githubIntegrationLogic'
  * then oldest; broken installs skipped), or a picker built on this offers repositories the
  * server-side validation then rejects.
  */
-export function resolveTeamGitHubIntegration(integrations: IntegrationType[]): IntegrationType | undefined {
+export function resolveTeamGitHubIntegration<
+    T extends Pick<IntegrationType, 'id' | 'created_at' | 'errors'> & { config?: any },
+>(integrations: T[]): T | undefined {
     return integrations
         .filter(
             (integration) =>
@@ -65,6 +67,10 @@ export type GitHubRepositoryPickerProps = {
      * stored short names working; 'full_name' is for callers matching a webhook delivery's
      * "owner/repo" property, which carries no owner otherwise. */
     valueKey?: 'name' | 'full_name'
+    /** Pick the repository on its own when it is the only option and nothing is selected yet. */
+    selectOnlyOption?: boolean
+    /** The project that owns the integration, when it is not the current project. */
+    projectId?: number
 }
 
 export const GitHubRepositoryPicker = ({
@@ -73,8 +79,17 @@ export const GitHubRepositoryPicker = ({
     integrationId,
     className,
     valueKey,
+    selectOnlyOption = false,
+    projectId,
 }: GitHubRepositoryPickerProps): JSX.Element => {
-    const { options, loading, failed, retry } = useRepositories(integrationId, { valueKey })
+    const { options, loading, failed, retry } = useRepositories(integrationId, { valueKey, projectId })
+    const onlyOption = selectOnlyOption && !loading && options.length === 1 ? options[0].key : null
+
+    useEffect(() => {
+        if (onlyOption && !value) {
+            onChange(onlyOption)
+        }
+    }, [onlyOption, value, onChange])
 
     return (
         <div className={className}>
@@ -192,9 +207,9 @@ function RepoOptionLabel({ repo }: { repo: GitHubRepoApi }): JSX.Element {
 
 export function useRepositories(
     integrationId: number,
-    { valueKey = 'name' }: { valueKey?: 'name' | 'full_name' } = {}
+    { valueKey = 'name', projectId }: { valueKey?: 'name' | 'full_name'; projectId?: number } = {}
 ): { options: LemonInputSelectOption[]; loading: boolean; failed: boolean; retry: () => void } {
-    const logic = githubIntegrationLogic({ id: integrationId })
+    const logic = githubIntegrationLogic({ id: integrationId, projectId })
     const { repositories, repositoriesLoading, repositoriesFailed } = useValues(logic)
     const { loadRepositories } = useActions(logic)
 

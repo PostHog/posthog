@@ -12,7 +12,6 @@ import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 
-import { FeaturePreviewSceneGate } from '~/layout/scenes/components/FeaturePreviewSceneGate'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -22,13 +21,11 @@ import { MetricsAlertingSection } from './alerting/MetricsAlertingSection'
 import { metricNamePickerLogic } from './components/metricNamePickerLogic'
 import { MetricsDashboardActions } from './components/MetricsDashboardActions'
 import { MetricsOverview } from './components/MetricsOverview'
-import { MetricsSqlEditor } from './components/MetricsSqlEditor'
 import { metricsUsageTrackingLogic } from './components/metricsUsageTrackingLogic'
 import { MetricsViewer } from './components/MetricsViewer'
 import { QuillMetricsDashboardActions } from './components/QuillMetricsDashboardActions'
 import { MetricsDashboardImportModal } from './dashboardImport/MetricsDashboardImportModal'
 import { metricsEmptyState } from './emptyState/metricsEmptyState'
-import { metricsFeaturePreviewGate } from './featurePreviewGate'
 import { DEFAULT_ACTIVE_TAB, MetricsSceneActiveTab, metricsSceneLogic } from './metricsSceneLogic'
 import { MetricsPrometheusConnectModal } from './prometheusConnect/MetricsPrometheusConnectModal'
 
@@ -39,7 +36,6 @@ const METRICS_FEEDBACK_SURVEY_ID = '01a07c35-6be3-0000-16b3-4cd66a6873f3'
 const TABS: { key: MetricsSceneActiveTab; label: string; 'data-attr': string }[] = [
     { key: 'overview', label: 'Overview', 'data-attr': 'metrics-scene-tab-overview' },
     { key: 'viewer', label: 'Viewer', 'data-attr': 'metrics-scene-tab-viewer' },
-    { key: 'sql', label: 'SQL', 'data-attr': 'metrics-scene-tab-sql' },
     { key: 'alerts', label: 'Alerts', 'data-attr': 'metrics-scene-tab-alerts' },
 ]
 
@@ -52,11 +48,9 @@ export const scene: SceneExport = {
 
 export function MetricsScene(): JSX.Element {
     return (
-        <FeaturePreviewSceneGate config={metricsFeaturePreviewGate}>
-            <SceneContent className="@container/metrics-scene h-[calc(var(--scene-layout-rect-height,_100vh)_-_1rem)]">
-                <MetricsSceneContent />
-            </SceneContent>
-        </FeaturePreviewSceneGate>
+        <SceneContent className="@container/metrics-scene h-[calc(var(--scene-layout-rect-height,_100vh)_-_1rem)]">
+            <MetricsSceneContent />
+        </SceneContent>
     )
 }
 
@@ -67,14 +61,9 @@ const MetricsSceneContent = (): JSX.Element => {
         AccessControlResourceType.Metrics,
         AccessControlLevel.Viewer
     )
-    const metricsSqlDisabledReason = getAccessControlDisabledReason(
-        AccessControlResourceType.WarehouseObjects,
-        AccessControlLevel.Viewer
-    )
     const tabDisabledReasons: Record<MetricsSceneActiveTab, string | null> = {
         overview: metricsViewerDisabledReason,
         viewer: metricsViewerDisabledReason,
-        sql: metricsSqlDisabledReason,
         alerts: metricsViewerDisabledReason,
     }
     // The platform serves metrics alerts only when its own flag is on as well.
@@ -162,14 +151,14 @@ const MetricsSceneContent = (): JSX.Element => {
             />
             <LemonBanner
                 type="warning"
-                dismissKey="metrics-alpha-notice"
                 action={{
                     icon: <IconFeedback />,
                     children: 'Share feedback',
                     onClick: onFeedbackClick,
                 }}
             >
-                Metrics is in alpha. Please share feedback on how to improve the product.
+                <strong>Open alpha:</strong> Metrics is still in active development, so things may change or break.
+                Please share feedback on how to improve the product.
             </LemonBanner>
             <LemonTabs<MetricsSceneActiveTab>
                 activeKey={shownTab}
@@ -189,7 +178,6 @@ const MetricsSceneContent = (): JSX.Element => {
             <div className="flex flex-col gap-2 py-2 flex-1 min-h-0">
                 {shownTab === 'overview' && <MetricsOverview />}
                 {shownTab === 'viewer' && <MetricsViewer />}
-                {shownTab === 'sql' && <MetricsSqlEditor />}
                 {shownTab === 'alerts' && <MetricsAlertingSection />}
             </div>
             <MetricsDashboardImportModal />

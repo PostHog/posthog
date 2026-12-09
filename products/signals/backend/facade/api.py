@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Func, Q, QuerySet, Value
 from django.utils import timezone
 
 import pydantic
@@ -51,7 +51,9 @@ from products.signals.backend.activity_summary.search import (
     search_summaries,
 )
 from products.signals.backend.anomaly_scores import search as anomaly_search
+from products.signals.backend.anomaly_scores.read import AnomalyJudgeKind as AnomalyJudgeKind
 from products.signals.backend.anomaly_scores.search import (
+    VIEWED_WITHIN_DAYS as VIEWED_WITHIN_DAYS,
     AnomalyDashboardNotFound as AnomalyDashboardNotFound,
     AnomalyGroupBy as AnomalyGroupBy,
     AnomalyHistoryFilters as AnomalyHistoryFilters,
@@ -60,11 +62,15 @@ from products.signals.backend.anomaly_scores.search import (
     AnomalyOrder as AnomalyOrder,
     AnomalySearchFilters as AnomalySearchFilters,
     AnomalySearchResult as AnomalySearchResult,
+    AnomalySeriesPoints as AnomalySeriesPoints,
+    AnomalySeriesRef as AnomalySeriesRef,
 )
 from products.signals.backend.artefact_schemas import (
+    SIGNALS_PRODUCT,
     # Re-exported so the Slack mention handler can label the task it starts from a report's
     # notification thread without naming the relationship vocabulary itself.
     TASK_RUN_TYPE_DISCUSSION as TASK_RUN_TYPE_DISCUSSION,
+    TASK_RUN_TYPE_IMPLEMENTATION,
 )
 from products.signals.backend.briefing_reports import (
     IMPLEMENTATION_PR_STATES as IMPLEMENTATION_PR_STATES,
@@ -79,6 +85,7 @@ from products.signals.backend.facade.source_scouts import (
     SOURCE_TEMPLATE_HASH_METADATA_KEY,
     SOURCE_TEMPLATE_METADATA_KEY,
 )
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.hybrid_search import (
     SearchMode as SearchMode,
     SemanticSearchUnavailable as SemanticSearchUnavailable,
@@ -90,6 +97,7 @@ from products.signals.backend.inbox_summary import (
 from products.signals.backend.models import (
     SignalReport,
     SignalReportPullRequest,
+    SignalReportSlackThread,
     SignalScoutConfig,
     SignalScoutRun,
     SignalSourceConfig,
@@ -141,6 +149,7 @@ from products.signals.backend.scout_harness.workflow_runs import (
     # rule, the workflow cooldown, single-flight, dispatch) happens here.
     start_workflow_scout_run as start_workflow_scout_run,
 )
+from products.signals.backend.scout_skill_variant_access import skill_variant_for_run
 from products.signals.backend.signal_metadata import SourceSliceSignalStats, fetch_signal_stats_for_source_slice
 from products.signals.backend.spend import complete_signal_pipeline, finalized_signal_ids, signal_id_for
 from products.signals.backend.spend_billing import system_source_exempt
@@ -325,6 +334,13 @@ def search_anomalies(*, team: Team, user: User, filters: AnomalySearchFilters, n
     return anomaly_search.search(team, user, filters, now)
 
 
+def get_anomaly_series_points(
+    *, team: Team, user: User, series: Sequence[AnomalySeriesRef], now: datetime
+) -> list[AnomalySeriesPoints]:
+    """The chart points of each requested series the user can read, over the chart window of its interval."""
+    return anomaly_search.chart_points(team, user, series, now)
+
+
 def get_anomaly_insight_history(
     *, team: Team, user: User, filters: AnomalyHistoryFilters, now: datetime
 ) -> AnomalyInsightHistory | None:
@@ -358,6 +374,58 @@ def get_scout_trial_skill_override(*, team_id: int, task_id: uuid.UUID, token_id
     if launch.skill_name != run.skill_name or launch.skill_version != run.skill_version:
         return None
     return ScoutTrialSkill(name=launch.skill_name, version=launch.skill_version, body=launch.skill_body)
+
+
+@frozen
+class ScoutSkillVariantFile:
+    path: str
+    content: str = dataclasses.field(repr=False)
+    sha256: str
+    size: int
+    line_count: int
+    char_count: int
+
+
+@frozen
+class ScoutRunSkillVariant:
+    name: str
+    version: int
+    # None keeps the stored body.
+    body: str | None = dataclasses.field(repr=False)
+    # Each file replaces the stored file at its path, or adds a file the stored row does not have.
+    files: tuple[ScoutSkillVariantFile, ...] = dataclasses.field(repr=False)
+
+    def file_content(self, path: str) -> str | None:
+        return next((file.content for file in self.files if file.path == path), None)
+
+
+def get_scout_run_skill_variant(
+    *, team_id: int, task_id: uuid.UUID, token_id: uuid.UUID, skill_name: str
+) -> ScoutRunSkillVariant | None:
+    """The skill body experiment text a scout run's sandbox token reads for `skill_name`, or None.
+
+    None means the caller serves the stored row. Serve a variant only on the row at its `version`.
+    """
+    run_variant = skill_variant_for_run(team_id=team_id, task_id=task_id, token_id=token_id, skill_name=skill_name)
+    if run_variant is None:
+        return None
+    variant = run_variant.variant
+    return ScoutRunSkillVariant(
+        name=variant.skill_name,
+        version=run_variant.skill_version,
+        body=variant.body,
+        files=tuple(
+            ScoutSkillVariantFile(
+                path=file.path,
+                content=file.content,
+                sha256=file.sha256,
+                size=file.size,
+                line_count=file.line_count,
+                char_count=file.char_count,
+            )
+            for file in variant.files
+        ),
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -513,6 +581,79 @@ def remove_reviewer_from_slack(
         logger.exception("signals_remove_reviewer_from_slack_failed", report_id=report_id, team_id=team_id)
         return "failed"
     return "removed" if removed else "not_reviewer"
+
+
+def report_slack_thread_pr_notified(
+    *, team_id: int, slack_workspace_id: str, channel: str, thread_ts: str, pr_url: str
+) -> bool:
+    return (
+        SignalReportSlackThread.objects.for_team(team_id)
+        .filter(
+            slack_workspace_id=slack_workspace_id,
+            channel=channel,
+            thread_ts=thread_ts,
+            notified_pr_urls__contains=[pr_url],
+        )
+        .exists()
+    )
+
+
+def mark_report_slack_thread_pr_notified(
+    *, team_id: int, slack_workspace_id: str, channel: str, thread_ts: str, pr_url: str
+) -> None:
+    SignalReportSlackThread.objects.for_team(team_id).filter(
+        slack_workspace_id=slack_workspace_id, channel=channel, thread_ts=thread_ts
+    ).exclude(notified_pr_urls__contains=[pr_url]).update(
+        notified_pr_urls=Func("notified_pr_urls", Value(pr_url), function="array_append")
+    )
+
+
+def notify_implementation_prs_opened(
+    team_id: int, task_id: str, pr_urls: list[str], *, run_id: str | None = None
+) -> None:
+    from products.signals.backend.implementation_pr_notification_tasks import (  # noqa: PLC0415 - avoids the signals/tasks facade cycle
+        deliver_implementation_pr_notifications,
+    )
+    from products.signals.backend.slack_report_threads import eligible_implementation_pr_urls  # noqa: PLC0415
+
+    try:
+        urls = eligible_implementation_pr_urls(team_id=team_id, task_id=task_id, pr_urls=pr_urls)
+        if urls:
+            transaction.on_commit(
+                lambda: deliver_implementation_pr_notifications.delay(
+                    team_id=team_id, task_id=task_id, pr_urls=urls, run_id=run_id
+                )
+            )
+    except Exception:
+        logger.exception("signals_inbox_pr_notification_failed", team_id=team_id, task_id=task_id)
+
+
+def notify_implementation_pr_opened(team_id: int, task_id: str, pr_url: str) -> None:
+    notify_implementation_prs_opened(team_id, task_id, [pr_url])
+
+
+def notify_report_slack_thread_created(team_id: int, report_id: str) -> None:
+    from products.signals.backend.models import (
+        SignalReport,  # noqa: PLC0415 - keeps model imports off the facade import path
+    )
+    from products.tasks.backend.facade.api import (
+        get_pull_requests_for_tasks,  # noqa: PLC0415 - avoids the signals/tasks facade cycle
+    )
+
+    try:
+        task_ids = [
+            run.task_id
+            for run in SignalReport.associated_task_runs(
+                team_id=team_id, report_id=report_id, product=SIGNALS_PRODUCT, type=TASK_RUN_TYPE_IMPLEMENTATION
+            )
+        ]
+        for task_id, pull_requests in get_pull_requests_for_tasks(team_id, task_ids).items():
+            for run_id in dict.fromkeys(pr.run_id for pr in pull_requests):
+                notify_implementation_prs_opened(
+                    team_id, task_id, [pr.url for pr in pull_requests if pr.run_id == run_id], run_id=run_id
+                )
+    except Exception:
+        logger.exception("signals_inbox_existing_pr_notification_failed", team_id=team_id, report_id=report_id)
 
 
 def report_id_for_slack_thread(*, team_id: int, slack_workspace_id: str, channel: str, thread_ts: str) -> str | None:
@@ -973,6 +1114,7 @@ async def emit_signal(
     sync_with_source: bool = False,
     source_match_signal_id: str | None = None,
     source_match_report_id: str | None = None,
+    observed_at: datetime | None = None,
 ) -> bool:
     """
     Emit a signal for grouping and potential report generation, fire-and-forget.
@@ -1046,7 +1188,14 @@ async def emit_signal(
     is_enabled = await database_sync_to_async(SignalSourceConfig.is_source_enabled, thread_sensitive=False)(
         team.id, source_product, source_type
     )
-    if not is_enabled:
+    if observed_at is not None and timezone.is_naive(observed_at):
+        observed_at = observed_at.replace(tzinfo=UTC)
+    stale_before_activation = False
+    if is_enabled and observed_at is not None and observed_at <= timezone.now() - SIGNAL_BACKLOG_WINDOW:
+        from products.signals.backend.github_disconnect import predates_signal_activation  # noqa: PLC0415
+
+        stale_before_activation = await database_sync_to_async(predates_signal_activation)(team, observed_at)
+    if not is_enabled or stale_before_activation:
         if signal_id:
             await database_sync_to_async(complete_signal_pipeline)(
                 team_id=team.id, signal_id=signal_id, billing_exempt=system_source_exempt(source_product)
@@ -1160,6 +1309,7 @@ async def emit_signal(
         sync_with_source=sync_with_source,
         source_match_signal_id=source_match_signal_id,
         source_match_report_id=source_match_report_id,
+        observed_at=(observed_at or timezone.now()).isoformat(),
     )
 
     # Ensure the buffer workflow is running (idempotent)
@@ -1556,6 +1706,10 @@ def update_scout_for_source(
         config.run_cron_schedule = run_cron_schedule
         config.schedule_changed_at = datetime.now(UTC)
         update_fields += ["run_cron_schedule", "schedule_changed_at"]
+    stored_routes = (config.output_destinations or {}).get("messages")
+    if output_destinations is not None and "messages" not in output_destinations and stored_routes:
+        # Message routes are owner-set on the scout surface, so a source product's delivery update keeps them.
+        output_destinations = {**output_destinations, "messages": stored_routes}
     if output_destinations is not None and output_destinations != config.output_destinations:
         config.output_destinations = output_destinations
         update_fields.append("output_destinations")
@@ -2021,6 +2175,46 @@ def scout_enable_refusal_for_product(
     ):
         return ScoutEnableRefusal.NOT_SKILL_AUTHOR
     return None
+
+
+@frozen
+class ScoutSchedule:
+    """Roughly when a product's scout last looked at its surface and when it looks next."""
+
+    # The last dispatch or pre-check. A dispatch can still end without a run, for example over quota.
+    last_checked_at: datetime | None
+    # None before the first run, while the scout is paused, and when a cron schedule or a backoff decides it.
+    next_check_at: datetime | None
+
+
+def scout_schedule_for_product(*, team_id: int, skill_name: str) -> ScoutSchedule | None:
+    """The scout's last check and estimated next one, or None when the project has no config for it.
+
+    A pre-check that skips the run still counts as a check, because the scout looked and found nothing new.
+    """
+    config = (
+        SignalScoutConfig.objects.for_team(team_id)
+        .filter(skill_name=skill_name)
+        .only(
+            "enabled",
+            "last_run_at",
+            "last_precheck_at",
+            "run_interval_minutes",
+            "run_cron_schedule",
+            "background_backoff_level",
+        )
+        .first()
+    )
+    if config is None:
+        return None
+    checks = [moment for moment in (config.last_run_at, config.last_precheck_at) if moment is not None]
+    on_plain_interval = config.enabled and not config.run_cron_schedule and not config.background_backoff_level
+    next_check_at = (
+        config.last_run_at + timedelta(minutes=config.run_interval_minutes)
+        if on_plain_interval and config.last_run_at is not None
+        else None
+    )
+    return ScoutSchedule(last_checked_at=max(checks) if checks else None, next_check_at=next_check_at)
 
 
 def scout_status_for_product(*, team_id: int, skill_name: str) -> str | None:

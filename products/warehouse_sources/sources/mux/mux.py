@@ -12,6 +12,9 @@ from requests import Request, Response
 from products.warehouse_sources.sources.mux.settings import (
     BREAKDOWN_DIMENSIONS,
     DATA_METRICS,
+    DELIVERY_USAGE_MAX_HISTORY,
+    DELIVERY_USAGE_OVERLAP,
+    DELIVERY_USAGE_SETTLE_DELAY,
     MUX_ENDPOINTS,
     MuxEndpointConfig,
 )
@@ -22,12 +25,14 @@ from products.warehouse_sources.sources.sdk import (
     EndpointResource,
     JSONResponseCursorPaginator,
     Resource,
+    ResponseAction,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
     make_parent_key_name,
     make_tracked_session,
+    resolve_incremental_start,
     rest_api_resource,
     rest_api_resources,
     validate_via_probe,
@@ -43,6 +48,16 @@ DEFAULT_VALIDATION_PATH = "/video/v1/assets"
 # processing a view minutes after it ended, so a view can surface with a `view_end` we've already
 # passed; the overlap re-fetches that boundary and the merge on `id` dedupes the repeats.
 INCREMENTAL_OVERLAP = timedelta(hours=1)
+
+# Some Mux Data accounts reject one metric (seen for `max_request_latency`) with a 400 and the generic
+# `bad_request` type, whatever the window. Skip that metric so the other metrics still sync. Other
+# errors, such as `invalid_timeframe` or a 401/403, still fail the sync.
+METRIC_NOT_AVAILABLE_ACTION: ResponseAction = {
+    "status_code": 400,
+    "json_field": "error.type",
+    "json_values": ["bad_request"],
+    "action": "ignore",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -194,6 +209,38 @@ def _timeframe_params(
     return {"timeframe[]": [start, int(now.timestamp())]}
 
 
+def _day_windows(
+    config: MuxEndpointConfig,
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Optional[Any],
+) -> list[dict[str, int]]:
+    """Split the sync window into whole UTC days, oldest first, as `timeframe_start`/`timeframe_end` epochs.
+
+    The last day ends at or before now minus the settle delay, so every requested day is complete.
+    Incremental syncs start from the day of the stored `timeframe_start`, less the overlap.
+    No day starts before the first whole UTC day inside Mux's 90-day delivery-usage history.
+    """
+    now = datetime.now(tz=UTC)
+    day = timedelta(days=1)
+    end = (now - DELIVERY_USAGE_SETTLE_DELAY).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = resolve_incremental_start(
+        config.supports_incremental and should_use_incremental_field,
+        db_incremental_field_last_value,
+        default=end - config.lookback,
+        lookback=DELIVERY_USAGE_OVERLAP,
+    ).replace(hour=0, minute=0, second=0, microsecond=0)
+    # The next midnight strictly after the history boundary, so the start stays inside it while the
+    # requests run.
+    earliest = (now - DELIVERY_USAGE_MAX_HISTORY).replace(hour=0, minute=0, second=0, microsecond=0) + day
+    start = max(start, earliest)
+
+    windows: list[dict[str, int]] = []
+    while start + day <= end:
+        windows.append({"timeframe_start": int(start.timestamp()), "timeframe_end": int((start + day).timestamp())})
+        start += day
+    return windows
+
+
 def _to_number(value: Any, cast: Callable[[float], float | int]) -> float | int | None:
     # Timeseries points carry numbers as strings or numbers depending on the metric.
     if value is None or value == "":
@@ -258,6 +305,32 @@ def _timeseries_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _overall_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn an overall-metric response into one row, keyed by the metric from the parent."""
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return []
+    meta = body.get("meta") or {}
+    return [
+        {
+            "metric": body[make_parent_key_name("metrics", "metric")],
+            "value": data.get("value"),
+            "total_views": data.get("total_views"),
+            "total_watch_time": data.get("total_watch_time"),
+            "total_playing_time": data.get("total_playing_time"),
+            "aggregation": meta.get("aggregation"),
+        }
+    ]
+
+
+# Fan-out endpoints whose response body is not a `data` list of rows. The whole body is selected and
+# turned into rows after the parent's metric is merged into it.
+_BODY_ROW_BUILDERS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "metric_timeseries": _timeseries_rows,
+    "metric_overall": _overall_rows,
+}
+
+
 def _fan_out_resource(
     config: MuxEndpointConfig,
     client: ClientConfig,
@@ -267,10 +340,20 @@ def _fan_out_resource(
     job_id: str,
     resume_hook: Callable[[Optional[dict[str, Any]]], None],
     initial_state: Optional[dict[str, Any]],
+    day_windows: Optional[list[dict[str, int]]] = None,
 ) -> Resource:
-    """Build a Mux Data endpoint keyed by metric or dimension as a framework parent/child fan-out."""
+    """Build an endpoint keyed by metric, dimension or day as a framework parent/child fan-out."""
     parent: EndpointResource
-    if config.fan_out == "dimensions":
+    if config.fan_out == "days":
+        parent_name = "days"
+        keys = ["timeframe_start", "timeframe_end"]
+        resolve_fields = keys
+        parent = {
+            "name": parent_name,
+            "endpoint": {"path": "/video/v1/delivery-usage"},
+            "data_iterator": _static_pages(day_windows or []),
+        }
+    elif config.fan_out == "dimensions":
         parent_name = "dimensions"
         resolve_fields, keys = ["values_path"], ["dimension"]
         parent = {
@@ -305,11 +388,11 @@ def _fan_out_resource(
         },
         "paginator": paginator,
     }
+    if config.fan_out in ("metrics", "metric_dimensions"):
+        child_endpoint["response_actions"] = [METRIC_NOT_AVAILABLE_ACTION]
     child: EndpointResource = {"name": config.name, "endpoint": child_endpoint, "include_from_parent": keys}
-    if config.fan_out == "metrics":
-        # The timeseries body holds `data` as `[interval, value, views]` arrays, so the whole body is
-        # selected and exploded into rows after the parent's metric is merged into it.
-        child["data_map"] = _timeseries_rows
+    if config.name in _BODY_ROW_BUILDERS:
+        child["data_map"] = _BODY_ROW_BUILDERS[config.name]
     else:
         child_endpoint["data_selector"] = "data"
         child["data_map"] = _lift_parent_keys(parent_name, keys)
@@ -403,8 +486,13 @@ def mux_source(
 
     resource: Resource
     if config.fan_out is not None:
+        day_windows = (
+            _day_windows(config, should_use_incremental_field, db_incremental_field_last_value)
+            if config.fan_out == "days"
+            else None
+        )
         resource = _fan_out_resource(
-            config, client, params, paginator, team_id, job_id, save_checkpoint, initial_paginator_state
+            config, client, params, paginator, team_id, job_id, save_checkpoint, initial_paginator_state, day_windows
         )
     else:
         rest_config: RESTAPIConfig = {
@@ -442,7 +530,8 @@ def mux_source(
         partition_format="month" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,
         # Oldest-first for incremental video views (see `order_direction` above); the default is fine
-        # for full-refresh endpoints, where the watermark isn't tracked.
-        sort_mode="asc",
+        # for full-refresh endpoints, where the watermark isn't tracked. Delivery usage pages within
+        # each day in no documented order, so an interrupted run restarts from the stored watermark.
+        sort_mode=None if config.fan_out == "days" else "asc",
         column_hints=resource.column_hints,
     )

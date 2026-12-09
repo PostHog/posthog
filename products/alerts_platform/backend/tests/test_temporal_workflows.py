@@ -3,6 +3,7 @@ import asyncio
 import logging
 import datetime as dt
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.conf import settings
 from django.db import OperationalError
+from django.test import override_settings
 
 import pytest_asyncio
 from opentelemetry import trace
@@ -36,8 +38,10 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from posthog.models.scoping import team_scope
 
+from products.alerts_platform.backend.delivery.evaluation import DeliveryOutcome
 from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL
-from products.alerts_platform.backend.delivery.transport import DeliveryError, RefusedEverywhere
+from products.alerts_platform.backend.delivery.transport import DeliveryError, FailedAtDestinations, RefusedEverywhere
+from products.alerts_platform.backend.facade.api import due_checks
 from products.alerts_platform.backend.facade.contracts import (
     AlertBatchKey,
     AlertDeliveryRequest,
@@ -47,6 +51,7 @@ from products.alerts_platform.backend.facade.contracts import (
     OrchestrateResult,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind
 from products.alerts_platform.backend.facade.temporal import (
     DELIVERY_ACTIVITIES,
     DELIVERY_EXECUTION_TIMEOUT,
@@ -430,14 +435,52 @@ async def test_a_split_delivery_sends_every_part_then_routes_each_even_after_one
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "refusal, attempts",
+    "workflow_name, sender, refusal, attempts, fails",
     [
-        (RefusedEverywhere("1 destination(s) failed: Slack refused the message: not_in_channel."), 1),
-        (DeliveryError("2 destination(s) failed: not_in_channel; ConnectTimeout"), 3),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_evaluation",
+            RefusedEverywhere("1 destination(s) failed: Slack refused the message: not_in_channel."),
+            1,
+            False,
+        ),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_evaluation",
+            FailedAtDestinations("2 destination(s) failed: not_in_channel; status 503"),
+            3,
+            False,
+        ),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_evaluation",
+            DeliveryError("2 destination(s) failed: not_in_channel; ConnectTimeout"),
+            3,
+            True,
+        ),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_routes",
+            FailedAtDestinations("1 receiver(s) failed: not_in_channel; status 503"),
+            3,
+            False,
+        ),
+        (
+            "alerts-platform-hand-over",
+            "deliver_handoff",
+            FailedAtDestinations("1 incident action(s) failed: not_in_channel; status 429"),
+            3,
+            False,
+        ),
     ],
 )
-async def test_a_delivery_refused_everywhere_is_not_retried(
-    environment: WorkflowEnvironment, refusal: DeliveryError, attempts: int
+async def test_a_delivery_fails_only_when_a_failed_send_was_the_platforms(
+    environment: WorkflowEnvironment,
+    workflow_name: str,
+    sender: str,
+    refusal: DeliveryError,
+    attempts: int,
+    fails: bool,
 ) -> None:
     calls: list[str] = []
 
@@ -446,8 +489,13 @@ async def test_a_delivery_refused_everywhere_is_not_retried(
         raise refusal
 
     with (
-        patch.object(alert_workflows, "deliver_evaluation", side_effect=refused),
+        patch.object(
+            alert_workflows,
+            "deliver_evaluation",
+            return_value=DeliveryOutcome(live=True, sent=1, skipped_without_transport=0),
+        ),
         patch.object(alert_workflows, "deliver_routes", return_value=0),
+        patch.object(alert_workflows, sender, side_effect=refused),
     ):
         async with Worker(
             environment.client,
@@ -457,7 +505,7 @@ async def test_a_delivery_refused_everywhere_is_not_retried(
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             handle = await environment.client.start_workflow(
-                "alerts-platform-deliver-preview",
+                workflow_name,
                 AlertDeliveryRequest(
                     source=SourceKind.LOGS,
                     team_id=1,
@@ -470,12 +518,14 @@ async def test_a_delivery_refused_everywhere_is_not_retried(
                 task_queue=settings.ALERTS_PLATFORM_DELIVERY_TASK_QUEUE,
                 execution_timeout=DELIVERY_EXECUTION_TIMEOUT,
             )
-            with pytest.raises(WorkflowFailureError) as failure:
-                await handle.result()
+            if fails:
+                with pytest.raises(WorkflowFailureError) as failure:
+                    await handle.result()
+                assert isinstance(failure.value.cause, ActivityError)
+                assert "not_in_channel" in str(failure.value.cause.cause)
+            else:
+                assert await handle.result() is None
 
-    assert isinstance(failure.value.cause, ActivityError)
-    assert isinstance(failure.value.cause.cause, ApplicationError)
-    assert "not_in_channel" in str(failure.value.cause.cause)
     assert len(calls) == attempts
 
 
@@ -606,7 +656,14 @@ async def test_probe_workflow_cancellation_does_not_start_delivery() -> None:
 
 class TestDemandDiscovery(APIBaseTest):
     def _configuration(
-        self, *, minutes_ago: int | None, enabled: bool = True, name: str = "alert", check_status: str = "ok"
+        self,
+        *,
+        minutes_ago: int | None,
+        enabled: bool = True,
+        name: str = "alert",
+        check_status: str = "ok",
+        alert_kind: str = "threshold",
+        source_kind: SourceKind = SourceKind.LOGS,
     ):
         with team_scope(self.team.id):
             return PlatformAlertConfiguration.objects.create(
@@ -614,7 +671,8 @@ class TestDemandDiscovery(APIBaseTest):
                 name=name,
                 enabled=enabled,
                 check_status=check_status,
-                source_kind=PlatformAlertConfiguration.SourceKind.LOGS,
+                source_kind=source_kind,
+                alert_kind=alert_kind,
                 source_config={},
                 check_interval_minutes=5,
                 next_check_at=None if minutes_ago is None else self.tick - dt.timedelta(minutes=minutes_ago),
@@ -658,28 +716,62 @@ class TestDemandDiscovery(APIBaseTest):
         self._configuration(minutes_ago=1, name="first")
         self._configuration(minutes_ago=1, name="second")
         self._configuration(minutes_ago=2, name="older")
+        self._configuration(minutes_ago=1, name="new patterns", alert_kind="appearance")
 
         discovered = demand.discover_demand(self.tick.isoformat())
 
-        # Two configurations, one key: a key is a team and a minute, not an alert.
-        assert discovered.batch_keys_by_source == {SourceKind.LOGS: [self._key(2), self._key(1)]}
+        # Two configurations, one key: a key is a team and a minute, not an alert. An appearance alert
+        # in the same minute gets a key of its own, because the platform evaluates it, not the source.
+        assert discovered.batch_keys_by_source == {
+            SourceKind.LOGS: [
+                self._key(2),
+                self._key(1),
+                replace(self._key(1), alert_kind=PlatformAlertKind.APPEARANCE),
+            ]
+        }
 
-    def test_the_bound_keeps_the_oldest_due_keys_and_counts_the_rest(self) -> None:
-        self._configuration(minutes_ago=1, name="newer")
-        self._configuration(minutes_ago=5, name="oldest")
+    @override_settings(ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY=2)
+    def test_a_large_metrics_minute_splits_into_keys_that_each_read_only_their_own_checks(self) -> None:
+        metrics_ids = {
+            str(self._configuration(minutes_ago=1, name=f"metrics {i}", source_kind=SourceKind.METRICS).id)
+            for i in range(7)
+        }
+        for i in range(7):
+            self._configuration(minutes_ago=1, name=f"logs {i}")
+
+        discovered = demand.discover_demand(self.tick.isoformat())
+
+        assert discovered.batch_keys_by_source[SourceKind.LOGS] == [self._key(1)]
+        metrics_keys = discovered.batch_keys_by_source[SourceKind.METRICS]
+        assert metrics_keys == [replace(self._key(1), chunk=chunk, chunks=4) for chunk in range(4)]
+        read_by_key = [
+            {
+                str(check.id)
+                for check in due_checks(
+                    self.team.id, SourceKind.METRICS.value, key.slot, self.tick, chunk=key.chunk, chunks=key.chunks
+                )
+            }
+            for key in metrics_keys
+        ]
+        assert sorted(id_ for ids in read_by_key for id_ in ids) == sorted(metrics_ids)
+
+    @parameterized.expand(
+        [
+            ("oldest_due_wins", 1, 5),
+            ("never_checked_wins", 5, None),
+        ]
+    )
+    def test_the_bound_keeps_the_oldest_due_keys_and_counts_the_rest(
+        self, _name: str, left_out_minutes_ago: int, kept_minutes_ago: int | None
+    ) -> None:
+        self._configuration(minutes_ago=left_out_minutes_ago, name="left out")
+        self._configuration(minutes_ago=kept_minutes_ago, name="kept")
 
         bounded = demand.discover_demand(self.tick.isoformat(), limits_by_source={SourceKind.LOGS: 1})
 
-        # Oldest first, so a key the bound leaves out grows more overdue and wins a later tick.
-        assert bounded.batch_keys_by_source == {SourceKind.LOGS: [self._key(5)]}
+        # A never-checked configuration belongs to this tick, so its key is the tick's own minute.
+        assert bounded.batch_keys_by_source == {SourceKind.LOGS: [self._key(kept_minutes_ago or 0)]}
         assert bounded.omitted_by_source == {SourceKind.LOGS: 1}
-
-    def test_a_configuration_never_checked_belongs_to_this_tick(self) -> None:
-        self._configuration(minutes_ago=None, name="never checked")
-
-        discovered = demand.discover_demand(self.tick.isoformat())
-
-        assert discovered.batch_keys_by_source == {SourceKind.LOGS: [self._key(0)]}
 
     @parameterized.expand([("invalid",), ("2026-09-16T10:00:00",)])
     def test_discovery_rejects_invalid_cutoff(self, cutoff: str) -> None:

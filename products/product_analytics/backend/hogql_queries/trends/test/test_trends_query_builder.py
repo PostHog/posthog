@@ -27,6 +27,7 @@ from posthog.hogql.query import HogQLQueryExecutor
 from posthog.hogql.timings import HogQLTimings
 
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
+from posthog.models.instance_setting import override_instance_config
 
 from products.product_analytics.backend.hogql_queries.trends.trends_query_builder import TrendsQueryBuilder
 
@@ -50,7 +51,7 @@ class TestTrendsQueryBuilder(QueryMatchingTest, BaseTest):
                 properties={"$geoip_country_code": "AU"},
             )
 
-    def get_response(self, trends_query: TrendsQuery) -> HogQLQueryResponse:
+    def get_query_builder(self, trends_query: TrendsQuery) -> TrendsQueryBuilder:
         query_date_range = QueryDateRange(
             date_range=trends_query.dateRange,
             team=self.team,
@@ -64,7 +65,7 @@ class TestTrendsQueryBuilder(QueryMatchingTest, BaseTest):
         if isinstance(trends_query.series[0], DataWarehouseNode):
             raise Exception("Data Warehouse queries are not supported in this test")
 
-        query_builder = TrendsQueryBuilder(
+        return TrendsQueryBuilder(
             trends_query=trends_query,
             team=self.team,
             query_date_range=query_date_range,
@@ -73,12 +74,14 @@ class TestTrendsQueryBuilder(QueryMatchingTest, BaseTest):
             modifiers=modifiers,
         )
 
+    def get_response(self, trends_query: TrendsQuery) -> HogQLQueryResponse:
+        query_builder = self.get_query_builder(trends_query)
         query = query_builder.build_query()
 
         return HogQLQueryExecutor(
             query=query,
             team=self.team,
-            timings=timings,
+            timings=query_builder.timings,
         ).execute()
 
     def test_column_names(self):
@@ -146,14 +149,18 @@ class TestTrendsQueryBuilder(QueryMatchingTest, BaseTest):
         flag_path = (
             "products.product_analytics.backend.hogql_queries.trends.trends_query_builder.feature_enabled_or_false"
         )
-        with patch(flag_path, return_value=False):
-            original = self.get_response(query)
-        with patch(flag_path, side_effect=lambda flag, *args, **kwargs: flag == "trends-breakdown-rank-before-arrays"):
-            optimized = self.get_response(query)
+        signature = self.get_query_builder(query).ranked_breakdown_query_signature
+        with override_instance_config("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", signature or ""):
+            with patch(flag_path, return_value=False):
+                original = self.get_response(query)
+            with patch(
+                flag_path, side_effect=lambda flag, *args, **kwargs: flag == "trends-breakdown-rank-before-arrays"
+            ):
+                optimized = self.get_response(query)
         assert optimized.results == original.results
         assert optimized.columns == original.columns
         assert optimized.types == original.types
-        if math == "total" and smoothing is None and display is None:
+        if math == "total" and smoothing is None and display is None and not action:
             assert optimized.clickhouse is not None
             assert "dense_rank()" in optimized.clickhouse
             assert "arrayFold" not in optimized.clickhouse
@@ -167,6 +174,68 @@ class TestTrendsQueryBuilder(QueryMatchingTest, BaseTest):
         else:
             assert optimized.clickhouse == original.clickhouse
 
+    @parameterized.expand(
+        [
+            ("weekly_active", "day", "UTC", False, None),
+            ("monthly_active", "day", "America/Los_Angeles", False, None),
+            ("weekly_active", "day", "America/Los_Angeles", True, None),
+            ("monthly_active", "day", "UTC", True, None),
+            ("weekly_active", "day", "UTC", False, "BoldNumber"),
+            ("monthly_active", "day", "UTC", True, "ActionsBarValue"),
+            ("weekly_active", "hour", "UTC", False, None),
+        ]
+    )
+    @time_machine.travel("2023-02-21", tick=False)
+    def test_active_users_day_offsets_preserves_results(
+        self,
+        math: BaseMathType,
+        interval: IntervalType,
+        project_timezone: str,
+        breakdown: bool,
+        display: ChartDisplayType | None,
+    ) -> None:
+        self.team.timezone = project_timezone
+        self.team.save()
+        active_days = {
+            "consecutive_then_gap": ["2023-01-01T12:00:00Z", "2023-01-05T12:00:00Z", "2023-01-06T12:00:00Z"],
+            "gap_longer_than_week": ["2023-01-12T03:00:00Z", "2023-01-20T23:30:00Z", "2023-02-19T00:30:00Z"],
+            "before_weekly_lookback": ["2022-12-20T12:00:00Z", "2023-02-20T23:30:00Z"],
+            "same_day_twice": ["2023-02-10T01:00:00Z", "2023-02-10T20:00:00Z", "2023-02-11T20:00:00Z"],
+        }
+        for distinct_id, timestamps in active_days.items():
+            _create_person(distinct_ids=[distinct_id], team_id=self.team.pk)
+            for index, timestamp in enumerate(timestamps):
+                _create_event(
+                    event="$pageview",
+                    team=self.team,
+                    distinct_id=distinct_id,
+                    timestamp=timestamp,
+                    properties={"bucket": "ab"[index % 2]},
+                )
+        query = TrendsQuery(
+            dateRange=DateRange(date_from="2023-02-18" if interval == "hour" else "2023-01-10", date_to="2023-02-20"),
+            interval=interval,
+            series=[EventsNode(event="$pageview", math=math)],
+            breakdownFilter=BreakdownFilter(breakdown="bucket", breakdown_type="event") if breakdown else None,
+            trendsFilter=TrendsFilter(display=display),
+        )
+        flag_path = (
+            "products.product_analytics.backend.hogql_queries.trends.trends_query_builder.feature_enabled_or_false"
+        )
+        with patch(flag_path, return_value=False):
+            original = self.get_response(query)
+        with patch(flag_path, side_effect=lambda flag, *args, **kwargs: flag == "trends-active-users-day-offsets"):
+            optimized = self.get_response(query)
+        assert optimized.results == original.results
+        assert original.results
+        assert optimized.clickhouse is not None
+        assert original.clickhouse is not None
+        if interval == "day":
+            assert "CROSS JOIN" in original.clickhouse
+            assert "CROSS JOIN" not in optimized.clickhouse
+        else:
+            assert optimized.clickhouse == original.clickhouse
+
     @time_machine.travel("2023-02-03", tick=False)
     def test_rank_before_arrays_sql(self) -> None:
         query = TrendsQuery(
@@ -174,9 +243,13 @@ class TestTrendsQueryBuilder(QueryMatchingTest, BaseTest):
             series=[EventsNode(event="$pageview", math="total")],
             breakdownFilter=BreakdownFilter(breakdown="bucket", breakdown_type="event", breakdown_limit=2),
         )
-        with patch(
-            "products.product_analytics.backend.hogql_queries.trends.trends_query_builder.feature_enabled_or_false",
-            side_effect=lambda flag, *args, **kwargs: flag == "trends-breakdown-rank-before-arrays",
+        signature = self.get_query_builder(query).ranked_breakdown_query_signature
+        with (
+            override_instance_config("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", signature),
+            patch(
+                "products.product_analytics.backend.hogql_queries.trends.trends_query_builder.feature_enabled_or_false",
+                side_effect=lambda flag, *args, **kwargs: flag == "trends-breakdown-rank-before-arrays",
+            ),
         ):
             response = self.get_response(query)
         self.assertQueryMatchesSnapshot(response.clickhouse)

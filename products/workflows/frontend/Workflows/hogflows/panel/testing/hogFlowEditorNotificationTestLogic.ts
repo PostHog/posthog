@@ -25,12 +25,13 @@ import {
 import { WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
 import { hogFlowEditorLogic } from '../../hogFlowEditorLogic'
 import { withSandboxRecipient } from '../../steps/email/emailStepVariants'
-import { reportSandboxTest } from '../../steps/email/sandboxTestResult'
+import { reportEmailTest } from '../../steps/email/emailTestReport'
 import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent } from '../../testEventFactory'
 import type { HogFlow, HogFlowAction } from '../../types'
 import { createGlobalsFromResponse } from './hogFlowEditorTestLogic'
 import type { HogflowTestInvocation } from './hogFlowEditorTestLogic'
+import { reportTestRunFailure } from './testRunFailure'
 
 // Time range constants for event search
 const STANDARD_SEARCH_RANGE = `-7d`
@@ -53,7 +54,7 @@ function sandboxRecipientDisabledReason(
         return 'Loading verified members'
     }
     if (sandboxTestMembers.length === 0) {
-        return 'No one in your organization has verified their email address yet. Verify yours to send a sandbox test.'
+        return 'No one in your organization has verified their email address yet. Verify yours to send a test from the PostHog test sender.'
     }
     return testRecipient ? emailDisabledReason(testRecipient) : 'Choose a verified member of your organization'
 }
@@ -124,14 +125,14 @@ export interface hogFlowEditorNotificationTestLogicActions {
         errorObject?: any
     } // membersLogic
     loadAllMembersSuccess: (
-        members: OrganizationMemberType[],
+        members: OrganizationMemberType[] | null,
         payload?:
             | {
                   value: true
               }
             | undefined
     ) => {
-        members: OrganizationMemberType[]
+        members: OrganizationMemberType[] | null
         payload?: {
             value: true
         }
@@ -239,6 +240,7 @@ export interface hogFlowEditorNotificationTestLogicActions {
         actionType?: HogFlowAction['type'] | null
     ) => {
         actionType:
+            | 'ab_test'
             | 'conditional_branch'
             | 'delay'
             | 'email_sandbox'
@@ -557,7 +559,7 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
             submit: async (testInvocation: HogflowTestInvocation) => {
                 const { workflow: testedWorkflow, selectedNodeId: testedActionId, testRecipient } = values
                 if (values.sandboxTestMembers && !testRecipient) {
-                    throw new Error('A sandbox email test needs a verified member as its recipient')
+                    throw new Error('A test from the PostHog test sender needs a verified member as its recipient')
                 }
                 try {
                     const parsedGlobals = withRecipientEmail(JSON.parse(testInvocation.globals), testRecipient)
@@ -593,7 +595,7 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                         })),
                     }
 
-                    reportSandboxTest(testedWorkflow, testedActionId, result)
+                    reportEmailTest(testedWorkflow, testedActionId, result)
                     if (values.selectedNodeId === testedActionId) {
                         actions.setTestResult(
                             result,
@@ -606,8 +608,10 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
 
                     return values.testInvocation
                 } catch (error: any) {
-                    console.error('Workflow test error:', error)
-                    lemonToast.error('Error testing workflow')
+                    reportTestRunFailure(
+                        error,
+                        testedWorkflow.actions?.find((action) => action.id === testedActionId)?.type ?? null
+                    )
                     throw error
                 }
             },

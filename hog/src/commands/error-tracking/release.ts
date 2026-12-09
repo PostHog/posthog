@@ -1,7 +1,6 @@
 import { defineCommand } from '@/core/command'
-import { resolveJsRelease } from '@/error-tracking/js-flow'
 import { fetchOrCreateRelease, findRelease, releaseHashId, type Release } from '@/error-tracking/release'
-import { releaseFields } from '@/error-tracking/run'
+import { releaseFields, resolveJsRelease } from '@/error-tracking/session'
 import { SymbolSetClient } from '@/error-tracking/upload'
 
 import { readOptions, RELEASE_OPTIONS } from './shared'
@@ -41,7 +40,7 @@ export default defineCommand({
     async run({ options, ctx }): Promise<(Omit<Release, 'id'> & { id: string | null }) | null> {
         const settings = await readOptions(options, ctx)
         const fields = await releaseFields(ctx, settings)
-        const resolved = resolveJsRelease(fields, ctx.runtime.env, ctx.runtime.cwd(), [])
+        const resolved = resolveJsRelease(fields, ctx.runtime, ctx.runtime.cwd(), [])
         if (!resolved) {
             return null
         }

@@ -123,7 +123,7 @@ export function HostedSurveySettingsPanel({
     }
 
     return (
-        <aside className="flex min-w-0 flex-col gap-4 rounded border bg-surface-primary p-4">
+        <aside className="HostedSurveySettingsPanel flex min-w-0 flex-col gap-4 rounded border bg-surface-primary p-4">
             <SettingsSection
                 title={screen ? screen.title : `Question ${activePageIndex + 1}`}
                 subtitle={
@@ -224,7 +224,7 @@ export function HostedSurveySettingsPanel({
                     {canQuestionSkipSubmitButton(question) && (
                         <LemonCheckbox
                             label="Automatically submit on selection"
-                            info="If enabled, the survey submits immediately after the user makes a selection (for rating or single-choice questions without an open-ended option), and the submit button is hidden. Requires at least version 1.244.0 of posthog-js. Not available for the mobile SDKs at the moment."
+                            info="If enabled, the survey submits immediately after the user makes a selection (for rating or single-choice questions without an open-ended option), and the submit button is hidden. Requires at least version 1.244.0 of posthog-js."
                             checked={!!question.skipSubmitButton}
                             onChange={(checked) => updateQuestionField('skipSubmitButton', checked)}
                         />

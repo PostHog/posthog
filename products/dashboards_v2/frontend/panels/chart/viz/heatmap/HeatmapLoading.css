@@ -1,0 +1,21 @@
+.HeatmapLoading {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-height: 0;
+    padding-left: 2.5rem;
+}
+
+.HeatmapLoading__row {
+    display: flex;
+    flex: 1 1 0%;
+    gap: 0.125rem;
+    min-height: 0;
+}
+
+.HeatmapLoading__cell {
+    flex: 1 1 0%;
+    height: 100%;
+    border-radius: 0;
+}

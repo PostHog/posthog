@@ -1,6 +1,7 @@
 import json as _json
 import base64
 from collections.abc import Iterable
+from functools import cached_property
 from typing import Any, Literal, Optional, cast, overload
 from urllib.parse import urlencode
 
@@ -13,7 +14,8 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, PolymorphicProxySerializer, extend_schema_field, inline_serializer
 from opentelemetry import trace
 from rest_framework import mixins, request, response, serializers, status, viewsets
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.permissions import SAFE_METHODS
 
 from posthog.schema import ProductKey
 
@@ -31,8 +33,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import SerializedGroupActorSerializer, SerializedPersonActorSerializer
 from posthog.api.utils import action
 from posthog.clickhouse.query_tagging import Feature, tag_queries
-from posthog.constants import GroupTypeIndex
-from posthog.helpers.dashboard_templates import create_group_type_mapping_detail_dashboard
+from posthog.constants import GROUP_TYPES_LIMIT, GroupTypeIndex
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, load_activity, log_activity
 from posthog.models.activity_logging.activity_page import activity_page_response, parse_activity_page_params
@@ -55,13 +56,18 @@ from posthog.models.group_type_mapping import (
     invalidate_group_types_cache,
     update_group_type_mapping_fields,
 )
+from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.permissions import request_subject
 from posthog.personhog_client.converters import GroupTypeMappingResult
 from posthog.ph_client import feature_enabled_or_false
 from posthog.utils import str_to_bool
 
 from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.groups.backend.facade import api as groups
 from products.groups.backend.facade.contracts import GroupPropertyDefinitionInput
 from products.groups.backend.presentation.exceptions import TriggerGroupIdentifyException
@@ -126,6 +132,14 @@ class GroupTypeMetadataUpdateSerializer(serializers.Serializer):
     )
 
 
+class GroupTypeMetadataUpdateRequestSerializer(serializers.Serializer):
+    updates = serializers.ListField(
+        child=GroupTypeMetadataUpdateSerializer(),
+        max_length=GROUP_TYPES_LIMIT,
+        help_text=f"Group type metadata updates to apply, at most {GROUP_TYPES_LIMIT}, one per group type.",
+    )
+
+
 class GroupTypeCreateDetailDashboardSerializer(serializers.Serializer):
     group_type_index = serializers.IntegerField(help_text="Index of the group type that gets the detail dashboard.")
 
@@ -166,6 +180,31 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     sharing_enabled_actions = ["list"]
     lookup_field = "group_type_index"
 
+    @cached_property
+    def team(self) -> Team:
+        team = super().team
+        if self.request.method in SAFE_METHODS or team.pk == team.project_id:
+            return team
+        try:
+            return Team.objects.select_related("organization").get(pk=team.project_id)
+        except Team.DoesNotExist:
+            # The base cached property stores the request team under the same key.
+            self.__dict__.pop("team", None)
+            raise NotFound("Project not found.")
+
+    def _require_project_admin(self) -> None:
+        user_access_control = self.user_access_control
+        if (
+            user_access_control.access_controls_supported
+            and isinstance(self.request.user, User)
+            and not authorization.check(
+                resource=Resource.project(self.team.pk),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
+            )
+        ):
+            raise PermissionDenied()
+
     @extend_schema(responses={200: GroupTypeSerializer(many=True)})
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         rows = get_group_types_for_project(self.team.project_id, caller_tag="groups/list")
@@ -176,7 +215,26 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=False, methods=["PATCH"], name="Update group types metadata")
     def update_metadata(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
-        for row in cast(list[dict], request.data):
+        updates_field = GroupTypeMetadataUpdateRequestSerializer().fields["updates"]
+        return self._update_metadata(request, updates_field.run_validation(request.data))
+
+    @extend_schema(
+        request=GroupTypeMetadataUpdateRequestSerializer,
+        responses={200: GroupTypeSerializer(many=True)},
+    )
+    @action(
+        detail=False,
+        methods=["PATCH"],
+        name="Update group types metadata for agents",
+        required_scopes=["group:write"],
+    )
+    def update_metadata_for_agents(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        request_data = GroupTypeMetadataUpdateRequestSerializer(data=request.data)
+        request_data.is_valid(raise_exception=True)
+        return self._update_metadata(request, request_data.validated_data["updates"])
+
+    def _update_metadata(self, request: request.Request, rows: Iterable[dict[str, Any]]) -> response.Response:
+        for row in rows:
             instance = get_group_type_mapping_instance(
                 self.team.project_id,
                 row["group_type_index"],
@@ -195,11 +253,21 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 update_group_type_mapping_fields(instance, fields=fields, caller_tag="groups/update-metadata")
 
         invalidate_group_types_cache(self.team.project_id)
-        return self.list(request, *args, **kwargs)
+        return self.list(request)
 
     @extend_schema(request=GroupTypeCreateDetailDashboardSerializer, responses={200: GroupTypeSerializer})
     @action(methods=["PUT"], detail=False)
     def create_detail_dashboard(self, request: request.Request, **kw: Any) -> response.Response:
+        self._require_project_admin()
+        if not all(
+            authorization.check(
+                resource=Resource(type=resource_type, project_id=self.team.pk),
+                action=Action.CREATE,
+                subject=request_subject(request),
+            )
+            for resource_type in (ResourceType.DASHBOARD, ResourceType.INSIGHT)
+        ):
+            raise PermissionDenied()
         try:
             group_type_mapping = get_group_type_mapping_instance(
                 self.team.project_id,
@@ -217,16 +285,23 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        dashboard = create_group_type_mapping_detail_dashboard(group_type_mapping, request.user)
+        dashboard_id = groups.create_group_type_detail_dashboard(
+            self.team,
+            cast(User, request.user),
+            group_type=group_type_mapping.group_type,
+            name_singular=group_type_mapping.name_singular,
+            name_plural=group_type_mapping.name_plural,
+        )
         update_group_type_mapping_fields(
             group_type_mapping,
-            fields={"detail_dashboard_id": dashboard.id},
+            fields={"detail_dashboard_id": dashboard_id},
             caller_tag="groups/create-detail-dashboard",
         )
         invalidate_group_types_cache(self.team.project_id)
         return response.Response(self.get_serializer(group_type_mapping).data)
 
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        self._require_project_admin()
         group_type_index = int(kwargs[self.lookup_field])
         try:
             instance = get_group_type_mapping_instance(
@@ -245,6 +320,7 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(request=GroupTypeSetDefaultColumnsSerializer, responses={200: GroupTypeSerializer})
     @action(methods=["PUT"], detail=False)
     def set_default_columns(self, request: request.Request, **kw: Any) -> response.Response:
+        self._require_project_admin()
         try:
             group_type_mapping = get_group_type_mapping_instance(
                 self.team.project_id,

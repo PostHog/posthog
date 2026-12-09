@@ -3,7 +3,7 @@ import { loaders } from 'kea-loaders'
 
 import { projectLogic } from 'scenes/projectLogic'
 
-import { wizardScansDetectedSourcesRetrieve } from '../generated/api'
+import { wizardDiscoveryDetectedSourcesRetrieve } from '../generated/api'
 import type { WizardDetectedWarehouseSourceApi } from '../generated/api.schemas'
 
 export interface wizardDetectedSourcesLogicValues {
@@ -40,7 +40,7 @@ export const wizardDetectedSourcesLogic: LogicWrapper<wizardDetectedSourcesLogic
                     loadDetectedSources: async () =>
                         values.currentProjectId === null
                             ? null
-                            : await wizardScansDetectedSourcesRetrieve(String(values.currentProjectId)),
+                            : await wizardDiscoveryDetectedSourcesRetrieve(String(values.currentProjectId)),
                 },
             ],
         })),

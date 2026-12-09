@@ -10,11 +10,11 @@ from products.warehouse_sources.sources.modal.modal import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.modal.settings import (
-    BILLING_REPORT_TABLES,
-    BILLING_SUMMARY,
     DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    MERGE_ONLY_ENDPOINTS,
+    SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -108,7 +108,8 @@ class ModalSource(ResumableSource[ModalSourceConfig, ModalResumeConfig]):
             ENDPOINTS,
             INCREMENTAL_FIELDS,
             names,
-            merge_only=(*BILLING_REPORT_TABLES, BILLING_SUMMARY),
+            merge_only=MERGE_ONLY_ENDPOINTS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
             default_incremental_lookback_seconds=DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
         )
 

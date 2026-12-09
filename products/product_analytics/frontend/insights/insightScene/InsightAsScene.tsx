@@ -7,15 +7,19 @@ import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
-import { insightSceneLogic } from 'scenes/insights/insightSceneLogic'
+import { insightSceneLogic, insightSceneTabId } from 'scenes/insights/insightSceneLogic'
 import { insightVizDataLogic } from 'scenes/insights/insightVizDataLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { DataNodeLogicProps, dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
+import { ComputationTimeWithRefresh } from '~/queries/nodes/InsightViz/ComputationTimeWithRefresh'
+import { insightVizDataNodeKey } from '~/queries/nodes/InsightViz/insightVizKeys'
 import { Query } from '~/queries/Query/Query'
 import {
     containsHogQLQuery,
     isBIVisualizationNode,
+    isDataTableNode,
     isDataVisualizationNode,
     isInsightVizNode,
 } from '~/queries/schema/node-guards'
@@ -52,6 +56,7 @@ export function InsightAsScene({ insightId, attachTo }: InsightAsSceneProps): JS
         cachedInsight: hasOverrides && insight?.short_id === insightId ? insight : null,
         filtersOverride,
         variablesOverride,
+        tabId: insightSceneTabId(dashboardId),
     })
     const { insightProps, accessDeniedToInsight, insightLoading } = useValues(logic)
 
@@ -114,6 +119,17 @@ export function InsightAsScene({ insightId, attachTo }: InsightAsSceneProps): JS
                 {!isEditing && !!insight.id && <SubscriptionSummaries insightId={insight.id} />}
 
                 <SqlInsightFilters query={query} setQuery={setQuery}>
+                    {!isEditing &&
+                        !isBIVisualizationNode(query) &&
+                        (isDataTableNode(query) || isDataVisualizationNode(query)) && (
+                            // Bind by key only, because the Query below sets this data node's query and other props.
+                            <BindLogic
+                                logic={dataNodeLogic}
+                                props={{ key: insightVizDataNodeKey(insightProps) } as DataNodeLogicProps}
+                            >
+                                <ComputationTimeWithRefresh />
+                            </BindLogic>
+                        )}
                     {isDataVisualizationNode(query) && insightLoading ? (
                         // Avoid painting the stale chart type during a reload (the query re-syncs in insightDataLogic).
                         <LemonSkeleton className="h-100 w-full" />

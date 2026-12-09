@@ -1,12 +1,14 @@
 import { strToU8, zipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 
+import servedSkillsJson from '@/generated/served-skills.json'
 import { OmnibusSkillsCache } from '@/hono/cache/OmnibusSkillsCache'
 import type { RedisLike } from '@/hono/cache/RedisCache'
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { SkillArchiveCache, type SkillArchiveFetchResult } from '@/hono/cache/SkillArchiveCache'
 import { skillArchiveLastValidatedTimestampSeconds } from '@/hono/metrics'
 import { SkillCatalogService } from '@/hono/skill-catalog-service'
+import { isSkillServed } from '@/skills/served-skills'
 
 import { makeSharedBlobRedisStubs } from '../hono/helpers/shared-blob-redis-stubs'
 
@@ -343,9 +345,30 @@ describe('SkillCatalogService', () => {
         return vi.spyOn(console, 'error').mockImplementation(() => undefined)
     }
 
+    it('keeps only the listed skills of the release, and still knows every name in it', async () => {
+        const [listedSkill] = Object.keys(servedSkillsJson.skills)
+        const bytes = zipSync({
+            [`${listedSkill}/SKILL.md`]: strToU8(`---\nname: ${listedSkill}\ndescription: Listed.\n---\n# Listed`),
+            'internal-runbook/SKILL.md': strToU8(
+                '---\nname: internal-runbook\ndescription: Internal.\n---\n# Internal'
+            ),
+        })
+        const service = new SkillCatalogService(makeRedis(), { fetchArchive: async () => downloaded(bytes) })
+
+        await service.warmup()
+
+        expect(service.getCatalog()?.listNames()).toEqual([listedSkill])
+        expect(['internal-runbook', listedSkill!, 'no-such-skill'].map((name) => service.isInRelease(name))).toEqual([
+            true,
+            true,
+            false,
+        ])
+    })
+
     it.each([true, false])('checks the pinned archive before startup (matching=%s)', async (matching) => {
         const bytes = makeArchive()
         const service = new SkillCatalogService(makeRedis(), {
+            isListed: () => true,
             fetchArchive: async () => downloaded(bytes),
             expectedArchiveSha: matching ? hashBytes(bytes) : '0'.repeat(64),
         })
@@ -363,6 +386,7 @@ describe('SkillCatalogService', () => {
         const omnibus = new OmnibusSkillsCache(redis)
         await omnibus.publish(makeArchive('instrument-logs'))
         const service = new SkillCatalogService(redis, {
+            isListed: () => true,
             fetchArchive: async () => downloaded(makeArchive('product')),
             omnibusSkills: omnibus,
         })
@@ -381,6 +405,7 @@ describe('SkillCatalogService', () => {
         expect(service.getCatalog()?.listNames()).toEqual(['instrument-tracing', 'product'])
 
         const pinned = new SkillCatalogService(redis, {
+            isListed: () => true,
             fetchArchive: async () => downloaded(makeArchive('product')),
             expectedArchiveSha: hashBytes(makeArchive('product')),
             omnibusSkills: omnibus,
@@ -389,15 +414,79 @@ describe('SkillCatalogService', () => {
         expect(pinned.getCatalog()?.listNames()).toEqual(['product'])
     })
 
+    it('serves a context-mill skill only when its own header says it is for customers', async () => {
+        const listed = Object.entries(servedSkillsJson.skills) as [
+            string,
+            { feature_flag?: string; consumers?: string[] },
+        ][]
+        const [openSkill] = listed.find(([, entry]) => !entry.feature_flag && !entry.consumers)!
+        const [flaggedName, { feature_flag: productFlag }] = listed.find(
+            ([, entry]) => entry.feature_flag && !entry.consumers
+        )!
+        const skill = (name: string, metadata = ''): Uint8Array =>
+            strToU8(`---\nname: ${name}\ndescription: Sample.\n${metadata}---\n# ${name}`)
+        const redis = makeRedis()
+        const omnibus = new OmnibusSkillsCache(redis)
+        await omnibus.publish(
+            zipSync({
+                'instrument-logs/SKILL.md': skill('instrument-logs', 'metadata:\n  audience: customer\n'),
+                'instrument-metrics/SKILL.md': skill(
+                    'instrument-metrics',
+                    'metadata:\n  audience: customer\n  feature_flag: metrics\n'
+                ),
+                'instrument-draft/SKILL.md': skill('instrument-draft'),
+                'instrument-bad-flag/SKILL.md': skill(
+                    'instrument-bad-flag',
+                    'metadata:\n  audience: customer\n  feature_flag: []\n'
+                ),
+                // On the generated list with a flag, but missing from this product archive.
+                [`${flaggedName}/SKILL.md`]: skill(flaggedName, 'metadata:\n  audience: customer\n'),
+                'internal-runbook/SKILL.md': skill('internal-runbook', 'metadata:\n  audience: customer\n'),
+            })
+        )
+        const product = zipSync({
+            [`${openSkill}/SKILL.md`]: skill(openSkill),
+            'internal-runbook/SKILL.md': skill('internal-runbook'),
+        })
+        const service = new SkillCatalogService(redis, {
+            fetchArchive: async () => downloaded(product),
+            omnibusSkills: omnibus,
+        })
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+        await service.warmup()
+        warn.mockRestore()
+
+        const servedTo = (featureFlags: Record<string, boolean>): string[] =>
+            service
+                .getCatalog()!
+                .listNames()
+                .filter((name) => isSkillServed(name, { featureFlags }, service.getServedSkills()))
+        const sorted = (names: string[]): string[] => names.sort((left, right) => left.localeCompare(right))
+
+        expect(servedTo({ metrics: true, [productFlag!]: true })).toEqual(
+            sorted(['instrument-logs', 'instrument-metrics', openSkill])
+        )
+        expect(servedTo({})).toEqual(sorted(['instrument-logs', openSkill]))
+    })
+
     it('loads a new pin at the same URL without reusing an older cached archive', async () => {
         const redis = makeRedis()
         const firstBytes = makeArchive('first')
         const secondBytes = makeArchive('second')
         const fetchArchive = vi.fn(async () => downloaded(firstBytes))
-        const first = new SkillCatalogService(redis, { fetchArchive, expectedArchiveSha: hashBytes(firstBytes) })
+        const first = new SkillCatalogService(redis, {
+            isListed: () => true,
+            fetchArchive,
+            expectedArchiveSha: hashBytes(firstBytes),
+        })
         await first.warmup()
         fetchArchive.mockResolvedValue(downloaded(secondBytes))
-        const second = new SkillCatalogService(redis, { fetchArchive, expectedArchiveSha: hashBytes(secondBytes) })
+        const second = new SkillCatalogService(redis, {
+            isListed: () => true,
+            fetchArchive,
+            expectedArchiveSha: hashBytes(secondBytes),
+        })
 
         await second.warmup()
 
@@ -415,11 +504,11 @@ describe('SkillCatalogService', () => {
                 async (_url: string, etag?: string): Promise<SkillArchiveFetchResult> =>
                     etag ? { status: 'not_modified' } : downloaded(makeArchive(), 'etag-v1')
             )
-            const first = new SkillCatalogService(redis, { fetchArchive })
+            const first = new SkillCatalogService(redis, { isListed: () => true, fetchArchive })
             await first.warmup()
             const validatedAt = Date.now()
             vi.setSystemTime(validatedAt + 20 * 60_000)
-            const second = new SkillCatalogService(redis, { fetchArchive })
+            const second = new SkillCatalogService(redis, { isListed: () => true, fetchArchive })
             await second.warmup()
             expect(timestamp).toHaveBeenLastCalledWith(validatedAt / 1000)
             const catalog = second.getCatalog()
@@ -445,7 +534,12 @@ describe('SkillCatalogService', () => {
         const fetchArchive = vi.fn(async () => {
             throw new Error('offline')
         })
-        const service = new SkillCatalogService(makeRedis(), { fetchArchive, warmupTimeoutMs: 50, warmupRetryMs: 10 })
+        const service = new SkillCatalogService(makeRedis(), {
+            isListed: () => true,
+            fetchArchive,
+            warmupTimeoutMs: 50,
+            warmupRetryMs: 10,
+        })
         const consoleError = quietConsole()
 
         await expect(service.warmup()).resolves.toBeUndefined()
@@ -475,6 +569,7 @@ describe('SkillCatalogService', () => {
                     return downloaded(bytes)
                 })
                 const service = new SkillCatalogService(makeRedis(), {
+                    isListed: () => true,
                     fetchArchive,
                     expectedArchiveSha: hashBytes(bytes),
                     warmupTimeoutMs: 50,
@@ -495,12 +590,14 @@ describe('SkillCatalogService', () => {
     it('loads the catalog at warmup and adopts a newer archive another pod published', async () => {
         const redis = makeRedis()
         const first = new SkillCatalogService(redis, {
+            isListed: () => true,
             fetchArchive: vi.fn(async () => downloaded(makeArchive('first'), 'etag-v1')),
         })
         await first.warmup()
         expect(first.getCatalog()?.listNames()).toEqual(['first'])
 
         const second = new SkillCatalogService(redis, {
+            isListed: () => true,
             fetchArchive: vi.fn(async () => downloaded(makeArchive('second'), 'etag-v2')),
         })
         await second.warmup()
@@ -518,7 +615,10 @@ describe('SkillCatalogService', () => {
 
     it('keeps the last catalog when the shared copy turns corrupt', async () => {
         const redis = makeRedis()
-        const service = new SkillCatalogService(redis, { fetchArchive: vi.fn(async () => downloaded()) })
+        const service = new SkillCatalogService(redis, {
+            isListed: () => true,
+            fetchArchive: vi.fn(async () => downloaded()),
+        })
         await service.warmup()
         const original = service.getCatalog()
         const sha = 'a'.repeat(64)
@@ -542,7 +642,7 @@ describe('SkillCatalogService', () => {
     it('repairs a shared copy that Redis lost', async () => {
         const redis = makeRedis()
         const fetchArchive = vi.fn(async () => downloaded())
-        const service = new SkillCatalogService(redis, { fetchArchive })
+        const service = new SkillCatalogService(redis, { isListed: () => true, fetchArchive })
         await service.warmup()
         redis.store.clear()
 

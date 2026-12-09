@@ -91,6 +91,54 @@ WANDB_ENDPOINTS: dict[str, WeightsAndBiasesEndpointConfig] = {
             "This table can be very large. Incremental syncs re-read the history of the runs active since the last sync"
         ),
     ),
+    "entities": WeightsAndBiasesEndpointConfig(
+        partition_key=None,
+        description="The configured entity (user or team) itself, with its type, plan flags and storage use",
+    ),
+    "run_files": WeightsAndBiasesEndpointConfig(
+        primary_keys=["runId", "name"],
+        incremental_fields=_RUN_CHILD_INCREMENTAL_FIELDS,
+        partition_key="runCreatedAt",
+        description=(
+            "One row per file a run uploaded, with its size and type. "
+            "Incremental syncs re-read the files of the runs active since the last sync"
+        ),
+    ),
+    "run_system_metrics": WeightsAndBiasesEndpointConfig(
+        primary_keys=["runId", "timestamp"],
+        incremental_fields=_RUN_CHILD_INCREMENTAL_FIELDS,
+        partition_key="runCreatedAt",
+        description=(
+            "The CPU, GPU, memory, disk and network samples each run recorded, one row per sample, with the values "
+            "in a JSON metrics column. W&B returns at most 5,000 evenly spaced samples per run. "
+            "Incremental syncs re-read the samples of the runs active since the last sync"
+        ),
+    ),
+    "project_usage": WeightsAndBiasesEndpointConfig(
+        description="Compute hours and storage bytes per project, for cost allocation across teams",
+    ),
+    "run_queues": WeightsAndBiasesEndpointConfig(
+        description="The W&B Launch run queues of the entity",
+    ),
+    "run_queue_items": WeightsAndBiasesEndpointConfig(
+        # Queue item ids are only documented as ids within their queue.
+        primary_keys=["queueId", "id"],
+        description=(
+            "One row per job pushed to a W&B Launch run queue, with its state, priority and the run it started"
+        ),
+    ),
+    "launch_agents": WeightsAndBiasesEndpointConfig(
+        description="The W&B Launch agents that poll the entity's run queues, with their status and last heartbeat",
+    ),
+    "automations": WeightsAndBiasesEndpointConfig(
+        description="The automations of the entity: the event each one watches, its scope and the action it runs",
+    ),
+    "automation_executions": WeightsAndBiasesEndpointConfig(
+        description=(
+            "One row per automation execution, with the event, the action and the status. "
+            "Self-managed servers need W&B Server v0.75.0 or later"
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(WANDB_ENDPOINTS.keys())

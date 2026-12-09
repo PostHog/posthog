@@ -1,6 +1,7 @@
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Any, Optional
 
 import requests
@@ -11,7 +12,9 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     SyncWindow,
+    format_datetime,
     make_tracked_session,
+    resolve_incremental_start,
     retry_with_deadline,
 )
 from products.warehouse_sources.sources.snowplow.settings import SNOWPLOW_ENDPOINTS, SnowplowEndpointConfig
@@ -31,10 +34,10 @@ JOB_RUNS_WINDOW_ROW_CAP = 10_000
 # recent failed-events bucket keeps accumulating) after we first fetch it. Merge dedupes the
 # re-pulled rows on the primary key.
 INCREMENTAL_LOOKBACK = timedelta(hours=24)
-# GET /data-structures/v1 pages with from/size offset params.
-DATA_STRUCTURES_PAGE_SIZE = 100
+# GET /data-structures/v1 and the deployments of each structure page with from/size offset params.
+OFFSET_PAGE_SIZE = 100
 # Bound the offset paginator so a misbehaving API can't loop forever.
-DATA_STRUCTURES_MAX_PAGES = 1000
+OFFSET_MAX_PAGES = 1000
 
 
 class SnowplowRetryableError(Exception):
@@ -54,11 +57,6 @@ class SnowplowResumeConfig:
     # Keyed on stable IDs (not a positional index) so a pipeline added between a crash and the
     # retry is still processed rather than skipped.
     completed_pipeline_ids: list[str] = dataclasses.field(default_factory=list)
-
-
-def _format_datetime(dt: datetime) -> str:
-    """Format as the Z-suffixed ISO 8601 the API documents; from/to must share one format."""
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _parse_datetime(value: Any) -> datetime:
@@ -236,13 +234,13 @@ def _get_windowed_job_rows(
 
     for window_start, window_end in _iter_windows(window.start, window.end, JOB_RUNS_WINDOW):
         runs = client.get(
-            "/jobs/v1/runs", params={"from": _format_datetime(window_start), "to": _format_datetime(window_end)}
+            "/jobs/v1/runs", params={"from": format_datetime(window_start), "to": format_datetime(window_end)}
         )
         if not isinstance(runs, list):
             runs = []
         if len(runs) >= JOB_RUNS_WINDOW_ROW_CAP:
             logger.warning(
-                f"Snowplow: jobs window {_format_datetime(window_start)}..{_format_datetime(window_end)} returned "
+                f"Snowplow: jobs window {format_datetime(window_start)}..{format_datetime(window_end)} returned "
                 f"{len(runs)} rows — the API caps a window at {JOB_RUNS_WINDOW_ROW_CAP} rows, data may be truncated"
             )
 
@@ -253,7 +251,7 @@ def _get_windowed_job_rows(
 
         # Save AFTER the window's batches were consumed, so a crash re-fetches the in-flight
         # window (merge dedupes on the primary key) rather than skipping it.
-        resumable_source_manager.save_state(SnowplowResumeConfig(window_from=_format_datetime(window_end)))
+        resumable_source_manager.save_state(SnowplowResumeConfig(window_from=format_datetime(window_end)))
 
 
 def _get_step_rows_for_runs(
@@ -329,15 +327,16 @@ def _get_failed_event_metric_rows(
     db_incremental_field_last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
     now = datetime.now(UTC)
-    if should_use_incremental_field and db_incremental_field_last_value:
-        start = _parse_datetime(db_incremental_field_last_value) - INCREMENTAL_LOOKBACK
-    else:
-        # The metrics store keeps about a week of failed-event aggregates (the API's own default
-        # range is the preceding week), so that is the deepest useful first sync.
-        start = now - JOB_RUNS_RETENTION
-    if start > now:
-        start = now
-    params = {"from": _format_datetime(start), "to": _format_datetime(now)}
+    # The metrics store keeps about a week of failed-event aggregates (the API's own default
+    # range is the preceding week), so that is the deepest useful first sync.
+    start = resolve_incremental_start(
+        should_use_incremental_field,
+        db_incremental_field_last_value,
+        default=JOB_RUNS_RETENTION,
+        lookback=INCREMENTAL_LOOKBACK,
+        now=now,
+    )
+    params = {"from": format_datetime(start), "to": format_datetime(now)}
 
     pipelines = client.get("/pipelines/v1")
     pipeline_list = pipelines.get("pipelines", []) if isinstance(pipelines, dict) else []
@@ -364,22 +363,131 @@ def _get_failed_event_metric_rows(
         resumable_source_manager.save_state(SnowplowResumeConfig(completed_pipeline_ids=list(completed_pipeline_ids)))
 
 
+def _iter_offset_pages(client: SnowplowClient, logger: FilteringBoundLogger, path: str) -> Iterator[list[Any]]:
+    """Walk a from/size offset-paged list, yielding every page (also an empty one)."""
+    offset = 0
+    for _ in range(OFFSET_MAX_PAGES):
+        page = client.get(path, params={"from": offset, "size": OFFSET_PAGE_SIZE})
+        items = page if isinstance(page, list) else []
+        yield items
+        if len(items) < OFFSET_PAGE_SIZE:
+            return
+        offset += len(items)
+    logger.warning(f"Snowplow: {path} hit the page cap ({OFFSET_MAX_PAGES}), data may be truncated")
+
+
+def _is_not_found(exc: requests.HTTPError) -> bool:
+    return exc.response is not None and exc.response.status_code == 404
+
+
+def _fan_out_over_pipelines(
+    client: SnowplowClient,
+    resumable_source_manager: ResumableSourceManager[SnowplowResumeConfig],
+    rows_for_pipeline: Callable[[str], list[dict[str, Any]]],
+) -> Iterator[list[dict[str, Any]]]:
+    pipelines = client.get("/pipelines/v1")
+    pipeline_list = pipelines.get("pipelines", []) if isinstance(pipelines, dict) else []
+
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    completed_pipeline_ids = list(resume.completed_pipeline_ids) if resume is not None else []
+
+    for pipeline in pipeline_list:
+        pipeline_id = pipeline.get("id") if isinstance(pipeline, dict) else None
+        if not pipeline_id or pipeline_id in completed_pipeline_ids:
+            continue
+        rows = rows_for_pipeline(pipeline_id)
+        completed_pipeline_ids.append(pipeline_id)
+        resumable_source_manager.save_state(SnowplowResumeConfig(completed_pipeline_ids=list(completed_pipeline_ids)))
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
+
+
+def _failed_event_detail_rows(
+    client: SnowplowClient, logger: FilteringBoundLogger, pipeline_id: str
+) -> list[dict[str, Any]]:
+    # No from/to: the aggregate listing and each detail then share the API's default range, the
+    # preceding week.
+    aggregates = client.get(f"/metrics/v1/pipelines/{pipeline_id}/failed-events")
+    rows: list[dict[str, Any]] = []
+    for aggregate in aggregates if isinstance(aggregates, list) else []:
+        error_id = aggregate.get("errorId") if isinstance(aggregate, dict) else None
+        if not error_id:
+            logger.warning(f"Snowplow: skipping failed-event aggregate without an errorId for pipeline {pipeline_id}")
+            continue
+        try:
+            detail = client.get(f"/metrics/v1/pipelines/{pipeline_id}/failed-events/{error_id}")
+        except requests.HTTPError as exc:
+            if _is_not_found(exc):
+                logger.warning(
+                    f"Snowplow: failed-event error {error_id} not found for pipeline {pipeline_id}, skipping"
+                )
+                continue
+            raise
+        if isinstance(detail, dict):
+            rows.append({**detail, "pipelineId": pipeline_id, "errorId": error_id})
+    return rows
+
+
+def _pipeline_enrichment_rows(client: SnowplowClient, pipeline_id: str) -> list[dict[str, Any]]:
+    enrichments = client.get(f"/pipelines/v1/{pipeline_id}/enrichments")
+    # `userData` is left out on purpose: the configuration of enrichments such as the SQL query
+    # and API request enrichments can hold database and API credentials.
+    return [
+        {
+            "pipelineId": pipeline_id,
+            "name": enrichment.get("name"),
+            "enabled": enrichment.get("enabled"),
+            "schemaKey": enrichment.get("schemaKey"),
+        }
+        for enrichment in (enrichments if isinstance(enrichments, list) else [])
+        if isinstance(enrichment, dict) and enrichment.get("name")
+    ]
+
+
+def _get_data_structure_deployment_rows(
+    client: SnowplowClient,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[SnowplowResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    for structures in _iter_offset_pages(client, logger, "/data-structures/v1"):
+        for structure in structures:
+            schema_hash = structure.get("hash") if isinstance(structure, dict) else None
+            if not schema_hash:
+                continue
+            try:
+                for deployments in _iter_offset_pages(client, logger, f"/data-structures/v1/{schema_hash}/deployments"):
+                    rows = [
+                        {
+                            **deployment,
+                            "schemaHash": schema_hash,
+                            "vendor": structure.get("vendor"),
+                            "schemaName": structure.get("name"),
+                            "format": structure.get("format"),
+                        }
+                        for deployment in deployments
+                        if isinstance(deployment, dict)
+                    ]
+                    if rows:
+                        yield rows
+                    else:
+                        resumable_source_manager.safe_point()
+            except requests.HTTPError as exc:
+                # A structure deleted between the listing and this fetch has no history left to read.
+                if _is_not_found(exc):
+                    logger.warning(f"Snowplow: data structure {schema_hash} not found while fetching deployments")
+                    continue
+                raise
+
+
 def _get_list_rows(
     client: SnowplowClient, logger: FilteringBoundLogger, endpoint: str, config: SnowplowEndpointConfig
 ) -> Iterator[list[dict[str, Any]]]:
     if endpoint == "data_structures":
-        offset = 0
-        for _ in range(DATA_STRUCTURES_MAX_PAGES):
-            page = client.get(config.path, params={"from": offset, "size": DATA_STRUCTURES_PAGE_SIZE})
-            items = page if isinstance(page, list) else []
+        for items in _iter_offset_pages(client, logger, config.path):
             if items:
                 yield items
-            if len(items) < DATA_STRUCTURES_PAGE_SIZE:
-                return
-            offset += len(items)
-        logger.warning(
-            f"Snowplow: data_structures hit the page cap ({DATA_STRUCTURES_MAX_PAGES}), data may be truncated"
-        )
         return
 
     data = client.get(config.path)
@@ -413,7 +521,7 @@ def get_rows(
             should_use_incremental_field,
             db_incremental_field_last_value,
         )
-    elif config.fan_out_over_pipelines:
+    elif endpoint == "failed_event_metrics":
         yield from _get_failed_event_metric_rows(
             client,
             logger,
@@ -422,6 +530,15 @@ def get_rows(
             should_use_incremental_field,
             db_incremental_field_last_value,
         )
+    elif config.fan_out_over_pipelines:
+        rows_for_pipeline: Callable[[str], list[dict[str, Any]]] = (
+            partial(_failed_event_detail_rows, client, logger)
+            if endpoint == "failed_event_details"
+            else partial(_pipeline_enrichment_rows, client)
+        )
+        yield from _fan_out_over_pipelines(client, resumable_source_manager, rows_for_pipeline)
+    elif config.fan_out_over_data_structures:
+        yield from _get_data_structure_deployment_rows(client, logger, resumable_source_manager)
     else:
         yield from _get_list_rows(client, logger, endpoint, config)
 

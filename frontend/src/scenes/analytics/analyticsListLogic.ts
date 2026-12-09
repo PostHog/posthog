@@ -3,6 +3,8 @@ import { loaders } from 'kea-loaders'
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
+import type { DashboardApi } from '@posthog/products-dashboards/frontend/generated/api.schemas'
+
 import api from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -12,6 +14,7 @@ import { AnalyticsListUrlParams, urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+import type { MovedItem } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import { isPathUnder, joinPath, splitPath } from '~/layout/panel-layout/ProjectTree/utils'
 import { uiCustomizationLogic } from '~/layout/uiCustomizationLogic'
 import { dashboardsModel } from '~/models/dashboardsModel'
@@ -21,6 +24,7 @@ import {
     UserUIConfiguration,
 } from '~/queries/schema/schema-general'
 import type { UserBasicType, UserType } from '~/types'
+import type { DashboardType } from '~/types'
 
 import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnalyticsLogic'
 
@@ -33,6 +37,7 @@ import {
     isAnalyticsOrderBy,
     analyticsSourceKey,
 } from './analyticsFeed'
+import type { AnalyticsSourcePage } from './analyticsFeed'
 import { analyticsFeedLogic, selectAnalyticsFeed } from './analyticsFeedLogic'
 import { analyticsItemActionsLogic } from './analyticsItemActionsLogic'
 import { analyticsShareLogic } from './analyticsShareLogic'
@@ -218,11 +223,11 @@ export interface analyticsListLogicActions {
     sourceRefreshed: (
         key: string,
         generation: number,
-        page: null | import('./analyticsFeed').AnalyticsSourcePage
+        page: AnalyticsSourcePage | null
     ) => {
         generation: number
         key: string
-        page: null | import('./analyticsFeed').AnalyticsSourcePage
+        page: AnalyticsSourcePage | null
     } // analyticsFeedLogic
     itemChanged: () => {
         value: true
@@ -234,30 +239,37 @@ export interface analyticsListLogicActions {
         value: true
     } // analyticsTagsLogic
     deleteDashboardSuccess: (
-        dashboard: import('~/types').DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: import('~/types').DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     restoreDashboardSuccess: (
-        dashboard: import('~/types').DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: import('~/types').DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     deleteSavedItem: (savedItem: FileSystemEntry) => {
         savedItem: FileSystemEntry
     } // projectTreeDataLogic
-    movesSettled: (moved: import('~/layout/panel-layout/ProjectTree/projectTreeDataLogic').MovedItem[]) => {
-        moved: import('~/layout/panel-layout/ProjectTree/projectTreeDataLogic').MovedItem[]
+    movesSettled: (moved: MovedItem[]) => {
+        moved: MovedItem[]
     } // projectTreeDataLogic
     restoredItems: () => {
         value: true
     } // projectTreeDataLogic
     folderCreated: () => {
         value: true
+    } // todayAnalyticsLogic
+    folderRenamed: (
+        oldPath: string,
+        newPath: string
+    ) => {
+        newPath: string
+        oldPath: string
     } // todayAnalyticsLogic
     updateUiConfiguration: (
         configuration: UserUIConfiguration,
@@ -463,7 +475,7 @@ export const analyticsListLogic = kea<analyticsListLogicType>([
             analyticsItemActionsLogic,
             ['itemChanged'],
             todayAnalyticsLogic,
-            ['folderCreated'],
+            ['folderCreated', 'folderRenamed'],
             projectTreeDataLogic,
             ['movesSettled', 'deleteSavedItem', 'restoredItems'],
             dashboardsModel,
@@ -983,6 +995,21 @@ export const analyticsListLogic = kea<analyticsListLogicType>([
             tagsSaved: () => actions.loadList(),
             itemChanged: () => actions.loadList(),
             folderCreated: () => actions.loadList(),
+            // A renamed folder has a new path, so a page inside it follows it there.
+            folderRenamed: ({ oldPath, newPath }) => {
+                const folder = values.filters.folder
+                if (folder && isPathUnder(folder, oldPath)) {
+                    const renamed = joinPath([
+                        ...splitPath(newPath),
+                        ...splitPath(folder).slice(splitPath(oldPath).length),
+                    ])
+                    router.actions.replace(
+                        urls.analyticsList(analyticsListUrlParams({ ...values.filters, folder: renamed }))
+                    )
+                    return
+                }
+                actions.loadList()
+            },
             // Drags and folder deletes go through the project tree, which reports here once they land.
             deleteDashboardSuccess: () => actions.loadList(),
             restoreDashboardSuccess: () => actions.loadList(),

@@ -29,3 +29,10 @@ class WizardInstallAuthenticationRequired(BasePermission):
             request.successful_authenticator,
             SessionAuthentication | OAuthAccessTokenAuthentication | IDJagAccessTokenAuthentication,
         )
+
+
+class WizardRunAuthenticationRequired(WizardRunSessionAuthenticationRequired):
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        if getattr(view, "action", None) in ("list", "retrieve"):
+            return WizardInstallAuthenticationRequired().has_permission(request, view)
+        return super().has_permission(request, view)

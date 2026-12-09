@@ -1,5 +1,6 @@
 ---
 name: signals-scout-skills-store
+disable-model-invocation: true
 scout-display-name: Skills store
 description: >
   Skill-hygiene scout for the team's PostHog skills store. Watches recently-changed and most-
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: skills_store
 ---
@@ -129,7 +131,7 @@ Encode the category in the key prefix; rewrite a key to update in place.
 - key `pattern:skills_store:ruleset` — _"Checklist (8 rules): {…}. last_refreshed 2026-06-28; sources reached: skill-creator raw (full), platform.claude.com (full), agentskills.io (unreachable). Re-fetch after 2026-07-05."_
 - key `pattern:skills_store:high-leverage` — _"Top tier: deploy-runbook (42 loads/30d), querying-our-dwh (v11 in 3 weeks), incident-response (referenced by 4 skills). Ranked via usage events."_
 - key `pattern:skills_store:last-deep-pass` — _"Deep pass ran 2026-06-25, audited 5 of the high-leverage tier (through incident-response). Next due after 2026-07-02."_
-- key `dedupe:skills_store:<skill-name>` — _"2026-06-30: filed P3 report on `deploy-runbook` v7 — dead link references/rollback.md, body 1.4k lines. Skip until version > 7."_ One stable key per skill — update it in place, don't mint a dated variant.
+- key `dedupe:skills_store:<skill-name>` — _"2026-06-30: filed P3 report on `deploy-runbook` v7 — dead link references/rollback.md, body 1.4k lines. Skip until version > 7."_ One stable key per skill — update it in place, don't mint a dated variant. Set `expires_at` about 30 days out and move it on each recheck that finds the same version: once the skill is fixed or deleted, the row stops mattering.
 - key `report:skills_store:<skill-name>` — _"Report `019f0a96-…` covers `deploy-runbook`'s hygiene violations. Edit it (`append_evidence` with the recheck) while the skill stays broken and the report is live; if it was resolved and the skill later regresses, that's a fresh report."_
 - key `reviewer:skills_store:<skill-name>` — _"`deploy-runbook` reports route to its author `alice` (user_uuid from skill-get created_by)."_
 - key `addressed:skills_store:<skill-name>` — _"2026-07-04: `deploy-runbook` v9 recheck clean. Don't re-flag."_
@@ -152,7 +154,7 @@ For each non-compliant skill, the call is **edit an existing report, author a ne
   `actionability`: `immediately_actionable` when the fix is a copy-ready `skill-update` (dead links, a description rewrite, secret removal); `requires_human_input` when the call isn't yours to make (which near-duplicate to keep, a credential that must be rotated in an external system — say plainly it should be rotated, not just removed).
   Set `priority` + `priority_explanation`: **P3** by default; **P2** when the skill is effectively broken for its consumers (dead links to the files carrying its actual substance, a description so empty discovery can't match it) or when a credential is committed.
   Route `suggested_reviewers` to the skill's author — `skill-get`'s `created_by` carries the `uuid`; pass it as `{user_uuid}` (fall back to `scout-members-list` when `created_by` is missing, and re-file without reviewers if the call is rejected on an unlinked user — a reviewer-validation rejection persists nothing).
-  Cache the resolved owner under `reviewer:skills_store:<skill-name>`; leave reviewers empty rather than guess.
+  Cache the resolved owner under `reviewer:skills_store:<skill-name>`. If no exact owner is known, use the harness's one-person best-match fallback. Leave reviewers empty only when no relevant signal exists or a human correction excludes every candidate.
   After authoring, write the `report:skills_store:<skill-name>` pointer with the `report_id` so the next run edits instead of duplicating, and update the `dedupe:` entry.
 - **Cap authoring at ~3 reports per run**, worst offenders first.
   One sharp report beats a pile of nits.

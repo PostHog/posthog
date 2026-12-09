@@ -27,8 +27,10 @@ from redis.exceptions import (
     TimeoutError as RedisTimeoutError,
 )
 
+from posthog.models.team.team import Team
 from posthog.storage.gateway_credential_cache import GATEWAY_CREDENTIAL_SECRET_KEY_CACHE_TTL
 
+from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness.long_lived_subprocess import LongLivedSubprocessManager, SubprocessStartupError
 from products.tasks.backend.facade.agents import (
     ENV_LOCAL_SKILLS_HOST_PATH,
@@ -53,6 +55,8 @@ _ZIP_FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 
 EVAL_AI_PRODUCT = "posthog_ai"
 """The gateway product eval tasks resolve to through their ``posthog_ai`` origin."""
+# Mirrors MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG in services/mcp/src/hono/guidance/rules/index.ts.
+MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG = "mcp-guidance-error-tracking-sd-activation"
 
 AI_GATEWAY_EVAL_DATABASE = "ai_gateway_evals"
 AI_GATEWAY_EVAL_CREDITS_USD = "10000"
@@ -249,6 +253,13 @@ async def maintain_ai_gateway_mint_key(team_id: int, mint_key: str) -> AsyncIter
             task.cancel()
 
 
+def _team_organization_id(team_id: int) -> str:
+    try:
+        return str(Team.objects.only("organization_id").get(pk=team_id).organization_id)
+    finally:
+        close_old_connections()
+
+
 def provision_ai_gateway_mint_key(team_id: int, *, agent_model: str) -> str:
     """Give the master demo team a ``phs_`` key the worker mints per-run tokens with.
 
@@ -263,7 +274,7 @@ def provision_ai_gateway_mint_key(team_id: int, *, agent_model: str) -> str:
 
     base_url = f"http://localhost:{AI_GATEWAY_PORT}"
     credits = requests.post(
-        f"{base_url}/internal/teams/{team_id}/credits",
+        f"{base_url}/internal/accounts/{_team_organization_id(team_id)}/credits",
         json={"amount_usd": AI_GATEWAY_EVAL_CREDITS_USD, "reason": "Local eval test credits"},
         headers={
             "Authorization": f"Bearer {_AI_GATEWAY_INTERNAL_TOKEN}",
@@ -292,6 +303,27 @@ def provision_ai_gateway_mint_key(team_id: int, *, agent_model: str) -> str:
         )
     logger.info("ai-gateway mint key provisioned for team_id=%d", team_id)
     return mint_key
+
+
+MCP_FLAG_OVERRIDES_ENV = "EVAL_MCP_FLAG_OVERRIDES"
+
+
+def run_mcp_flag_overrides() -> dict[str, bool | str]:
+    """MCP feature flags this run forces on top of the harness defaults, from ``EVAL_MCP_FLAG_OVERRIDES``.
+
+    A JSON object of flag key to ``true``, ``false`` or a variant key. It lets one suite run with a
+    flagged MCP behavior on and off, without that flag changing the instructions of every other run.
+    """
+    raw = os.environ.get(MCP_FLAG_OVERRIDES_ENV, "").strip()
+    if not raw:
+        return {}
+    try:
+        overrides = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} is not valid JSON: {error}") from error
+    if not isinstance(overrides, dict) or not all(isinstance(value, bool | str) for value in overrides.values()):
+        raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} must be a JSON object of flag key to a boolean or a variant key")
+    return overrides
 
 
 def start_mcp_server(
@@ -338,11 +370,18 @@ def start_mcp_server(
         # Force the selected behavior via the dev/test-only override seam
         # (honored only when NODE_ENV is explicitly development/test — set above).
         # mcp-exec-skills follows the run's skill delivery mode. dashboard-widgets gates
-        # the widget batch tools that the dashboard widget evals exercise.
+        # the widget batch tools that the dashboard widget evals exercise. The Self-driving
+        # activation flag lets the notice reach error tracking results once per conversation,
+        # which the signals activation eval measures. The AI visibility flag gates every `aeo-*`
+        # tool that the AI visibility evals exercise.
         "FEATURE_FLAG_OVERRIDES": json.dumps(
             {
                 "dashboard-widgets": True,
+                "notebook-app-builder": True,
+                AI_VISIBILITY_ACCESS_FLAG: True,
+                **run_mcp_flag_overrides(),
                 MCP_EXEC_SKILLS_FEATURE_FLAG: exec_skills_enabled,
+                MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG: True,
             }
         ),
     }
@@ -357,10 +396,11 @@ def start_mcp_server(
         env["POSTHOG_MCP_SKILLS_SHA256"] = skill_archive_sha256
 
     logger.info(
-        "Starting MCP server (Hono runtime) on port %d (API: %s, exec skills: %s)",
+        "Starting MCP server (Hono runtime) on port %d (API: %s, exec skills: %s, flag overrides: %s)",
         MCP_PORT,
         api_url,
         exec_skills_enabled,
+        run_mcp_flag_overrides() or "none",
     )
     _, stop = LONG_LIVED_SUBPROCESSES.start(
         name="MCP server",

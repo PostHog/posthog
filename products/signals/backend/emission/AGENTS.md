@@ -4,7 +4,7 @@ Emits Signals from various sources — both external data imports (Zendesk ticke
 
 ## How emitted signals are used
 
-Each emitted signal is sent to the Signals workflow (`products/signals/backend/api.py:emit_signal`) where its `description` is embedded for semantic search.
+Each emitted signal is sent to the Signals workflow (`products/signals/backend/facade/api.py:emit_signal`) where its `description` is embedded for semantic search.
 Signals from different sources and types are then combined into signal groups and processed into signal reports to help users find issues with their products.
 
 This means the `description` field must be written for embedding quality:
@@ -70,6 +70,7 @@ Each source defines how to fetch records via its `record_fetcher` on the config:
   Unlike a malformed scope list, a saved filter that cannot be read or bound raises, so emission stops rather than reading unfiltered rows.
   The emit activity calls the fetcher through `fetch_window.fetch_records`, which keeps that failed window per warehouse schema: a filtered source's failed fetch stores its window start on `SignalSourceFilterState`, and the next fetch reads from there instead of `last_synced_at`.
   The activity calls `complete_fetch` only after the pipeline succeeds, and it clears the stored window only when the processed window covered it.
+  Each failure and success also stores a fingerprint of the saved filter that produced it, so the API's `filter_status` ignores results from a filter since replaced.
   A tracked fetch reads oldest first, so a batch capped at `max_records` moves the stored window to its last row instead of clearing it, and the next fetch continues from there.
   A config that sets `cursor_id_field` (Linear sets `id`) breaks timestamp ties with that column, so the next fetch resumes after the exact last row; without it, rows that share the last row's timestamp past the cap can be skipped.
 - **Grouped warehouse fetcher** (`fetchers/grouped_warehouse.py`) — for high-volume tables that store one row per occurrence (Datadog error spans and logs).

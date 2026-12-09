@@ -1,6 +1,9 @@
 import type { Decorator } from '@storybook/react'
 
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
 import type {
+    TraceApi,
     TraceClusterApi,
     TraceEvaluationResultApi,
     TraceFeedbackApi,
@@ -13,7 +16,6 @@ import type {
     TraceSummaryContentApi,
     TraceTimelineRowApi,
 } from '../../generated/api.schemas'
-import type { TraceSummaryBarProps } from './components/TraceSummaryBar'
 import { jsonContent, messagesContent, messagesSides } from './sampleFixtures/sampleContent'
 import { SampleNodeDetail, SampleTraceFixture, sampleDetail, sampleRaw } from './sampleFixtures/sampleTraceFixture'
 import { ConversationTurn, EvalRollupOutcome, FeedbackStepContext, MessagePart, ThreadMessage } from './types'
@@ -27,11 +29,16 @@ export const FIXTURE_STATS: TraceNodeStatsApi = {
     latencyMs: 2310,
 }
 
-export const FIXTURE_SUMMARY_TRACE: TraceSummaryBarProps['trace'] = {
+export const FIXTURE_SUMMARY_TRACE: Pick<
+    TraceApi,
+    'id' | 'createdAt' | 'person' | 'totals' | 'totalsPartial' | 'costAndLatencyPartial'
+> = {
     id: '3f9c2a71-5b8e-4d0f-a1c2-7e6d5b4a3c21',
     createdAt: '2026-09-01T10:15:00Z',
     person: { distinctId: 'ana', label: 'ana@example.com' },
     totals: FIXTURE_STATS,
+    totalsPartial: false,
+    costAndLatencyPartial: false,
 }
 
 const noStats: TraceNodeStatsApi = {
@@ -283,6 +290,7 @@ export const FIXTURE_LONG_ANSWER_MESSAGE: ThreadMessage = agentMessage('long-ans
 export const FIXTURE_TURN: ConversationTurn = {
     id: 'trace-1',
     timestamp: '2026-09-01T10:15:00Z',
+    waitMs: null,
     ...messagesSides(FIXTURE_GENERATION_INPUT, FIXTURE_GENERATION_OUTPUT),
     error: null,
 }
@@ -667,6 +675,16 @@ export function withWidth(px: number): Decorator {
             <Story />
         </div>
     )
+}
+
+// A distributed trace link needs Tracing access, and the default story context grants none.
+export function withTracingAccess(): () => void {
+    const context = window.POSTHOG_APP_CONTEXT!
+    const previous = context.resource_access_control
+    context.resource_access_control = { ...previous, [AccessControlResourceType.Tracing]: AccessControlLevel.Viewer }
+    return () => {
+        context.resource_access_control = previous
+    }
 }
 
 export const FIXTURE_CLUSTER: TraceClusterApi = {

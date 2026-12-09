@@ -11,23 +11,32 @@ plain error shapes, not the partner envelopes.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import partial
 from typing import Any, cast
 from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.exceptions_capture import capture_exception
+from posthog.helpers.two_factor_session import enforce_two_factor, missing_two_factor_step
+from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
+from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -40,7 +49,13 @@ from ee.api.agentic_provisioning.accounts import (
     resolve_pending_partner,
 )
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
-from ee.api.agentic_provisioning.constants import PENDING_AUTH_CACHE_PREFIX, SAFE_STATE_RE
+from ee.api.agentic_provisioning.constants import (
+    AUTH_CODE_CACHE_PREFIX,
+    PENDING_AUTH_CACHE_PREFIX,
+    SAFE_STATE_RE,
+    provisioning_cache,
+)
+from ee.api.agentic_provisioning.teams import ProjectCreationRefusedError, assert_user_can_create_project
 from ee.api.agentic_provisioning.tokens import user_can_access_team
 
 
@@ -48,18 +63,68 @@ def _sanitize_state(state: str) -> str:
     return re.sub(r"[^A-Za-z0-9_\-]", "", state)
 
 
+def _claim_pending_auth_code(
+    pending: dict[str, Any], pending_key: str, *, user_id: int, org_id: str, team_id: int
+) -> str | None:
+    # Mint the auth code BEFORE deleting pending state so a cache hiccup
+    # between the two doesn't leave the user with no recovery path. Two concurrent
+    # approvals both mint, so only the one whose delete removes the state keeps its code.
+    code = mint_pending_auth_code(pending, user_id=user_id, org_id=org_id, team_id=team_id)
+    if provisioning_cache.delete(pending_key):
+        return code
+    provisioning_cache.delete(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+    return None
+
+
+def _claim_or_roll_back(pending: dict[str, Any], pending_key: str, *, user_id: int, team: Team) -> str | None:
+    code = _claim_pending_auth_code(
+        pending, pending_key, user_id=user_id, org_id=str(team.organization_id), team_id=team.id
+    )
+    if code is None:
+        transaction.set_rollback(True)
+    return code
+
+
+@contextmanager
+def _atomic_surviving_commit_hooks() -> Iterator[None]:
+    # The claim deletes the pending consent before this transaction commits, so an on_commit hook
+    # that raises afterwards must not turn a committed confirm into a 500 the user cannot retry.
+    committed = False
+
+    def mark_committed() -> None:
+        nonlocal committed
+        committed = True
+
+    try:
+        with transaction.atomic():
+            transaction.on_commit(mark_committed)
+            yield
+    except Exception as error:
+        if not committed:
+            raise
+        capture_exception(error)
+
+
 def _partner_deactivated_redirect(pending_key: str) -> HttpResponseRedirect:
-    cache.delete(pending_key)
+    provisioning_cache.delete(pending_key)
     capture_provisioning_event("authorize", "partner_deactivated")
     return HttpResponseRedirect(f"{settings.SITE_URL}?error=partner_deactivated")
+
+
+def _consent_page_url(params: dict[str, str]) -> str:
+    return f"{settings.SITE_URL.rstrip('/')}/agentic/authorize?{urlencode(params)}"
 
 
 def _consent_page_redirect(state: str) -> HttpResponseRedirect:
     capture_provisioning_event("authorize", "selection_required")
 
-    base = settings.SITE_URL.rstrip("/")
-    params = urlencode({"state": _sanitize_state(state)})
-    return HttpResponseRedirect(f"{base}/agentic/authorize?{params}")
+    return HttpResponseRedirect(_consent_page_url({"state": _sanitize_state(state)}))
+
+
+def _project_creation_refused_redirect(state: str, refused: ProjectCreationRefusedError) -> HttpResponseRedirect:
+    capture_provisioning_event("authorize", "project_creation_refused", error_code=refused.code)
+
+    return HttpResponseRedirect(_consent_page_url({"state": _sanitize_state(state), "error": refused.code}))
 
 
 def _paying_partner(partner: OAuthApplication | None) -> OAuthApplication | None:
@@ -71,6 +136,59 @@ def _consent_changed_response(partner: OAuthApplication | None) -> Response:
     return Response({"error": "consent_changed"}, status=409)
 
 
+def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMembership]) -> list[Team]:
+    """The non-demo teams the user can reach, or a new project in their first organization when there are none.
+
+    Raises ProjectCreationRefusedError when a new project is needed and the user may not create it.
+    """
+    # Only teams the user can actually reach are eligible: the auto-approve path
+    # mints a code for the first one without further checks.
+    org_ids = [m.organization_id for m in memberships]
+    non_demo_teams = [
+        team
+        for team in Team.objects.filter(organization_id__in=org_ids, is_demo=False)
+        if user_can_access_team(user, team)
+    ]
+    if non_demo_teams:
+        return non_demo_teams
+
+    organization = memberships[0].organization
+    assert_user_can_create_project(user, organization)
+    team = Team.objects.create_with_data(initiating_user=user, organization=organization)
+    capture_provisioning_event("authorize", "auto_created_project", team_id=team.id)
+    return [team]
+
+
+def _login_policy_unmet(request: Any, user: User, organization: Organization) -> bool:
+    try:
+        enforce_ip_restrictions(request, user, organization_id=str(organization.id))
+    except PermissionDenied:
+        return True
+    return missing_two_factor_step(
+        request, user, organization
+    ) is not None or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
+
+
+def _authorize_organization(request: Request, user: User, organization: Organization) -> None:
+    enforce_ip_restrictions(request, user, request.successful_authenticator, organization_id=str(organization.id))
+    # Session auth checks only the current organization's policies, and the code meets no check later.
+    enforce_two_factor(request, user, organization)
+    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
+        raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
+
+
+def _partner_team_refused_response(
+    partner: OAuthApplication | None, refused: PartnerOrganizationChanged | ProjectCreationRefusedError
+) -> Response:
+    if isinstance(refused, PartnerOrganizationChanged):
+        return _consent_changed_response(partner)
+
+    capture_provisioning_event(
+        "authorize_confirm", "project_creation_refused", partner=partner, error_code=refused.code
+    )
+    return Response({"error": refused.code}, status=403)
+
+
 @login_required
 def agentic_authorize(request: Any) -> HttpResponseBase:
     state = request.GET.get("state", "")
@@ -79,7 +197,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_state")
 
     pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-    pending = cache.get(pending_key)
+    pending = provisioning_cache.get(pending_key)
     if pending is None:
         capture_provisioning_event("authorize", "expired_state")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
@@ -103,7 +221,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         # The confirm step puts this partner's project in an organization the partner pays
         # for, so no project of the user's is created, picked, or auto-approved here, and a
         # user without an organization can still connect.
-        if not paying_partner.provisioning.active:
+        if not paying_partner.provisioning_allowed:
             return _partner_deactivated_redirect(pending_key)
         return _consent_page_redirect(state)
 
@@ -112,25 +230,21 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         capture_provisioning_event("authorize", "no_organization")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=no_organization")
 
-    # Only teams the user can actually reach are eligible: the auto-approve path
-    # below mints a code for non_demo_teams[0] without further checks.
-    org_ids = [m.organization_id for m in memberships]
-    non_demo_teams = [
-        team
-        for team in Team.objects.filter(organization_id__in=org_ids, is_demo=False)
-        if user_can_access_team(user, team)
-    ]
+    # A plain Django view skips session auth's 2FA and domain checks, and the IP middleware checks only
+    # the current organization. The consent page enforces all three, so nothing is created or approved here.
+    organization = memberships[0].organization
+    if _login_policy_unmet(request, user, organization):
+        return _consent_page_redirect(state)
 
-    if not non_demo_teams:
-        organization = memberships[0].organization
-        team = Team.objects.create_with_data(initiating_user=user, organization=organization)
-        non_demo_teams = [team]
-        capture_provisioning_event("authorize", "auto_created_project", team_id=team.id)
+    try:
+        non_demo_teams = _reachable_teams_or_new_project(user, memberships)
+    except ProjectCreationRefusedError as refused:
+        return _project_creation_refused_redirect(state, refused)
 
     # Re-check partner is still active (could have been deactivated since account_requests)
     is_trusted_partner = False
     if partner_app is not None:
-        if not partner_app.provisioning.active:
+        if not partner_app.provisioning_allowed:
             return _partner_deactivated_redirect(pending_key)
         # Fail closed: a partner-identified pending state missing the flag (e.g. created by an
         # older pod mid-deploy) must still require consent, never silently auto-approve.
@@ -139,7 +253,6 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         )
 
     if is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1:
-        organization = memberships[0].organization
         team = non_demo_teams[0]
 
         callback_url = get_callback_url(partner_app)
@@ -147,8 +260,12 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
             capture_provisioning_event("authorize", "missing_callback")
             return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_callback")
 
-        code = mint_pending_auth_code(pending, user_id=user.id, org_id=str(organization.id), team_id=team.id)
-        cache.delete(pending_key)
+        code = _claim_pending_auth_code(
+            pending, pending_key, user_id=user.id, org_id=str(organization.id), team_id=team.id
+        )
+        if code is None:
+            capture_provisioning_event("authorize", "expired_state")
+            return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
 
         capture_provisioning_event("authorize", "auto_redirect", team_id=team.id)
 
@@ -172,7 +289,7 @@ class AuthorizePendingView(APIView):
         if not state or not SAFE_STATE_RE.match(state):
             return Response({"error": "invalid_state"}, status=400)
 
-        pending = cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}")
+        pending = provisioning_cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}")
         if pending is None:
             return Response({"error": "expired_or_invalid_state"}, status=400)
 
@@ -205,7 +322,7 @@ class AuthorizeConfirmView(APIView):
             return Response({"error": "state and team_id are required"}, status=400)
 
         pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-        pending = cache.get(pending_key)
+        pending = provisioning_cache.get(pending_key)
         if pending is None:
             capture_provisioning_event("authorize_confirm", "expired_state")
             return Response({"error": "expired_or_invalid_state"}, status=400)
@@ -229,6 +346,8 @@ class AuthorizeConfirmView(APIView):
             capture_provisioning_event("authorize_confirm", "invalid_request")
             return Response({"error": "state and team_id are required"}, status=400)
 
+        authorize_organization = partial(_authorize_organization, request, user)
+
         if paying_partner is None:
             try:
                 team = Team.objects.get(id=team_id, is_demo=False)
@@ -248,12 +367,10 @@ class AuthorizeConfirmView(APIView):
                 capture_provisioning_event("authorize_confirm", "team_not_accessible", team_id=team_id)
                 return Response({"error": "team_not_accessible"}, status=403)
 
-            enforce_ip_restrictions(
-                request, user, request.successful_authenticator, organization_id=str(team.organization_id)
-            )
+            authorize_organization(team.organization)
 
-        if confirm_partner is not None and not confirm_partner.provisioning.active:
-            cache.delete(pending_key)
+        if confirm_partner is not None and not confirm_partner.provisioning_allowed:
+            provisioning_cache.delete(pending_key)
             capture_provisioning_event("authorize_confirm", "partner_deactivated", partner=confirm_partner)
             return Response({"error": "partner_deactivated"}, status=403)
 
@@ -263,26 +380,28 @@ class AuthorizeConfirmView(APIView):
             return Response({"error": "missing_callback"}, status=400)
 
         success_properties: dict[str, object] = {}
-        if paying_partner is not None:
-            # Resolved only once every check above has passed, so a refused confirm leaves no
-            # organization behind.
-            try:
-                team, created = get_or_create_partner_organization_team(
-                    user,
-                    paying_partner,
-                    approved_organization_id=request.data.get("partner_organization_id"),
-                    authorize_organization=lambda organization: enforce_ip_restrictions(
-                        request, user, request.successful_authenticator, organization_id=str(organization.id)
-                    ),
-                )
-            except PartnerOrganizationChanged:
-                return _consent_changed_response(confirm_partner)
-            success_properties["partner_organization"] = "created" if created else "reused"
+        try:
+            # The claim runs inside this transaction, so a confirm that loses the pending state to
+            # another tab, an expiry or a newer consent commits no organization or project.
+            with _atomic_surviving_commit_hooks():
+                if paying_partner is not None:
+                    # Resolved only once every check above has passed, so a refused confirm leaves no
+                    # organization behind.
+                    team, created = get_or_create_partner_organization_team(
+                        user,
+                        paying_partner,
+                        approved_organization_id=request.data.get("partner_organization_id"),
+                        authorize_organization=authorize_organization,
+                    )
+                    success_properties["partner_organization"] = "created" if created else "reused"
 
-        # Mint the auth code BEFORE deleting pending state so a cache hiccup
-        # between the two doesn't leave the user with no recovery path.
-        code = mint_pending_auth_code(pending, user_id=user.id, org_id=str(team.organization_id), team_id=team.id)
-        cache.delete(pending_key)
+                code = _claim_or_roll_back(pending, pending_key, user_id=user.id, team=team)
+        except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
+            return _partner_team_refused_response(confirm_partner, refused)
+
+        if code is None:
+            capture_provisioning_event("authorize_confirm", "expired_state")
+            return Response({"error": "expired_or_invalid_state"}, status=400)
 
         params = urlencode({"code": code, "state": _sanitize_state(state)})
         redirect_url = f"{callback_url}?{params}"

@@ -18,23 +18,17 @@ from posthog.hogql import ast
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models import User
-from posthog.session_recordings.queries.sub_queries.group_key_resolver import GROUP_KEY_RESOLUTION_MAX_SECONDS
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
-from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend.queries.scanner_candidate_query import (
-    BALANCED_SURFACING_THRESHOLD,
     DEFAULT_CANDIDATE_LIMIT,
-    FOCUSED_SURFACING_THRESHOLD,
     SETTLE_INTERVAL,
     SWEEP_EVENTS_LOOKBACK,
     SWEEP_GROUP_KEY_RESOLUTION_SECONDS,
     ScannerCandidateQuery,
     WindowedCandidateQuery,
-    surfacing_score_predicate,
 )
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     BATCH_ESTIMATE_BUDGET,
@@ -42,12 +36,22 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     estimate_scanner_session_volume,
     project_monthly_observations,
 )
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.clickhouse import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
+from products.session_replay.backend.facade.contracts import GROUP_KEY_RESOLUTION_MAX_SECONDS
+from products.session_replay.backend.facade.testing import produce_replay_summary, stub_group_key_lookup
 
 _NOW = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 _FROZEN_TIME = _NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # Construction-time sanitization (no DB needed).
+
+
+def _listing_query(**kwargs) -> RecordingsQuery:
+    with patch.object(session_replay_api, "recordings_listing", wraps=session_replay_api.recordings_listing) as listing:
+        _make_query(**kwargs)
+    return listing.call_args.kwargs["query"]
 
 
 def _make_query(**kwargs) -> ScannerCandidateQuery:
@@ -113,15 +117,14 @@ def test_sampling_rate_clamped_on_construction(raw, expected_internal):
 )
 def test_strips_schedule_controlled_inputs(stripped_field, value):
     raw_query = RecordingsQuery(**{stripped_field: value})
-    q = _make_query(query=raw_query)
-    assert getattr(q._inner._query, stripped_field) is None
+    assert getattr(_listing_query(query=raw_query), stripped_field) is None
 
 
 def test_inner_date_from_is_partition_prune_relative_to_watermark():
     last_swept_at = _NOW - dt.timedelta(hours=2)
-    q = _make_query(query=RecordingsQuery(date_from="-30d"), last_swept_at=last_swept_at)
-    assert q._inner._query.date_from is not None
-    assert q._inner._query.date_from != "-30d"
+    listing_query = _listing_query(query=RecordingsQuery(date_from="-30d"), last_swept_at=last_swept_at)
+    assert listing_query.date_from is not None
+    assert listing_query.date_from != "-30d"
 
 
 # Sampling predicate (no DB).
@@ -163,35 +166,6 @@ def test_sampling_predicate_emits_modulo_compare_at_partial_rate(rate, expected_
     assert isinstance(concat, ast.Call) and concat.name == "concat"
     # The per-scanner salt makes scanners draw independent samples instead of the identical session subset.
     assert isinstance(concat.args[1], ast.Constant) and concat.args[1].value == "scanner-1"
-
-
-def test_surfacing_score_predicate_passthrough_in_comprehensive():
-    assert surfacing_score_predicate("comprehensive") is None
-
-
-def test_surfacing_score_predicate_rejects_unknown_mode():
-    with pytest.raises(ValueError):
-        surfacing_score_predicate("focussed")
-
-
-def test_unscored_fallback_passes_filtered_thresholds():
-    from posthog.session_recordings.queries.session_recording_list_from_query import UNSCORED_SURFACING_SCORE
-
-    assert UNSCORED_SURFACING_SCORE >= FOCUSED_SURFACING_THRESHOLD
-
-
-@pytest.mark.parametrize(
-    "mode,expected_threshold",
-    [
-        ("focused", FOCUSED_SURFACING_THRESHOLD),
-        ("balanced", BALANCED_SURFACING_THRESHOLD),
-    ],
-)
-def test_surfacing_score_predicate_emits_threshold(mode, expected_threshold):
-    expr = surfacing_score_predicate(mode)
-    assert isinstance(expr, ast.CompareOperation)
-    assert expr.op == ast.CompareOperationOp.GtEq
-    assert isinstance(expr.right, ast.Constant) and expr.right.value == expected_threshold
 
 
 # Whether the narrow events window can cost this query candidates (needs a team, no ClickHouse).
@@ -279,10 +253,7 @@ def _windowed_query(team, **kwargs) -> WindowedCandidateQuery:
     ],
 )
 def test_group_key_lookup_gets_the_callers_time_budget(make_query, expected_seconds: int, team) -> None:
-    with patch(
-        "posthog.session_recordings.queries.sub_queries.group_key_resolver._query_group_keys",
-        return_value=["org-1"],
-    ) as resolve:
+    with stub_group_key_lookup(["org-1"]) as resolve:
         make_query(team).get_query()
 
     assert resolve.call_count == 1

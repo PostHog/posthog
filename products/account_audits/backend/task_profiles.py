@@ -11,7 +11,14 @@ from products.tasks.backend.facade.profiles import (
     register_task_profiles,
 )
 
-ACCOUNT_AUDIT_MCP_SCOPES = ["user:read", "query:read", "insight:read", "notebook:read", "notebook:write"]
+ACCOUNT_AUDIT_MCP_SCOPES = [
+    "user:read",
+    "query:read",
+    "insight:read",
+    "notebook:read",
+    "notebook:write",
+    "billing:read",
+]
 
 ACCOUNT_AUDIT = TaskProfile(
     key="account_audit",
@@ -42,6 +49,7 @@ ACCOUNT_AUDIT = TaskProfile(
     create_pr=False,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=True,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,

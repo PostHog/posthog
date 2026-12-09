@@ -79,6 +79,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.con
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import DeltaMaintenance
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import DeltaWriter
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms import (
+    TransformResult,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import PipelineV3
 from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
     PostImportWorkflow,
@@ -231,7 +234,7 @@ def _create_worker(activity_environment: WorkflowEnvironment, activity_executor:
             DuckLakeRegisterDataImportsWorkflow,
             PostImportWorkflow,
         ],
-        activities=ACTIVITIES + DUCKLAKE_ACTIVITIES,  # type: ignore
+        activities=ACTIVITIES + DUCKLAKE_ACTIVITIES,
         workflow_runner=UnsandboxedWorkflowRunner(),
         activity_executor=activity_executor,
         max_concurrent_activities=50,
@@ -1483,7 +1486,7 @@ async def test_delta_no_merging_on_first_sync(
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ) as mock_v3_post_load,
     ):
@@ -1563,7 +1566,7 @@ async def test_delta_no_merging_on_first_sync_uncapped_chunk_size(team, postgres
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ),
     ):
@@ -1656,7 +1659,7 @@ async def test_delta_no_merging_on_first_sync_after_reset(
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ) as mock_v3_post_load,
     ):
@@ -2386,13 +2389,13 @@ async def test_partition_folders_with_existing_table(team, postgres_config, post
     )
     await postgres_connection.commit()
 
-    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table, schema):
-        return pa_table
+    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table):
+        return TransformResult(table=pa_table)
 
     # Emulate an existing table with no partitions
     with (
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor._apply_partitioning",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms.apply_partitioning",
             mock_apply_partitioning,
         ),
     ):
@@ -2479,13 +2482,13 @@ async def test_partition_folders_with_existing_table_and_pipeline_reset(
     )
     await postgres_connection.commit()
 
-    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table, schema):
-        return pa_table
+    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table):
+        return TransformResult(table=pa_table)
 
     # Emulate an existing table with no partitions
     with (
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor._apply_partitioning",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms.apply_partitioning",
             mock_apply_partitioning,
         ),
     ):
@@ -2619,7 +2622,7 @@ async def test_partition_folders_delta_merge_called_with_partition_predicate(
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ) as mock_v3_post_load,
         # This test asserts on the delta-rs MERGE call itself (predicate, call count), so force
@@ -2674,7 +2677,7 @@ async def test_row_tracking_incrementing(team, postgres_config, postgres_connect
         ) as mock_decrement_rows,
         mock.patch("products.warehouse_sources.backend.temporal.data_imports.external_data_job.finish_row_tracking"),
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.finish_row_tracking"
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.finish_row_tracking"
         ) as mock_finish_row_tracking_consumer,
     ):
         _, inputs = await _run(
@@ -3719,10 +3722,15 @@ async def test_stripe_webhook_s3_charges(team, stripe_charge, mock_stripe_client
         enabled=True,
         deleted=False,
         type="warehouse_source_webhook",
-        inputs_schema=[{"key": "schema_mapping", "type": "json"}, {"key": "source_id", "type": "string"}],
+        inputs_schema=[
+            {"key": "schema_mapping", "type": "json"},
+            {"key": "source_id", "type": "string"},
+            {"key": "signing_secret", "type": "string", "secret": True},
+        ],
         inputs={
             "schema_mapping": {"value": {"charge": schema_id_str}},
             "source_id": {"value": str(inputs.external_data_source_id)},
+            "signing_secret": {"value": "whsec_test"},
         },
     )
 
@@ -3886,10 +3894,15 @@ async def test_stripe_webhook_consumer_e2e(team, stripe_charge, mock_stripe_clie
         enabled=True,
         deleted=False,
         type="warehouse_source_webhook",
-        inputs_schema=[{"key": "schema_mapping", "type": "json"}, {"key": "source_id", "type": "string"}],
+        inputs_schema=[
+            {"key": "schema_mapping", "type": "json"},
+            {"key": "source_id", "type": "string"},
+            {"key": "signing_secret", "type": "string", "secret": True},
+        ],
         inputs={
             "schema_mapping": {"value": {"charge": schema_id_str}},
             "source_id": {"value": str(inputs.external_data_source_id)},
+            "signing_secret": {"value": "whsec_test"},
         },
     )
 

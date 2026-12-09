@@ -187,15 +187,6 @@ func DockerComposeUpDB() error {
 	return err
 }
 
-func RunAsyncMigrationsCheck() error {
-	GetLogger().WriteString("Checking async migrations...\n")
-
-	cmd, args := GetDockerComposeCommand()
-	fullArgs := append(args, "run", "asyncmigrationscheck")
-	_, err := RunCommand(cmd, fullArgs...)
-	return err
-}
-
 func WaitForHealth(timeout time.Duration) error {
 	logger := GetLogger()
 	logger.WriteString("Waiting for PostHog to start...\n")

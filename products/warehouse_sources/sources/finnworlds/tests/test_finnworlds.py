@@ -1,6 +1,7 @@
 from typing import Any
 
 import pytest
+import time_machine
 from unittest.mock import MagicMock
 
 import requests
@@ -16,6 +17,7 @@ from products.warehouse_sources.sources.finnworlds.finnworlds import (
     finnworlds_source,
     get_rows,
     parse_countries,
+    parse_currencies,
     parse_tickers,
     validate_credentials,
 )
@@ -73,6 +75,23 @@ class TestParseTickers:
         raw = ",".join(f"T{i}" for i in range(finnworlds.MAX_TICKERS + 1))
         with pytest.raises(ValueError, match="Too many tickers"):
             parse_tickers(raw)
+
+
+class TestParseCurrencies:
+    @parameterized.expand(
+        [
+            ("mixed_separators_and_case", "usd, eur\njpy  gbp", ["USD", "EUR", "JPY", "GBP"]),
+            ("dedupes_case_insensitively", "USD, usd, Eur", ["USD", "EUR"]),
+            ("blank", "  ", []),
+            ("none", None, []),
+        ]
+    )
+    def test_parse_currencies(self, _name: str, raw: str | None, expected: list[str]) -> None:
+        assert parse_currencies(raw) == expected
+
+    def test_over_max_currencies_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="Too many currencies"):
+            parse_currencies(",".join(f"C{i}" for i in range(finnworlds.MAX_CURRENCIES + 1)))
 
 
 class TestParseCountries:
@@ -169,7 +188,7 @@ class TestGetRows:
         session = _session_returning(*responses)
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
-            batches = list(get_rows("key", "dividends", ["AAPL", "MSFT"], [], _logger()))
+            batches = list(get_rows("key", "dividends", ["AAPL", "MSFT"], [], [], _logger()))
 
         assert len(batches) == 2
         assert batches[0][0]["ticker"] == "AAPL"
@@ -179,7 +198,7 @@ class TestGetRows:
         session = _session_returning(_response({"result": {"output": [{"country": "US", "type": "10Y"}]}}))
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
-            batches = list(get_rows("key", "bond_yields", ["AAPL"], [], _logger()))
+            batches = list(get_rows("key", "bond_yields", ["AAPL"], [], [], _logger()))
 
         assert session.get.call_count == 1
         assert batches == [[{"country": "US", "type": "10Y"}]]
@@ -189,7 +208,7 @@ class TestGetRows:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
             with pytest.raises(FinnworldsAuthError):
-                list(get_rows("bad", "dividends", ["AAPL"], [], _logger()))
+                list(get_rows("bad", "dividends", ["AAPL"], [], [], _logger()))
 
     def test_non_auth_error_skips_ticker(self) -> None:
         # First ticker has no data (non-auth error), second succeeds — the sync continues.
@@ -201,7 +220,7 @@ class TestGetRows:
         logger = _logger()
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
-            batches = list(get_rows("key", "dividends", ["AAPL", "MSFT"], [], logger))
+            batches = list(get_rows("key", "dividends", ["AAPL", "MSFT"], [], [], logger))
 
         assert len(batches) == 1
         assert batches[0][0]["ticker"] == "MSFT"
@@ -264,7 +283,7 @@ class TestFinnworldsSource:
     @parameterized.expand([(name,) for name in FINNWORLDS_ENDPOINTS])
     def test_source_response_primary_keys_and_partitioning(self, endpoint: str) -> None:
         config: FinnworldsEndpointConfig = FINNWORLDS_ENDPOINTS[endpoint]
-        response = finnworlds_source("key", endpoint, ["AAPL"], ["United_States"], _logger())
+        response = finnworlds_source("key", endpoint, ["AAPL"], ["United_States"], ["USD"], _logger())
 
         assert response.name == endpoint
         assert response.primary_keys == config.primary_keys
@@ -385,31 +404,216 @@ class TestCompanyIdentifiers:
         assert rows[0]["previous_names"] == [{"name": "APPLE COMPUTER INC", "from": "1994-01-26"}]
 
 
-class TestCountryFanout:
-    def test_macro_requests_one_country_per_call_and_injects_it(self) -> None:
+class TestIdentifierFanout:
+    @parameterized.expand(
+        [
+            # (endpoint, countries, currencies, injected column, values sent, values on the rows)
+            (
+                "macroeconomic_indicators",
+                ["United_Kingdom", "Germany"],
+                [],
+                "country",
+                ["United_Kingdom", "Germany"],
+                ["United_Kingdom", "Germany"],
+            ),
+            (
+                "economic_calendar",
+                ["United_Kingdom", "Germany"],
+                [],
+                "country",
+                ["United_Kingdom", "Germany"],
+                ["United_Kingdom", "Germany"],
+            ),
+            (
+                "stock_market_indices",
+                ["United_States", "France"],
+                [],
+                "country",
+                ["united_states", "france"],
+                ["United_States", "France"],
+            ),
+            ("currency_exchange_rates", ["United_States"], ["USD", "EUR"], "currency", ["USD", "EUR"], ["USD", "EUR"]),
+        ]
+    )
+    def test_requests_one_identifier_per_call_and_injects_it(
+        self,
+        endpoint: str,
+        countries: list[str],
+        currencies: list[str],
+        column: str,
+        sent: list[str],
+        injected: list[str],
+    ) -> None:
+        # Bare-output rows already carry their own country, which the configured spelling replaces.
         responses = [
-            _response({"result": {"output": [{"report_name": "Business Confidence", "actual": "-33"}]}}),
-            _response({"result": {"output": [{"report_name": "Business Confidence", "actual": "12"}]}}),
+            _response({"result": {"output": [{"country": "from api", "pair": f"{value}/JPY"}]}}) for value in sent
         ]
         session = _session_returning(*responses)
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
-            batches = list(
-                get_rows("key", "macroeconomic_indicators", ["AAPL"], ["United_Kingdom", "Germany"], _logger())
-            )
+            batches = list(get_rows("key", endpoint, ["AAPL"], countries, currencies, _logger()))
 
         requested = [call.args[0] for call in session.get.call_args_list]
-        assert "country=United_Kingdom" in requested[0]
-        assert "ticker=" not in requested[0]
-        assert [batch[0]["country"] for batch in batches] == ["United_Kingdom", "Germany"]
+        assert requested == [
+            f"https://api.finnworlds.com/api/v1/{FINNWORLDS_ENDPOINTS[endpoint].path}?key=key&{column}={value}"
+            for value in sent
+        ]
+        assert [batch[0][column] for batch in batches] == injected
 
-    def test_no_countries_configured_makes_no_requests(self) -> None:
+    @parameterized.expand(
+        [
+            ("macroeconomic_indicators", [], ["USD"]),
+            ("stock_market_indices", [], ["USD"]),
+            ("currency_exchange_rates", ["Germany"], []),
+            ("historical_bond_yields", [], ["USD"]),
+            ("etf_holdings", ["Germany"], ["USD"]),
+            ("mutual_fund_holdings", ["Germany"], ["USD"]),
+        ]
+    )
+    def test_no_identifiers_configured_makes_no_requests(
+        self, endpoint: str, countries: list[str], currencies: list[str]
+    ) -> None:
         session = _session_returning()
         logger = _logger()
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
-            batches = list(get_rows("key", "macroeconomic_indicators", ["AAPL"], [], logger))
+            batches = list(get_rows("key", endpoint, ["AAPL"], countries, currencies, logger))
 
         assert batches == []
         session.get.assert_not_called()
         logger.warning.assert_called()
+
+
+def _holding(name: str, isin: str | None) -> dict[str, Any]:
+    return {"investment_security": {"name": name, "isin": isin, "value_usd": "100.0", "percent_value": "1.5"}}
+
+
+def _fund_payload() -> dict[str, Any]:
+    return {
+        "status": {"code": 200, "message": "OK", "details": ""},
+        "result": {
+            "basics": {"fund_name": "Example Trust", "file_number": "811-00001", "cik": "0000000001"},
+            "output": [
+                {
+                    "attributes": {"series_name": "Example Fund", "ticker": "EXF", "isin": "US0000000001"},
+                    "signature": {"date_signed": "2025-04-30"},
+                    "holdings": [_holding("Example Corp", "US1111111111"), _holding("Cash", None)],
+                },
+                {
+                    "attributes": {"series_name": "Example Fund", "date_report_period": "2024-12-31"},
+                    "holdings": [_holding("Other Corp", "US2222222222"), "not a holding"],
+                },
+            ],
+        },
+    }
+
+
+class TestFundHoldings:
+    @parameterized.expand(
+        [
+            ("etf_holdings", {"etf_tickers": ["EXF"]}),
+            ("mutual_fund_holdings", {"mutual_fund_tickers": ["EXF"]}),
+        ]
+    )
+    def test_one_row_per_holding_across_filings(self, endpoint: str, fund_tickers: dict[str, list[str]]) -> None:
+        session = _session_returning(_response(_fund_payload()))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
+            batches = list(get_rows("key", endpoint, ["AAPL"], [], [], _logger(), **fund_tickers))
+
+        path = FINNWORLDS_ENDPOINTS[endpoint].path
+        assert [call.args[0] for call in session.get.call_args_list] == [
+            f"https://api.finnworlds.com/api/v1/{path}?key=key&ticker=EXF"
+        ]
+        rows = batches[0]
+        assert [(r["holding_index"], r["name"], r["isin"]) for r in rows] == [
+            (1, "Example Corp", "US1111111111"),
+            (2, "Cash", None),
+            (3, "Other Corp", "US2222222222"),
+        ]
+        # The fund's own ISIN must not overwrite the held security's ISIN.
+        assert rows[0]["fund_isin"] == "US0000000001"
+        assert rows[0]["fund_cik"] == "0000000001"
+        assert rows[0]["fund_name"] == "Example Trust"
+        assert rows[2]["date_report_period"] == "2024-12-31"
+        assert {r["ticker"] for r in rows} == {"EXF"}
+
+    @parameterized.expand(
+        [
+            ("missing_output", {"result": {"basics": {}}}),
+            ("output_is_an_object", {"result": {"output": {"holdings": []}}}),
+            ("holdings_wrong_shape", {"result": {"output": [{"holdings": "nope"}]}}),
+        ]
+    )
+    def test_malformed_filings_degrade_gracefully(self, _name: str, payload: dict) -> None:
+        assert _extract_rows(payload, FINNWORLDS_ENDPOINTS["etf_holdings"]) == []
+
+
+class TestHistoricalBondYields:
+    @time_machine.travel("2026-03-04T10:00:00Z", tick=False)
+    def test_lists_the_configured_countries_bonds_then_fetches_each_history(self) -> None:
+        listing = {
+            "result": {
+                "output": [
+                    {"country": "united states", "type": "10Y", "yield": "4.3"},
+                    {"country": "united states", "type": "2Y", "yield": "3.9"},
+                    {"country": "United States", "type": "10y", "yield": "4.3"},
+                    {"country": "united kingdom", "type": "10Y", "yield": "4.1"},
+                ]
+            }
+        }
+
+        def history(bond_type: str) -> dict[str, Any]:
+            return {
+                "result": {
+                    "basics": {"frequency": "1d"},
+                    "output": {
+                        "region": "america",
+                        "country": "United States",
+                        "bond_type": bond_type,
+                        "prices": [
+                            {"price": "6.513", "date_time": "2000-01-04"},
+                            {"price": "6.54", "date_time": "2000-01-03"},
+                        ],
+                    },
+                }
+            }
+
+        session = _session_returning(_response(listing), _response(history("10y")), _response(history("2y")))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
+            batches = list(get_rows("key", "historical_bond_yields", [], ["United_States"], [], _logger()))
+
+        base = "https://api.finnworlds.com/api/v1"
+        window = "frequency=day&date_from=2000-01-01&date_to=2026-03-04"
+        assert [call.args[0] for call in session.get.call_args_list] == [
+            f"{base}/bonds?key=key",
+            f"{base}/bondshistorical?key=key&country=united_states&type=10y&{window}",
+            f"{base}/bondshistorical?key=key&country=united_states&type=2y&{window}",
+        ]
+        assert batches[0][0] == {
+            "region": "america",
+            "country": "United States",
+            "bond_type": "10y",
+            "frequency": "1d",
+            "price": "6.513",
+            "date_time": "2000-01-04",
+        }
+        assert [len(batch) for batch in batches] == [2, 2]
+
+    def test_a_bond_without_history_is_skipped(self) -> None:
+        listing = {"result": {"output": [{"country": "germany", "type": "2Y"}, {"country": "germany", "type": "10Y"}]}}
+        history = {"result": {"output": {"country": "Germany", "bond_type": "10y", "prices": [{"price": "2.6"}]}}}
+        session = _session_returning(_response(listing), _response({"error": "No data found"}), _response(history))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
+            batches = list(get_rows("key", "historical_bond_yields", [], ["Germany"], [], _logger()))
+
+        assert [row["bond_type"] for batch in batches for row in batch] == ["10y"]
+
+    def test_auth_error_on_the_listing_raises(self) -> None:
+        session = _session_returning(_response({"error": "Invalid key"}))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(finnworlds, "make_tracked_session", lambda **_: session)
+            with pytest.raises(FinnworldsAuthError):
+                list(get_rows("bad", "historical_bond_yields", [], ["Germany"], [], _logger()))

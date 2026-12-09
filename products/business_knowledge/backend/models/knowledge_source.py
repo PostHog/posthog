@@ -63,6 +63,10 @@ class KnowledgeSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaFields, 
     # require a migration. Validated at the serializer layer; logic.py
     # re-reads with safe defaults.
     crawl_config = models.JSONField(default=dict, blank=True)
+    # The integration row with the secret the source reads its content with, such as a Notion token.
+    # A legacy int id or a UUID, in the string form of `IntegrationReference`. No foreign key,
+    # because the rows move to a separate credentials service.
+    credentials_integration_id = models.CharField(max_length=64, null=True, blank=True)
 
     # --- Always-on context ---
     # When True, all SAFE/READY chunks from this source are injected into every

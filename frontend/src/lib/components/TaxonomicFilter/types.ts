@@ -198,6 +198,8 @@ export interface TaxonomicFilterProps {
     initialSearchQuery?: string
     /** Allow users to select events that haven't been captured yet (default: false) */
     allowNonCapturedEvents?: boolean
+    /** Allow users to select person properties that have no definition yet, such as ones SDKs send only with flag requests (default: false) */
+    allowNonCapturedPersonProperties?: boolean
     hogQLGlobals?: Record<string, any>
     /** When true, the SQL expression tab shows a hint about using `AS column_name`
      * or `-- column_name` to get a readable breakdown label. Only shown for long expressions. */
@@ -470,6 +472,7 @@ export interface ListStorage {
     // Wall-clock duration of the remote fetch that produced this page, in ms.
     // Only set for server-backed loads; absent for local/empty storage.
     loadDurationMs?: number
+    cacheHit?: boolean
 }
 
 export interface LoaderOptions {

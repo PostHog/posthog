@@ -1,4 +1,6 @@
 mod field_mask;
+mod flag_context;
+mod followed;
 mod mocks;
 mod routing;
 
@@ -7,13 +9,13 @@ use std::sync::Arc;
 use personhog_proto::personhog::replica::v1::person_hog_replica_server::PersonHogReplica;
 use personhog_proto::personhog::types::v1::{
     CountCohortMembersRequest, CreateGroupRequest, DeleteCohortMemberRequest,
-    DeleteCohortMembersBulkRequest, DeleteGroupTypeMappingRequest,
-    DeleteGroupTypeMappingsBatchForTeamRequest, DeleteGroupsBatchForTeamRequest,
-    DeletePersonsBatchForTeamRequest, DeletePersonsRequest, DeleteTombstonedPersonsRequest,
-    EnsurePersonVersionFloorsRequest, GetGroupRequest, GetPersonRequest,
-    GetPersonsByDistinctIdsInTeamRequest, InsertCohortMembersRequest, ListCohortMemberIdsRequest,
-    PersonVersionFloor, UpdateGroupRequest, UpdateGroupTypeMappingRequest,
-    UpsertHashKeyOverridesRequest, VersionBoundedPerson,
+    DeleteCohortMembersBulkRequest, DeleteCohortMembersByPersonIdsRequest,
+    DeleteGroupTypeMappingRequest, DeleteGroupTypeMappingsBatchForTeamRequest,
+    DeleteGroupsBatchForTeamRequest, DeletePersonsBatchForTeamRequest,
+    DeleteTombstonedPersonsRequest, EnsurePersonVersionFloorsRequest, GetGroupRequest,
+    GetPersonRequest, GetPersonsByDistinctIdsInTeamRequest, InsertCohortMembersRequest,
+    ListCohortMemberIdsRequest, PersonVersionFloor, UpdateGroupRequest,
+    UpdateGroupTypeMappingRequest, UpsertHashKeyOverridesRequest, VersionBoundedPerson,
 };
 use rstest::rstest;
 use tonic::Request;
@@ -111,90 +113,6 @@ async fn test_query_error_on_group_operation_returns_internal() {
 
     let status = result.unwrap_err();
     assert_eq!(status.code(), tonic::Code::Internal);
-}
-
-// ============================================================
-// DeletePersons tests
-// ============================================================
-
-#[rstest]
-#[case::connection_error(FailingStorage::with_connection_error(), tonic::Code::Unavailable)]
-#[case::query_error(FailingStorage::with_query_error(), tonic::Code::Internal)]
-#[tokio::test]
-async fn test_delete_persons_storage_error(
-    #[case] storage: FailingStorage,
-    #[case] expected_code: tonic::Code,
-) {
-    let service = PersonHogReplicaService::new(Arc::new(storage));
-
-    let result = service
-        .delete_persons(Request::new(DeletePersonsRequest {
-            team_id: 1,
-            person_uuids: vec!["00000000-0000-0000-0000-000000000001".to_string()],
-            mode: 0,
-        }))
-        .await;
-
-    assert_eq!(result.unwrap_err().code(), expected_code);
-}
-
-#[rstest]
-#[case::too_many_uuids(
-    (0..1001).map(|i| format!("00000000-0000-0000-0000-{i:012}")).collect(),
-    "1000"
-)]
-#[case::invalid_uuid(vec!["not-a-valid-uuid".to_string()], "Invalid UUID")]
-#[tokio::test]
-async fn test_delete_persons_invalid_input(
-    #[case] person_uuids: Vec<String>,
-    #[case] expected_message: &str,
-) {
-    let service = PersonHogReplicaService::new(Arc::new(mocks::SuccessStorage));
-
-    let status = service
-        .delete_persons(Request::new(DeletePersonsRequest {
-            team_id: 1,
-            person_uuids,
-            mode: 0,
-        }))
-        .await
-        .unwrap_err();
-
-    assert_eq!(status.code(), tonic::Code::InvalidArgument);
-    assert!(status.message().contains(expected_message));
-}
-
-#[tokio::test]
-async fn test_delete_persons_empty_uuids_returns_zero() {
-    let service = PersonHogReplicaService::new(Arc::new(mocks::SuccessStorage));
-
-    let result = service
-        .delete_persons(Request::new(DeletePersonsRequest {
-            team_id: 1,
-            person_uuids: vec![],
-            mode: 0,
-        }))
-        .await;
-
-    assert_eq!(result.unwrap().get_ref().deleted_count, 0);
-}
-
-#[rstest]
-#[case::single_uuid(vec!["00000000-0000-0000-0000-000000000001".to_string()])]
-#[case::exactly_1000((0..1000).map(|i| format!("00000000-0000-0000-0000-{i:012}")).collect())]
-#[tokio::test]
-async fn test_delete_persons_success(#[case] person_uuids: Vec<String>) {
-    let service = PersonHogReplicaService::new(Arc::new(mocks::SuccessStorage));
-
-    let result = service
-        .delete_persons(Request::new(DeletePersonsRequest {
-            team_id: 1,
-            person_uuids,
-            mode: 0,
-        }))
-        .await;
-
-    assert!(result.is_ok());
 }
 
 // ============================================================
@@ -478,6 +396,65 @@ async fn test_delete_cohort_members_bulk_success() {
         .await;
 
     assert!(result.is_ok());
+}
+
+// ============================================================
+// DeleteCohortMembersByPersonIds tests
+// ============================================================
+
+#[rstest]
+#[case::connection_error(FailingStorage::with_connection_error(), tonic::Code::Unavailable)]
+#[case::pool_exhausted(FailingStorage::with_pool_exhausted(), tonic::Code::Unavailable)]
+#[case::query_error(FailingStorage::with_query_error(), tonic::Code::Internal)]
+#[tokio::test]
+async fn test_delete_cohort_members_by_person_ids_storage_error(
+    #[case] storage: FailingStorage,
+    #[case] expected_code: tonic::Code,
+) {
+    let service = PersonHogReplicaService::new(Arc::new(storage));
+
+    let result = service
+        .delete_cohort_members_by_person_ids(Request::new(DeleteCohortMembersByPersonIdsRequest {
+            cohort_id: 1,
+            person_ids: vec![42],
+        }))
+        .await;
+
+    assert_eq!(result.unwrap_err().code(), expected_code);
+}
+
+#[tokio::test]
+async fn test_delete_cohort_members_by_person_ids_too_many_person_ids() {
+    let service = PersonHogReplicaService::new(Arc::new(mocks::SuccessStorage));
+
+    let status = service
+        .delete_cohort_members_by_person_ids(Request::new(DeleteCohortMembersByPersonIdsRequest {
+            cohort_id: 1,
+            person_ids: (0..10001).collect(),
+        }))
+        .await
+        .unwrap_err();
+
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert!(status.message().contains("10000"));
+}
+
+#[rstest]
+#[case::single_person(vec![42])]
+#[case::exactly_10000((0..10000).collect())]
+#[tokio::test]
+async fn test_delete_cohort_members_by_person_ids_success(#[case] person_ids: Vec<i64>) {
+    let service = PersonHogReplicaService::new(Arc::new(mocks::SuccessStorage));
+
+    let expected_count = person_ids.len() as i64;
+    let result = service
+        .delete_cohort_members_by_person_ids(Request::new(DeleteCohortMembersByPersonIdsRequest {
+            cohort_id: 1,
+            person_ids,
+        }))
+        .await;
+
+    assert_eq!(result.unwrap().get_ref().deleted_count, expected_count);
 }
 
 // ============================================================

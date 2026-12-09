@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 6 enabled ops
+ * PostHog API - MCP 8 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -383,6 +383,26 @@ export const CohortsAddPersonsToStaticCohortPartialUpdateBody = () => zod.object
         ),
 })
 
+/**
+ * Turn real-time on or off for a cohort. Turning it on also turns it on for every real-time cohort it includes as criteria, and PostHog prepares them from past events before feature flags can target them. Turning it on for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again.
+ */
+export const CohortsRealtimeCreateParams = () => zod.object({
+    id: zod.number().describe('A unique integer value identifying this cohort.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const CohortsRealtimeCreateBody = () => zod.object({
+    enabled: zod
+        .boolean()
+        .describe(
+            "True turns real-time on for the cohort and for every real-time cohort it includes as criteria, and starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts with real-time on, or when the criteria look back further than the plan allows. True for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again. False turns real-time off. PostHog refuses that while a feature flag, an active workflow, or another cohort with real-time on reads the cohort."
+        ),
+})
+
 export const CohortsRemovePersonFromStaticCohortPartialUpdateParams = () => zod.object({
     id: zod.number().describe('A unique integer value identifying this cohort.'),
     project_id: zod
@@ -394,4 +414,15 @@ export const CohortsRemovePersonFromStaticCohortPartialUpdateParams = () => zod.
 
 export const CohortsRemovePersonFromStaticCohortPartialUpdateBody = () => zod.object({
     person_id: zod.string().optional().describe('Person UUID to remove from the cohort'),
+})
+
+/**
+ * Join the real-time cohorts beta for this project when it can join by itself, and return where it stands. A repeated call starts nothing more.
+ */
+export const RealtimeCohortsJoinCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
 })

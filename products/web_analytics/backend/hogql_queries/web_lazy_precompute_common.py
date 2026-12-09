@@ -30,11 +30,10 @@ from posthog.schema import HogQLQueryModifiers, SessionsV2JoinMode, WebAnalytics
 from posthog.hogql import ast
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.property import get_property_key, get_property_type, property_to_expr
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 
 from posthog import redis
 from posthog.clickhouse.query_tagging import clear_tag, get_query_tag_value, tag_queries
-from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.team.event_retention import events_retention_months_for_team
@@ -49,6 +48,7 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 )
 from products.analytics_platform.backend.lazy_computation.stale_policy import (
     is_background_warming_request as shared_is_background_warming_request,
+    is_forced_refresh_request,
     resolve_stale_while_revalidate_seconds,
 )
 
@@ -323,26 +323,6 @@ def is_background_warming_request() -> bool:
     return shared_is_background_warming_request(BACKGROUND_WARMING_TRIGGERS)
 
 
-# Execution modes that mean "the user explicitly asked to recompute, disregard any
-# cache". The frontend's forced reload (`reloadAll`) maps a web-analytics tile to
-# `force_blocking` — web tiles are non-insight nodes, so they never take the async
-# path — but both force_* modes are treated as forced so an async-dispatched force
-# refresh is covered too.
-FORCED_REFRESH_EXECUTION_MODES = frozenset(
-    {ExecutionMode.CALCULATE_BLOCKING_ALWAYS.value, ExecutionMode.CALCULATE_ASYNC_ALWAYS.value}
-)
-
-
-def is_forced_refresh_request() -> bool:
-    """True when this is an explicit user-initiated force refresh.
-
-    Read off the `execution_mode` query tag the query runner stamps before
-    `_calculate`. A forced refresh must bypass the serve-stale grace so it
-    recomputes fresh instead of being handed the very stale row it is clearing.
-    """
-    return get_query_tag_value("execution_mode") in FORCED_REFRESH_EXECUTION_MODES
-
-
 # One revalidation per (team, family, query shape) per window: a dashboard burst — or a
 # user hammering forced refresh, whose reads now fall through to the live query and enqueue
 # a background warm each — fires many enqueues for the same shape and they must collapse to
@@ -425,8 +405,7 @@ def record_sticky_warm_shape(*, team: Team, runner: Any) -> None:
     shape still self-heals through the check-miss build, it just is not kept
     warm until the demand selection picks it up."""
     try:
-        field = compute_shape_cap_key(runner.query, team.timezone, getattr(runner, "_test_account_filters", None))[:24]
-        field = f"{team.id}:{field}"
+        field = f"{team.id}:{compute_shape_key(runner.query, team.timezone, runner._test_account_filters)}"
         client = redis.get_client()
         existing = client.hget(STICKY_WARM_SHAPES_KEY, field)
         if existing is not None:
@@ -1172,6 +1151,10 @@ def compute_shape_cap_key(query: Any, team_timezone: str, test_account_filters: 
     ]
     payload = {"query": dumped, "timezone": team_timezone, "test_account_filters": tafs}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def compute_shape_key(query: Any, team_timezone: str, test_account_filters: Optional[list] = None) -> str:
+    return compute_shape_cap_key(query, team_timezone, test_account_filters)[:24]
 
 
 def _hash_query_fields(query: Any, team_timezone: str, ignored_fields: frozenset[str]) -> str:

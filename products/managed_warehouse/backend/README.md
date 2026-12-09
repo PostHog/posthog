@@ -73,7 +73,7 @@ The manual trigger is deliberately separate from provisioning. A future provisio
 
 Data modeling shadow materialization starts when its feature flag is enabled, the managed warehouse is provisioned, and the organization has a ready Trino target. Each dispatched job compiles its current HogQL in Django expansion mode and executes the generated Trino SQL with bound parameters. Endpoint queries are prepared before compilation. The shadow path does not read stored translation results; the manual translation pass remains available for diagnostics. Compilation errors are recorded as failed modeling jobs.
 
-Trino shadow materialization has a six-hour execution deadline. Its Temporal activity allows six hours and five minutes so cancellation and cleanup can finish before the activity times out, and requires a heartbeat every two minutes. Deadline failures retain an explicit timeout message on the modeling job. Alias reconciliation keeps its separate five-minute execution deadline.
+Trino shadow materialization has a six-hour execution deadline. It retries transient cluster, gateway, and connection failures after two minutes and then five minutes. All attempts share the six-hour deadline. Its Temporal activity allows six hours and five minutes so cancellation and cleanup can finish before the activity times out, and requires a heartbeat every two minutes. Deadline failures retain an explicit timeout message on the modeling job. Alias reconciliation keeps its separate five-minute execution deadline.
 
 ## Member teams pushed to hogtower
 
@@ -223,6 +223,28 @@ A `prepared_queryable_folder` that is not the table's current `queryable_folder`
 A run that is no longer the latest prepared snapshot still publishes after a successful verify, so a long registration can land instead of losing the race to the next snapshot. A later run replaces it. Publication is skipped only when a newer snapshot has already been published, so the live table does not move backward. Prepare still skips a snapshot that is already obsolete before any copy or catalog work starts.
 
 The registered objects are permanent DuckLake data files, not staging files. Old generations remain reachable through DuckLake snapshots until snapshot expiration and old-file cleanup make them eligible for object deletion. Choose the bucket lifecycle policy with that retention behavior in mind.
+
+With the `managed-warehouse-gigahog-imports-shadow` flag on, a DuckLake-backed organization also registers each completed import in Gigahog.
+The DuckLake registration runs as before.
+The completion trigger starts a second run of `ducklake-register.data-imports` with `destination` set to `gigahog`.
+That run has its own workflow id (the primary id with a `-gigahog` suffix), its own `register_gigahog` job type, and a `destination` label on its metrics, so the two runs never share state and a failure of one does not affect the other.
+The trigger starts the shadow run only when the flag answers on, and it evaluates the flag from the local flag definitions only, with no flags request.
+Without a local answer it starts nothing, so the loader process needs flag definitions loaded for shadow runs to start.
+The next sync registers the current generation.
+The run's gate evaluates the flag with the request fallback, retries when the flag gives no answer, and skips a hoglake-backed organization, whose primary registration already writes to Gigahog.
+The worker needs the Gigahog settings: `GIGAHOG_URL`, `GIGAHOG_IMPORTS_CATALOG`, `GIGAHOG_IMPORTS_DATA_PATH`, `GIGAHOG_IMPORTS_TOKEN_URL`, `GIGAHOG_IMPORTS_CLIENT_ID` and `GIGAHOG_IMPORTS_CLIENT_SECRET`.
+A worker without `GIGAHOG_URL` skips the shadow run.
+The team's Gigahog import namespace must exist before the first shadow run.
+Without it the shadow run fails and retries on later syncs, and the DuckLake run is not affected.
+Shadow runs do not show in the Data ops job status.
+
+Turn the flag on only after the web and the worker deployments both run this change.
+A worker without it ignores the unknown `destination` field and runs the second start as another DuckLake registration of the same import.
+A web pod without it cannot decode a `register_gigahog` job row.
+
+Known limit: deleting a warehouse source or schema removes only the original bucket prefix and does not drop the registered table.
+This applies to the DuckLake copy of an import, and so also to its Gigahog copy.
+Do not enable the flag for an organization that needs deleted data to leave the managed warehouse.
 
 ## Required permissions
 

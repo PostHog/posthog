@@ -12,7 +12,13 @@ import { groupsModel } from '~/models/groupsModel'
 import { PropValue } from '~/models/propertyDefinitionsModel'
 import { defaultDataTableColumns } from '~/queries/nodes/DataTable/utils'
 import { DatabaseSchemaField, NodeKind } from '~/queries/schema/schema-general'
-import { AnyPropertyFilter, ChartDisplayCategory, PropertyDefinition, PropertyOperator } from '~/types'
+import {
+    AnyPropertyFilter,
+    ChartDisplayCategory,
+    FilterLogicalOperator,
+    PropertyDefinition,
+    PropertyOperator,
+} from '~/types'
 
 import { workflowLogic } from '../../workflowLogic'
 import { HogFlowAction } from '../types'
@@ -58,6 +64,7 @@ export type HogFlowFiltersProps = {
     dataWarehouseTableName?: string
     taxonomicGroupTypes?: TaxonomicFilterGroupType[]
     propertyAllowList?: AllowedProperties
+    eventNames?: string[]
     propertyDefinitionsOverride?: PropertyDefinition[]
     /** Extra options to offer in the taxonomic filter, for events whose properties aren't stored. */
     taxonomicFilterOptionsFromProp?: Record<string, { name: string }[]>
@@ -68,6 +75,7 @@ export type HogFlowFiltersProps = {
     singleLine?: boolean
     showRemoveButton?: boolean
     hasRowOperator?: boolean
+    propertyGroupType?: FilterLogicalOperator
 }
 
 /**
@@ -141,6 +149,7 @@ export function HogFlowPropertyFilters({
     dataWarehouseTableName,
     taxonomicGroupTypes,
     propertyAllowList,
+    eventNames,
     propertyDefinitionsOverride,
     taxonomicFilterOptionsFromProp: taxonomicFilterOptionsFromPropOverride,
     staticValueOptions,
@@ -151,6 +160,7 @@ export function HogFlowPropertyFilters({
     singleLine,
     showRemoveButton,
     hasRowOperator,
+    propertyGroupType,
 }: HogFlowFiltersProps): JSX.Element {
     const sampleGlobals = useSampleGlobals()
     const { groupsTaxonomicTypes } = useValues(groupsModel)
@@ -179,6 +189,8 @@ export function HogFlowPropertyFilters({
             singleLine={singleLine}
             showRemoveButton={showRemoveButton}
             hasRowOperator={hasRowOperator}
+            propertyGroupType={propertyGroupType}
+            orFiltering={!!propertyGroupType}
             taxonomicGroupTypes={
                 taxonomicGroupTypes ??
                 // Warehouse rows are row-scoped — only the synced row's columns make sense to filter on,
@@ -207,6 +219,7 @@ export function HogFlowPropertyFilters({
             hogQLGlobals={sampleGlobals}
             operatorAllowlist={WORKFLOW_OPERATOR_ALLOWLIST}
             propertyAllowList={propertyAllowList}
+            eventNames={eventNames}
             propertyDefinitionsOverride={propertyDefinitionsOverride}
             staticValueOptions={staticValueOptions}
         />

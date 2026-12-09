@@ -494,7 +494,7 @@ describe('the property definitions model', () => {
         ])('handles %s without crashing and stores correct values', async (_label, apiResponse, expectedValues) => {
             useMocks({
                 get: {
-                    '/api/event/values/': () => [200, apiResponse],
+                    '/api/projects/:team_id/events/values/': () => [200, apiResponse],
                 },
             })
 
@@ -514,7 +514,7 @@ describe('the property definitions model', () => {
         it('handles API errors by setting error state and stopping loading', async () => {
             useMocks({
                 get: {
-                    '/api/event/values/': () => [503, { detail: 'Service Unavailable' }],
+                    '/api/projects/:team_id/events/values/': () => [503, { detail: 'Service Unavailable' }],
                 },
             })
 
@@ -617,7 +617,7 @@ describe('the property definitions model', () => {
 
             useMocks({
                 get: {
-                    '/api/event/values': ({ request }) => {
+                    '/api/projects/:team_id/events/values': ({ request }) => {
                         capturedUrl = request.url
                         return [200, { results: [], refreshing: false }]
                     },
@@ -642,7 +642,7 @@ describe('the property definitions model', () => {
 
             useMocks({
                 get: {
-                    '/api/event/values': ({ request }) => {
+                    '/api/projects/:team_id/events/values': ({ request }) => {
                         capturedUrl = request.url
                         return [200, { results: [], refreshing: false }]
                     },
@@ -659,6 +659,33 @@ describe('the property definitions model', () => {
             }).toFinishAllListeners()
 
             expect(capturedUrl).not.toContain('refresh=')
+        })
+
+        it('encodes each event name so reserved characters stay part of the name', async () => {
+            let capturedUrl: string | undefined
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/events/values': ({ request }) => {
+                        capturedUrl = request.url
+                        return [200, { results: [], refreshing: false }]
+                    },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.loadPropertyValues({
+                    endpoint: undefined,
+                    type: PropertyDefinitionType.Event,
+                    newInput: undefined,
+                    propertyKey: 'browser',
+                    eventNames: ['order+paid&key=other#x', '$pageview'],
+                })
+            }).toFinishAllListeners()
+
+            const params = new URL(capturedUrl!).searchParams
+            expect(params.getAll('event_name')).toEqual(['order+paid&key=other#x', '$pageview'])
+            expect(params.getAll('key')).toEqual(['browser'])
         })
 
         it('sends refresh=force_cache on the follow-up poll after a refreshing response', async () => {
@@ -681,7 +708,7 @@ describe('the property definitions model', () => {
 
             useMocks({
                 get: {
-                    '/api/event/values': ({ request }) => {
+                    '/api/projects/:team_id/events/values': ({ request }) => {
                         capturedUrls.push(request.url)
                         return [200, { results: [], refreshing: capturedUrls.length === 1 }]
                     },

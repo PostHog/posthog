@@ -5,10 +5,7 @@
  * Recording API-specific types.
  */
 import { CommonConfig } from '~/common/config'
-import {
-    KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS,
-    KAFKA_CLICKHOUSE_SESSION_REPLAY_FEATURES,
-} from '~/common/config/kafka-topics'
+import { KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS } from '~/common/config/kafka-topics'
 import { isProdEnv } from '~/common/utils/env-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { SessionRecordingApiConfig, SessionRecordingConfig } from '~/ingestion/pipelines/sessionreplay/config'
@@ -46,16 +43,20 @@ export {
  */
 export type RecordingApiAuthConfig = {
     RECORDING_API_JWT_SECRET: string
+    // Verifies the read-only tokens staff mint on toolbox pods. It never signs or verifies a delete or write token.
+    RECORDING_API_STAFF_JWT_SECRET: string
 }
 
 // Local defaults that match the Django and Temporal minters. They are public in this repo, so a cloud process never accepts them.
 export const DEV_RECORDING_API_JWT_SECRET = 'dev-recording-api-jwt-secret'
 export const DEV_RECORDING_API_BLOCKS_JWT_SECRET = 'dev-recording-api-blocks-jwt-secret'
+export const DEV_RECORDING_API_STAFF_JWT_SECRET = 'dev-recording-api-staff-jwt-secret'
 
 export function getDefaultRecordingApiAuthConfig(): RecordingApiAuthConfig {
     return {
         // Dev/test default matches the Django/Temporal minters so local end-to-end calls validate.
         RECORDING_API_JWT_SECRET: isProdEnv() ? '' : DEV_RECORDING_API_JWT_SECRET,
+        RECORDING_API_STAFF_JWT_SECRET: isProdEnv() ? '' : DEV_RECORDING_API_STAFF_JWT_SECRET,
     }
 }
 
@@ -94,6 +95,9 @@ export type RecordingApiBlocksConfig = {
     RECORDING_API_PUBLIC_BLOCK_BYTES_IN_FLIGHT: number
     // Deadline for one browser-route S3 read, body included. It sits under the Envoy route timeout.
     RECORDING_API_PUBLIC_BLOCK_READ_TIMEOUT_MS: number
+    // Bytes of internal-route blocks one process holds at once, counted at their served size. A request over it gets
+    // a 503, except when nothing else is in flight, so a block larger than the budget still serves on its own.
+    RECORDING_API_INTERNAL_BLOCK_BYTES_IN_FLIGHT: number
 }
 
 export function getDefaultRecordingApiBlocksConfig(): RecordingApiBlocksConfig {
@@ -114,6 +118,7 @@ export function getDefaultRecordingApiBlocksConfig(): RecordingApiBlocksConfig {
         RECORDING_API_MAX_PUBLIC_BLOCK_BYTES: 32 * 1024 * 1024,
         RECORDING_API_PUBLIC_BLOCK_BYTES_IN_FLIGHT: 256 * 1024 * 1024,
         RECORDING_API_PUBLIC_BLOCK_READ_TIMEOUT_MS: 10000,
+        RECORDING_API_INTERNAL_BLOCK_BYTES_IN_FLIGHT: 768 * 1024 * 1024,
     }
 }
 
@@ -188,17 +193,12 @@ export type RecordingApiConfig = Pick<
 export type RecordingApiOutputsConfig = {
     RECORDING_API_OUTPUT_REPLAY_EVENTS_TOPIC: string
     RECORDING_API_OUTPUT_REPLAY_EVENTS_PRODUCER: RecordingApiProducerName
-
-    RECORDING_API_OUTPUT_SESSION_FEATURES_TOPIC: string
-    RECORDING_API_OUTPUT_SESSION_FEATURES_PRODUCER: RecordingApiProducerName
 }
 
 export function getDefaultRecordingApiOutputsConfig(): RecordingApiOutputsConfig {
     return {
         RECORDING_API_OUTPUT_REPLAY_EVENTS_TOPIC: KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS,
         RECORDING_API_OUTPUT_REPLAY_EVENTS_PRODUCER: INGESTION_SESSIONREPLAY_PRODUCER,
-        RECORDING_API_OUTPUT_SESSION_FEATURES_TOPIC: KAFKA_CLICKHOUSE_SESSION_REPLAY_FEATURES,
-        RECORDING_API_OUTPUT_SESSION_FEATURES_PRODUCER: INGESTION_SESSIONREPLAY_PRODUCER,
     }
 }
 
@@ -216,21 +216,27 @@ export interface PublicBlockLimits {
     readTimeoutMs: number
 }
 
+type BlockLimitName =
+    | 'RECORDING_API_MAX_PUBLIC_BLOCK_BYTES'
+    | 'RECORDING_API_PUBLIC_BLOCK_BYTES_IN_FLIGHT'
+    | 'RECORDING_API_PUBLIC_BLOCK_READ_TIMEOUT_MS'
+    | 'RECORDING_API_INTERNAL_BLOCK_BYTES_IN_FLIGHT'
+
 // An empty or mistyped env value parses to NaN, which every comparison treats as no limit, so it must stop startup.
-export function parsePublicBlockLimits(config: Partial<RecordingApiBlocksConfig>): PublicBlockLimits {
-    const defaults = getDefaultRecordingApiBlocksConfig()
-    const read = (
-        name:
-            | 'RECORDING_API_MAX_PUBLIC_BLOCK_BYTES'
-            | 'RECORDING_API_PUBLIC_BLOCK_BYTES_IN_FLIGHT'
-            | 'RECORDING_API_PUBLIC_BLOCK_READ_TIMEOUT_MS'
-    ): number => {
-        const value = config[name] ?? defaults[name]
-        if (!Number.isFinite(value) || value <= 0) {
-            throw new Error(`${name} must be a positive number`)
-        }
-        return value
+function readPositiveLimit(config: Partial<RecordingApiBlocksConfig>, name: BlockLimitName): number {
+    const value = config[name] ?? getDefaultRecordingApiBlocksConfig()[name]
+    if (!Number.isFinite(value) || value <= 0) {
+        throw new Error(`${name} must be a positive number`)
     }
+    return value
+}
+
+export function parseInternalBlockBytesInFlight(config: Partial<RecordingApiBlocksConfig>): number {
+    return readPositiveLimit(config, 'RECORDING_API_INTERNAL_BLOCK_BYTES_IN_FLIGHT')
+}
+
+export function parsePublicBlockLimits(config: Partial<RecordingApiBlocksConfig>): PublicBlockLimits {
+    const read = (name: BlockLimitName): number => readPositiveLimit(config, name)
     return {
         maxBlockBytes: read('RECORDING_API_MAX_PUBLIC_BLOCK_BYTES'),
         bytesInFlight: read('RECORDING_API_PUBLIC_BLOCK_BYTES_IN_FLIGHT'),

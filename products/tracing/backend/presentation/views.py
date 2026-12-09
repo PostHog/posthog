@@ -47,6 +47,7 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import PydanticModelMixin, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.clickhouse.query_tagging import Feature, tag_queries
+from posthog.clickhouse.traces.stored_traces import find_stored_trace_id
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
@@ -71,6 +72,7 @@ from ..facade.api import (
     run_duration_histogram_query,
     run_impact_query,
     run_latency_heatmap_query,
+    run_latency_percentiles_query,
     run_service_health_query,
     run_symbol_stats_query,
     service_health_byte_cap_message,
@@ -116,6 +118,14 @@ def _serialize_compare_rows(compare_rows: list | None) -> list[dict] | None:
 # Serializers below are used exclusively for OpenAPI spec generation via
 # drf-spectacular. They are NOT used for request validation — the existing
 # manual parsing in SpansViewSet is unchanged.
+
+
+_SESSION_ID_MAX_LENGTH = 200
+
+_SESSION_ID_HELP_TEXT = (
+    "Only include spans whose session id equals this value, read from any of the project's session id "
+    "attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
+)
 
 
 class _TracingDateRangeSerializer(serializers.Serializer):
@@ -226,6 +236,13 @@ class _TracingQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
@@ -291,6 +308,14 @@ class _TracingQueryBodySerializer(serializers.Serializer):
         default=False,
         help_text="Omit the per-span attributes and resource attributes maps from results to keep payloads compact. Defaults to false.",
     )
+    includeEvents = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Include each span's OpenTelemetry events, such as recorded exceptions. The events are large, "
+            "so keep `limit` small. Ignored when `excludeAttributes` is true. Defaults to false."
+        ),
+    )
 
 
 class _TracingBodyPagingSerializer(serializers.Serializer):
@@ -317,6 +342,13 @@ class _TracingTimeseriesQueryBodySerializer(serializers.Serializer):
         child=serializers.CharField(),
         required=False,
         help_text="Filter by service names.",
+    )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
     )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
@@ -374,6 +406,35 @@ class _TracingLatencyHeatmapResponseSerializer(serializers.Serializer):
             "Sparse heatmap cells ordered by time then duration bucket. Every time bucket in the "
             "window appears in at least one row, so the full x axis can be derived from the response."
         ),
+    )
+
+
+class _TracingLatencyPercentilesRequestSerializer(serializers.Serializer):
+    query = _TracingTimeseriesQueryBodySerializer(help_text="The latency percentiles query to execute.")
+
+
+class _TracingLatencyPercentilesRowSerializer(serializers.Serializer):
+    time = serializers.CharField(help_text="ISO 8601 UTC start of the time bucket.")
+    count = serializers.IntegerField(
+        help_text=(
+            "Spans the percentiles cover in this bucket: server and consumer spans, or root spans when the "
+            "matching spans in the window hold neither. 0 for a bucket with no such spans."
+        )
+    )
+    p50_ns = serializers.IntegerField(
+        allow_null=True, help_text="Median duration in nanoseconds. Null when count is 0."
+    )
+    p95_ns = serializers.IntegerField(
+        allow_null=True, help_text="95th percentile duration in nanoseconds. Null when count is 0."
+    )
+    p99_ns = serializers.IntegerField(
+        allow_null=True, help_text="99th percentile duration in nanoseconds. Null when count is 0."
+    )
+
+
+class _TracingLatencyPercentilesResponseSerializer(serializers.Serializer):
+    results = _TracingLatencyPercentilesRowSerializer(
+        many=True, help_text="One row per time bucket in the window, ordered by time, on the sparkline's time axis."
     )
 
 
@@ -625,6 +686,13 @@ class _TracingAggregationQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -793,6 +861,13 @@ class _TracingAttributeBreakdownQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -856,6 +931,13 @@ class _TracingTreeQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -866,6 +948,17 @@ class _TracingTreeQueryBodySerializer(serializers.Serializer):
 
 class _TracingTreeRequestSerializer(serializers.Serializer):
     query = _TracingTreeQueryBodySerializer(help_text="The span call-tree aggregation query to execute.")
+
+
+class _SpanEventSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Event name, for example `exception`.")
+    timestamp = serializers.DateTimeField(
+        allow_null=True, help_text="When the event occurred. Null when the SDK did not set a time."
+    )
+    attributes = serializers.DictField(
+        child=serializers.CharField(),
+        help_text="Event attributes. Keys are whatever the instrumentation set.",
+    )
 
 
 class _SpanSerializer(serializers.Serializer):
@@ -906,29 +999,21 @@ class _SpanSerializer(serializers.Serializer):
         child=serializers.CharField(),
         help_text="Resource attributes of the emitting service. Keys are whatever the instrumentation set.",
     )
-
-
-class _SpanEventSerializer(serializers.Serializer):
-    name = serializers.CharField(help_text="Event name, for example `exception`.")
-    timestamp = serializers.DateTimeField(
-        allow_null=True, help_text="When the event occurred. Null when the SDK did not set a time."
-    )
-    attributes = serializers.DictField(
-        child=serializers.CharField(),
-        help_text="Event attributes. Keys are whatever the instrumentation set.",
+    events = _SpanEventSerializer(
+        many=True,
+        required=False,
+        help_text=(
+            "OpenTelemetry span events, earliest first. The trace action returns them, and list queries only "
+            "with `includeEvents`. Omitted when `excludeAttributes` is true."
+        ),
     )
 
 
 class _TraceSpanSerializer(_SpanSerializer):
-    """A span in a single trace. The trace action adds self time and span events, which the list does not return."""
+    """A span in a single trace. The trace action adds self time, which the list does not return."""
 
     self_time_nano = serializers.FloatField(
         help_text="Span duration minus the time spent in its children, in nanoseconds."
-    )
-    events = _SpanEventSerializer(
-        many=True,
-        required=False,
-        help_text="OpenTelemetry span events, earliest first. Omitted when `excludeAttributes` is true.",
     )
 
 
@@ -1144,6 +1229,22 @@ class _HasSpansResponseSerializer(serializers.Serializer):
     )
 
 
+class _StoredTraceQuerySerializer(serializers.Serializer):
+    trace_id = serializers.CharField(
+        max_length=255,
+        trim_whitespace=False,
+        help_text="A trace id from another product, such as an `$ai_trace_id`. Any string is accepted.",
+    )
+
+
+class _StoredTraceResponseSerializer(serializers.Serializer):
+    traceId = serializers.CharField(
+        allow_null=True,
+        help_text="The id as lowercase hex when the team stores a span of this trace, in any time range. Null when "
+        "the id is not an OpenTelemetry trace id, as 32 hex characters or a hyphenated UUID, or no span is stored.",
+    )
+
+
 class _TracingCountBodySerializer(serializers.Serializer):
     dateRange = _TracingDateRangeSerializer(
         required=False,
@@ -1153,6 +1254,13 @@ class _TracingCountBodySerializer(serializers.Serializer):
         child=serializers.CharField(),
         required=False,
         help_text="Filter by service names.",
+    )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
     )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
@@ -1368,6 +1476,15 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         return query_data
 
     @staticmethod
+    def _session_id(query_data: dict) -> str | None:
+        session_id = query_data.get("sessionId")
+        if session_id is not None and not isinstance(session_id, str):
+            raise ParseError("`sessionId` must be a string.")
+        if session_id is not None and len(session_id) > _SESSION_ID_MAX_LENGTH:
+            raise ParseError(f"`sessionId` must be at most {_SESSION_ID_MAX_LENGTH} characters.")
+        return session_id
+
+    @staticmethod
     def _parse_positive_int(value: object, default: int, *, minimum: int) -> int:
         """Coerce an untrusted JSON value to an int no smaller than `minimum`, falling back to `default`."""
         if not isinstance(value, int | str | float) or isinstance(value, bool):
@@ -1483,6 +1600,17 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
 
         return Response({"hasSpans": has_spans}, status=status.HTTP_200_OK)
 
+    @extend_schema(parameters=[_StoredTraceQuerySerializer], responses={200: _StoredTraceResponseSerializer})
+    @action(detail=False, methods=["GET"], url_path="stored_trace", required_scopes=["tracing:read"])
+    def stored_trace(self, request: Request, *args, **kwargs) -> Response:
+        """Resolve a trace id from another product to a trace that Tracing stores spans for, so a
+        link to the trace can stay hidden when it would open nothing."""
+        query = _StoredTraceQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        tag_queries(product=ProductKey.TRACING, feature=Feature.QUERY)
+        trace_id = find_stored_trace_id(self.team, query.validated_data["trace_id"])
+        return Response(_StoredTraceResponseSerializer({"traceId": trace_id}).data, status=status.HTTP_200_OK)
+
     @extend_schema(
         request=_TracingQueryRequestSerializer,
         responses={200: _TracingQueryResponseSerializer},
@@ -1521,6 +1649,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         spans_query = TraceSpansQuery(
             dateRange=date_range,
             serviceNames=query_data.get("serviceNames", None),
+            sessionId=self._session_id(query_data),
             statusCodes=query_data.get("statusCodes", None),
             orderBy=order_by,
             orderDirection=order_direction,
@@ -1533,6 +1662,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             flatSpans=flat_spans,
             prefetchSpans=prefetch_spans,
             excludeAttributes=query_data.get("excludeAttributes", False),
+            includeEvents=self._parse_bool(query_data.get("includeEvents")),
         )
 
         runner = TraceSpansQueryRunner(spans_query, self.team)
@@ -1633,6 +1763,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                 team=self.team,
                 date_range=date_range,
                 service_names=query_data.get("serviceNames", None),
+                session_id=self._session_id(query_data),
                 status_codes=query_data.get("statusCodes", None),
                 filter_group=filter_group,
             )
@@ -1765,6 +1896,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         spans_query = TraceSpansQuery(
             dateRange=date_range,
             serviceNames=query_data.get("serviceNames", None),
+            sessionId=self._session_id(query_data),
             statusCodes=query_data.get("statusCodes", None),
             filterGroup=filter_group,
             rootSpans=query_data.get("rootSpans", False),
@@ -1801,6 +1933,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             team=self.team,
             date_range=date_range,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             status_codes=query_data.get("statusCodes", None),
             filter_group=filter_group,
             root_spans=root_spans,
@@ -1844,9 +1977,40 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             team=self.team,
             date_range=date_range,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             status_codes=query_data.get("statusCodes", None),
             filter_group=filter_group,
             root_spans=query_data.get("rootSpans", True),
+        )
+
+        return Response({"results": response.results}, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        request=_TracingLatencyPercentilesRequestSerializer,
+        responses={200: _TracingLatencyPercentilesResponseSerializer},
+    )
+    @action(detail=False, methods=["POST"], required_scopes=["tracing:read"])
+    def latency_percentiles(self, request: Request, *args, **kwargs) -> Response:
+        tag_queries(product=ProductKey.TRACING, feature=Feature.QUERY)
+        query_data = self._query_body(request.data)
+        date_range = self.get_model(normalize_tracing_date_range(query_data.get("dateRange")), DateRange)
+
+        try:
+            filter_group = (
+                self.get_model(self._normalize_filter_group(query_data["filterGroup"]), PropertyGroupFilter)
+                if query_data.get("filterGroup")
+                else None
+            )
+        except (ValidationError, ValueError, ParseError):
+            filter_group = None
+
+        response = run_latency_percentiles_query(
+            team=self.team,
+            date_range=date_range,
+            service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
+            status_codes=query_data.get("statusCodes", None),
+            filter_group=filter_group,
         )
 
         return Response({"results": response.results}, status=status.HTTP_200_OK)
@@ -1883,6 +2047,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             compare_filter=compare_filter,
             filter_group=filter_group,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             limit=min(limit + 1, _ROW_LIMIT),
             offset=offset,
             include_impact=bool(query_data.get("includeImpact")),
@@ -2001,6 +2166,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             compare_filter=compare_filter,
             filter_group=filter_group,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
         )
 
         return Response(
@@ -2074,6 +2240,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             compare_filter=compare_filter,
             filter_group=filter_group,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             exclude_breakdown_filter=bool(query_data.get("excludeBreakdownFilter")),
             facet_search=query_data.get("facetSearch") or None,
         )

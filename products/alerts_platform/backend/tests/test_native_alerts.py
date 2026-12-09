@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -72,6 +73,7 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
             alert_url=lambda team_id, alert_id: f"https://example.com/{team_id}/{alert_id}",
             native=NativeAlertLifecycle(
                 check_interval_minutes=5,
+                platform_destinations=False,
                 remove_destinations=self.remove_destinations,
             ),
         )
@@ -174,7 +176,12 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
 
         assert snoozed == [(until, (PlatformAlertState.NOT_FIRING,)), (None, (PlatformAlertState.NOT_FIRING,))]
 
-    def test_a_snooze_is_refused_for_an_alert_whose_source_keeps_a_row(self) -> None:
+    @parameterized.expand([("source_mirrors_its_row", True), ("source_keeps_nothing_on_its_row", False)])
+    def test_a_snooze_of_a_copy_is_refused_only_when_its_source_row_keeps_the_settings(
+        self, _name: str, mirrored: bool
+    ) -> None:
+        if mirrored:
+            self.spec = replace(self.spec, mirror=lambda **_: lambda edit: None)
         with team_scope(self.team.id):
             copy = platform_testing.create_configuration(
                 team_id=self.team.id,
@@ -185,18 +192,23 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
                 owner=PlatformAlertOwner.PLATFORM,
                 legacy_configuration_id=uuid4(),
             )
-            with pytest.raises(InvalidPlatformAlertEdit):
+            until = django_timezone.now() + timedelta(hours=1)
+            refused = pytest.raises(InvalidPlatformAlertEdit) if mirrored else nullcontext()
+            with patch(_SOURCE_CONFIGS, return_value=self.spec), refused:
                 platform_writes.update_configuration(
                     team_id=self.team.id,
                     source_kinds=[SourceKind.LOGS.value],
                     configuration_id=copy.id,
                     change=lambda current: current,
-                    snooze_until=django_timezone.now() + timedelta(hours=1),
+                    snooze_until=until,
                     snooze_changed=True,
                 )
-            assert PlatformAlertConfiguration.objects.get(id=copy.id).snooze_until is None
+            assert PlatformAlertConfiguration.objects.get(id=copy.id).snooze_until == (None if mirrored else until)
 
-    def test_admission_refuses_a_create_past_the_cap_and_sees_an_edit_that_turns_the_alert_on(self) -> None:
+    @parameterized.expand([("fixed_cap", False), ("cap_by_team", True)])
+    def test_admission_refuses_a_create_past_the_cap_and_sees_an_edit_that_turns_the_alert_on(
+        self, _name: str, cap_by_team: bool
+    ) -> None:
         admitted: list[tuple[bool, bool, int | None]] = []
 
         def admit(
@@ -209,7 +221,8 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
             admitted.append((current is None, edit.enabled, check_interval_minutes))
 
         assert self.spec.native is not None
-        capped = replace(self.spec, admit=admit, native=replace(self.spec.native, max_per_team=1))
+        cap: int | Callable[[int], int] = (lambda team_id: {self.team.id: 1}.get(team_id, 0)) if cap_by_team else 1
+        capped = replace(self.spec, admit=admit, native=replace(self.spec.native, max_per_team=cap))
         with patch(_SOURCE_CONFIGS, return_value=capped):
             configuration_id = self._create()
             with pytest.raises(PlatformAlertCreateRefused):

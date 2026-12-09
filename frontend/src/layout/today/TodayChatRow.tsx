@@ -23,9 +23,10 @@ interface TodayChatRowProps {
     item: TodayWorkItem
     dataAttr: string
     optionValue: string
+    onOpen?: (newTab: boolean) => void
 }
 
-export function TodayChatRow({ item, dataAttr, optionValue }: TodayChatRowProps): JSX.Element {
+export function TodayChatRow({ item, dataAttr, optionValue, onOpen }: TodayChatRowProps): JSX.Element {
     const { location, searchParams } = useValues(router)
     const reportMenuOpen = useTodayPreviewMenuReport()
     const preview = useMemo(() => chatPreview(item), [item])
@@ -46,6 +47,7 @@ export function TodayChatRow({ item, dataAttr, optionValue }: TodayChatRowProps)
                 dataAttr={dataAttr}
                 details={details}
                 optionValue={optionValue}
+                onOpen={onOpen}
             />
         </TodayPreviewTrigger>
     )

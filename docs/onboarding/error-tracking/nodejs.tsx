@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getNodeJSSteps as getNodeJSStepsPA } from '../product-analytics/nodejs'
 import { StepDefinition } from '../steps'
@@ -80,7 +83,7 @@ export const getNodeJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                             language: 'javascript',
                             file: 'Node.js',
                             code: dedent`
-                                posthog.captureException(e, 'user_distinct_id', additionalProperties)
+                                posthog.captureException(e, { distinctId: 'user_distinct_id', properties: additionalProperties })
                             `,
                         },
                     ]}

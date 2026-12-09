@@ -166,21 +166,27 @@ class CreditNoteListWithAllLines(_ListWithAllLines[CreditNote, CreditNoteLineIte
 
 @frozen
 class WebhookRefetch:
-    """How to complete one object type whose webhook payload can leave out data the list sync includes."""
+    """How to complete an event payload or replace conflicting snapshots with the current object."""
 
     is_incomplete: Callable[[dict[str, Any]], bool]
-    # Gets the event payload, so a step can keep the event's fields and add only what is missing.
-    complete: Callable[[StripeClient, dict[str, Any]], dict[str, Any]]
+    # Reads the object as it is now, so one read serves every event of the object in a batch.
+    fetch: Callable[[StripeClient, dict[str, Any]], Any] | None = None
+    # Adds the read to one event payload, so a step can keep the event's fields and add only what is missing.
+    merge: Callable[[dict[str, Any], Any], dict[str, Any]] | None = None
+    fetch_current: Callable[[StripeClient, dict[str, Any]], Any] | None = None
+
+
+_REJECTED = object()
 
 
 class WebhookObjectRefetcher:
-    """Completes incomplete webhook objects with reads from the API.
+    """Completes incomplete objects and resolves conflicting snapshots with API reads.
 
     Stripe never expands an event payload, so an event object can be missing data the list sync
     fetches: an invoice carries only its first 10 lines, a tiered price has no tiers. Upserting that
-    object would overwrite the complete row. Only incomplete objects cost API calls. The reads use a
-    pool with per-thread clients, as the invoice line fan-out does, and objects keep their order. The
-    client takes a pacer turn before every request, so line pages and retries count against the rate.
+    object would overwrite the complete row. Conflicting snapshots also need a current read.
+    Reads use a pool with per-thread clients, as invoice line reads do. Objects keep their order.
+    The client takes a pacer turn before every request, so line pages and retries count against the rate.
     """
 
     def __init__(
@@ -197,8 +203,11 @@ class WebhookObjectRefetcher:
         self._concurrency = concurrency
         self._pacer = RequestPacer(requests_per_second)
 
-    def complete(self, objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not any(self._refetch.is_incomplete(obj) for obj in objects):
+    def complete(
+        self, objects: list[dict[str, Any]], conflicted_ids: frozenset[str] = frozenset()
+    ) -> list[dict[str, Any]]:
+        current_ids = conflicted_ids if self._refetch.fetch_current is not None else frozenset()
+        if not current_ids and not any(self._refetch.is_incomplete(obj) for obj in objects):
             return objects
 
         # Resolved once per batch, so a long webhook drain picks up a refreshed OAuth token.
@@ -206,32 +215,63 @@ class WebhookObjectRefetcher:
         thread_clients = threading.local()
         pool = ThreadPoolExecutor(max_workers=self._concurrency, thread_name_prefix="stripe-webhook-refetch")
         try:
-            futures = [
-                submit_with_context(pool, self._complete_one, obj, client_factory, thread_clients)
-                if self._refetch.is_incomplete(obj)
-                else None
-                for obj in objects
-            ]
-            completed = [obj if future is None else future.result() for obj, future in zip(objects, futures)]
+            futures = {}
+            current_reads: set[str] = set()
+            for obj in objects:
+                object_id = obj["id"]
+                if object_id in futures:
+                    continue
+                if object_id in current_ids:
+                    fetch = self._refetch.fetch_current
+                    current_reads.add(object_id)
+                elif self._refetch.is_incomplete(obj):
+                    fetch = self._refetch.fetch
+                else:
+                    continue
+                assert fetch is not None
+                futures[object_id] = submit_with_context(
+                    pool, self._fetch_one, obj, fetch, client_factory, thread_clients
+                )
+            reads = {object_id: future.result() for object_id, future in futures.items()}
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-        self._logger.debug(f"Stripe: completed {sum(f is not None for f in futures)} incomplete webhook objects")
+        self._logger.debug(f"Stripe: completed {len(reads) - len(current_reads)} incomplete webhook objects")
+        if current_reads:
+            self._logger.info(f"Stripe: re-read {len(current_reads)} conflicted webhook objects")
+
+        completed = []
+        for obj in objects:
+            object_id = obj["id"]
+            read = reads.get(object_id, _REJECTED)
+            if read is _REJECTED:
+                completed.append(obj)
+            elif object_id in current_reads:
+                completed.append(obj if read.get("deleted") else read)
+            elif self._refetch.is_incomplete(obj):
+                assert self._refetch.merge is not None
+                completed.append(self._refetch.merge(obj, read))
+            else:
+                completed.append(obj)
         return completed
 
-    def _complete_one(
-        self, obj: dict[str, Any], client_factory: PacedClientFactory, thread_clients: threading.local
-    ) -> dict[str, Any]:
+    def _fetch_one(
+        self,
+        obj: dict[str, Any],
+        fetch: Callable[[StripeClient, dict[str, Any]], Any],
+        client_factory: PacedClientFactory,
+        thread_clients: threading.local,
+    ) -> Any:
         client: Optional[StripeClient] = getattr(thread_clients, "client", None)
         if client is None:
             client = client_factory(self._pacer.throttled, self._pacer.wait_turn)
             thread_clients.client = client
         try:
-            return self._refetch.complete(client, obj)
+            return fetch(client, obj)
         except stripe_lib.InvalidRequestError as e:
             # A rejection of this one object fails the same way on every retry, and a raise would
             # fail the whole batch and replay it on every sync. Auth, rate-limit and server errors
             # are not InvalidRequestError, so they still fail the batch.
             log = self._logger.debug if getattr(e, "code", None) == "resource_missing" else self._logger.warning
             log(f"Stripe: kept the webhook payload of {obj.get('object')} {obj['id']}: {e.user_message}")
-            return obj
+            return _REJECTED

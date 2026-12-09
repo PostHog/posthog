@@ -22,12 +22,14 @@ from products.warehouse_sources.backend.migration.fivetran.client import FIVETRA
 from products.warehouse_sources.backend.migration.types import ItemProposal, ProposedSchema, TablePair
 from products.warehouse_sources.backend.models import ExternalDataSchema, ExternalDataSource, PendingSourceCredential
 from products.warehouse_sources.backend.models.warehouse_migration import WarehouseMigration, WarehouseMigrationItem
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import NEW_SOURCE_TYPE_PAUSED_MESSAGE
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookCreationResult
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.constants import (
     CUSTOMER_RESOURCE_NAME as STRIPE_CUSTOMER_RESOURCE_NAME,
     DISCOUNT_RESOURCE_NAME as STRIPE_DISCOUNT_RESOURCE_NAME,
 )
-from products.warehouse_sources.backend.types import ExternalDataSourceType
+from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalFieldType
 
 _FACADE = "products.warehouse_sources.backend.facade.warehouse_migration"
 _SERVICE = "products.warehouse_sources.backend.migration.service"
@@ -466,10 +468,8 @@ class TestWarehouseMigrationAPI(APIBaseTest):
         assert not WarehouseMigration.objects.for_team(self.team.pk).filter(id=own.id).exists()
 
 
-_STRIPE_VALID = patch(
-    "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.validate_credentials",
-    return_value=(True, None),
-)
+_STRIPE_SOURCE = "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource"
+_STRIPE_VALID = patch(f"{_STRIPE_SOURCE}.validate_credentials", return_value=(True, None))
 _NO_PERSON_JOIN = patch(
     "products.warehouse_sources.backend.presentation.views.external_data_source.base.ensure_person_join"
 )
@@ -544,6 +544,29 @@ class TestApplyMigrationItem(APIBaseTest):
         assert self._apply(self._credential()).status_code == 400
         assert ExternalDataSource.objects.filter(team_id=self.team.pk).count() == 1
 
+    def test_a_table_without_a_key_syncs_in_full_and_says_so(self) -> None:
+        discovered = SourceSchema(
+            name="Customer",
+            supports_incremental=True,
+            supports_append=False,
+            incremental_fields=[
+                {
+                    "label": "seq",
+                    "type": IncrementalFieldType.Integer,
+                    "field": "seq",
+                    "field_type": IncrementalFieldType.Integer,
+                }
+            ],
+            declares_primary_keys=True,
+        )
+        with patch(f"{_STRIPE_SOURCE}.get_schemas", return_value=[discovered]):
+            response = self._apply(self._credential())
+        assert response.status_code == 201, response.json()
+
+        schema = ExternalDataSchema.objects.get(source_id=response.json()["source_id"], name="Customer")
+        assert (schema.should_sync, schema.sync_type) == (True, "full_refresh")
+        assert any("`Customer` has no primary key" in caveat for caveat in response.json()["caveats"])
+
     def test_another_users_credential_fails_the_item(self) -> None:
         other_user = self._create_user("other@example.com")
         response = self._apply(self._credential(user=other_user))
@@ -553,6 +576,25 @@ class TestApplyMigrationItem(APIBaseTest):
         self.item.refresh_from_db()
         assert self.item.status == WarehouseMigrationItem.Status.FAILED
         assert "not found or expired" in self.item.error
+
+    def test_a_paused_source_type_creates_no_source_and_fails_the_item(self) -> None:
+        with (
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *_, person_properties=None, **__: (
+                    flag == "warehouse-sources-paused" and (person_properties or {}).get("source_type") == "Stripe"
+                ),
+            ),
+            patch(f"{_STRIPE_SOURCE}.get_schemas") as get_schemas,
+        ):
+            response = self._apply(self._credential())
+
+        assert response.status_code == 400
+        get_schemas.assert_not_called()
+        assert not ExternalDataSource.objects.filter(team_id=self.team.pk).exists()
+        self.item.refresh_from_db()
+        assert self.item.status == WarehouseMigrationItem.Status.FAILED
+        assert self.item.error == NEW_SOURCE_TYPE_PAUSED_MESSAGE
 
     def test_flag_off_hides_the_action(self) -> None:
         with patch(_APPLY_FLAG, return_value=False):

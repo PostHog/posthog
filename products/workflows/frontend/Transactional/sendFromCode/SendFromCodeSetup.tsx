@@ -6,7 +6,7 @@ import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { preflightLogic } from 'lib/logic/preflightLogic'
-import { WizardCommandBlock } from 'scenes/onboarding/shared/wizard-command/WizardCommandBlock'
+import { WizardCommandBlock } from 'lib/onboarding/wizard-command/WizardCommandBlock'
 
 import { SendFromCodeSurface } from './firstCodeSendLogic'
 import { SendFromCodeAgentPrompt } from './SendFromCodeAgentPrompt'
@@ -27,7 +27,8 @@ export function SendFromCodeSetup({ surface }: { surface: SendFromCodeSurface })
             {wizardOffered && isCloudOrDev ? (
                 <>
                     <WizardCommandBlock
-                        subcommand="transactional-email"
+                        // pinned: the Wizard's CLI word. The copy event records it as `command`, so copies count per released command
+                        subcommand="email"
                         description="The setup agent writes the email in your code, adds your project secret API key to your env file, and adds the first send to your server code."
                     />
                     <h4 className="m-0 text-sm font-semibold">Or use your own coding agent</h4>

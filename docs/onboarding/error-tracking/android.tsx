@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getAndroidSteps as getAndroidStepsPA } from '../product-analytics/android'
 import { StepDefinition } from '../steps'
@@ -36,7 +39,7 @@ export const getAndroidSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                             code: dedent`
                               import com.posthog.android.PostHogAndroidConfig
                               val config = PostHogAndroidConfig(
-                                  apiKey = POSTHOG_PROJECT_TOKEN,
+                                  projectToken = POSTHOG_PROJECT_TOKEN,
                                   host = POSTHOG_HOST
                               ).apply {
                                   ...

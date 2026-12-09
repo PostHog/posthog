@@ -1,10 +1,13 @@
+import { resolve } from 'node:path'
+
 import type { OptionSpec } from '@/core/command'
 import { ARTIFACT_KINDS, type ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
 import type { Output, Report } from '@/core/output'
 import { plural } from '@/core/text'
-import type { ErrorTrackingOptions, InjectedReport, UploadReport } from '@/error-tracking/run'
+import type { UploadReport } from '@/error-tracking/run'
+import type { ErrorTrackingOptions, InjectedReport } from '@/error-tracking/session'
 
 // The options `inject`, `upload` and `process` share, and how their results look.
 
@@ -15,6 +18,16 @@ export const PATHS = {
         description: 'Files or folders to read. Defaults to errorTracking.sources in posthog.json',
         optional: true,
         variadic: true,
+    },
+} as const
+
+// For the build plugins, which hand over the files they wrote.
+export const PATHS_OR_STDIN = {
+    paths: {
+        ...PATHS.paths,
+        description:
+            'Files or folders to read, or - to read them from stdin, one per line. Defaults to errorTracking.sources in posthog.json',
+        stdin: true,
     },
 } as const
 
@@ -77,6 +90,12 @@ export const UPLOAD_OPTIONS = {
         description:
             'dSYM and native files: bundle the source files their debug info names, and replace what PostHog has',
     },
+    sourceRoot: {
+        type: 'string',
+        placeholder: 'folder',
+        description:
+            'With --include-source: bundle only the source files inside this folder, such as the lib folder of a Flutter app',
+    },
     batchSize: {
         type: 'string',
         placeholder: 'count',
@@ -86,6 +105,21 @@ export const UPLOAD_OPTIONS = {
         type: 'string',
         placeholder: 'count',
         description: 'Parallel file uploads (default HOG_UPLOAD_CONCURRENCY, then 10)',
+    },
+    metaOut: {
+        type: 'string',
+        placeholder: 'folder',
+        description:
+            'JVM only: after the upload, write posthog-meta.properties into this folder, with the ID of the source bundle and of the release. Package it on the classpath so the PostHog SDK sends both with each exception',
+    },
+} as const satisfies Record<string, OptionSpec>
+
+export const MAPPING_OPTION = {
+    mapping: {
+        type: 'string',
+        placeholder: 'path',
+        description:
+            'JVM only: the ProGuard or R8 mapping of an obfuscated build, bundled with the sources so PostHog can deobfuscate each frame before it shows its code',
     },
 } as const satisfies Record<string, OptionSpec>
 
@@ -109,8 +143,11 @@ interface RawOptions {
     skipOnConflict?: boolean
     deleteAfter?: boolean
     includeSource?: boolean
+    sourceRoot?: string
     batchSize?: string
     concurrency?: string
+    metaOut?: string
+    mapping?: string
     dryRun?: boolean
 }
 
@@ -128,6 +165,29 @@ function count(flag: string, value: string | undefined, fallback: number): numbe
         )
     }
     return parsed
+}
+
+async function readSourceRoot(ctx: Context, path: string, includeSource: boolean): Promise<string> {
+    if (!includeSource) {
+        throw new HogError(
+            'usage_error',
+            '--source-root needs --include-source.',
+            'Add --include-source, or drop --source-root.',
+            EXIT_USAGE
+        )
+    }
+
+    const folder = resolve(ctx.runtime.cwd(), path)
+    if (!(await ctx.runtime.isDirectory(folder))) {
+        const problem = (await ctx.runtime.exists(folder)) ? "isn't a folder" : "doesn't exist"
+        throw new HogError(
+            'invalid_source_root',
+            `The source root ${folder} ${problem}.`,
+            "Pass the folder that holds your app's source files to --source-root, as in --source-root lib.",
+            EXIT_USAGE
+        )
+    }
+    return folder
 }
 
 // The release mode comes from the flag, then HOG_RELEASE_MODE, then errorTracking.releaseMode in posthog.json.
@@ -167,6 +227,12 @@ export async function readOptions(options: RawOptions, ctx: Context): Promise<Er
         concurrency: count('--concurrency', options.concurrency ?? env.HOG_UPLOAD_CONCURRENCY, 10),
         deleteAfter: options.deleteAfter === true,
         includeSource: options.includeSource === true,
+        sourceRoot:
+            options.sourceRoot === undefined
+                ? undefined
+                : await readSourceRoot(ctx, options.sourceRoot, options.includeSource === true),
+        metaOut: options.metaOut === undefined ? undefined : resolve(ctx.runtime.cwd(), options.metaOut),
+        mapping: options.mapping === undefined ? undefined : resolve(ctx.runtime.cwd(), options.mapping),
         dryRun: options.dryRun === true,
     }
 }
@@ -211,6 +277,7 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
         effects: [
             ...releaseLines(out, report.release),
             ...effects,
+            ...(report.meta === null ? [] : [`Wrote ${report.meta}`]),
             ...report.deletedMaps.map((path) => `Deleted ${path}`),
         ],
     })

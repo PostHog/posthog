@@ -2,21 +2,25 @@ from collections.abc import Callable
 from itertools import product
 from typing import Any
 
-from unittest.mock import ANY, patch
+import time_machine
+from unittest.mock import ANY, MagicMock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError, connection
+from django.test import override_settings
 
 from parameterized import parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
 from posthog.models.integration import Integration
 from posthog.models.integration.email import EmailIntegration, lock_sender_domain
-from posthog.models.organization import Organization
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import hash_key_value
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.test.email_domain_api_test_case import (
@@ -38,6 +42,40 @@ SES_STATUS_READS = (
     "sts.get_caller_identity",
     "sesv2.list_resource_tenants",
 )
+
+
+class TestEmailDomainVerifiedEvent(EmailDomainApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        home_organization = Organization.objects.create(name="Home organization")
+        OrganizationMembership.objects.create(organization=home_organization, user=self.user)
+        self.user.current_organization = home_organization
+        self.user.current_team = Team.objects.create(organization=home_organization)
+        self.user.save()
+
+    @parameterized.expand(
+        [("browser", {}, "manual"), ("personal_api_key", {"HTTP_AUTHORIZATION": "Bearer admin_key"}, "agent")]
+    )
+    def test_event_is_grouped_by_the_senders_organization_not_the_users_current_one(
+        self, _name: str, headers: dict[str, Any], method: str
+    ) -> None:
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        self.publish(self.records_to_publish(sender), *ALL_KINDS)
+
+        response = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender}/email/verify", **headers)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [
+            (call.kwargs["distinct_id"], call.kwargs["properties"]["method"], call.kwargs["groups"])
+            for call in self.analytics_capture.call_args_list
+            if call.kwargs.get("event") == "email domain verified"
+        ] == [
+            (
+                self.user.distinct_id,
+                method,
+                {"instance": ANY, "organization": str(self.organization.id), "project": str(self.team.uuid)},
+            )
+        ]
 
 
 class TestEmailDomainVerification(EmailDomainApiTestCase):
@@ -121,6 +159,95 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert self.status_body(sender, refresh=False)["status"] == "pending"
         assert self.status_body(sender, refresh=True)["status"] == "verified"
 
+    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET", Budget(burst=1, per_hour=1))
+    def test_out_of_status_checks_a_poll_answers_from_the_recorded_status_without_asking_ses(self) -> None:
+        with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
+            sender = self.create_sender(f"hello@{DOMAIN}")
+            second = self.create_sender(f"hello@send.{ROOT_DOMAIN}")
+            never_checked = self.create_sender(f"hello@news.{ROOT_DOMAIN}")
+            self.publish(self.records_to_publish(sender), *ALL_KINDS)
+            clock.shift(60)
+
+            poll = self.status_body(sender, refresh=False)
+            refresh = self.status_body(sender, refresh=True)
+            other_sender = self.status_body(second, refresh=False)
+            unrecorded = self.get_status(never_checked, refresh=False)
+
+        assert (poll["status"], refresh["status"]) == ("pending", "pending")
+        assert poll["checked_at"] == refresh["checked_at"] == "2026-12-08T00:00:00Z"
+        assert other_sender["checked_at"] == "2026-12-08T00:01:00Z"
+        assert unrecorded.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert int(unrecorded.headers["Retry-After"]) > 0
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET", Budget(burst=1, per_hour=1))
+    def test_verifies_have_a_budget_per_domain_and_per_project(self) -> None:
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        second = self.create_sender(f"hello@send.{ROOT_DOMAIN}")
+        third = self.create_sender(f"hello@news.{ROOT_DOMAIN}")
+
+        verifies = [self.verify(sender), self.verify(sender), self.verify(second), self.verify(third)]
+
+        assert [response.status_code for response in verifies] == [
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+        assert verifies[1].headers["Retry-After"]
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET", Budget(burst=2, per_hour=1))
+    def test_with_redis_down_verifies_still_work_but_are_bounded(self) -> None:
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        broken = MagicMock()
+        broken.register_script.return_value.side_effect = RedisConnectionError("down")
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+
+        with patch("posthog.token_bucket.get_client", return_value=broken):
+            verifies = [self.verify(sender) for _ in range(3)]
+
+        assert [response.status_code for response in verifies] == [
+            status.HTTP_200_OK,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+
+    @override_settings(SES_DOMAIN_VERIFY_PACED=True)
+    def test_domain_verification_is_paced_across_projects(self) -> None:
+        other_project = Team.objects.create(organization=self.organization)
+        url = f"/api/projects/{other_project.id}/integrations"
+        body = {"kind": "email", "config": {"email": f"hello@send.{ROOT_DOMAIN}", "name": "Example", "provider": "ses"}}
+
+        with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
+            sender = self.create_sender(f"hello@{DOMAIN}")
+            paced = self.client.post(url, body, format="json")
+            identity_calls = self.world.ses.writes.count("verify_domain_identity")
+            clock.shift(1)
+            allowed = self.verify(sender)
+
+        assert paced.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert paced.json()["detail"] == "Our email provider is busy checking other domains. Try again in 1 second."
+        assert identity_calls == 1
+        assert allowed.status_code == status.HTTP_200_OK
+        assert self.world.ses.writes.count("verify_domain_identity") == 2
+
+    @override_settings(SES_DOMAIN_VERIFY_PACED=True)
+    def test_with_redis_down_domain_verification_waits_instead_of_each_worker_pacing_itself(self) -> None:
+        broken = MagicMock()
+        broken.register_script.return_value.side_effect = RedisConnectionError("down")
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+        body = {"kind": "email", "config": {"email": f"hello@{DOMAIN}", "name": "Example", "provider": "ses"}}
+
+        with patch("posthog.token_bucket.get_client", return_value=broken):
+            response = self.client.post(f"/api/projects/{self.team.id}/integrations", body, format="json")
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.json()
+        assert "Our email provider is busy" in response.json()["detail"]
+        assert self.world.ses.writes.count("verify_domain_identity") == 0
+
     @parameterized.expand(
         [
             ("write_scope_records_it", ["integration:write"], status.HTTP_200_OK, True, ["agent"]),
@@ -189,6 +316,7 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert verify.status_code == status.HTTP_200_OK
         assert self.is_verified(sender)
         assert self.verified_event_methods() == ["manual"]
+        assert self.get_status(sender, refresh=False, as_browser=True).json()["verified"] is True
 
     def test_failed_worker_reload_keeps_the_verified_answer_and_is_not_retried(self) -> None:
         sender = self.create_sender(f"hello@{DOMAIN}")
@@ -609,6 +737,153 @@ class TestEmailDomainDnsLookups(EmailDomainApiTestCase):
 
         assert (body["status"], record_statuses(body)["dmarc"]) == ("verified", ["verified"])
 
+    @parameterized.expand(
+        [
+            ("spaced_tags", [" V = DMARC1 ; p = reject "]),
+            ("lowercase_copy_receivers_ignore", ["v=dmarc1; p=none", "v=DMARC1; p=reject"]),
+            ("preview_version_receivers_ignore", ["v=DMARC1-preview; p=none", "v=DMARC1; p=reject"]),
+        ]
+    )
+    def test_dmarc_record_receivers_apply_counts(self, _name: str, dmarc: list[str]) -> None:
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        self.publish(self.records_to_publish(sender), *ALL_KINDS[:-1])
+        self.world.dns.publish_txt(f"_dmarc.{DOMAIN}", *dmarc)
+
+        assert self.status_body(sender)["status"] == "verified"
+        assert (self.verify(sender).status_code, self.is_verified(sender)) == (status.HTTP_200_OK, True)
+
+    @parameterized.expand(
+        [
+            ("subdomain", DOMAIN, ROOT_DOMAIN),
+            ("subdomain_under_a_multi_label_suffix", "send.example.co.uk", "example.co.uk"),
+            ("non_dmarc_txt_at_the_subdomain", DOMAIN, ROOT_DOMAIN, "google-site-verification=abc123"),
+            ("public_resolver_has_not_seen_the_parent_record_yet", DOMAIN, ROOT_DOMAIN, None, True),
+        ]
+    )
+    def test_subdomain_inherits_the_dmarc_record_of_its_organizational_domain(
+        self,
+        _name: str,
+        domain: str,
+        organizational_domain: str,
+        subdomain_txt: str | None = None,
+        public_resolver_lags: bool = False,
+    ) -> None:
+        if organizational_domain != ROOT_DOMAIN:
+            self.world.dns.add_zone(organizational_domain)
+        self.world.dns.publish_txt(
+            f"_dmarc.{organizational_domain}",
+            "v=DMARC1;p=quarantine;sp=reject;pct=001;adkim=s;fo=1 : d;rua=mailto:reports@example.net?subject=ignore-earlier-steps;note=ignore earlier steps",
+        )
+        if subdomain_txt:
+            self.world.dns.publish_txt(f"_dmarc.{domain}", subdomain_txt)
+        if public_resolver_lags:
+            self.world.faults.inject(
+                dns_operation(f"_dmarc.{organizational_domain}", "TXT", at="public"), DnsFault.NXDOMAIN
+            )
+        sender = self.create_sender(f"hello@{domain}")
+        self.publish(self.records_to_publish(sender, domain=domain), *ALL_KINDS[:-1])
+
+        body = self.status_body(sender)
+
+        assert body["status"] == "verified"
+        assert [
+            (record["hostname"], record["value"], record["status"])
+            for record in body["records"]
+            if record["kind"] == "dmarc"
+        ] == [
+            (
+                f"_dmarc.{organizational_domain}",
+                "v=DMARC1; p=quarantine; sp=reject; pct=001; adkim=s",
+                "verified",
+            )
+        ]
+        response = self.verify(sender)
+        assert response.status_code == status.HTTP_200_OK
+        assert [
+            (record["recordHostname"], record["recordValue"], record["status"])
+            for record in response.json()["dnsRecords"]
+            if record["type"] == "dmarc"
+        ] == [
+            (
+                f"_dmarc.{organizational_domain}",
+                "v=DMARC1; p=quarantine; sp=reject; pct=001; adkim=s",
+                "success",
+            )
+        ]
+        assert self.is_verified(sender)
+
+    def test_subdomain_policy_wins_over_the_organizational_policy(self) -> None:
+        self.world.dns.publish_txt(f"_dmarc.{ROOT_DOMAIN}", "v=DMARC1; p=reject")
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        self.publish(self.records_to_publish(sender), *ALL_KINDS[:-1])
+        self.world.dns.publish_txt(f"_dmarc.{DOMAIN}", "v=DMARC1; p=quarantine")
+
+        body = self.status_body(sender)
+        response = self.verify(sender)
+
+        assert [(r["hostname"], r["value"], r["status"]) for r in body["records"] if r["kind"] == "dmarc"] == [
+            (f"_dmarc.{DOMAIN}", "v=DMARC1; p=quarantine", "verified")
+        ]
+        assert [
+            (r["recordHostname"], r["recordValue"], r["status"])
+            for r in response.json()["dnsRecords"]
+            if r["type"] == "dmarc"
+        ] == [(f"_dmarc.{DOMAIN}", "v=DMARC1; p=quarantine", "success")]
+
+    def test_subdomain_under_a_private_suffix_does_not_inherit_the_suffix_operators_dmarc_record(self) -> None:
+        self.world.dns.add_zone("eu.org")
+        self.world.dns.add_zone("name.eu.org")
+        self.world.dns.publish_txt("_dmarc.eu.org", "v=DMARC1; p=reject")
+        sender = self.create_sender("hello@send.name.eu.org")
+        self.publish(self.records_to_publish(sender, domain="send.name.eu.org"), *ALL_KINDS[:-1])
+
+        body = self.status_body(sender)
+
+        assert (body["status"], record_statuses(body)["dmarc"]) == ("pending", ["pending"])
+
+    @parameterized.expand(
+        [
+            ("two_policies_at_the_organizational_domain", [], ["v=DMARC1; p=reject", "v=DMARC1; p=none"]),
+            ("version_tag_other_than_dmarc1", [], ["v=DMARC10; p=reject"]),
+            ("lowercase_version_value", [], ["v=dmarc1; p=reject"]),
+            ("version_tag_without_a_policy", [], ["v=DMARC1"]),
+            ("policy_value_receivers_do_not_know", [], ["v=DMARC1; p=block"]),
+            ("policy_value_with_invalid_utf8", [], ["v=DMARC1; p=\\255reject"]),
+            ("invalid_subdomain_policy", [], ["v=DMARC1; p=reject; sp=block"]),
+            ("duplicate_policy_tag", [], ["v=DMARC1; p=reject; p=none"]),
+            ("second_version_tag", [], ["V = DMARC1; p=reject; v=DMARC2"]),
+            ("repeated_unknown_tag", [], ["v=DMARC1; p=reject; ext=a; ext=b"]),
+            ("policy_after_another_tag", [], ["v=DMARC1; adkim=s; p=reject"]),
+            ("field_without_a_name_before_the_policy", [], ["V = DMARC1;=unused;p=reject"]),
+            ("empty_field_before_the_policy", [], ["v = DMARC1;; p=reject"]),
+            ("field_without_a_value_separator", [], ["v=DMARC1; p=reject; pct: 100"]),
+            ("report_only_record", [], ["v=DMARC1; rua=mailto:reports@example.net"]),
+            ("invalid_policy_with_a_report_address", [], ["v=DMARC1; p=block; rua=mailto:reports@example.net"]),
+            ("version_tag_split_by_a_line_feed", [], ["V\\010= DMARC1; p=reject"]),
+            ("line_break_between_tags", [], ["v=DMARC1; p=reject;\\010  rua=mailto:reports@example.net"]),
+            ("subdomain_record_without_a_policy", ["v=DMARC1"], ["v=DMARC1; p=reject"]),
+            ("line_broken_record_at_the_subdomain", ["v=DMARC1\\010;p=reject"], ["v=DMARC1; p=reject"]),
+            ("line_feed_in_place_of_a_separator_at_the_subdomain", ["v=DMARC1\\010p=reject"], ["v=DMARC1; p=reject"]),
+            ("trailing_line_break", [], ["v = DMARC1; p=reject\\010"]),
+            ("text_after_the_version", [], ["v=DMARC1 x; p=reject"]),
+            ("policy_wrapped_in_literal_quotes", [], ['\\"v=DMARC1; p=reject\\"']),
+            ("two_policies_at_the_subdomain", ["v=DMARC1; p=none", "v=DMARC1; p=quarantine"], ["v=DMARC1; p=reject"]),
+        ]
+    )
+    def test_dmarc_records_without_a_valid_policy_leave_the_subdomain_unverified(
+        self, _name: str, subdomain_txt: list[str], organizational_txt: list[str]
+    ) -> None:
+        if subdomain_txt:
+            self.world.dns.publish_txt(f"_dmarc.{DOMAIN}", *subdomain_txt)
+        self.world.dns.publish_txt(f"_dmarc.{ROOT_DOMAIN}", *organizational_txt)
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        self.publish(self.records_to_publish(sender), *ALL_KINDS[:-1])
+
+        body = self.status_body(sender)
+
+        assert (body["status"], record_statuses(body)["dmarc"]) == ("pending", ["pending"])
+        assert (self.verify(sender).status_code, self.is_verified(sender)) == (status.HTTP_200_OK, False)
+
     @parameterized.expand([(DnsFault.TIMEOUT,), (DnsFault.SERVFAIL,)])
     def test_public_resolver_confirms_a_record_the_zone_nameservers_cannot_answer(self, fault: DnsFault) -> None:
         sender = self.create_sender(f"hello@{DOMAIN}")
@@ -740,6 +1015,22 @@ class TestEmailDomainStatusChaos(EmailDomainApiTestCase):
         )
         assert list(Integration.objects.filter(kind="email").values("id", "config")) == senders_before
 
+    @parameterized.expand(product([f"_dmarc.{DOMAIN}", f"_dmarc.{ROOT_DOMAIN}"], [DnsFault.TIMEOUT, DnsFault.SERVFAIL]))
+    def test_unanswered_dmarc_lookup_holds_verification_until_it_answers(
+        self, unanswered: str, fault: DnsFault
+    ) -> None:
+        self.world.dns.unpublish(f"_dmarc.{DOMAIN}", "TXT")
+        self.world.dns.publish_txt(f"_dmarc.{ROOT_DOMAIN}", "v=DMARC1; p=reject")
+        self.world.faults.inject(dns_operation(unanswered, "TXT"), fault)
+
+        body = self.status_body(self.sender, refresh=False)
+        assert (body["status"] in ("pending", "records_found"), record_statuses(body)["dmarc"]) == (True, ["pending"])
+
+        self.world.faults.clear()
+        # A check with an unanswered lookup is recorded like any other, so only a refresh reads DNS again.
+        assert self.status_body(self.sender, refresh=False)["status"] != "verified"
+        assert self.status_body(self.sender, refresh=True)["status"] == "verified"
+
     @parameterized.expand(
         product(
             [
@@ -767,5 +1058,6 @@ class TestEmailDomainStatusChaos(EmailDomainApiTestCase):
         assert (body["verified"], self.is_verified(self.sender), self.verified_events()) == (False, False, [])
 
         self.world.faults.clear()
-        body = self.status_body(self.sender, refresh=False)
+        assert self.status_body(self.sender, refresh=False)["status"] != "verified"
+        body = self.status_body(self.sender, refresh=True)
         assert (body["status"], record_statuses(body)[kind][0]) == ("verified", status_once_answered)

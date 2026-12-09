@@ -22,6 +22,7 @@ const CLAIM_RETURNING = `RETURNING
     cyclotron_jobs.person_id,
     cyclotron_jobs.action_id,
     cyclotron_jobs.cancel_requested_at,
+    cyclotron_jobs.pending_wake,
     cyclotron_jobs.lock_id`
 
 const priorityClassesCte = (queueName: string): string => `priority_classes AS (
@@ -116,6 +117,25 @@ CROSS JOIN LATERAL (
 ) due
 WHERE due.count > 0
 GROUP BY c.queue_name`
+
+export const FUTURE_SCHEDULED_COUNT_CAP = 250_000
+
+export const futureScheduledDepthsSql = (
+    timeoutMs: number,
+    cap = FUTURE_SCHEDULED_COUNT_CAP
+): string => `SET LOCAL statement_timeout = ${Math.max(1, Math.floor(timeoutMs))};
+WITH RECURSIVE ${QUEUE_CLASSES_CTE}
+SELECT c.queue_name, c.priority, future.count
+FROM queue_classes c
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS count FROM (
+        SELECT 1 FROM cyclotron_jobs j
+        WHERE j.status = 'available' AND j.queue_name = c.queue_name AND j.priority = c.priority AND j.scheduled > NOW()
+        ORDER BY j.scheduled
+        LIMIT ${Math.max(1, Math.floor(cap))}
+    ) capped
+) future
+WHERE future.count > 0`
 
 export const LEGACY_COUNT_WORK_SQL = `SELECT COUNT(*)::int AS n FROM (
     SELECT 1 FROM cyclotron_jobs

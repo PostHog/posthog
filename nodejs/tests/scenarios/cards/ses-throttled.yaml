@@ -1,5 +1,5 @@
 id: ses-throttled
-version: 1
+version: 2
 clock: real
 profile: synthetic
 seed: 3
@@ -29,3 +29,5 @@ measure:
     - name: role_cpu_seconds
     - name: role_rss_max_bytes
     - name: delivery_latency_ms
+    - name: ses_throttled_requests
+unpaired: it judges no no_loss, so --pair would end both runs unjudged

@@ -1,10 +1,17 @@
 version: 1
 owners: []
 rules:
-    - match: ['/behavioral_cohorts_migrations/', '/capture/']
+    - match:
+          - '/behavioral_cohorts_migrations/'
+          - '/cohort-core/'
+          - '/cohort-event-shuffler/'
+          - '/cohort-seeder/'
+          - '/cohort-stream-processor/'
+      owners: team-feature-flags
+    - match: '/capture/'
       owners: team-ingestion
     - match: '/common/cookieless/'
-      owners: team-web-analytics
+      owners: team-analytics
     - match: ['/common/symbol_data/', '/cymbal-proto/', '/cymbal/']
       owners: team-error-tracking
     - match: '/embedding-worker/'
@@ -16,6 +23,7 @@ rules:
     - match: ['/pgcollector/', '/pgapi/']
       owners: team-ingestion
     - match:
+          - '/ingestion/'
           - '/ingestion-consumer/'
           - '/kafka-assigner-proto/'
           - '/kafka-assigner/'
@@ -24,7 +32,6 @@ rules:
           - '/personhog-common/'
           - '/personhog-coordination/'
           - '/personhog-leader/'
-          - '/personhog-parity-monitor/'
           - '/personhog-proto/'
           - '/personhog-replica/'
           - '/personhog-router/'

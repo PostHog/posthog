@@ -7,7 +7,7 @@ recognizable.
 import re
 import json
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import asdict
 from typing import cast
 from urllib.parse import urlencode
@@ -37,7 +37,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import InsufficientScope
 from posthog.hogql_queries.query_runner import api_queries_budget_enforcement_enabled, get_api_queries_budget_status
 from posthog.models import Team, User
-from posthog.permissions import PostHogFeatureFlagPermission, posthog_feature_flag_enabled, scopes_caller_lacks
+from posthog.permissions import posthog_feature_flag_enabled, scopes_caller_lacks
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.scopes.catalog import APIScopeObject
 from posthog.utils import relative_date_parse
@@ -59,6 +59,7 @@ from products.metrics.backend.facade.api import (
     list_metric_query_counts,
     list_metric_variable_options,
     metric_instant_window,
+    promql_step_hint,
     run_metric_instant_query,
     run_metric_query,
     run_promql_instant_query,
@@ -72,13 +73,13 @@ from products.metrics.backend.facade.contracts import (
     MAX_QUERY_COUNT_DAYS,
     MAX_SPARKLINE_BATCH_SIZE,
     METRICS_ERROR_OVERLAYS_FEATURE_FLAG,
-    METRICS_FEATURE_FLAG,
     MetricFilter,
     MetricGroupBy,
     MetricQueryClause,
     MetricQueryRequest,
     MetricSeries,
     PromQLQueryError,
+    PromQLQueryTimeoutError,
 )
 from products.metrics.backend.facade.enums import (
     AttributeScope,
@@ -98,6 +99,13 @@ class MetricAttributeScope(models.TextChoices):
     AUTO = "auto", "auto"
 
 
+# Same name and choices as `matchedOn` on the logs and traces attribute endpoints,
+# so that all three share the `MatchedOnEnum` schema component.
+class MatchedOn(models.TextChoices):
+    KEY = "key", "key"
+    VALUE = "value", "value"
+
+
 class MetricQueryAggregation(models.TextChoices):
     NONE = "none", "none"
     SUM = "sum", "sum"
@@ -109,6 +117,22 @@ class MetricQueryAggregation(models.TextChoices):
     RATE = "rate", "rate"
     INCREASE = "increase", "increase"
     HISTOGRAM_QUANTILE = "histogram_quantile", "histogram_quantile"
+    COUNT_RATE = "count_rate", "count_rate"
+    COUNT_INCREASE = "count_increase", "count_increase"
+
+
+class MetricAnomalyAggregation(models.TextChoices):
+    SUM = "sum", "sum"
+    AVG = "avg", "avg"
+    COUNT = "count", "count"
+    MIN = "min", "min"
+    MAX = "max", "max"
+    P95 = "p95", "p95"
+    RATE = "rate", "rate"
+    INCREASE = "increase", "increase"
+    HISTOGRAM_QUANTILE = "histogram_quantile", "histogram_quantile"
+    COUNT_RATE = "count_rate", "count_rate"
+    COUNT_INCREASE = "count_increase", "count_increase"
 
 
 class Op(models.TextChoices):
@@ -185,6 +209,12 @@ class _MetricClauseSerializer(serializers.Serializer):
         max_value=1.0,
         help_text="Quantile in (0, 1) for 'histogram_quantile'.",
     )
+    apdexThresholdMs = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        min_value=0.001,
+        help_text="Apdex threshold T in milliseconds for 'posthog.derived.spans.apdex': a request is satisfied at or under T and tolerating up to 4T. Defaults to 500. Ignored for other metrics.",
+    )
     filters = _MetricFilterSerializer(
         many=True,
         required=False,
@@ -218,7 +248,7 @@ class MetricQueryOutput(models.TextChoices):
 
 
 # ASCII digits with a length cap: `\d` also matches other scripts, which makes the parser backtrack quadratically.
-_RELATIVE_DATE_RE = re.compile(r"^-[0-9]{1,6}[Mhdwmy]$")
+_RELATIVE_DATE_RE = re.compile(r"^(-[0-9]{1,6}[Mhdwmy]|now)$")
 # PostHog-wide, lowercase m is months and capital M is minutes, so "-30m" reads 30 months back.
 _LOWERCASE_MONTHS_RE = re.compile(r"^-([0-9]{1,6})m$")
 _DEFAULT_QUERY_LOOKBACK = dt.timedelta(hours=24)
@@ -232,16 +262,33 @@ class _PromQLBackendUnavailable(APIException):
     default_detail = "The PromQL query backend failed. Try again later."
 
 
-_PROMQL_EXCLUDED_FIELDS = ("metricType", "aggregation", "rangeFunction", "quantile", "filters", "groupBy", "formula")
+class _PromQLQueryTimeout(APIException):
+    status_code = 504
+    default_code = "query_timeout"
+
+
+_PROMQL_EXCLUDED_FIELDS = (
+    "metricType",
+    "aggregation",
+    "rangeFunction",
+    "quantile",
+    "apdexThresholdMs",
+    "filters",
+    "groupBy",
+    "formula",
+)
 
 
 @extend_schema_field(OpenApiTypes.STR)
 class _RelativeOrIsoDateTimeField(serializers.DateTimeField):
-    # Relative offsets stay strings so the body serializer resolves both bounds against one "now";
+    # Relative offsets and "now" stay strings so the body serializer resolves every bound against one clock read;
     # two separate clock reads would push a maximum-span lookback past the runner's limit.
     def to_internal_value(self, value: dt.datetime | str) -> dt.datetime | str:  # type: ignore[override]
-        if isinstance(value, str) and _RELATIVE_DATE_RE.match(value.strip()):
-            return value.strip()
+        if isinstance(value, str):
+            # relative_date_parse reads an uppercase H offset as no offset at all, so "-2H" would resolve to now.
+            relative = re.sub(r"H$", "h", value.strip())
+            if _RELATIVE_DATE_RE.match(relative):
+                return relative
         return super().to_internal_value(value)
 
 
@@ -260,6 +307,8 @@ def _query_error(exc: ValueError, raw_date_from: object) -> ParseError:
 def _resolve_query_bound(value: dt.datetime | str | None, *, now: dt.datetime, field: str) -> dt.datetime | None:
     if not isinstance(value, str):
         return value
+    if value == "now":
+        return now
     try:
         return relative_date_parse(value, ZoneInfo("UTC"), now=now)
     except (ValueError, OverflowError):
@@ -281,7 +330,7 @@ class _MetricQueryBodySerializer(serializers.Serializer):
     aggregation = serializers.ChoiceField(
         choices=MetricQueryAggregation.choices,
         required=False,
-        help_text="Defaults to 'sum'. Aggregation applied per time bucket, always across series rather than across raw samples. 'sum', 'avg', 'min', 'max' and 'p95' reduce each series to its last sample in the bucket and then combine those, so the result does not scale with the scrape rate; 'count' is the number of series that reported. 'rate' (per-second) and 'increase' are counter-aware: per-series deltas with Prometheus counter-reset handling, temporality-aware (delta-temporality samples count as-is). 'histogram_quantile' interpolates from OTel histogram buckets and requires 'quantile'. 'none' skips the aggregation and returns one series per label set, at most 100, using each series' last sample per bucket; it cannot be combined with 'groupBy'.",
+        help_text="Defaults to 'sum'. Aggregation applied per time bucket, always across series rather than across raw samples. 'sum', 'avg', 'min', 'max' and 'p95' reduce each series to its last sample in the bucket and then combine those, so the result does not scale with the scrape rate; 'count' is the number of series that reported. 'rate' (per-second) and 'increase' are counter-aware: per-series deltas with Prometheus counter-reset handling, temporality-aware (delta-temporality samples count as-is). 'histogram_quantile' interpolates from OTel histogram buckets and requires 'quantile'. 'count_rate' (per-second) and 'count_increase' are 'rate' and 'increase' over a histogram's or summary's observation count instead of its running sum, so they chart requests per second from a latency histogram; they take no 'rangeFunction'. 'none' skips the aggregation and returns one series per label set, at most 100, using each series' last sample per bucket; it cannot be combined with 'groupBy'.",
     )
     rangeFunction = serializers.ChoiceField(
         choices=MetricRangeFunction.choices,
@@ -295,6 +344,12 @@ class _MetricQueryBodySerializer(serializers.Serializer):
         min_value=0.0,
         max_value=1.0,
         help_text="Quantile in (0, 1) for 'histogram_quantile' (e.g. 0.95). Ignored for other aggregations.",
+    )
+    apdexThresholdMs = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        min_value=0.001,
+        help_text="Apdex threshold T in milliseconds for 'posthog.derived.spans.apdex': a request is satisfied at or under T and tolerating up to 4T. Defaults to 500. Ignored for other metrics.",
     )
     filters = _MetricFilterSerializer(
         many=True,
@@ -453,6 +508,7 @@ def _build_clause(data: dict, *, name: str) -> MetricQueryClause:
         quantile=quantile,
         metric_type=MetricType(metric_type_raw) if metric_type_raw else None,
         range_function=MetricRangeFunction(range_function_raw) if range_function_raw else None,
+        apdex_threshold_ms=data.get("apdexThresholdMs"),
         filters=tuple(
             MetricFilter(key=f["key"], op=FilterOp(f["op"]), value=f["value"], scope=AttributeScope(f["scope"]))
             for f in data.get("filters") or []
@@ -538,7 +594,7 @@ class _MetricQueryResponseSerializer(serializers.Serializer):
     )
     hint = serializers.CharField(
         required=False,
-        help_text="Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result.",
+        help_text="Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped.",
     )
     omitted_empty_series = serializers.IntegerField(
         required=False,
@@ -581,6 +637,7 @@ def _series_response(
     limit: int | None = None,
     shape: str = "points",
     url_params: str = "",
+    step_hint: str | None = None,
 ) -> Response:
     response_data: dict = {}
     layout_count = max((s.histogram_layout_count or 0 for s in series), default=0)
@@ -588,6 +645,8 @@ def _series_response(
         response_data["hint"] = _NO_SERIES_HINT
     elif layout_count > 1:
         response_data["hint"] = _mixed_layouts_hint(layout_count)
+    elif step_hint:
+        response_data["hint"] = step_hint
     if drop_empty_series:
         kept = [s for s in series if any(point.value for point in s.points)]
         if omitted := len(series) - len(kept):
@@ -653,6 +712,9 @@ def _viewer_clause(clause: dict, name: str) -> dict | None:
         aggregation = _VIEWER_HISTOGRAM_AGGREGATIONS.get(clause.get("quantile") or 0.0)
         if aggregation is None:
             return None
+    # The viewer has no Apdex threshold, so its link would score with the default one.
+    if clause.get("apdexThresholdMs") is not None:
+        return None
     filters = clause.get("filters") or []
     group_by = clause.get("groupBy") or []
     # The viewer reads attributes with scope 'auto' only.
@@ -756,7 +818,7 @@ class _MetricAnomalyBodySerializer(serializers.Serializer):
         help_text="End of the healthy comparison window. Defaults to anomalyFrom. Must not extend past anomalyFrom.",
     )
     aggregation = serializers.ChoiceField(
-        choices=["sum", "avg", "count", "min", "max", "p95", "rate", "increase", "histogram_quantile"],
+        choices=MetricAnomalyAggregation.choices,
         required=False,
         allow_null=True,
         help_text="Aggregation to characterize. Omit to auto-pick from the metric's OTel type (counter -> rate, gauge -> avg, histogram -> histogram_quantile 0.95).",
@@ -944,6 +1006,11 @@ class _MetricCatalogListParamsSerializer(_MetricValuesParamsSerializer):
         default=False,
         help_text="Add `first_seen`: the earliest hour each name arrived in, within retention.",
     )
+    series_stats = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Add `series_count` and `tag_key_count` for each name, over the last 24 hours.",
+    )
     fold_histograms = serializers.BooleanField(
         required=False,
         default=False,
@@ -993,6 +1060,20 @@ class _MetricNameSerializer(serializers.Serializer):
         help_text=(
             "Start of the earliest hour this metric arrived in, within retention, ISO 8601. "
             "Only present when `first_seen` was requested."
+        ),
+    )
+    series_count = serializers.IntegerField(
+        required=False,
+        help_text=(
+            "Approximate number of distinct series (label sets) in the last 24 hours. "
+            "Only present when `series_stats` was requested."
+        ),
+    )
+    tag_key_count = serializers.IntegerField(
+        required=False,
+        help_text=(
+            "Number of distinct datapoint attribute keys in the last 24 hours. "
+            "Only present when `series_stats` was requested."
         ),
     )
     classic_histogram = _MetricClassicHistogramSerializer(
@@ -1056,6 +1137,15 @@ class _MetricAttributeKeysParamsSerializer(serializers.Serializer):
         default="",
         max_length=255,
         help_text="Substring filter (case-insensitive) applied to attribute keys.",
+    )
+    search_values = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Also list keys whose values contain the search term, on searches of 4 or more "
+            "characters. Value matches come after key matches and carry matchedOn='value' with "
+            "the matching matchedValue."
+        ),
     )
     dateFrom = serializers.DateTimeField(
         required=False,
@@ -1123,6 +1213,16 @@ class _MetricAttributeKeySerializer(serializers.Serializer):
         help_text="Attribute key as it appears on the team's metrics (e.g. 'env', 'k8s.pod.name')."
     )
     value_count = serializers.IntegerField(help_text="Number of distinct values for this attribute in recent data.")
+    matchedOn = serializers.ChoiceField(
+        choices=MatchedOn.choices,
+        required=False,
+        help_text="Set to 'value' when the key matched through one of its values. Absent when its name matched.",
+    )
+    matchedValue = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="One value that matched the search; only set when matchedOn is 'value'.",
+    )
 
 
 class _MetricAttributeKeysResponseSerializer(serializers.Serializer):
@@ -1384,11 +1484,6 @@ class _MetricErrorSpikesResponseSerializer(serializers.Serializer):
 class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "metrics"
     serializer_class = _FallbackSerializer
-    # Metrics is in private alpha: gate the API behind the `metrics` flag so only
-    # PostHog and directly-added teams can reach it. Added to the mixin's default
-    # permissions (team/org/access-control), not replacing them.
-    posthog_feature_flag = METRICS_FEATURE_FLAG
-    permission_classes = [PostHogFeatureFlagPermission]
 
     @extend_schema(responses={200: _HasMetricsResponseSerializer})
     @action(detail=False, methods=["GET"], required_scopes=["metrics:read"])
@@ -1484,6 +1579,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 match=params.validated_data.get("match", "substring"),
                 include_sparklines=params.validated_data.get("sparklines", True),
                 include_first_seen=params.validated_data.get("first_seen", False),
+                include_series_stats=params.validated_data.get("series_stats", False),
                 fold_histograms=params.validated_data.get("fold_histograms", False),
             )
         except ValueError as exc:
@@ -1564,12 +1660,14 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
         params = _MetricAttributeKeysParamsSerializer(data=request.query_params)
         params.is_valid(raise_exception=True)
+        self._enforce_derived_source_access(request, [params.validated_data["metricName"]])
 
         try:
             results = list_metric_attribute_keys(
                 team=self.team,
                 metric_name=params.validated_data["metricName"],
                 search=params.validated_data["search"],
+                search_values=params.validated_data["search_values"],
                 date_from=params.validated_data["dateFrom"],
                 date_to=params.validated_data["dateTo"],
                 limit=params.validated_data["limit"],
@@ -1597,6 +1695,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
         params = _MetricAttributeValuesParamsSerializer(data=request.query_params)
         params.is_valid(raise_exception=True)
+        self._enforce_derived_source_access(request, [params.validated_data["metricName"]])
 
         try:
             results = list_metric_attribute_values(
@@ -1662,6 +1761,8 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         except ConcurrencyLimitExceeded as exc:
             raise Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE) from exc
+        except PromQLQueryTimeoutError as exc:
+            raise _PromQLQueryTimeout(str(exc)) from exc
         except ValueError as exc:
             raise ParseError(str(exc))
 
@@ -1702,7 +1803,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 clauses = tuple(_build_clause(c, name=c["name"]) for c in query_data["clauses"])
             else:
                 clauses = (_build_clause(query_data, name="a"),)
-            self._enforce_derived_source_access(request, clauses)
+            self._enforce_derived_source_access(request, [clause.metric_name for clause in clauses])
             if query_data.get("instant"):
                 series = run_metric_instant_query(
                     team=self.team,
@@ -1748,9 +1849,9 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             request, [f"{resource}:read"]
         ) and self.user_access_control.check_access_level_for_resource(resource, "viewer")
 
-    def _enforce_derived_source_access(self, request: Request, clauses: Sequence[MetricQueryClause]) -> None:
+    def _enforce_derived_source_access(self, request: Request, metric_names: Iterable[str]) -> None:
         # A derived metric reads spans or logs, so metrics access alone must not expose their attributes.
-        resources = derived_metric_resources(clause.metric_name for clause in clauses)
+        resources = derived_metric_resources(metric_names)
         missing = scopes_caller_lacks(request, [f"{resource}:read" for resource in resources])
         if missing:
             raise InsufficientScope(
@@ -1771,6 +1872,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ):
             raise PermissionDenied("PromQL queries are not enabled for this project.")
         self._enforce_api_queries_budget()
+        step_hint = None
         try:
             if query_data.get("instant"):
                 series = run_promql_instant_query(team=self.team, expr=query_data["promql"], time=query_data["time"])
@@ -1782,8 +1884,16 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     date_to=date_to,
                     interval=query_data.get("interval"),
                 )
+                step_hint = promql_step_hint(
+                    expr=query_data["promql"],
+                    date_from=query_data["dateFrom"],
+                    date_to=date_to,
+                    interval=query_data.get("interval"),
+                )
         except ConcurrencyLimitExceeded as exc:
             raise Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE) from exc
+        except PromQLQueryTimeoutError as exc:
+            raise _PromQLQueryTimeout(str(exc)) from exc
         except PromQLQueryError as exc:
             if exc.transient:
                 raise _PromQLBackendUnavailable(str(exc)) from exc
@@ -1804,7 +1914,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             team=self.team,
             request=request,
         )
-        return _series_response(series, **_response_options(request, query_data, self.team))
+        return _series_response(series, **_response_options(request, query_data, self.team), step_hint=step_hint)
 
     @extend_schema(request=_MetricSamplesRequestSerializer, responses={200: _MetricSamplesResponseSerializer})
     @action(detail=False, methods=["POST"], required_scopes=["metrics:read"])

@@ -160,6 +160,15 @@ describe('SandboxEmailService', () => {
             { status: 'retry', reason: 'pause_state_unavailable' },
         ],
         [
+            'the recipient is suppressed and the tenant mirror is stale',
+            async () => {
+                await world.suppression.recordHardBounces(world.team.id, [member()], 'smtp; 550 5.1.1 user unknown')
+                await world.setTenant('ENABLED', new Date(Date.now() - 600_000))
+                return {}
+            },
+            { status: 'retry', reason: 'pause_state_unavailable' },
+        ],
+        [
             'the tenant is paused',
             async () => {
                 await world.setTenant('DISABLED', new Date())
@@ -191,7 +200,7 @@ describe('SandboxEmailService', () => {
     })
 
     const capped = (): Promise<FrequencyCapCheck> =>
-        Promise.resolve({ capped: true, nextSlotAt: Date.now() + 3_600_000, holdHours: null })
+        Promise.resolve({ capped: true, nextSlotAt: Date.now() + 3_600_000, hold: null })
 
     const oneMarketingSlot = () => {
         let slots = 1
@@ -242,7 +251,7 @@ describe('SandboxEmailService', () => {
         [
             'fails in a way that may have sent it',
             SES_SERVER_ERROR,
-            { status: 'retry', reason: 'ses_transient' },
+            { status: 'failed', reason: 'ses_outcome_unknown' },
             { status: 'skipped', reason: 'daily_cap_reached' },
         ],
     ])(
@@ -271,7 +280,7 @@ describe('SandboxEmailService', () => {
         await expect(service.send(request())).resolves.toEqual({ status: 'skipped', reason: 'daily_cap_reached' })
         expect(recipients()).toEqual([member()])
         world.ses.dropConnections()
-        await expect(diedWaitingForSes).resolves.toEqual({ status: 'retry', reason: 'ses_transient' })
+        await expect(diedWaitingForSes).resolves.toEqual({ status: 'failed', reason: 'ses_outcome_unknown' })
     })
 
     it('sends one email when two overlapping attempts of one step visit both hold its claim at caps of one', async () => {

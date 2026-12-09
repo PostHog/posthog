@@ -11,6 +11,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import EventSource, get_event_source, report_user_action
 from posthog.models import User
@@ -38,6 +39,7 @@ from products.workflows.backend.facade.data_suggestions import (
     start_data_suggestions,
     start_event_workflows,
 )
+from products.workflows.backend.facade.workflow_classification import lifecycle_event_properties
 from products.workflows.backend.presentation.views.data_suggestion_drafts import save_draft, validated_draft
 
 logger = structlog.get_logger(__name__)
@@ -209,6 +211,8 @@ class EventWorkflowsBuildResponseSerializer(serializers.Serializer):
 class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """Workflow ideas written by AI from the project's own events. Both calls are free for the customer."""
 
+    permission_classes = [CDPPropertyAccessPermission]
+
     scope_object = "hog_flow"
     # These actions read the whole project and create drafts, so access to a single workflow is not enough.
     requires_resource_level_access = True
@@ -374,6 +378,9 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "organization_id": str(self.organization.id),
                     "edges_count": len(workflow.get("edges") or []),
                     "actions_count": len(workflow.get("actions") or []),
+                    **lifecycle_event_properties(
+                        workflow.get("origin_product"), workflow.get("actions"), workflow.get("trigger")
+                    ),
                 },
                 team=self.team,
                 request=self.request,

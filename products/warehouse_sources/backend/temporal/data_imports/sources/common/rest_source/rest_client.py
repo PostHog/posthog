@@ -4,8 +4,6 @@ import time
 import zlib
 import logging
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -34,6 +32,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
     suspend_adapter_retries,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.observer import redact_request_urls
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.retry_policy import (
+    parse_retry_after as _parse_retry_after,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.url_utils import safe_url as _safe_url
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.interruptible_wait import (
     interruptible_wait,
 )
@@ -105,6 +107,9 @@ _ERROR_LINK_KEYS = ("more_info", "documentation_url", "doc_url", "type")
 _ERROR_WRAPPER_KEYS = ("error", "errors", "meta")
 # An identifier: digits, a slug, a dotted or namespaced token. Anything with a space is prose.
 _ERROR_CODE_PATTERN = re.compile(r"^[A-Za-z0-9_.:/-]{1,64}$")
+# A docs anchor: one slug, such as "400-request-validation-errors". No separators that could carry a
+# key=value pair, and no spaces, so prose cannot hide in it.
+_ERROR_LINK_FRAGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _ERROR_LINK_LIMIT = 200
 
 
@@ -123,8 +128,11 @@ def _error_link_value(value: Any) -> Optional[str]:
         return None
     parts = urlsplit(value)
     # A docs link is a bare https URL. A query string or userinfo would be carrying state, which is
-    # exactly what must not reach the error message.
-    if parts.scheme != "https" or parts.query or parts.fragment or "@" in parts.netloc:
+    # exactly what must not reach the error message. A slug anchor is allowed: RFC 7807 APIs such
+    # as Orb name the error class only in the anchor of their `type` link.
+    if parts.scheme != "https" or parts.query or "@" in parts.netloc:
+        return None
+    if parts.fragment and not _ERROR_LINK_FRAGMENT_PATTERN.match(parts.fragment):
         return None
     return value
 
@@ -170,23 +178,6 @@ def _error_identity(response: Response) -> str:
     return " ".join(parts)
 
 
-def _safe_url(url: str) -> str:
-    """Scheme, host, and path only — never the query string, fragment, or userinfo.
-
-    An error message built from a URL can flow into non-retryable-error analytics
-    and error tracking, where tracked-session value redaction doesn't reach. An
-    ``api_key`` auth with ``location: "query"`` carries the secret in the query
-    string, so keep only the parts that are safe to surface."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
-    if not parts.scheme:
-        # A redirect `Location` can be relative or scheme-relative and still carry a signed query.
-        return f"//{host}{parts.path}" if parts.netloc else parts.path
-    return f"{parts.scheme}://{host}{parts.path}"
-
-
 def _monotonic() -> float:
     # Read at each call, so a fake clock that replaces `time.monotonic` reaches the deadline too.
     return time.monotonic()
@@ -216,110 +207,6 @@ def _effective_port(scheme: str, port: Optional[int]) -> Optional[int]:
     if port is not None:
         return port
     return _DEFAULT_PORTS.get(scheme)
-
-
-def _seconds_from_epoch_reset(value: str) -> Optional[float]:
-    try:
-        reset_epoch = int(value)
-    except ValueError:
-        return None
-    return reset_epoch - datetime.now(UTC).timestamp()
-
-
-# Dub puts the UNIX epoch in milliseconds at which its window resets into ``Retry-After``, not a
-# delay. Read as seconds that is a wait of decades, so every 429 failed without a retry. A value
-# that, read as epoch seconds or milliseconds, lands this close to now is taken as that instant.
-_RETRY_AFTER_EPOCH_WINDOW_SECONDS = 24 * 60 * 60
-
-
-def _seconds_until_retry_after_epoch(value: float) -> Optional[float]:
-    now = datetime.now(UTC).timestamp()
-    for reset_epoch in (value, value / 1000):
-        if abs(reset_epoch - now) <= _RETRY_AFTER_EPOCH_WINDOW_SECONDS:
-            return reset_epoch - now
-    return None
-
-
-def _seconds_from_rfc3339_reset(value: str) -> Optional[float]:
-    try:
-        reset_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if reset_at.tzinfo is None:
-        reset_at = reset_at.replace(tzinfo=UTC)
-    return (reset_at - datetime.now(UTC)).total_seconds()
-
-
-def _seconds_until_anthropic_replenish(value: str) -> Optional[float]:
-    # Anthropic documents this instant as the time when the request budget is fully replenished,
-    # not the time when the next request is allowed. The bucket refills continuously, so a request
-    # usually succeeds long before the instant. An uncapped value of up to an hour made the client
-    # fail every 429 at once, so the value is capped at the longest wait the client honors. The
-    # client then waits and retries instead.
-    seconds = _seconds_from_rfc3339_reset(value)
-    if seconds is None:
-        return None
-    return min(seconds, max_retry_after_seconds())
-
-
-# Rate-limit reset headers to fall back on when a 429 carries no ``Retry-After``, each paired with
-# the parser that turns its value into "seconds from now until the budget replenishes".
-_RATE_LIMIT_RESET_HEADERS: tuple[tuple[str, Callable[[str], Optional[float]]], ...] = (
-    # Anthropic rate limits per organization and documents this RFC 3339 instant as when the request
-    # budget replenishes. Some Admin API report endpoints send it on a 429 without a ``Retry-After``.
-    ("anthropic-ratelimit-requests-reset", _seconds_until_anthropic_replenish),
-    # Sentry signals its rate-limit window with a UNIX epoch timestamp rather than ``Retry-After``,
-    # and Sentry's flat / fan-out endpoints (e.g. ``project_users``) sync through this client too.
-    ("X-Sentry-Rate-Limit-Reset", _seconds_from_epoch_reset),
-    # X (Twitter) answers 429 with this UNIX epoch reset and no ``Retry-After``. Its windows are 15
-    # minutes wide and some endpoints allow only a handful of requests per window, so a backfill
-    # that falls back to exponential backoff spends its whole attempt budget inside one window.
-    ("x-rate-limit-reset", _seconds_from_epoch_reset),
-    # The common ``X-RateLimit-*`` convention, spelled with a UNIX epoch reset and no
-    # ``Retry-After`` — SendGrid answers every 429 this way, and its Email Activity endpoint is
-    # capped at 6 requests/minute, so without honoring the reset a message-activity backfill
-    # spends its whole attempt budget inside a single window. APIs that put delta-seconds in this
-    # header parse to an elapsed instant and fall back to exponential backoff.
-    ("X-RateLimit-Reset", _seconds_from_epoch_reset),
-)
-
-
-def _parse_retry_after(response: Response) -> Optional[float]:
-    """Best-effort retry delay (seconds) from a rate-limited / erroring response.
-
-    Honors the standard ``Retry-After`` header (delta-seconds or HTTP-date) first, then the
-    vendor rate-limit reset headers in ``_RATE_LIMIT_RESET_HEADERS``. Without a server-provided
-    delay a 429 backs off on the short exponential fallback and the attempt budget is spent long
-    before the limit window clears. The value is not capped here: the retry loop fails the request
-    when the server asks for more than the client's limit.
-    """
-    retry_after_header = response.headers.get("Retry-After")
-    if retry_after_header:
-        try:
-            delay = float(retry_after_header)
-        except ValueError:
-            try:
-                dt = parsedate_to_datetime(retry_after_header)
-            except (TypeError, ValueError):
-                return None
-            return max(0.0, (dt - datetime.now(UTC)).total_seconds())
-        epoch_wait = _seconds_until_retry_after_epoch(delay)
-        if epoch_wait is not None:
-            return epoch_wait if epoch_wait > 0 else None
-        return max(0.0, delay)
-
-    for header, parse in _RATE_LIMIT_RESET_HEADERS:
-        value = response.headers.get(header)
-        if not value:
-            continue
-        wait_seconds = parse(value)
-        # A reset already in the past says the window has cleared — nothing to honor, so fall
-        # through to the caller's exponential backoff rather than retrying with no delay at all.
-        if wait_seconds is None or wait_seconds <= 0:
-            return None
-        return wait_seconds
-
-    return None
 
 
 def _retry_after_exceeds_limit(client: Any, exc: Optional[BaseException]) -> bool:
@@ -409,6 +296,7 @@ class RESTClient:
         retry_backoff_max_seconds: float = DEFAULT_RETRY_BACKOFF_MAX_SECONDS,
         allowed_hosts: Optional[list[str]] = None,
         allow_redirects: bool = True,
+        follow_redirects_within_allowed_hosts: bool = False,
         presigned_redirect_host_pattern: Optional[str] = None,
         request_timeout: Optional[RequestTimeout] = None,
         capture: bool = True,
@@ -432,7 +320,12 @@ class RESTClient:
         # ``default_request_timeout()``. Sources talking to a customer-controlled host should set
         # a tighter value. ``NO_REQUEST_TIMEOUT`` is the only way to send a request with no deadline.
         self._request_timeout = request_timeout
-        self._allow_redirects = allow_redirects
+        # Follow redirects one hop at a time, and only to a target that passes the allowed host
+        # check. The client follows them itself, so the session never follows one unchecked.
+        if follow_redirects_within_allowed_hosts and allowed_hosts is None:
+            raise ValueError("follow_redirects_within_allowed_hosts requires allowed_hosts")
+        self._follow_redirects_within_allowed_hosts = follow_redirects_within_allowed_hosts
+        self._allow_redirects = allow_redirects and not follow_redirects_within_allowed_hosts
         self._presigned_redirect_host = (
             re.compile(presigned_redirect_host_pattern, re.IGNORECASE) if presigned_redirect_host_pattern else None
         )
@@ -449,8 +342,20 @@ class RESTClient:
         # scheme/port check skipped — when the base URL carries no scheme to pin against.
         self._base_scheme: Optional[str] = None
         self._base_port: Optional[int] = None
+        # An entry written as an origin (``https://host:port``) allows that exact scheme, host and
+        # port, for an API whose declared URLs sit on a port or scheme other than the base URL's.
+        self._allowed_origins: set[tuple[str, str, Optional[int]]] = set()
         if allowed_hosts is not None:
-            hosts = {host.lower() for host in allowed_hosts if host}
+            hosts: set[str] = set()
+            for entry in allowed_hosts:
+                if "://" in entry:
+                    origin = urlsplit(entry)
+                    if origin.hostname:
+                        scheme = origin.scheme.lower()
+                        port = _effective_port(scheme, origin.port)
+                        self._allowed_origins.add((scheme, origin.hostname.lower(), port))
+                elif entry:
+                    hosts.add(entry.lower())
             base_split = urlsplit(self.base_url)
             base_host = base_split.hostname
             if base_host:
@@ -492,10 +397,13 @@ class RESTClient:
             return
         split = urlsplit(url)
         host = split.hostname
+        scheme = split.scheme.lower()
+        if host is not None and (scheme, host.lower(), _effective_port(scheme, split.port)) in self._allowed_origins:
+            return
         if host is None or host.lower() not in self._allowed_hosts:
             raise ValueError(
                 self._redact(
-                    f"Refusing to send request to disallowed host {host!r} (url {url!r}); "
+                    f"Refusing to send request to disallowed host {host!r} (url {_safe_url(url)!r}); "
                     f"allowed hosts: {sorted(self._allowed_hosts)}. A pagination or resume URL "
                     "pointing off the expected API host is rejected to prevent credential exfiltration."
                 )
@@ -504,11 +412,10 @@ class RESTClient:
         # an https base downgraded to http:// would send the credential in plaintext, and a different
         # port retargets the credentialed request. Reject either before the request (and its auth) goes out.
         if self._base_scheme is not None:
-            scheme = split.scheme.lower()
             if scheme != self._base_scheme:
                 raise ValueError(
                     self._redact(
-                        f"Refusing to send request with scheme {scheme!r} (url {url!r}); the API base "
+                        f"Refusing to send request with scheme {scheme!r} (url {_safe_url(url)!r}); the API base "
                         f"origin uses {self._base_scheme!r}. A scheme downgrade (e.g. https->http) is "
                         "rejected to prevent sending credentials over an unexpected transport."
                     )
@@ -516,11 +423,21 @@ class RESTClient:
             if _effective_port(scheme, split.port) != self._base_port:
                 raise ValueError(
                     self._redact(
-                        f"Refusing to send request to port {split.port!r} (url {url!r}); the API base "
+                        f"Refusing to send request to port {split.port!r} (url {_safe_url(url)!r}); the API base "
                         f"origin uses port {self._base_port!r}. A pagination or resume URL on a different "
                         "port is rejected to prevent credential exfiltration."
                     )
                 )
+
+    def _follow_allowed_redirects(self, response: Response, prepared: PreparedRequest) -> Response:
+        for _ in range(self.session.max_redirects):
+            if not response.is_redirect:
+                return response
+            # `requests` builds the next hop (method, headers, auth stripping) without sending it.
+            prepared = next(self.session.resolve_redirects(response, prepared, yield_requests=True))
+            self._check_allowed_host(prepared.url)
+            response = self._send(prepared)
+        raise TooManyRedirects(f"Exceeded {self.session.max_redirects} redirects.", response=response)
 
     def _presigned_redirect_url(self, response: Response) -> Optional[str]:
         if self._presigned_redirect_host is None or response.status_code not in (302, 303):
@@ -724,20 +641,24 @@ class RESTClient:
 
         The caller sets the deadline one time, before the first try, so the retries share it.
         """
-        prepared = self.session.prepare_request(request)
-        # Fail loud on a pagination/resume URL that points off the expected host before the
-        # request (and its Authorization header) ever leaves the process. Raised outside the
-        # retryable-error type so it propagates immediately rather than being retried.
-        self._check_allowed_host(prepared.url)
         # `send` reads the body eagerly (stream=False), so a connection dropped mid-stream
         # surfaces here as ChunkedEncodingError. A connection that never got established at all —
         # egress proxy refusing/resetting the connection, a connect timeout — surfaces as
         # ConnectionError. Both are transient network failures, so reissue them like a
         # truncated/partial body below rather than letting them skip this retry loop and fail the
-        # whole sync on one bad connection attempt.
+        # whole sync on one bad connection attempt. ``prepare_request`` is in scope here too: a
+        # lazily-minted auth token (e.g. OAuth2Auth._obtain_token) makes its own HTTP call from
+        # inside it, and a timeout or dropped connection there is exactly as transient.
         try:
             with request_deadline(deadline):
+                prepared = self.session.prepare_request(request)
+                # Fail loud on a pagination/resume URL that points off the expected host before the
+                # request (and its Authorization header) ever leaves the process. Raised outside the
+                # retryable-error type so it propagates immediately rather than being retried.
+                self._check_allowed_host(prepared.url)
                 response = self._send(prepared)
+                if self._follow_redirects_within_allowed_hosts:
+                    response = self._follow_allowed_redirects(response, prepared)
                 presigned_url = self._presigned_redirect_url(response)
                 if presigned_url is not None:
                     response = self._fetch_presigned_redirect(presigned_url)
@@ -749,9 +670,11 @@ class RESTClient:
             # string. `_redact` only replaces a secret's raw value, not the percent-encoded form
             # a query-param API key takes there — so build the message from `_safe_url` (scheme/
             # host/path only) rather than the raw exception text, the same way the 5xx path below
-            # avoids leaking an encoded credential into the persisted `latest_error`.
+            # avoids leaking an encoded credential into the persisted `latest_error`. Built from
+            # `request.url`, not `prepared.url`: a failure in `prepare_request` itself never binds
+            # the latter.
             raise RESTClientRetryableError(
-                self._redact(f"Connection error ({type(e).__name__}) for {_safe_url(prepared.url or '')}")
+                self._redact(f"Connection error ({type(e).__name__}) for {_safe_url(request.url or '')}")
             ) from e
         except RequestsTimeout as e:
             # A connect/read timeout (a host that accepts the connection then stalls) is transient
@@ -760,7 +683,7 @@ class RESTClient:
             # still gets a few tries before the sync gives up. Built from `_safe_url` for the same
             # credential-in-query-string reason as the ConnectionError branch.
             raise RESTClientRetryableError(
-                self._redact(f"Request timed out ({type(e).__name__}) for {_safe_url(prepared.url or '')}")
+                self._redact(f"Request timed out ({type(e).__name__}) for {_safe_url(request.url or '')}")
             ) from e
         except TooManyRedirects as e:
             # requests already followed its redirect cap (30) chasing a final response and never
@@ -769,7 +692,7 @@ class RESTClient:
             # Re-fetching replays the same chain, so fail fast and non-retryably instead of burning
             # the retry budget on 30+ requests per attempt.
             raise RESTClientNonRetryableError(
-                self._redact(f"Too many redirects for {_safe_url(prepared.url or '')}")
+                self._redact(f"Too many redirects for {_safe_url(request.url or '')}")
             ) from e
 
         # With redirects disabled, a 3xx is not an error to `raise_for_status` and would fall
@@ -779,7 +702,7 @@ class RESTClient:
             raise ValueError(
                 self._redact(
                     f"Unexpected redirect ({response.status_code}) to "
-                    f"{_safe_url(response.headers.get('Location') or '')!r} from {prepared.url}; refusing to follow."
+                    f"{_safe_url(response.headers.get('Location') or '')!r} from {_safe_url(prepared.url or '')}; refusing to follow."
                 )
             )
 

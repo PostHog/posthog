@@ -8,6 +8,7 @@ import { lemonToast } from '@posthog/lemon-ui'
 import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { FlagEvaluationsModeEnumApi } from '~/generated/core/api.schemas'
 import { performQuery } from '~/queries/query'
@@ -220,6 +221,57 @@ describe('hogFunctionConfigurationLogic', () => {
             await expectLogic(logic, () => {
                 logic.actions.submitConfiguration()
             }).toDispatchActions(['upsertHogFunction', 'submitConfigurationSuccess'])
+        })
+
+        it.each([
+            ['accepted', { event: '{event.event}' }],
+            ['rejected', { event: '{event}', person: '{person}' }],
+        ])('saves a value PostHog AI suggests only when it is %s', async (outcome, expectedBody) => {
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadTemplate', 'loadTemplateSuccess'])
+            const suggestedBody = { value: { event: '{event.event}' } }
+
+            logic.actions.setOldInputs(HOG_TEMPLATE.inputs_schema ?? [])
+            logic.actions.setNewInputs(HOG_TEMPLATE.inputs_schema ?? [])
+            logic.actions.setNewInputValues({ body: suggestedBody })
+            // The JSON editor reports the previewed value back as a change when it renders it.
+            logic.actions.changeInput('body', suggestedBody)
+            if (outcome === 'accepted') {
+                logic.actions.acceptInputsDiff()
+            } else {
+                logic.actions.clearInputsDiff()
+            }
+
+            expect(logic.values.configuration.inputs?.body).toEqual({ value: expectedBody })
+            expect(logic.values.newInputValues).toBeNull()
+        })
+
+        it('does not save while a PostHog AI suggestion is pending', async () => {
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadTemplate', 'loadTemplateSuccess'])
+            logic.actions.setConfigurationValue('inputs.url', { value: 'https://posthog.com' })
+            logic.actions.setOldInputs(HOG_TEMPLATE.inputs_schema ?? [])
+            logic.actions.setNewInputs(HOG_TEMPLATE.inputs_schema ?? [])
+
+            await expectLogic(logic, () => {
+                logic.actions.submitConfiguration()
+            }).toDispatchActions(['submitConfigurationSuccess'])
+
+            expect(mockApi.create).not.toHaveBeenCalled()
+        })
+
+        it('keeps a pending suggested value when the schema is edited during the suggestion', async () => {
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadTemplate', 'loadTemplateSuccess'])
+            const suggestedBody = { value: { event: '{event.event}' } }
+
+            logic.actions.setOldInputs(HOG_TEMPLATE.inputs_schema ?? [])
+            logic.actions.setNewInputs(HOG_TEMPLATE.inputs_schema ?? [])
+            logic.actions.setNewInputValues({ body: suggestedBody })
+            logic.actions.changeInputsSchema(HOG_TEMPLATE.inputs_schema ?? [])
+
+            expect(logic.values.configuration.inputs?.body).toEqual(suggestedBody)
+            expect(logic.values.newInputValues).toBeNull()
         })
     })
 
@@ -660,6 +712,83 @@ describe('hogFunctionConfigurationLogic', () => {
         })
     })
 
+    describe('prefilling a new destination from a configuration link', () => {
+        const PAGE_VIEWED_SCHEMA = [{ key: 'eventType', type: 'string' as const, label: 'Event type', required: true }]
+        const SIGNED_UP_SCHEMA = [
+            ...PAGE_VIEWED_SCHEMA,
+            { key: 'signupSource', type: 'string' as const, label: 'Source', required: false },
+            { key: 'eventId', type: 'string' as const, label: 'Event ID', required: true, default: '{event.uuid}' },
+        ]
+
+        beforeEach(() => {
+            initKeaTests()
+            mockApi.create.mockResolvedValue(HOG_FUNCTION)
+            mockGetTemplate.mockResolvedValue({
+                ...HOG_TEMPLATE,
+                mapping_templates: [
+                    { name: 'Page Viewed', include_by_default: true, inputs_schema: PAGE_VIEWED_SCHEMA },
+                    { name: 'Signed Up', include_by_default: true, inputs_schema: SIGNED_UP_SCHEMA },
+                ],
+            })
+        })
+
+        it.each([
+            {
+                case: 'the template mapping with the same name',
+                linkMappings: [{ name: 'signed up', inputs: { eventType: { value: 'SignUp' } } }],
+                expectedSchemas: [SIGNED_UP_SCHEMA],
+                expectedInputs: [{ eventType: { value: 'SignUp' }, eventId: { value: '{event.uuid}' } }],
+            },
+            {
+                case: 'the default mapping at the same position',
+                linkMappings: [
+                    { name: 'Trial started', inputs: { eventType: { value: 'Lead' } } },
+                    { name: 'Checkout', inputs: { eventType: { value: 'Purchase' } } },
+                ],
+                expectedSchemas: [PAGE_VIEWED_SCHEMA, SIGNED_UP_SCHEMA],
+                expectedInputs: [
+                    { eventType: { value: 'Lead' } },
+                    { eventType: { value: 'Purchase' }, eventId: { value: '{event.uuid}' } },
+                ],
+            },
+            {
+                case: 'a template mapping that has every link input when the one at the same position does not',
+                linkMappings: [
+                    {
+                        name: 'Newsletter',
+                        inputs: { signupSource: { value: 'Footer' }, eventId: { value: '{event.properties.id}' } },
+                    },
+                ],
+                expectedSchemas: [SIGNED_UP_SCHEMA],
+                expectedInputs: [{ signupSource: { value: 'Footer' }, eventId: { value: '{event.properties.id}' } }],
+            },
+            {
+                case: 'no schema when no template mapping has every link input',
+                linkMappings: [{ name: 'Refund', inputs: { orderId: { value: '1' } } }],
+                expectedSchemas: [undefined],
+                expectedInputs: [{}],
+            },
+        ])(
+            'gives a link mapping without an inputs_schema $case',
+            async ({ linkMappings, expectedSchemas, expectedInputs }) => {
+                router.actions.push(urls.hogFunctionNew('template-webhook'), undefined, {
+                    configuration: { inputs: { url: { value: 'https://example.com/hook' } }, mappings: linkMappings },
+                })
+                logic = hogFunctionConfigurationLogic({ templateId: 'template-webhook' })
+                logic.mount()
+                await expectLogic(logic).toDispatchActions(['loadTemplateSuccess'])
+
+                await expectLogic(logic, () => {
+                    logic.actions.submitConfiguration()
+                }).toDispatchActions(['submitConfigurationSuccess'])
+
+                const savedMappings = mockApi.create.mock.calls[0][0].mappings
+                expect(savedMappings?.map((mapping) => mapping.inputs_schema)).toEqual(expectedSchemas)
+                expect(savedMappings?.map((mapping) => mapping.inputs)).toMatchObject(expectedInputs)
+            }
+        )
+    })
+
     describe('loading a missing function or template', () => {
         beforeEach(() => {
             initKeaTests()
@@ -760,7 +889,11 @@ describe('hogFunctionConfigurationLogic', () => {
             events: CyclotronJobFilterEvents[] = [FLAG_CALLED]
         ): void {
             mockGetTemplate.mockReturnValue(Promise.resolve({ ...HOG_TEMPLATE, filters: { events } }))
-            teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, flag_evaluations_mode: mode })
+            teamLogic.actions.loadCurrentTeamSuccess({
+                ...MOCK_DEFAULT_TEAM,
+                flag_evaluations_mode: mode,
+                flag_calls_only_in_flag_evaluations: mode === FlagEvaluationsModeEnumApi.Number2,
+            })
             logic = hogFunctionConfigurationLogic({ templateId: 'test' })
             logic.mount()
         }

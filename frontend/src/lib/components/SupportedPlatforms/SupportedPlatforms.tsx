@@ -1,57 +1,41 @@
 import { Fragment, memo } from 'react'
 
-import { IconCheck, IconInfo, IconX } from '@posthog/icons'
 import { LemonDivider, Tooltip } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
-import { isObject } from 'lib/utils/guards'
 
+import { PLATFORM_LABELS, platformSupportSummary } from './platformSupportDetails'
+import { PlatformSupportTooltipContent } from './PlatformSupportTooltipContent'
+import { SUPPORT_STATUS_ICONS } from './supportStatusIcons'
 import { PlatformSupport, PlatformSupportConfig } from './types'
 
 type SupportedPlatformProps = {
     config: PlatformSupportConfig
 }
 
-const PLATFORM_LABELS: Record<string, string> = {
-    web: 'Web',
-    android: 'Android',
-    ios: 'iOS',
-    reactNative: 'React Native',
-    flutter: 'Flutter',
-}
-
 function SupportedPlatform({ label, platform }: { label: string; platform: PlatformSupport | undefined }): JSX.Element {
-    const supportedSinceVersion = isObject(platform) && typeof platform?.version === 'string' ? platform.version : false
-    const note = isObject(platform) ? platform.note : undefined
+    const summary = platformSupportSummary(platform)
 
     const node = (
         <div
             className={cn(
-                supportedSinceVersion ? 'bg-fill-success-highlight' : 'bg-fill-warning-highlight',
+                summary.hasSupportedSdk ? 'bg-fill-success-highlight' : 'bg-fill-warning-highlight',
                 'px-1 py-0.5 h-full flex items-center gap-1',
-                { 'cursor-help': note && supportedSinceVersion }
+                { 'cursor-help': summary.hasDetails }
             )}
         >
-            {note ? <IconInfo /> : supportedSinceVersion ? <IconCheck /> : <IconX />} {label}
+            {SUPPORT_STATUS_ICONS[summary.status]} {label}
         </div>
     )
-    let tooltip = null
-    if (supportedSinceVersion || note) {
-        tooltip = (
-            <div className="flex flex-col gap-1 cursor-help">
-                {supportedSinceVersion && <div>Since version {supportedSinceVersion}</div>}
-                {note && <div>{note}</div>}
-            </div>
-        )
+    if (!summary.hasDetails) {
+        return node
     }
-    if (tooltip) {
-        return (
-            <Tooltip delayMs={200} title={tooltip}>
-                {node}
-            </Tooltip>
-        )
-    }
-    return node
+
+    return (
+        <Tooltip delayMs={200} interactive title={<PlatformSupportTooltipContent label={label} summary={summary} />}>
+            {node}
+        </Tooltip>
+    )
 }
 
 export const SupportedPlatforms = memo(function SupportedPlatforms({
@@ -70,7 +54,7 @@ export const SupportedPlatforms = memo(function SupportedPlatforms({
             {platforms.map((platform) => (
                 <Fragment key={platform}>
                     <LemonDivider vertical className="h-full" />
-                    <SupportedPlatform platform={config[platform]} label={PLATFORM_LABELS[platform] || platform} />
+                    <SupportedPlatform platform={config[platform]} label={PLATFORM_LABELS[platform]} />
                 </Fragment>
             ))}
         </div>

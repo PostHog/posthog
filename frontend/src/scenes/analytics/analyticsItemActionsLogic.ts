@@ -2,6 +2,7 @@ import { MakeLogicType, actions, connect, kea, listeners, path, reducers } from 
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
+import type { DashboardApi } from '@posthog/products-dashboards/frontend/generated/api.schemas'
 import { toast } from '@posthog/quill'
 
 import { deleteInsightWithUndo } from 'lib/utils/deleteWithUndo'
@@ -12,9 +13,11 @@ import { urls } from 'scenes/urls'
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import { dashboardsModel } from '~/models/dashboardsModel'
 import { InsightShortId } from '~/types'
+import type { DashboardType } from '~/types'
 
 import { dashboardsCreate } from 'products/dashboards/frontend/generated/api'
 
+import type { FileSystemEntry } from '../../queries/schema'
 import type { TaggableAnalyticsType } from './analyticsFeed'
 import { shareTargetKey } from './analyticsShareLogic'
 import { ANALYTICS_DRAG_SCOPE, AnalyticsItem } from './analyticsUtils'
@@ -32,20 +35,20 @@ export interface analyticsItemActionsLogicValues {
 export interface analyticsItemActionsLogicActions {
     deleteDashboard: (args_0: any) => any // dashboardsModel
     deleteDashboardSuccess: (
-        dashboard: import('~/types').DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: import('~/types').DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
-    deleteSavedItem: (savedItem: import('../../queries/schema').FileSystemEntry) => {
-        savedItem: import('../../queries/schema').FileSystemEntry
+    deleteSavedItem: (savedItem: FileSystemEntry) => {
+        savedItem: FileSystemEntry
     } // projectTreeDataLogic
     deleteTreeItem: (
-        item: import('../../queries/schema').FileSystemEntry,
+        item: FileSystemEntry,
         projectTreeLogicKey: string
     ) => {
-        item: import('../../queries/schema').FileSystemEntry
+        item: FileSystemEntry
         projectTreeLogicKey: string
     } // projectTreeDataLogic
     closeDeleteConfirm: () => {

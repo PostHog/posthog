@@ -38,7 +38,13 @@ from ee.hogai.context.insight.context import InsightContext
 from ee.hogai.context.insight.format.sql import SQLResultsFormatter
 from ee.hogai.context.notebook.prompts import ROOT_NOTEBOOKS_CONTEXT_PROMPT, cell_guidance_prompt
 from ee.hogai.core.mixins import AssistantContextMixin
-from ee.hogai.utils.helpers import find_start_message, find_start_message_idx, insert_messages_before_start
+from ee.hogai.utils.helpers import (
+    collapse_to_single_line,
+    escape_tag_openers,
+    find_start_message,
+    find_start_message_idx,
+    insert_messages_before_start,
+)
 from ee.hogai.utils.prompt import format_prompt_string
 from ee.hogai.utils.types.base import AssistantMessageUnion, BaseStateWithMessages
 
@@ -179,7 +185,7 @@ class AssistantContextManager(AssistantContextMixin):
         """
         Check if the user has access to the billing tool.
         """
-        return self._user.organization_memberships.get(organization=self._team.organization).level in (
+        return self._user.organization_memberships.get(organization=self._team.organization).effective_level in (
             OrganizationMembership.Level.ADMIN,
             OrganizationMembership.Level.OWNER,
         )
@@ -187,7 +193,8 @@ class AssistantContextManager(AssistantContextMixin):
     @database_sync_to_async
     def _get_viewable_saved_queries(self, short_ids: list[str]) -> dict[str, dict[str, Any]]:
         # The ids come from the client, so apply the same viewer check as reading an insight.
-        return viewable_saved_queries(team=self._team, user=self._user, short_ids=short_ids)
+        saved = viewable_saved_queries(team=self._team, user=self._user, short_ids=short_ids)
+        return {insight.short_id: insight.query for insight in saved}
 
     @database_sync_to_async
     def check_has_audit_logs_access(self) -> bool:
@@ -371,7 +378,8 @@ class AssistantContextManager(AssistantContextMixin):
         if ui_context.error_tracking_issues:
             issue_details = []
             for issue in ui_context.error_tracking_issues:
-                name = issue.name or f"Issue {issue.id}"
+                # The name comes from exception events, so it must not start a line or a tag of its own.
+                name = escape_tag_openers(collapse_to_single_line(issue.name or f"Issue {issue.id}"))
                 issue_details.append(f'- Issue ID: "{issue.id}", Name: "{name}"')
             if issue_details:
                 error_tracking_context = f"<error_tracking_context>Error tracking issues the user is referring to:\n{chr(10).join(issue_details)}\n</error_tracking_context>"

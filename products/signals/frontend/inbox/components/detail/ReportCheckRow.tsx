@@ -5,6 +5,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 
 import { asReportMetricSeriesQuery } from '../../utils/reportMetrics'
+import { ReportCheckExplanation } from './ReportCheckExplanation'
 import { ReportCheckMetricChart } from './ReportCheckMetricChart'
 import { ReportCheckMonitoringTimeline } from './ReportCheckMonitoringTimeline'
 import { ReportCheckObservation, interimCheckTag, monitoringTimeline } from './reportCheckObservations'
@@ -30,9 +31,8 @@ export function ReportCheckRow({
     onSuggestMetric: () => void
     suggestionDisabledReason?: string | null
 }): JSX.Element {
-    const hasPostHogAiAccess = useFeatureFlag('PHAI_SANDBOX_MODE')
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
-    const { check, reportStatus, detail, cancelled, cancellable } = row
+    const { check, reportStatus, detail, explanation, cancelled, cancellable } = row
     const timeline = monitoringTimeline(row, observations, Date.now())
     const tag = interimCheckTag(row, timeline)
     const checkMetric = monitoringEnabled && !cancelled ? reportCheckMetric(check) : null
@@ -96,6 +96,11 @@ export function ReportCheckRow({
                     </span>
                 </div>
             )}
+            {explanation && (
+                <div className="min-w-0 pl-[1.375rem]">
+                    <ReportCheckExplanation explanation={explanation} />
+                </div>
+            )}
             {timeline && !chartQuery && (
                 <div className="pt-1">
                     <ReportCheckMonitoringTimeline timeline={timeline} />
@@ -103,7 +108,7 @@ export function ReportCheckRow({
             )}
             {cancellable && (
                 <div className="flex flex-wrap justify-end gap-1">
-                    {monitoringEnabled && hasPostHogAiAccess && (
+                    {monitoringEnabled && (
                         <LemonButton
                             type="tertiary"
                             size="xsmall"

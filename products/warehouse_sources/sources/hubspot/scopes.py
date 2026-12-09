@@ -26,6 +26,14 @@ SCOPE_GATED_OBJECTS: dict[str, str] = {
 }
 
 
+# Tables whose URL names the object differently from the table.
+_URL_SEGMENT_ENDPOINTS = {
+    "marketing-events": "marketing_events",
+    "audit-logs": "audit_logs",
+    "posts": "blog_posts",
+}
+
+
 class HubspotForbiddenError(NonReportableError):
     """HubSpot answered 403.
 
@@ -100,7 +108,10 @@ def scope_gated_object_for_url(url: str) -> ScopeGatedObject | None:
     version layouts.
     """
     segments = urlsplit(url).path.strip("/").split("/")
-    for name, scope in SCOPE_GATED_OBJECTS.items():
-        if name in segments:
-            return ScopeGatedObject(endpoint=name, scope=scope)
+    # Deepest segment first: `/settings/users/2026-03/teams` reads teams, not users.
+    for segment in reversed(segments):
+        endpoint = _URL_SEGMENT_ENDPOINTS.get(segment, segment)
+        scope = SCOPE_GATED_OBJECTS.get(endpoint)
+        if scope is not None:
+            return ScopeGatedObject(endpoint=endpoint, scope=scope)
     return None

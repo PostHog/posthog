@@ -8,6 +8,7 @@ import { InboxCreatedWindow, inboxFiltersLogic } from '../../logics/inboxFilters
 import { InboxPriorityFilter } from './InboxPriorityFilter'
 import { InboxSourceFilter } from './InboxSourceFilter'
 import { InboxStateFilter } from './InboxStateFilter'
+import { InboxTagFilter } from './InboxTagFilter'
 
 const ANY_TIME = null
 const CREATED_WINDOW_SELECT_OPTIONS: { value: InboxCreatedWindow | null; label: string }[] = [
@@ -29,24 +30,29 @@ function PanelField({ label, children }: { label: string; children: JSX.Element 
 }
 
 /**
- * What narrows the report list: report state, then priority, then the created-in window, then source.
+ * What narrows the report list: report state, then priority, then the created-in window, then source,
+ * then tags.
  * Filter state is persisted via `inboxFiltersLogic`, and the list reloads on change.
  *
- * Source goes last because its label grows with the selected scout name. Anywhere earlier, a long name
- * pushes the controls after it to the right.
+ * Source and Tags go last because their labels grow with the selection. Anywhere earlier, a long
+ * label pushes the controls after it to the right.
  *
  * Sort and reviewer scope are deliberately not here. Sort orders the list rather than narrowing it,
  * and scope picks whose inbox this is, so both sit after a divider at the end of the row.
  */
 export function InboxReportFilters({ layout = 'row' }: { layout?: 'row' | 'panel' }): JSX.Element {
-    const { timeWindowAvailable, createdWindow, sourceFilterAvailable } = useValues(inboxFiltersLogic)
+    const { timeWindowAvailable, createdWindow, sourceFilterAvailable, tagFilterAvailable } =
+        useValues(inboxFiltersLogic)
     const { setCreatedWindow } = useActions(inboxFiltersLogic)
     const panel = layout === 'panel'
     const field = (label: string, control: JSX.Element): JSX.Element =>
         panel ? <PanelField label={label}>{control}</PanelField> : control
 
     return (
-        <div className={panel ? 'flex flex-col gap-2' : 'flex flex-wrap items-center gap-2'}>
+        // The row puts the controls straight into the parent's flex line, so the source trigger shrinks
+        // alongside the controls after it. A selected source puts its trigger in a wrapper div for the
+        // clear button, and that wrapper takes no class of its own.
+        <div className={panel ? 'flex flex-col gap-2' : 'contents *:flex *:min-w-0'}>
             {field('Status', <InboxStateFilter />)}
             {field('Priority', <InboxPriorityFilter />)}
             {timeWindowAvailable &&
@@ -57,16 +63,18 @@ export function InboxReportFilters({ layout = 'row' }: { layout?: 'row' | 'panel
                         value={createdWindow}
                         onChange={(window) => setCreatedWindow(window)}
                         options={CREATED_WINDOW_SELECT_OPTIONS}
-                        icon={<IconCalendar />}
+                        // The row has no room to spare, and the label already says what the select is.
+                        icon={panel ? <IconCalendar /> : undefined}
                         tooltip={panel ? undefined : `Created: ${createdWindowLabel(createdWindow)}`}
-                        // The window value ("7d") doubles as the short label in a narrow container.
+                        // The window value ("7d") doubles as the short label in the same widths where the
+                        // sort shows only its icon.
                         renderButtonContent={(leaf) =>
                             panel ? (
                                 (leaf?.label ?? 'Any time')
                             ) : (
                                 <>
-                                    <span className="@2xl:hidden">{leaf?.value ?? 'Any time'}</span>
-                                    <span className="hidden @2xl:inline">{leaf?.label ?? 'Any time'}</span>
+                                    <span className="@[52rem]:hidden">{leaf?.value ?? 'Any time'}</span>
+                                    <span className="hidden @[52rem]:inline">{leaf?.label ?? 'Any time'}</span>
                                 </>
                             )
                         }
@@ -74,6 +82,7 @@ export function InboxReportFilters({ layout = 'row' }: { layout?: 'row' | 'panel
                     />
                 )}
             {sourceFilterAvailable && field('Source', <InboxSourceFilter />)}
+            {tagFilterAvailable && field('Tags', <InboxTagFilter />)}
         </div>
     )
 }
