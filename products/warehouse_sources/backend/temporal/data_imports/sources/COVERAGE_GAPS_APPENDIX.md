@@ -4011,7 +4011,7 @@ Note: The official OpenAPI root was parsed, and all referenced path documents we
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/conekta/openapi/main/api.yaml>
 
-- [ ] `Antifraud blacklist rules (GET /antifraud/blacklists); whitelist rules (GET /antifraud/whitelists)` — Lists of merchant fraud rules, for auditing blocked and allowed cards or emails (low)
+- [x] `Antifraud blacklist rules (GET /antifraud/blacklists); whitelist rules (GET /antifraud/whitelists)` — Lists of merchant fraud rules, for auditing blocked and allowed cards or emails (low)
 
 Note (2026-11-19): Parsed the root api.yaml and the referenced resource files. Everything else with a list form is synced, and order line items, refunds, tax and shipping lines are embedded on orders. Customer fiscal entities and shipping contacts only have create operations in the spec. Logs, API keys and webhooks are excluded.
 
