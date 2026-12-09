@@ -12568,6 +12568,10 @@ export namespace Schemas {
          */
         revenue_analytics_protected_columns: Array<string>;
         /**
+         * Raw column names the worker always retains during sync (saved keys, incremental cursor, partition keys, connector-declared keys, and Revenue Analytics dependencies).
+         */
+        required_columns: Array<string>;
+        /**
          * Whether exact source-side column metadata is available for safe source-query projection.
          */
         source_column_metadata_available: boolean;
