@@ -383,6 +383,11 @@ export interface BoardListItemApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
     /** The user who created the board, or null. */
     readonly created_by: UserBasicApi | null
     /**
@@ -459,6 +464,11 @@ export interface BoardDetailApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
     /** The whole board document, upgraded to the current schema version. */
     spec: BoardDetailApiSpec
 }
@@ -980,6 +990,8 @@ export interface DashboardApi {
     use_dashboard?: number | null
     /** When deleting, also delete insights that are only on this dashboard. */
     delete_insights?: boolean
+    /** IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise. */
+    readonly skipped_insights: readonly number[]
     _create_in_folder?: string
 }
 
@@ -11711,6 +11723,8 @@ export interface DashboardBulkDeleteResponseApi {
     deleted: number[]
     /** Dashboards that were not deleted. */
     skipped: DashboardBulkDeleteSkippedApi[]
+    /** IDs of insights kept despite `delete_insights` because you can't edit them. */
+    skipped_insights: number[]
 }
 
 /**
@@ -12177,20 +12191,42 @@ export const DashboardTemplatesListScope = {
 
 export type DashboardV2BoardsListParams = {
     /**
+     * Only boards created by these users: comma-separated user UUIDs.
+     * @maxLength 4000
+     */
+    created_by?: string
+    /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number
     /**
      * The initial index from which to return the results.
      */
     offset?: number
+    /**
+     * How to order the boards. A leading `-` puts the latest first.
+     *
+     * * `-last_modified_at` - Last saved, newest first
+     * * `last_modified_at` - Last saved, oldest first
+     * * `-last_viewed_at` - Last viewed by me, newest first
+     * * `last_viewed_at` - Last viewed by me, oldest first
+     * * `title` - Name, A to Z
+     * * `-title` - Name, Z to A
+     * @minLength 1
+     */
+    order?: string
+    /**
+     * Only boards whose title contains this text.
+     * @maxLength 400
+     */
+    search?: string
 }
 
 export type DashboardV2BoardsVersionsListParams = {
     /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number
     /**

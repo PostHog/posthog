@@ -8,6 +8,7 @@ import {
     readFileSync,
     rmSync,
     symlinkSync,
+    truncateSync,
     writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -50,6 +51,7 @@ const WORKLOAD_EXCHANGE = {
 }
 
 const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const COMMIT_ID_SHAPED = 'feedface'.repeat(5)
 
 function exception(result: HogRun): unknown {
     return result.requests
@@ -813,6 +815,63 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
+        ['HEAD names a branch outside .git', { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/../../../notes.txt\n' }, {}],
+        ['the branch file holds no commit ID', { ...GIT_REPO, '.git/refs/heads/main': 'NOTES_SECRET\n' }, {}],
+        [
+            'the packed branch holds no commit ID',
+            {
+                ...GIT_REPO,
+                '.git/HEAD': 'ref: refs/heads/packed\n',
+                '.git/packed-refs': 'NOTES_SECRET refs/heads/packed\n',
+            },
+            {},
+        ],
+        [
+            'HEAD names a branch called HEAD-detached',
+            { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/HEAD-detached\n' },
+            {},
+        ],
+        ['the branch file links outside .git', GIT_REPO, { '.git/refs/heads/main': 'commit-id-shaped.txt' }],
+        ['HEAD links outside .git', GIT_REPO, { '.git/HEAD': 'commit-id-shaped.txt' }],
+        [
+            'packed-refs links outside .git',
+            { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/packed\n', '.git/packed-refs': '' },
+            { '.git/packed-refs': 'packed-notes.txt' },
+        ],
+        [
+            'a worktree branch file links outside its git folder',
+            {
+                '.git': 'gitdir: gitdata\n',
+                'gitdata/HEAD': 'ref: refs/heads/main\n',
+                'gitdata/commondir': '..\n',
+                'gitdata/refs/heads/main': `${EXAMPLE_APP_GIT.commit_id}\n`,
+            },
+            { 'gitdata/refs/heads/main': 'commit-id-shaped.txt' },
+        ],
+    ])('--dry-run fails without reading a release version when %s', async (_name, git, links) => {
+        const folder = project({
+            ...git,
+            'notes.txt': 'NOTES_SECRET\n',
+            'commit-id-shaped.txt': `${COMMIT_ID_SHAPED}\n`,
+            'packed-notes.txt': `${COMMIT_ID_SHAPED} refs/heads/packed\n`,
+            'mapping.txt': SMALL_MAPPING,
+        })
+        for (const [link, target] of Object.entries(links)) {
+            rmSync(join(folder, link))
+            symlinkSync(join(folder, target), join(folder, link))
+        }
+        const result = await runHog(['et', 'upload', '--dry-run', 'mapping.txt', '--map-id', 'map-1'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({ code: 'git_failed', hint: expect.any(String) })
+        expect(result.stdout + result.stderr).not.toContain('NOTES_SECRET')
+        expect(result.stdout + result.stderr).not.toContain(COMMIT_ID_SHAPED)
+    })
+
+    test.each([
         ['maps outside a repository take the git metadata of the working folder', {}, GIT_REPO, [EXAMPLE_APP_GIT]],
         ['maps inside a repository keep its git metadata', OTHER_APP_REPO, GIT_REPO, [OTHER_APP_GIT]],
         ['no repository anywhere creates no release', {}, {}, []],
@@ -1235,6 +1294,23 @@ describe('hog error-tracking upload', () => {
         ])
     })
 
+    test('--mapping puts the mapping into the bundle, so bundle and process agree on its new ID', async () => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        const BundleId = z.object({ id: z.string() })
+        const hog = (args: string[]): ReturnType<typeof runHog> =>
+            runHog(['et', ...args, '--dry-run'], { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true })
+
+        const plain = (await hog(['bundle', 'app'])).json(BundleId)
+        const mapped = (await hog(['bundle', 'app', '--mapping', 'build/mapping.txt'])).json(BundleId)
+        const processed = await hog(['process', 'app', '--kind', 'jvm', '--mapping', 'build/mapping.txt'])
+
+        expect(mapped.id).not.toBe(plain.id)
+        expect(processed.exitCode).toBe(EXIT_SUCCESS)
+        expect(processed.json(UploadOutput).symbolSets).toEqual([
+            expect.objectContaining({ kind: 'jvm', chunkId: mapped.id }),
+        ])
+    })
+
     test.each([
         ['a failed upload leaves no', [], EXIT_NEEDS_PERSON, false],
         ['a dry run keeps the', ['--dry-run'], EXIT_SUCCESS, true],
@@ -1255,21 +1331,48 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
-        ['upload of a source folder', ['upload', 'app', '--kind', 'jvm'], 'jvm_sources_not_bundled'],
+        ['upload of a source folder', ['upload', 'app', '--kind', 'jvm'], 'jvm_sources_not_bundled', EXIT_USAGE],
         [
             '--meta-out without a JVM bundle',
             ['upload', 'build', '--map-id', 'map-1', '--meta-out', 'out'],
             'meta_out_needs_one_jvm_bundle',
+            EXIT_USAGE,
         ],
-    ])('%s fails before any request', async (_name, args, code) => {
-        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        [
+            '--mapping without JVM source folders',
+            ['process', 'build', '--map-id', 'map-1', '--mapping', 'build/mapping.txt'],
+            'mapping_needs_jvm_sources',
+            EXIT_USAGE,
+        ],
+        [
+            '--mapping with a path that does not exist',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/missing.txt'],
+            'proguard_mapping_not_found',
+            EXIT_FAILURE,
+        ],
+        [
+            '--mapping with a file that is not a mapping',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'app/build.gradle.kts'],
+            'invalid_proguard_mapping',
+            EXIT_FAILURE,
+        ],
+        [
+            '--mapping with a file larger than PostHog reads',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/huge.txt'],
+            'proguard_mapping_too_large',
+            EXIT_FAILURE,
+        ],
+    ])('%s fails before any request', async (_name, args, code, exitCode) => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING, 'build/huge.txt': '' })
+        // A sparse file, so no row writes the 513 MB that make it larger than the limit.
+        truncateSync(join(folder, 'build/huge.txt'), 513 * 1024 * 1024)
         const result = await runHog(['et', ...args, '--dry-run'], {
             env: { CLAUDECODE: '1' },
             cwd: folder,
             useDisk: true,
         })
 
-        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.exitCode).toBe(exitCode)
         expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
         expect(result.requests).toEqual([])
     })

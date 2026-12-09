@@ -2233,16 +2233,18 @@ def send_personal_api_key_exposed(
 
     user = User.objects.get(pk=user_id)
     personal_api_key = PersonalAPIKey.objects.get(id=personal_api_key_id)
+    # The Workflows template has fixed wording, so an email with other wording is rendered here.
+    custom_wording = exposure_text != PERSONAL_API_KEY_EXPOSED_TEXT
     message = EmailMessage(
-        use_http=True,
+        use_http=not custom_wording,
         campaign_key=f"personal-api-key-exposed-{user.uuid}-{timezone.now().timestamp()}",
         subject="Personal API key has been deactivated",
-        template_name="personal_api_key_exposed",
+        template_name="personal_api_key_rolled" if custom_wording else "personal_api_key_exposed",
         template_context={
             "preheader": "Personal API key has been deactivated",
-            "label": personal_api_key.label,
-            "exposure_text": exposure_text,
-            "more_info": more_info,
+            "label": _without_links(personal_api_key.label),
+            "exposure_text": _without_links(exposure_text),
+            "more_info": _without_links(more_info),
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/settings/user-api-keys",
         },

@@ -35,6 +35,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
     MarketingAnalyticsTableQueryRunner,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
+    KEYWORD_MAX_CHARACTERS,
     FlaggedAd,
     Keyword,
     OrganicQueryStats,
@@ -755,8 +756,10 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
-    @parameterized.expand([("under_the_row_limit", ROW_LIMIT), ("at_the_row_limit", 1)])
-    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self, _name: str, row_limit: int) -> None:
+    @parameterized.expand([("under_the_row_limit", ROW_LIMIT, 2), ("at_the_row_limit", 1, 1)])
+    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(
+        self, _name: str, row_limit: int, ad_groups_read: int
+    ) -> None:
         # A custom view can return names longer than Google Ads allows.
         campaign_name = "Search" + " campaign" * 40
         ad_group_name = "Pricing" + " ad group" * 40
@@ -826,6 +829,25 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             # Spend after the selected dates does not count.
             "11,2026-02-05,900000000,5000\n",
         )
+        keyword_columns = {
+            "ad_group_id": "Int64",
+            "ad_group_criterion_keyword_text": "String",
+            "ad_group_criterion_status": "String",
+            "ad_group_criterion_quality_info_search_predicted_ctr": "String",
+            "ad_group_criterion_quality_info_creative_quality_score": "String",
+        }
+        keywords = self._table(
+            "keyword",
+            keyword_columns,
+            ",".join(keyword_columns) + "\n"
+            "12,CRM Software ,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,crm software,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,free crm,PAUSED,BELOW_AVERAGE,BELOW_AVERAGE\n"
+            "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n"
+            "12,crm tool,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,best crm,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            f"12,crm app{' pro' * 30},ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n",
+        )
 
         with patch(f"{MarketingAnalyticsRecommendationsQueryRunner.__module__}.ROW_LIMIT", row_limit):
             response = MarketingAnalyticsRecommendationsQueryRunner(
@@ -839,6 +861,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                             adTable=ads,
                             adGroupTable=ad_groups,
                             adGroupStatsTable=ad_group_stats,
+                            keywordTable=keywords,
                         )
                     ],
                 ),
@@ -847,7 +870,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             ).calculate()
 
         assert [
-            (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[0])
+            (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[:2])
             for rec in response.results
             if rec.rule == "ad_copy"
         ] == [
@@ -855,9 +878,19 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 ad_group_name[:NAME_MAX_CHARACTERS],
                 campaign_name[:NAME_MAX_CHARACTERS],
                 "Add a second responsive search ad and improve ad strength",
-                "It spent $300 in the selected dates",
-            )
-        ]
+                ["It spent $300 in the selected dates", "It has 1 enabled responsive search ad"],
+            ),
+            (
+                "Features",
+                campaign_name[:NAME_MAX_CHARACTERS],
+                "Write headlines for its low-CTR keywords and match its ads to its low-relevance keywords",
+                [
+                    "It spent $200 in the selected dates",
+                    'Google rates the expected click-through rate below average for 4 keywords, such as "best crm", '
+                    f'"{("crm app" + " pro" * 30)[:KEYWORD_MAX_CHARACTERS]}" and "crm software"',
+                ],
+            ),
+        ][:ad_groups_read]
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):

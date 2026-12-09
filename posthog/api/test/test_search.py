@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import Mock, patch
@@ -7,12 +9,23 @@ from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
-from posthog.api.search import ENTITY_MAP, SEARCHABLE_ENTITIES, class_queryset, search_entities
+from posthog.api.search import (
+    CANVAS_ENTITY,
+    ENTITY_MAP,
+    FACADE_SEARCHES,
+    SEARCHABLE_ENTITIES,
+    canvas_facade_search,
+    class_queryset,
+    search_entities,
+)
 from posthog.helpers.full_text_search import build_search_vector, process_query
 from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade.contracts import ObjectIds
+from products.canvas.backend.facade import testing as canvas_testing
+from products.canvas.backend.facade.contracts import CanvasViewer
+from products.canvas.backend.facade.enums import CanvasKind
 from products.cohorts.backend.facade.api import create_empty_static_cohort
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node, NodeType
@@ -23,6 +36,7 @@ from products.experiments.backend.facade.testing import create_experiment as cre
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.tasks.backend.facade import testing as tasks_testing
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
 
@@ -308,6 +322,40 @@ class TestSearch(APIBaseTest):
         self.assertEqual(results[0]["type"], "hog_flow")
         self.assertEqual(results[0]["extra_fields"]["name"], "second workflow")
 
+    def test_canvases(self):
+        other_user = User.objects.create_and_join(self.organization, "other-canvas@posthog.com", None)
+        shared = tasks_testing.create_channel(team_id=self.team.id, name="shared", created_by_id=self.user.id)
+        mine = tasks_testing.create_channel(team_id=self.team.id, name="me", created_by_id=self.user.id, personal=True)
+        theirs = tasks_testing.create_channel(
+            team_id=self.team.id, name="them", created_by_id=other_user.id, personal=True
+        )
+        visible_id = canvas_testing.create_canvas(
+            team_id=self.team.id, channel_id=shared, name="Revenue board", created_by_id=other_user.id
+        )
+        own_private_id = canvas_testing.create_canvas(
+            team_id=self.team.id, channel_id=mine, name="Revenue scratchpad", created_by_id=self.user.id
+        )
+        excluded: list[tuple[str, dict[str, Any]]] = [
+            ("Revenue component", {"channel_id": shared, "kind": CanvasKind.COMPONENT}),
+            ("Revenue grid", {"channel_id": shared, "kind": CanvasKind.GRID}),
+            ("Revenue widget", {"channel_id": shared, "source_policy": "notebook_widget"}),
+            ("Revenue deleted", {"channel_id": shared, "deleted": True}),
+            ("Revenue secret", {"channel_id": theirs}),
+        ]
+        for name, kwargs in excluded:
+            canvas_testing.create_canvas(team_id=self.team.id, name=name, created_by_id=other_user.id, **kwargs)
+
+        response = self.client.get("/api/projects/@current/search?q=revenue&entities=canvas")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["counts"]["canvas"], 2)
+        results = response.json()["results"]
+        self.assertEqual({result["result_id"] for result in results}, {str(visible_id), str(own_private_id)})
+        self.assertEqual({result["type"] for result in results}, {"canvas"})
+        self.assertEqual(
+            {result["extra_fields"]["name"] for result in results}, {"Revenue board", "Revenue scratchpad"}
+        )
+
     @parameterized.expand(
         [
             ("own experiment", "experiment", "own", True),
@@ -435,6 +483,8 @@ class TestSearch(APIBaseTest):
         mock_view.user_access_control.team = self.team
         mock_view.user_access_control.user = self.user
         mock_view.user_access_control.filter_queryset_by_access_level = lambda qs: qs
+        viewer = CanvasViewer(team_id=self.team.id, user_id=self.user.id, sandboxed=False, sandbox_task_id=None)
+        facade_searches = {**FACADE_SEARCHES, CANVAS_ENTITY: canvas_facade_search(viewer)}
 
         with CaptureQueriesContext(connection) as ctx_with:
             search_entities(
@@ -444,6 +494,7 @@ class TestSearch(APIBaseTest):
                 view=mock_view,
                 entity_map=ENTITY_MAP,
                 include_counts=True,
+                facade_searches=facade_searches,
             )
 
         with CaptureQueriesContext(connection) as ctx_without:
@@ -454,11 +505,32 @@ class TestSearch(APIBaseTest):
                 view=mock_view,
                 entity_map=ENTITY_MAP,
                 include_counts=False,
+                facade_searches=facade_searches,
             )
 
         assert len(ctx_with) - len(ctx_without) >= 13
-        # One query for the unioned entities, and one per facade search: actions, dashboards and workflows.
-        assert len(ctx_without) == 4
+        # One query for the unioned entities, and one each for the actions, dashboards, workflows and canvases merged in through their facades.
+        # The canvas search also resolves the project's canonical team to check its scope.
+        assert len(ctx_without) == 6
+
+    def test_default_facade_searches_leave_canvases_out(self):
+        channel = tasks_testing.create_channel(team_id=self.team.id, name="shared", created_by_id=self.user.id)
+        canvas_testing.create_canvas(
+            team_id=self.team.id, channel_id=channel, name="Revenue board", created_by_id=self.user.id
+        )
+        mock_view = Mock()
+        mock_view.user_access_control.user = self.user
+
+        results, counts, _ = search_entities(
+            entities={CANVAS_ENTITY},
+            query="revenue",
+            project_id=self.team.project_id,
+            view=mock_view,
+            entity_map=ENTITY_MAP,
+        )
+
+        assert results == []
+        assert counts is not None and counts.get(CANVAS_ENTITY) is None
 
     def test_search_entities_returns_total_count(self):
         for i in range(5):
@@ -567,6 +639,28 @@ class TestSearchAccessLevels(APIBaseTest):
         self.organization.save()
         self.other_user = User.objects.create_and_join(self.organization, "other@posthog.com", "testpass")
         self.membership = OrganizationMembership.objects.get(organization=self.organization, user=self.user)
+
+    def test_canvas_denied_to_the_member_is_left_out(self):
+        channel = tasks_testing.create_channel(team_id=self.team.id, name="shared", created_by_id=self.user.id)
+        allowed_id, denied_id = (
+            canvas_testing.create_canvas(
+                team_id=self.team.id, channel_id=channel, name=name, created_by_id=self.other_user.id
+            )
+            for name in ("Revenue board", "Revenue forecast")
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="canvas",
+            resource_id=str(denied_id),
+            access_level="none",
+            organization_member=self.membership,
+        )
+
+        response = self.client.get("/api/projects/@current/search?q=revenue&entities=canvas")
+
+        assert response.status_code == 200
+        assert response.json()["counts"]["canvas"] == 1
+        assert self._levels_by_result_id(response, "canvas") == {str(allowed_id): None}
 
     def _levels_by_result_id(self, response, entity_type: str) -> dict[str, str | None]:
         return {

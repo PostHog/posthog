@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from posthog.constants import GROUP_TYPES_LIMIT
+
 from products.feature_flags.backend.exposure_change import (
     ExposureChange,
     ExposureChangeKind,
@@ -32,6 +34,9 @@ _FLAG_WIDE_KINDS = frozenset(
         ExposureChangeKind.EARLY_EXIT_TURNED_OFF,
     }
 )
+# Each watched condition holds the earlier conditions at a 100% rollout, so the work and the scoring query grow with the
+# square of the conditions. A flag with more conditions than this watches the whole flag instead.
+_MAX_CONDITIONS = 100
 
 
 def watched_edit(
@@ -52,6 +57,16 @@ def watched_edit(
     )
 
 
+def has_group_column(config: FlagExposureConfig) -> bool:
+    """The flag API accepts any group type index, but events hold a `$group_N` column only for the indexes below
+    `GROUP_TYPES_LIMIT`. The scoring query of a window on another index fails, which stops the scoring of every window
+    of the team, so such an edit opens no window."""
+    # A config that is not a mapping is unreadable, and the classification of its edit already opens no window for it.
+    filters = config.filters if isinstance(config.filters, Mapping) else {}
+    index = group_type_index(filters.get("aggregation_group_type_index"))
+    return index is None or 0 <= index < GROUP_TYPES_LIMIT
+
+
 def _moved_conditions(before: FlagExposureConfig, after: FlagExposureConfig) -> tuple[WatchedCondition, ...]:
     """The conditions after the edit whose people the edit can move, or none when it can move people in all of them."""
     old_filters, new_filters = before.filters or {}, after.filters or {}
@@ -64,6 +79,8 @@ def _moved_conditions(before: FlagExposureConfig, after: FlagExposureConfig) -> 
         return ()
     old = _conditions(old_filters, old_split)
     new = _conditions(new_filters, new_split)
+    if len(new) > _MAX_CONDITIONS:
+        return ()
     pairs = pair_conditions(old, new)
     groups: Sequence[Mapping[str, Any]] = new_filters.get("groups") or []
     watched = []

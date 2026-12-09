@@ -118,6 +118,29 @@ class TestDashboardV2Boards(APIBaseTest):
         self.client.force_login(other)
         assert self.client.get(self._url()).json()["results"][0]["last_viewed_at"] is None
 
+    def test_list_filters_and_orders_in_the_database(self) -> None:
+        other = User.objects.create_and_join(self.organization, "other@example.com", None)
+        ids = {title: self._create(_board(title)).json()["id"] for title in ("Alpha revenue", "Beta", "Gamma revenue")}
+        DashboardV2Board.objects.for_team(self.team.pk).filter(title="Beta").update(created_by=other)
+        self.client.post(
+            f"/api/projects/{self.team.pk}/file_system/log_view/",
+            {"type": "dashboard_v2", "ref": ids["Gamma revenue"], "viewed_at": "2026-12-01T10:00:00Z"},
+        )
+
+        def titles(**params: Any) -> list[str]:
+            response = self.client.get(self._url(), params)
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return [row["title"] for row in response.json()["results"]]
+
+        assert titles(search="REVENUE", order="title") == ["Alpha revenue", "Gamma revenue"]
+        assert titles(created_by=str(other.uuid)) == ["Beta"]
+        assert len(titles(created_by=f"{other.uuid},{self.user.uuid}")) == 3
+        assert titles(order="-title", limit=1, offset=1) == ["Beta"]
+        # Unviewed boards sort last in both directions.
+        assert titles(order="-last_viewed_at")[0] == "Gamma revenue"
+        assert titles(order="last_viewed_at")[0] == "Gamma revenue"
+        assert self.client.get(self._url(), {"order": "nope"}).status_code == status.HTTP_400_BAD_REQUEST
+
     def test_list_query_count_does_not_grow_with_rows_or_creators(self) -> None:
         self._create(_board("Mine"))
         # Warm per-request caches so both captures measure the same steady state.
@@ -287,20 +310,27 @@ class TestDashboardV2Boards(APIBaseTest):
 
     def test_without_dashboard_access_a_member_sees_only_granted_and_own_boards(self) -> None:
         granted = self._create(_board("Granted")).json()
+        editable = self._create(_board("Editable")).json()
         self._create(_board("Not granted"))
         member = self._member()
+        membership = OrganizationMembership.objects.get(user=member)
         AccessControl.objects.create(team=self.team, resource="dashboard", access_level="none")
-        AccessControl.objects.create(
-            team=self.team,
-            resource="dashboard",
-            resource_id=granted["id"],
-            access_level="viewer",
-            organization_member=OrganizationMembership.objects.get(user=member),
-        )
+        for board, level in ((granted, "viewer"), (editable, "editor")):
+            AccessControl.objects.create(
+                team=self.team,
+                resource="dashboard",
+                resource_id=board["id"],
+                access_level=level,
+                organization_member=membership,
+            )
         self.client.force_login(member)
 
-        assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
-        assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
+        listed = self.client.get(self._url()).json()["results"]
+        assert sorted((row["title"], row["user_access_level"]) for row in listed) == [
+            ("Editable", "editor"),
+            ("Granted", "viewer"),
+        ]
+        assert self.client.get(self._url(granted["uid"])).json()["user_access_level"] == "viewer"
 
     @patch(
         "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",

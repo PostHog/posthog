@@ -2,6 +2,7 @@ import { ClickHouseClient, ExecResult, createClient as createClickhouseClient } 
 import { performance } from 'perf_hooks'
 import { Readable } from 'stream'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { withSpan } from '~/common/tracing/tracing-utils'
 import { timeoutGuard } from '~/common/utils/db/utils'
 import { isTestEnv } from '~/common/utils/env-utils'
@@ -65,6 +66,15 @@ export class Clickhouse {
         })
 
         return clickhouse
+    }
+
+    // The login of createClient(), for code that sends its auth with each query.
+    static createCredential(): ClickHouseCredential {
+        return new ClickHouseCredential(
+            process.env.CLICKHOUSE_USER ?? 'default',
+            process.env.CLICKHOUSE_PASSWORD ?? '',
+            ''
+        )
     }
 
     static create(): Clickhouse {

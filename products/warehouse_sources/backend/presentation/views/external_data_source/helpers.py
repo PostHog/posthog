@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from django.db.models import Q, QuerySet
@@ -21,6 +21,7 @@ from products.data_warehouse.backend.facade.api import (
     is_multi_schema_capable_sql_source,
     source_namespace_is_blank,
 )
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.contracts import (
     UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE,
     UPDATE_SHARED_CREDENTIALS_PARAM,
@@ -45,6 +46,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
     is_source_type_paused,
     source_requires_ssl,
+    uses_ssh_tunnel,
 )
 from products.warehouse_sources.backend.facade.source_secrets import (
     field_name_variants,
@@ -54,7 +56,7 @@ from products.warehouse_sources.backend.facade.source_secrets import (
     redact_error_message as redact_error_message,
     source_secret_values,
 )
-from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode
+from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode, SourceKey
 from products.warehouse_sources.backend.presentation.views.external_data_source.source_type_field import (
     resolve_known_source_key,
 )
@@ -390,15 +392,12 @@ def get_error_redaction_values(
     return source_secret_values(source.source_type, job_inputs)
 
 
-# Fields whose change could redirect the database connection to a different server
-# (and therefore exfiltrate credentials via a poisoned SSH tunnel — VERIA-311).
-_SSH_TUNNEL_CONNECTION_FIELDS = ("enabled", "host", "port")
-
 # Top-level job_input fields that name the connection target. Changing any of them
 # repoints the source at a different server, so preserved credentials must not be
 # reused without re-entry (e.g. ServiceNow's `instance_url` could otherwise be swapped
 # to an attacker host that then receives the stored API key / password — VERIA-311).
-_CONNECTION_TARGET_FIELDS = ("host", "instance_url")
+# `port` counts too: a new port on the same host name can be a server the editor runs.
+_CONNECTION_TARGET_FIELDS = ("host", "port", "instance_url")
 
 
 def _coerce_connection_target(value: Any) -> str:
@@ -423,12 +422,25 @@ def connection_target_changed(existing: Any, incoming: Any) -> bool:
     return _coerce_connection_target(existing) != _coerce_connection_target(incoming)
 
 
-def ssh_tunnel_connection_changed(existing: Any, incoming: Any) -> bool:
-    """True if the SSH tunnel's connection target (enabled/host/port) changed."""
-    existing = existing if isinstance(existing, dict) else {}
-    incoming = incoming if isinstance(incoming, dict) else {}
+def _enabled_ssh_tunnel(config: Config) -> Any | None:
+    return getattr(config, "ssh_tunnel", None) if uses_ssh_tunnel(config) else None
 
-    return any(connection_target_changed(existing.get(key), incoming.get(key)) for key in _SSH_TUNNEL_CONNECTION_FIELDS)
+
+def ssh_tunnel_target_changed(existing: Config | None, incoming: Config) -> bool:
+    """True if the tunnel the connection uses is switched on or off, or moves to a new host or port.
+
+    Takes parsed configs because `job_inputs` can spell the tunnel nested or as flat `ssh_tunnel_*` keys.
+    A stored config that does not parse (`None`) has an unknown route, so it counts as a change.
+    """
+    if existing is None:
+        return hasattr(incoming, "ssh_tunnel")
+    existing_tunnel, incoming_tunnel = _enabled_ssh_tunnel(existing), _enabled_ssh_tunnel(incoming)
+    if existing_tunnel is None or incoming_tunnel is None:
+        return existing_tunnel is not incoming_tunnel
+    return any(
+        connection_target_changed(getattr(existing_tunnel, field), getattr(incoming_tunnel, field))
+        for field in _SSH_TUNNEL_ENDPOINT_FIELDS
+    )
 
 
 # Nested containers that keep their secrets one level down, not at the top level: the
@@ -558,15 +570,31 @@ def get_direct_connection_metadata(
     team_id: int,
     source_model: ExternalDataSource | None = None,
     fallback: dict[str, Any] | None = None,
+    executor: ConnectorExecutor | None = None,
+    source_type: SourceKey | None = None,
 ) -> dict[str, Any]:
-    metadata_fetcher = getattr(source_impl, "get_connection_metadata", None)
-    if not callable(metadata_fetcher):
-        return fallback or {}
+    """Fetch a direct source's connection metadata, or `fallback` when it has none or the probe fails.
+
+    The call runs through `executor` when the caller passes it together with `source_type`. `source_impl`
+    still classifies a failure.
+    """
+    fetch_metadata: Callable[[bool], Any]
+    if executor is not None and source_type is not None:
+        fetch_metadata = lambda require_ssl: executor.get_connection_metadata(  # noqa: E731
+            source_type, source_config, team_id, require_ssl=require_ssl
+        )
+    else:
+        metadata_fetcher = getattr(source_impl, "get_connection_metadata", None)
+        if not callable(metadata_fetcher):
+            return fallback or {}
+        fetch_metadata = lambda require_ssl: metadata_fetcher(  # noqa: E731
+            source_config, team_id, require_ssl=require_ssl
+        )
 
     require_ssl = source_model is not None and source_requires_ssl(source_model, source_config)
 
     try:
-        metadata = metadata_fetcher(source_config, team_id, require_ssl=require_ssl)
+        metadata = fetch_metadata(require_ssl)
     except Exception as error:
         # Connection metadata is best-effort — we fall back below regardless. An expected
         # user/upstream connection failure (unreachable or misconfigured host, refused connection,

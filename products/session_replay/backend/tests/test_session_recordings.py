@@ -329,11 +329,11 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         )
 
         base_time = (now() - relativedelta(days=1)).replace(microsecond=0)
-        session_id_one = f"test_get_session_recordings-1"
+        session_id_one = "test_get_session_recordings-1"
         self.produce_replay_summary("user_one_0", session_id_one, base_time)
         self.produce_replay_summary("user_one_1", session_id_one, base_time + relativedelta(seconds=10))
         self.produce_replay_summary("user_one_2", session_id_one, base_time + relativedelta(seconds=30))
-        session_id_two = f"test_get_session_recordings-2"
+        session_id_two = "test_get_session_recordings-2"
         self.produce_replay_summary("user2", session_id_two, base_time + relativedelta(seconds=20))
 
         response = self.client.get(f"/api/projects/{self.team.id}/session_recordings")
@@ -1309,6 +1309,22 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
             "type": "validation_error",
         }
 
+    @parameterized.expand(
+        [
+            ("not_a_list", "session_ids=not-a-list", "not-a-list"),
+            (
+                "unknown_property_type",
+                "properties=" + json.dumps([{"type": "rejected-tag" * 50, "key": "k"}] * 10),
+                "rejected-tag",
+            ),
+        ]
+    )
+    def test_get_matching_events_rejects_a_malformed_query(self, _name: str, query: str, rejected: str) -> None:
+        response = self.client.get(f"/api/projects/{self.team.id}/session_recordings/matching_events?{query}")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["type"] == "validation_error"
+        assert rejected not in response.json()["detail"]
+
     def test_get_matching_events_for_must_send_a_single_session_id_filter(self) -> None:
         response = self.client.get(f"/api/projects/{self.team.id}/session_recordings/matching_events?")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1571,7 +1587,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
     def test_400_when_invalid_list_query(self) -> None:
         query_params = "&".join(
             [
-                f'session_ids="invalid"',
+                'session_ids="invalid"',
                 "hogql_filtering=1",
                 "tomato=potato",
                 "version=2",
@@ -1582,7 +1598,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert (
-            '"type": "extra_forbidden", "loc": ["tomato"], "msg": "Extra inputs are not permitted", "input": "potato"'
+            '"type": "extra_forbidden", "loc": ["tomato"], "msg": "Extra inputs are not permitted"'
             in response.json()["detail"]
         )
         assert response.json() == self.snapshot

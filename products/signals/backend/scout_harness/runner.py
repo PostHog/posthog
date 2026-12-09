@@ -42,14 +42,17 @@ from products.signals.backend.first_report_completion import complete_first_repo
 from products.signals.backend.first_report_experiment import FirstReportExperiment, dispatched_first_report_experiment
 from products.signals.backend.first_report_scout import FirstReportRunInProgress, lock_first_report_start
 from products.signals.backend.first_report_scout_types import FirstReportScoutResult
+from products.signals.backend.github_disconnect import pending_github_disconnect
 from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.report_content_gates import team_research_reviewer_selection_enabled
 from products.signals.backend.report_search import search_enabled as report_search_enabled
+from products.signals.backend.research_telemetry import capture_research_access_event
 from products.signals.backend.scout_experiments import (
     SPEND_AWARE_VARIANT,
     SPEND_AWARENESS_EXPERIMENT,
     ScoutExperimentResolution,
+    exposed_skill_variant,
     resolve_scout_experiments,
 )
 from products.signals.backend.scout_harness.acting_user import resolve_scout_run_acting_user
@@ -95,6 +98,7 @@ from products.signals.backend.scout_harness.run_spend import ScoutRunSpend, own_
 from products.signals.backend.scout_harness.skill_loader import (
     SIGNALS_SCOUT_SKILL_PREFIX,
     LoadedSkill,
+    load_skill_file_contents,
     load_skill_for_run,
     resolve_report_channel_variant,
     skill_uses_report_channel,
@@ -121,6 +125,7 @@ from products.signals.backend.scout_harness.trial_result import export_trial_res
 from products.signals.backend.scout_harness.trial_state import SCOUT_TRIAL_METADATA_KEY, initial_trial_state
 from products.signals.backend.scout_report import scout_report_tags_in_use
 from products.signals.backend.scout_report_actions import granted_report_actions_for_run
+from products.signals.backend.scout_skill_variants import served_skill_sha256
 from products.signals.backend.spend import record_task_spend
 from products.signals.backend.spend_billing import scout_skill_spend_exempt
 from products.signals.backend.task_profiles import scout_profile
@@ -359,6 +364,17 @@ async def _arun_signals_scout(
     if skill_name == FIRST_REPORT_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
         raise ValueError("The first-report scout only accepts onboarding dispatches.")
     team = await database_sync_to_async(_get_team, thread_sensitive=False)(team_id)
+    if await database_sync_to_async(pending_github_disconnect, thread_sensitive=False)(team.parent_team_id or team.id):
+        return RunResult(
+            run_id=None,
+            task_run_id=None,
+            status=None,
+            last_message=None,
+            runtime_s=0.0,
+            skill_name=skill_name,
+            skill_version=skill_version or 0,
+            skip_reason="Awaiting a project decision about continuing without GitHub",
+        )
     if skill_name == FIRST_REPORT_SCOUT and first_report_run_id is not None:
         prior = await database_sync_to_async(_existing_first_report_result, thread_sensitive=False)(
             team.parent_team_id or team.id, first_report_run_id
@@ -620,9 +636,16 @@ async def _arun_signals_scout(
         ScoutExperimentResolution()
         if trial is not None
         else await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
-            team, skill_name=skill.name
+            team, skill_name=skill.name, canonical_skill=skill.proven_canonical
         )
     )
+    if scout_experiments.exposes_skill_body_experiment():
+        scout_experiments = replace(
+            scout_experiments,
+            served_skill_sha256=await database_sync_to_async(_served_skill_sha256, thread_sensitive=False)(
+                skill, scout_experiments
+            ),
+        )
     # Resolved here for the same reason, so every lifecycle event reports the same cadence. The
     # backoff comes from the lane that runs this config's skill.
     backoff = (
@@ -1311,6 +1334,17 @@ async def _spawn_and_run(
     # provisioning layer enforces. Trusted (default) shares the research env; full gets its own
     # env name so its unrestricted policy can't be reasserted onto the shared one.
     github_optional = await database_sync_to_async(ResearchAccessPolicy.enabled, thread_sensitive=False)(team.id)
+    if (
+        github_optional
+        and not repositories
+        and not await database_sync_to_async(tasks_facade.can_mint_readonly_github_token, thread_sensitive=False)(
+            team.id
+        )
+    ):
+        await database_sync_to_async(capture_research_access_event, thread_sensitive=False)(
+            team_id=team.id, scout_config_id=str(config.id), origin="scout", reason="github_unavailable", fallback=True
+        )
+
     full_network = config.network_access == SignalScoutConfig.NetworkAccess.FULL
     profile = scout_profile(first_report=skill.name == FIRST_REPORT_SCOUT, full_network=full_network)
     sandbox_env_name = SIGNALS_SCOUT_FULL_NETWORK_ENV_NAME if full_network else SIGNALS_SCOUT_SANDBOX_ENV_NAME
@@ -2405,6 +2439,15 @@ def _attach_run_shape_props(
         properties["triggered_by"] = triggered_by
     if scout_experiments is not None:
         properties.update(scout_experiments.run_properties())
+
+
+def _served_skill_sha256(skill: LoadedSkill, scout_experiments: ScoutExperimentResolution) -> str:
+    """The digest of the text the skills API serves this run: the stored row, with its variant applied."""
+    return served_skill_sha256(
+        body=skill.body,
+        files=load_skill_file_contents(skill),
+        variant=exposed_skill_variant(scout_experiments.exposed_variants(), skill.name),
+    )
 
 
 def _capture_experiment_exposures(

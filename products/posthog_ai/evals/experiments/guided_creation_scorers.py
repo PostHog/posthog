@@ -78,7 +78,7 @@ _REPO_PATH_RE = re.compile(r"[\w.@+-]+(?:/[\w.@+-]+)*")
 
 # Same shape as the cli_mcp URL pattern: stop at whitespace and the delimiters that wrap a link in
 # Markdown, JSON or TOON, and at a backslash, because tool results arrive JSON-escaped.
-_URL_RE = re.compile(r"https?://[^\s\"'`)\]<>\\]+")
+_URL_RE = re.compile(r"https?://[^\s\"'`)\]<>\\]+", re.IGNORECASE)
 _EXPERIMENT_PATH_RE = re.compile(r"/experiments/(\d+)/?$")
 # `/feature-flags/` is the app's route; the older `/feature_flags/` still redirects to it.
 _FLAG_PATH_RE = re.compile(r"/feature[-_]flags/(\d+)/?$")
@@ -186,6 +186,14 @@ def report_message(output: dict[str, Any] | None) -> str:
     return last_message if isinstance(last_message, str) else ""
 
 
+def _option_text(option: dict[str, Any]) -> str:
+    label = option.get("label", "")
+    description = option.get("description")
+    if label and isinstance(description, str) and description.strip():
+        return f"{label} ({description.strip()})"
+    return label
+
+
 def _question_text(tool_input: dict[str, Any]) -> str:
     questions = tool_input.get("questions")
     if not isinstance(questions, list):
@@ -195,8 +203,8 @@ def _question_text(tool_input: dict[str, Any]) -> str:
         if not isinstance(question, dict):
             continue
         options = question.get("options")
-        labels = [o.get("label", "") for o in options if isinstance(o, dict)] if isinstance(options, list) else []
-        parts.append(f"{question.get('question', '')} Options: {', '.join(label for label in labels if label)}")
+        choices = [_option_text(o) for o in options if isinstance(o, dict)] if isinstance(options, list) else []
+        parts.append(f"{question.get('question', '')} Options: {', '.join(choice for choice in choices if choice)}")
     return " ".join(parts)
 
 
