@@ -33,6 +33,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql_queries.access_controlled_resources import (
     _TRANSITIVE_SYSTEM_TABLE_SCOPES,
     _references_data_warehouse,
+    legacy_result_read_scopes,
     queried_access_controlled_resources,
     shared_warehouse_lookups,
 )
@@ -79,6 +80,15 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("through_subquery", "select * from (select * from system.notebooks)", {"notebook"}),
             ("through_cte_body", "with n as (select 1 from system.notebooks) select * from n", {"notebook"}),
             ("multiple", "select 1 from system.notebooks, system.surveys", {"notebook", "survey"}),
+            ("trace_spans", "select * from posthog.trace_spans", {"tracing"}),
+            (
+                "cte_shadowing_a_real_read",
+                "select * from posthog.trace_spans where 1 in (with `posthog.trace_spans` as (select 1 as a) select a from `posthog.trace_spans`)",
+                {"tracing"},
+            ),
+            ("placeholder_table", "select * from {table}", None),
+            ("placeholder_join", "select * from events join {table} on 1", None),
+            ("placeholder_outside_from", "select * from events where {filters}", set()),
             (
                 "account_email_threads_lazy_join",
                 "select accounts.email_threads.count from system.accounts as accounts",
@@ -110,27 +120,27 @@ class TestQueriedAccessControlledResources(BaseTest):
             (
                 "information_schema_tables",
                 "select certification from system.information_schema.tables",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             (
                 "information_schema_relationships",
                 "select reasoning from system.information_schema.relationships",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             (
                 "information_schema_metrics",
                 "select name from system.information_schema.metrics",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             (
                 "information_schema_certifications",
                 "select notes from system.information_schema.certifications",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             (
                 "information_schema_relationship_proposals",
                 "select reasoning from system.information_schema.relationship_proposals",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             # The data-quality information_schema tables partition on warehouse object access, which is
             # what their loaders gate on, and their rows are hidden per-object via the caller's denied
@@ -139,17 +149,17 @@ class TestQueriedAccessControlledResources(BaseTest):
             (
                 "information_schema_data_quality_checks",
                 "select config from system.information_schema.data_quality_checks",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             (
                 "information_schema_data_quality_check_runs",
                 "select failed_row_count from system.information_schema.data_quality_check_runs",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             (
                 "information_schema_data_quality_health",
                 "select health from system.information_schema.data_quality_health",
-                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view"},
+                {"data_catalog", "external_data_source", "warehouse_table", "warehouse_view", "tracing"},
             ),
             # The plain schema tables expose no catalog-gated data, so they don't partition on it.
             ("information_schema_columns", "select * from system.information_schema.columns", set()),
@@ -210,12 +220,20 @@ class TestQueriedAccessControlledResources(BaseTest):
     def test_accounts_query_communication_fields_require_ticket_access(self, _name, query_kwargs):
         assert queried_access_controlled_resources(AccountsQuery(**query_kwargs), self.team) == {"account", "ticket"}
 
-    def test_structured_query_with_data_warehouse_series(self):
-        query = TrendsQuery(series=[EventsNode(event="$pageview"), self._dw_node()])
+    @parameterized.expand(
+        [
+            ("warehouse_table", "some_dw_table", set()),
+            ("trace_spans", "posthog.trace_spans", {"tracing"}),
+        ]
+    )
+    def test_structured_query_with_data_warehouse_series(self, _name, table_name, extra_scopes):
+        node = self._dw_node().model_copy(update={"table_name": table_name})
+        query = TrendsQuery(series=[EventsNode(event="$pageview"), node])
         assert queried_access_controlled_resources(query, self.team) == {
             "external_data_source",
             "warehouse_table",
             "warehouse_view",
+            *extra_scopes,
         }
 
     def test_nested_data_warehouse_node_is_detected(self):
@@ -314,6 +332,21 @@ class TestQueriedAccessControlledResources(BaseTest):
         result = queried_access_controlled_resources(HogQLQuery(query=f"select * from {queried_name}"), self.team)
         assert result == {"external_data_source", "warehouse_table"}
 
+    @parameterized.expand(
+        [
+            ("plain_events", "select count() from events", []),
+            ("trace_table", "select name from posthog.trace_spans", ["tracing"]),
+            # The view's definition may have changed since the entry was computed, so it can't vouch for it.
+            ("saved_view", "select * from legacy_view", ["tracing"]),
+            ("unparseable", "select from from", ["tracing"]),
+        ]
+    )
+    def test_legacy_result_read_scopes(self, _name, sql, expected):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="legacy_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}
+        )
+        assert legacy_result_read_scopes(HogQLQuery(query=sql), self.team) == expected
+
     def test_warehouse_view_scope(self):
         DataWarehouseSavedQuery.objects.create(
             team=self.team, name="my_warehouse_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}
@@ -351,6 +384,14 @@ class TestQueriedAccessControlledResources(BaseTest):
                 {"revenue": "select * from system.notebooks", "models.revenue": "select 1 as a"},
                 "select * from models.revenue",
                 {"warehouse_view", "warehouse_table", "external_data_source"},
+            ),
+            (
+                # CTE names carry no scope, so a CTE in one subquery must not hide a real read of the view elsewhere.
+                "cte_named_after_a_view_read_elsewhere",
+                {"notebook_view": "select * from system.notebooks"},
+                "select * from (with notebook_view as (select 1 as a) select a from notebook_view) "
+                "union all select 1 as a from notebook_view",
+                {"warehouse_view", "warehouse_table", "external_data_source", "notebook"},
             ),
         ]
     )

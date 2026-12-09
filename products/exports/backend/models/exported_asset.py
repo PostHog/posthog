@@ -24,7 +24,7 @@ from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageError
 from posthog.utils import absolute_uri, validate_filters_override
 
-from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY, RENDERED_EXPORT_FORMATS
 from products.exports.backend.facade.exporters import DATASET_EXPORT_KIND as DATASET_EXPORT_KIND
 
 logger = structlog.get_logger(__name__)
@@ -152,7 +152,15 @@ class ExportedAsset(models.Model):
             ),
         ]
 
-    def save(self, *args, **kwargs):
+    def save(self, *args, **kwargs) -> None:
+        if self._state.adding:
+            # Deferred: the hogql database module is heavy for a model module.
+            from posthog.hogql.database.database import current_credential_denied_scopes  # noqa: PLC0415
+
+            # The export runs later in a worker with no request, so a scoped credential's table denials,
+            # such as a personal API key without `tracing:read`, travel with the asset.
+            if denied := current_credential_denied_scopes():
+                self.export_context = {**(self.export_context or {}), CREDENTIAL_DENIED_SCOPES_KEY: sorted(denied)}
         if not self.expires_after:
             self.expires_after = self.compute_expires_after(self.export_format)
 

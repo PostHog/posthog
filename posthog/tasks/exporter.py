@@ -1,4 +1,5 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from time import perf_counter
 from typing import Any, Optional
 
@@ -13,6 +14,7 @@ from posthog.query_creator_access import CreatorLeftOrganizationError, assert_cr
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
 from posthog.tasks.utils import CeleryQueue
 
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY
 from products.exports.backend.facade.exporters import get_export_format_handler
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.source_authentication import assert_export_authorization
@@ -226,20 +228,30 @@ def export_asset_direct(
         export_handler = get_export_format_handler(
             export_format=exported_asset.export_format, kind=exported_asset.export_kind
         )
-        if export_handler is not None:
-            export_handler(exported_asset)
-        elif exported_asset.export_format in (ExportedAsset.ExportFormat.CSV, ExportedAsset.ExportFormat.XLSX):
-            csv_exporter.export_tabular(exported_asset, limit=limit, source=run.source)
-        elif exported_asset.export_format == ExportedAsset.ExportFormat.JSONL:
-            raise InvalidExportContext(
-                "This export can't be generated. Contact support if this keeps happening.", reportable=True
-            )
-        else:
-            image_exporter.export_image(exported_asset, max_height_pixels=max_height_pixels, source=run.source)
+        with _export_credential_denials(exported_asset):
+            if export_handler is not None:
+                export_handler(exported_asset)
+            elif exported_asset.export_format in (ExportedAsset.ExportFormat.CSV, ExportedAsset.ExportFormat.XLSX):
+                csv_exporter.export_tabular(exported_asset, limit=limit, source=run.source)
+            elif exported_asset.export_format == ExportedAsset.ExportFormat.JSONL:
+                raise InvalidExportContext(
+                    "This export can't be generated. Contact support if this keeps happening.", reportable=True
+                )
+            else:
+                image_exporter.export_image(exported_asset, max_height_pixels=max_height_pixels, source=run.source)
         _finish_export(run)
     except Exception as e:
         _fail_export(run, e)
         raise
+
+
+@contextmanager
+def _export_credential_denials(exported_asset: ExportedAsset) -> Iterator[None]:
+    """The creating credential's table denials, applied to every query the export runs as its creator."""
+    from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+    with credential_denied_scopes((exported_asset.export_context or {}).get(CREDENTIAL_DENIED_SCOPES_KEY) or ()):
+        yield
 
 
 def _stopped_before_render(exported_assets: list[ExportedAsset]) -> dict[int, Exception]:
@@ -263,7 +275,8 @@ def export_image_assets_batched(
         run = _start_export(exported_asset, source, batch_props)
         try:
             _authorize_export(run)
-            insight_cache_keys = image_exporter.warm_image_export(exported_asset, source=run.source)
+            with _export_credential_denials(exported_asset):
+                insight_cache_keys = image_exporter.warm_image_export(exported_asset, source=run.source)
         except Exception as e:
             _fail_export(run, e)
             errors[exported_asset.id] = e

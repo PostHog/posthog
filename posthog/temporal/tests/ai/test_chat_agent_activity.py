@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from posthog.schema import AgentMode
 
+from posthog.hogql.database.database import current_credential_denied_scopes
+
 from posthog.temporal.ai.chat_agent import (
     ChatAgentWorkflowInputs,
     get_conversation_stream_key,
@@ -190,6 +192,27 @@ class TestProcessChatAgentActivity:
             mock_redis_stream.write_to_stream.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_activity_runs_under_the_requesting_credentials_table_denials(self, team, user, conversation):
+        inputs = ChatAgentWorkflowInputs(
+            team_id=team.id,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            message={"content": "Hello", "type": "human"},
+            stream_key=get_conversation_stream_key(uuid4()),
+            credential_denied_scopes=["tracing"],
+        )
+        seen: list[frozenset[str]] = []
+
+        async def capture(_inputs):
+            seen.append(frozenset(current_credential_denied_scopes()))
+
+        with patch("posthog.temporal.ai.chat_agent._process_chat_agent_activity", side_effect=capture):
+            await process_chat_agent_activity(inputs)
+
+        assert seen == [frozenset({"tracing"})]
+        assert not current_credential_denied_scopes()
+
+    @pytest.mark.asyncio
     async def test_process_conversation_activity_passes_parent_span_id(
         self,
         team,
@@ -246,7 +269,9 @@ class TestProcessChatAgentActivity:
             assert len(callback_invocations) == 20
 
     @pytest.mark.asyncio
-    async def test_starts_queued_workflow(self, conversation_inputs, mock_redis_stream, mock_assistant):
+    @pytest.mark.parametrize("turn_denied", [[], ["tracing"]])
+    async def test_starts_queued_workflow(self, conversation_inputs, mock_redis_stream, mock_assistant, turn_denied):
+        conversation_inputs.credential_denied_scopes = turn_denied
         queue_store = Mock()
         queue_store.pop_next_async = AsyncMock(return_value={"id": "queue-1", "content": "Next up"})
         queue_store.clear_async = AsyncMock()
@@ -264,6 +289,7 @@ class TestProcessChatAgentActivity:
             await process_chat_agent_activity(conversation_inputs)
 
         mock_client.start_workflow.assert_called_once()
+        assert mock_client.start_workflow.call_args[0][1].credential_denied_scopes == turn_denied
         assert not mock_redis_stream.mark_complete.called
         queue_store.requeue_front_async.assert_not_called()
 

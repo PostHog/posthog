@@ -39,7 +39,9 @@ from products.subscriptions.backend.logic.subscription_utils import (
     ASSET_GENERATION_FAILED_MESSAGE,
     MAX_INSIGHTS,
     _has_asset_failed,
+    delivery_export_context,
     organization_flag_enabled,
+    subscription_credential_denials,
 )
 from products.subscriptions.backend.logic.teams_subscriptions import build_teams_subscription_card
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
@@ -379,7 +381,7 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
             # The exporter runs the insight query as the asset's creator; without it the render is
             # userless and warehouse access control fails closed, breaking subscription deliveries.
             created_by=subscription.created_by,
-            export_context={"image_size": subscription.delivery_config.get("image_size", {})},
+            export_context=delivery_export_context(subscription.delivery_config),
         )
         for _tile, insight in export_pairs
     ]
@@ -387,16 +389,18 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
 
     @database_sync_to_async(thread_sensitive=False)
     def build_insight_snapshots() -> list[dict[str, typing.Any]]:
-        return [
-            build_insight_delivery_snapshot(
-                insight=insight,
-                team=team,
-                dashboard=dashboard,
-                tile=tile,
-                user=subscription.created_by,
-            )
-            for tile, insight in export_pairs
-        ]
+        # These run each insight's query as the owner and keep the rows on the delivery record.
+        with subscription_credential_denials(subscription):
+            return [
+                build_insight_delivery_snapshot(
+                    insight=insight,
+                    team=team,
+                    dashboard=dashboard,
+                    tile=tile,
+                    user=subscription.created_by,
+                )
+                for tile, insight in export_pairs
+            ]
 
     insight_snapshots = await build_insight_snapshots()
 

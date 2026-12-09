@@ -1,7 +1,7 @@
 import json
 import asyncio
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Optional, cast
 from uuid import UUID, uuid4
@@ -44,7 +44,7 @@ CHAT_AGENT_ACTIVITY_RETRY_MAX_ATTEMPTS = 3
 CHAT_AGENT_ACTIVITY_HEARTBEAT_TIMEOUT = 5 * 60  # 5 minutes
 
 
-@dataclass
+@dataclass(frozen=False)
 class AssistantConversationRunnerWorkflowInputs:
     """LEGACY: DO NOT USE THIS WORKFLOW. Use ChatAgentWorkflowInputs instead."""
 
@@ -116,7 +116,7 @@ class ChatAgentActivityResult:
     mirror_enabled: bool = False
 
 
-@dataclass
+@dataclass(frozen=False)
 class ChatAgentWorkflowInputs:
     """Inputs for the chat agent workflow."""
 
@@ -136,6 +136,9 @@ class ChatAgentWorkflowInputs:
     is_agent_billable: bool = True
     is_impersonated: bool = False
     resume_payload: Optional[dict[str, Any]] = None
+    # Product tables the requesting credential, such as a personal API key without `tracing:read`, may not read.
+    # The activity runs with no request, so they travel here. Empty for turns started before this field.
+    credential_denied_scopes: list[str] = field(default_factory=list)
 
 
 @workflow.defn(name="chat-agent")
@@ -184,6 +187,14 @@ class ChatAgentWorkflow(AgentBaseWorkflow):
 @activity.defn
 @close_db_connections
 async def process_chat_agent_activity(inputs: ChatAgentWorkflowInputs) -> ChatAgentActivityResult:
+    # Deferred: keeps the hogql database module off this module's import path.
+    from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+    with credential_denied_scopes(inputs.credential_denied_scopes):
+        return await _process_chat_agent_activity(inputs)
+
+
+async def _process_chat_agent_activity(inputs: ChatAgentWorkflowInputs) -> ChatAgentActivityResult:
     """Process a chat agent task and stream results to Redis.
 
     Args:
@@ -306,6 +317,7 @@ async def process_chat_agent_activity(inputs: ChatAgentWorkflowInputs) -> ChatAg
                 is_agent_billable=inputs.is_agent_billable,
                 is_impersonated=inputs.is_impersonated,
                 resume_payload=None,
+                credential_denied_scopes=inputs.credential_denied_scopes,
             )
 
             return queued_inputs, queued_message
