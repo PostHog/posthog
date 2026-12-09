@@ -139,7 +139,7 @@ def _strip_empty_breakdowns(metric: dict[str, Any]) -> None:
             metric.pop("breakdownFilter")
 
 
-def _analytical_definition(definition: dict[str, Any]) -> dict[str, Any]:
+def analytical_definition(definition: dict[str, Any]) -> dict[str, Any]:
     metric = deepcopy(definition)
     for field_name in _NON_ANALYTICAL_METRIC_FIELDS:
         metric.pop(field_name, None)
@@ -457,7 +457,7 @@ class ExperimentCalculationSettings:
             spec_version=SPEC_VERSION,
             metric_id=metric_id,
             role=role,
-            metric=_analytical_definition(definition),
+            metric=analytical_definition(definition),
             definition=deepcopy(definition),
             settings=self,
         )
